@@ -1,0 +1,594 @@
+{
+  "claim.created": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "claim.created",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "claim",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "creator_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "domain": "livelihood",
+      "source": "plugin"
+    }
+  },
+  "claim.source_bound": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "claim.source_bound",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "claim",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "url_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bound_by": "01HZZZZZZZZZZZZZZZZZZ00001"
+    }
+  },
+  "evidence.submitted": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "evidence.submitted",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "claim",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "evidence_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "author_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "stance": "support",
+      "source_type": "link"
+    }
+  },
+  "vote.cast": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "vote.cast",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "claim",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "user_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "kind": "like",
+      "removed": true
+    }
+  },
+  "comment.created": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "comment.created",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "claim",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "comment_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+    }
+  },
+  "claim.status_changed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "claim.status_changed",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "claim",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "from_status": "no_verdict",
+      "to_status": "no_verdict",
+      "verdict": "supported",
+      "verdict_seq": 1
+    }
+  },
+  "claim.folded": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "claim.folded",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "claim",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "ticket_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+    }
+  },
+  "claim.restored": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "claim.restored",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "claim",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "ticket_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+    }
+  },
+  "review.panel_opened": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "review.panel_opened",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "claim",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "panel_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "reviewer_ids": [
+        "01HZZZZZZZZZZZZZZZZZZ00001",
+        "01HZZZZZZZZZZZZZZZZZZ00001",
+        "01HZZZZZZZZZZZZZZZZZZ00001"
+      ]
+    }
+  },
+  "review.vote_cast": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "review.vote_cast",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "claim",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "panel_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "reviewer_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+    }
+  },
+  "review.panel_closed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "review.panel_closed",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "claim",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "panel_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "result": "supported",
+      "dissent_reviewer_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "dissent_until": "2026-12-17T08:30:00Z",
+      "dissent_decision": "supported"
+    }
+  },
+  "review.arbitration_opened": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "review.arbitration_opened",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "claim",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "arbitration_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "panel_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+    }
+  },
+  "review.arbitration_status_changed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "review.arbitration_status_changed",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "claim",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "arbitration_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "from_status": "accepted",
+      "to_status": "accepted"
+    }
+  },
+  "review.arbitration_closed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "review.arbitration_closed",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "claim",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "arbitration_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "panel_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "outcome": "upheld",
+      "closed_by": "vote",
+      "verdict": "supported"
+    }
+  },
+  "reputation.settlement_requested": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "reputation.settlement_requested",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "claim",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "verdict_seq": 1,
+      "kind": "settle"
+    }
+  },
+  "bounty.published": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "bounty.published",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "bounty",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "bounty_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "poster_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "reward": 10,
+      "mode": "human",
+      "deadline": "2026-12-17T08:30:00Z",
+      "compensation_hold": 1
+    }
+  },
+  "bounty.taken": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "bounty.taken",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "bounty",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "bounty_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "taker_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+    }
+  },
+  "bounty.submitted": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "bounty.submitted",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "bounty",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "bounty_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "submission_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "seq": 1
+    }
+  },
+  "bounty.status_changed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "bounty.status_changed",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "bounty",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "bounty_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "from_status": "open",
+      "to_status": "open",
+      "reason": "published",
+      "actor_type": "user"
+    }
+  },
+  "arbitration.opened": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "arbitration.opened",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "bounty",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "arbitration_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "bounty_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "compensation_hold": 1
+    }
+  },
+  "arbitration.status_changed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "arbitration.status_changed",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "bounty",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "arbitration_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "bounty_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "from_status": "accepted",
+      "to_status": "accepted",
+      "round": 1
+    }
+  },
+  "arbitration.closed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "arbitration.closed",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "bounty",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "arbitration_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "bounty_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "outcome": "taker",
+      "rounds": 1,
+      "ratio": 50,
+      "closed_by": "mediation",
+      "compensation": 1
+    }
+  },
+  "ledger.posted": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "ledger.posted",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "ledger_txn",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "txn_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "biz_key": "x",
+      "biz_type": "x",
+      "ref_type": "x",
+      "ref_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "entries": [
+        {
+          "account_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+          "direction": "debit",
+          "amount": 1
+        },
+        {
+          "account_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+          "direction": "debit",
+          "amount": 1
+        }
+      ]
+    }
+  },
+  "topup.completed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "topup.completed",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "topup_order",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "order_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "user_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "points": 1
+    }
+  },
+  "ledger.reconciled": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "ledger.reconciled",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "ledger",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "checked_count": 1,
+      "diff_count": 1
+    }
+  },
+  "ai.precheck_requested": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "ai.precheck_requested",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "bounty",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "task_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "bounty_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "submission_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "round": 1
+    }
+  },
+  "ai.summary_requested": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "ai.summary_requested",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "claim",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "task_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "evidence_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  "ai.verify_requested": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "ai.verify_requested",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "bounty",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "task_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "bounty_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+    }
+  },
+  "ai.screen_requested": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "ai.screen_requested",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "ticket",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "task_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "ticket_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "kind": "report"
+    }
+  },
+  "ai.precheck_completed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "ai.precheck_completed",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "bounty",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "task_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "bounty_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "submission_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "round": 1,
+      "result": "pass",
+      "reasons": [
+        "x"
+      ],
+      "model": "x",
+      "tokens_in": 1,
+      "tokens_out": 1,
+      "latency_ms": 1
+    }
+  },
+  "ai.summary_completed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "ai.summary_completed",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "claim",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "task_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "evidence_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "summary": "x",
+      "model": "x",
+      "tokens_in": 1,
+      "tokens_out": 1
+    }
+  },
+  "ai.verify_completed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "ai.verify_completed",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "bounty",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "task_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "bounty_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "status": "ok",
+      "evidence": [
+        {
+          "stance": "support",
+          "body": "x",
+          "source_url": "x"
+        }
+      ],
+      "trace_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "model": "x",
+      "tokens_in": 1,
+      "tokens_out": 1,
+      "cost_micro_cny": 1
+    }
+  },
+  "ai.screen_completed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "ai.screen_completed",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "ticket",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "task_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "ticket_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "suggestion": "x",
+      "category": "x",
+      "confidence": 1.0
+    }
+  },
+  "ai.task_failed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "ai.task_failed",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "ai_task",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "task_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "task": "precheck",
+      "error_code": "x",
+      "retryable": true
+    }
+  },
+  "notification.requested": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_type": "notification.requested",
+    "event_version": 1,
+    "occurred_at": "2026-12-17T08:30:00Z",
+    "aggregate_type": "user",
+    "aggregate_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+    "request_id": "req-0001",
+    "producer": "server",
+    "payload": {
+      "user_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "type": "bounty.accepted",
+      "payload": {}
+    }
+  }
+}

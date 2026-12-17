@@ -1,0 +1,7504 @@
+# api/openapi.yaml — GENERATED ONCE in Phase 0, now the source of truth (contract file, owner only).
+# Edit by hand through contract-issues.md; run `make contract-check` after any change.
+openapi: 3.1.0
+info:
+  title: YourTrust 有据 API
+  version: 1.4.0
+  description: 'Contract for PRD v1.4 chapter 8 (+ added endpoints marked x-added-by-contract). Source of truth for Go handlers, TypeScript clients
+    (openapi-typescript) and Prism mocks. Conventions: docs/conventions.md. Errors: every non-2xx body is `Error`; `code` values are the ErrorCode
+    enum (stable), `message` is Chinese. Every state-changing POST with x-idempotent=true requires the Idempotency-Key header. Guests (no token)
+    may call operations whose `security` includes `{}`. Extensions: x-fr (requirement ids), x-priority (P0/P1/P2), x-owner (A/B/C/D agent), x-errors,
+    x-spec-e (exception ids in PRD ch.11/13), x-roles (admin roles).'
+servers:
+- url: http://localhost:8080
+  description: local (Nginx -> server)
+tags:
+- name: auth
+  description: 注册、登录、令牌
+- name: account
+  description: 账号信息
+- name: claims
+  description: 说法、证据、评论、投票、收藏
+- name: lookup
+  description: 插件页面关联
+- name: telemetry
+  description: 埋点
+- name: bounties
+  description: 悬赏
+- name: arbitration
+  description: 仲裁与调解
+- name: reviews
+  description: 评审
+- name: moderation
+  description: 举报、申诉、工单（用户侧）
+- name: wallet
+  description: 积分、充值、流水
+- name: shop
+  description: 商城
+- name: notifications
+  description: 通知
+- name: settings
+  description: 设置、角色开关、认证
+- name: admin-auth
+  description: 后台登录
+- name: admin-tickets
+  description: 后台工单
+- name: admin-content
+  description: 后台内容管理
+- name: admin-approvals
+  description: 二人审批
+- name: admin-arbitration
+  description: 仲裁调度
+- name: admin-users
+  description: 用户与处罚
+- name: admin-ledger
+  description: 对账与调账
+- name: admin-config
+  description: 规则参数
+- name: admin-ai
+  description: AI 监控
+- name: admin-audit
+  description: 审计日志
+- name: ops
+  description: 健康检查
+security:
+- bearerAuth: []
+paths:
+  /api/v1/auth/register:
+    post:
+      operationId: register
+      tags:
+      - auth
+      summary: 注册
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooMany'
+      x-fr:
+      - FR-AC-1
+      x-priority: P0
+      x-owner: B
+      x-idempotent: false
+      x-errors:
+      - EMAIL_TAKEN
+      - NICKNAME_TAKEN
+      - PHONE_TAKEN
+      x-spec-e:
+      - E37
+      - E38
+      - E39
+  /api/v1/auth/login:
+    post:
+      operationId: login
+      tags:
+      - auth
+      summary: 登录
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooMany'
+      x-fr:
+      - FR-AC-1
+      x-priority: P0
+      x-owner: B
+      x-idempotent: false
+      x-errors:
+      - ACCOUNT_BANNED
+      - INVALID_CREDENTIALS
+      - LOGIN_LOCKED
+      x-spec-e:
+      - E40
+      - E41
+  /api/v1/auth/refresh:
+    post:
+      operationId: refreshToken
+      tags:
+      - auth
+      summary: 刷新访问令牌
+      description: 'Refresh tokens rotate: the old one is revoked on use (Redis denylist).'
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooMany'
+      x-fr:
+      - FR-AC-1
+      x-priority: P0
+      x-owner: B
+      x-idempotent: false
+      x-errors:
+      - UNAUTHENTICATED
+      x-added-by-contract: true
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      tags:
+      - auth
+      summary: 退出登录
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-fr:
+      - FR-AC-1
+      x-priority: P0
+      x-owner: B
+      x-idempotent: false
+      x-added-by-contract: true
+  /api/v1/me:
+    get:
+      operationId: getMe
+      tags:
+      - account
+      summary: 当前用户信息
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserMe'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-fr:
+      - FR-AC-1
+      - FR-AC-7
+      x-priority: P0
+      x-owner: B
+      x-idempotent: false
+      x-added-by-contract: true
+  /api/v1/users/{user_id}:
+    get:
+      operationId: getUserProfile
+      tags:
+      - account
+      summary: 公开个人主页
+      security:
+      - {}
+      - bearerAuth: []
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicProfile'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooMany'
+      x-fr:
+      - FR-AC-6
+      - FR-AC-7
+      x-priority: P2
+      x-owner: B
+      x-idempotent: false
+      x-added-by-contract: true
+  /api/v1/claims:
+    get:
+      operationId: searchClaims
+      tags:
+      - claims
+      summary: 说法关键词检索（P0 pg_trgm，P1 起 ES）
+      description: Guests allowed (FR-AC-8). Backed by Elasticsearch when available, otherwise PostgreSQL pg_trgm (E36). Paging depth <= 10000
+        results.
+      security:
+      - {}
+      - bearerAuth: []
+      parameters:
+      - name: q
+        in: query
+        schema:
+          type: string
+          maxLength: 100
+        description: keyword; empty -> latest
+      - name: domain
+        in: query
+        schema:
+          $ref: '#/components/schemas/Domain'
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooMany'
+      x-fr:
+      - FR-CL-2
+      - FR-PL-1
+      x-priority: P0
+      x-owner: B
+      x-idempotent: false
+      x-spec-e:
+      - E36
+    post:
+      operationId: createClaim
+      tags:
+      - claims
+      summary: 发起说法
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateClaimRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-CL-2
+      x-priority: P0
+      x-owner: B
+      x-idempotent: true
+      x-spec-e:
+      - E30
+  /api/v1/claims/lookup:
+    post:
+      operationId: lookupClaims
+      tags:
+      - lookup
+      summary: 页面关联：精确命中、可能相关、没找到（插件）
+      description: Exact match by url_hash first; else pg_trgm similarity on title/snippet >= lookup.similarity_threshold; folded claims never
+        returned. Page not verifiable (ad/商品 domains from config) -> result_type=unverifiable.
+      security:
+      - {}
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LookupRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LookupResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '429':
+          $ref: '#/components/responses/TooMany'
+      x-fr:
+      - FR-PL-1
+      - FR-PL-2
+      x-priority: P0
+      x-owner: B
+      x-idempotent: false
+      x-errors:
+      - SERVICE_UNAVAILABLE
+      x-spec-e:
+      - E12
+      - E13
+      - E24
+      - E25
+      - E26
+      - E29
+      - E56
+  /api/v1/claims/{claim_id}/sources:
+    post:
+      operationId: bindClaimSource
+      tags:
+      - lookup
+      summary: 确认当前网址属于该说法（幂等）
+      description: 'Idempotent by (url_hash, claim_id): repeated or concurrent confirms all return 200 with the same result. 20 per user per hour.
+        Not an Idempotency-Key endpoint because the natural key is the unique constraint.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: claim_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BindSourceRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BindSourceResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooMany'
+      x-fr:
+      - FR-PL-5
+      x-priority: P0
+      x-owner: B
+      x-idempotent: false
+      x-errors:
+      - BIND_RATE_LIMITED
+      - CLAIM_FOLDED
+      - LOGIN_REQUIRED
+      x-spec-e:
+      - E14
+      - E27
+      - E28
+  /api/v1/claims/lookup/judge:
+    post:
+      operationId: judgeSameClaim
+      tags:
+      - lookup
+      summary: AI 判断候选是否同一说法（P1）
+      description: Calls ai-service synchronously (8 s timeout). Never blocks manual confirm.
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JudgeRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JudgeResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      x-fr:
+      - FR-PL-6
+      x-priority: P1
+      x-owner: D
+      x-idempotent: false
+      x-errors:
+      - AI_UNAVAILABLE
+      x-spec-e:
+      - E15
+  /api/v1/events:
+    post:
+      operationId: postEvents
+      tags:
+      - telemetry
+      summary: 批量上报埋点事件（最多 50 条）
+      description: Unknown event names or non-conforming props are dropped and counted, never an error. Rate limited by IP at Nginx (429). Until
+        NFR-EVT (M7) the server may accept (202) and discard; clients and the mock use it from M4 on.
+      security:
+      - {}
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TelemetryBatch'
+      responses:
+        '202':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelemetryAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooMany'
+      x-fr:
+      - NFR-EVT
+      x-priority: P1
+      x-owner: A
+      x-idempotent: false
+  /api/v1/claims/hot:
+    get:
+      operationId: getHotClaims
+      tags:
+      - claims
+      summary: 热点榜（Redis ZSET，最多 100 条，每页 20）
+      description: Redis down -> latest snapshot from PostgreSQL (E35).
+      security:
+      - {}
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooMany'
+      x-fr:
+      - FR-CL-1
+      x-priority: P0
+      x-owner: B
+      x-idempotent: false
+      x-spec-e:
+      - E35
+  /api/v1/claims/{claim_id}:
+    get:
+      operationId: getClaim
+      tags:
+      - claims
+      summary: 说法详情
+      description: Without a credibility vote from the caller (including every guest) `stats` and the AI summary are withheld (spec 8.1).
+      security:
+      - {}
+      - bearerAuth: []
+      parameters:
+      - name: claim_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimDetail'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooMany'
+      x-fr:
+      - FR-CL-3
+      - FR-CL-4
+      x-priority: P0
+      x-owner: B
+      x-idempotent: false
+  /api/v1/claims/{claim_id}/evidences:
+    get:
+      operationId: listEvidences
+      tags:
+      - claims
+      summary: 证据列表
+      security:
+      - {}
+      - bearerAuth: []
+      parameters:
+      - name: claim_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvidencePage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooMany'
+      x-fr:
+      - FR-CL-5
+      x-priority: P0
+      x-owner: B
+      x-idempotent: false
+      x-added-by-contract: true
+    post:
+      operationId: createEvidence
+      tags:
+      - claims
+      summary: 提交证据
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: claim_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEvidenceRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Evidence'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-CL-5
+      x-priority: P0
+      x-owner: B
+      x-idempotent: true
+      x-errors:
+      - CLAIM_FOLDED
+      x-spec-e:
+      - E31
+      - E32
+      - E34
+  /api/v1/claims/{claim_id}/comments:
+    get:
+      operationId: listComments
+      tags:
+      - claims
+      summary: 评论列表
+      security:
+      - {}
+      - bearerAuth: []
+      parameters:
+      - name: claim_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommentPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooMany'
+      x-fr:
+      - FR-CL-5
+      x-priority: P0
+      x-owner: B
+      x-idempotent: false
+      x-added-by-contract: true
+    post:
+      operationId: createComment
+      tags:
+      - claims
+      summary: 评论
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: claim_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCommentRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Comment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-CL-5
+      x-priority: P0
+      x-owner: B
+      x-idempotent: true
+      x-errors:
+      - CLAIM_FOLDED
+      x-spec-e:
+      - E34
+  /api/v1/claims/{claim_id}/votes:
+    post:
+      operationId: castVote
+      tags:
+      - claims
+      summary: 投票（like 或 credibility）
+      description: One vote per (claim, user, kind). Re-submitting the same value returns the same result (200).
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: claim_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VoteRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyVotes'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-CL-4
+      x-priority: P0
+      x-owner: B
+      x-idempotent: true
+      x-errors:
+      - CLAIM_FOLDED
+      - LOGIN_REQUIRED
+      x-spec-e:
+      - E33
+      - E34
+  /api/v1/claims/{claim_id}/votes/like:
+    delete:
+      operationId: removeLike
+      tags:
+      - claims
+      summary: 取消喜欢
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: claim_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyVotes'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-fr:
+      - FR-CL-4
+      x-priority: P0
+      x-owner: B
+      x-idempotent: false
+      x-added-by-contract: true
+  /api/v1/uploads/presign:
+    post:
+      operationId: presignUpload
+      tags:
+      - claims
+      summary: 获取证据材料上传地址（MinIO 预签名）
+      description: Client PUTs the file to upload_url, then sends object_key in material_keys. Server verifies the object (size, mime) when the
+        evidence is created.
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PresignRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PresignResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-fr:
+      - FR-CL-5
+      x-priority: P0
+      x-owner: B
+      x-idempotent: false
+      x-added-by-contract: true
+  /api/v1/evidences/{evidence_id}/tips:
+    post:
+      operationId: tipEvidence
+      tags:
+      - claims
+      summary: 打赏证据
+      description: Cannot tip own evidence (403). Posting P-TIP, no reputation effect.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: evidence_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TipRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TipResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-CL-6
+      x-priority: P1
+      x-owner: A
+      x-idempotent: true
+      x-errors:
+      - FORBIDDEN
+      - INSUFFICIENT_BALANCE
+  /api/v1/claims/{claim_id}/ai-summary:
+    get:
+      operationId: getAiSummary
+      tags:
+      - claims
+      summary: AI 总结（投票后）
+      description: 403 before the caller voted credibility; 503 AI_UNAVAILABLE when no summary exists and the model is down.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: claim_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      x-fr:
+      - FR-PL-3
+      x-priority: P0
+      x-owner: D
+      x-idempotent: false
+      x-errors:
+      - AI_UNAVAILABLE
+      - VOTE_REQUIRED_FOR_SUMMARY
+      x-spec-e:
+      - E57
+      - E58
+  /api/v1/favourites:
+    get:
+      operationId: listFavourites
+      tags:
+      - claims
+      summary: 我的收藏
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FavouritePage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-fr:
+      - FR-CL-7
+      x-priority: P2
+      x-owner: B
+      x-idempotent: false
+      x-added-by-contract: true
+    post:
+      operationId: addFavourite
+      tags:
+      - claims
+      summary: 收藏
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FavouriteRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Favourite'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-CL-7
+      x-priority: P2
+      x-owner: B
+      x-idempotent: true
+  /api/v1/favourites/{favourite_id}:
+    delete:
+      operationId: removeFavourite
+      tags:
+      - claims
+      summary: 取消收藏
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: favourite_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-fr:
+      - FR-CL-7
+      x-priority: P2
+      x-owner: B
+      x-idempotent: false
+  /api/v1/bounties:
+    post:
+      operationId: createBounty
+      tags:
+      - bounties
+      summary: 发布悬赏
+      description: 'Posting P-PUBLISH: freeze reward, charge fee 1, and for mode=human freeze the 20 % compensation hold floor(reward x 20 / 100)
+        as well (unfrozen when the bounty ends). 409 INSUFFICIENT_BALANCE with details {required, available} when available < reward + 1 + hold.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBountyRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BountyDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooMany'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      x-fr:
+      - FR-BT-1
+      x-priority: P0
+      x-owner: A
+      x-idempotent: true
+      x-errors:
+      - AI_UNAVAILABLE
+      - CLAIM_FOLDED
+      - DAILY_PUBLISH_LIMIT
+      - INSUFFICIENT_BALANCE
+      x-spec-e:
+      - E1
+      - E45
+      - E46
+      - E47
+      - E48
+    get:
+      operationId: listBounties
+      tags:
+      - bounties
+      summary: 悬赏广场（悬赏大厅）
+      description: Guests may read this list (FR-AC-8). Card fields only; details need login.
+      security:
+      - {}
+      - bearerAuth: []
+      parameters:
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - open
+          - in_progress
+          - ai_precheck
+          - pending_acceptance
+          - rejected
+          - arbitrating
+          - completed
+          - refunded
+          - cancelled
+      - name: domain
+        in: query
+        schema:
+          $ref: '#/components/schemas/Domain'
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BountyPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooMany'
+      x-fr:
+      - FR-BT-1
+      - FR-AC-8
+      x-priority: P0
+      x-owner: A
+      x-idempotent: false
+  /api/v1/bounties/{bounty_id}:
+    get:
+      operationId: getBounty
+      tags:
+      - bounties
+      summary: 悬赏详情（按请求人返回视角字段）
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: bounty_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BountyDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-fr:
+      - FR-BT-3
+      - FR-BT-6
+      - FR-BT-10
+      - FR-BT-11
+      x-priority: P0
+      x-owner: A
+      x-idempotent: false
+      x-errors:
+      - LOGIN_REQUIRED
+  /api/v1/bounties/{bounty_id}/take:
+    post:
+      operationId: takeBounty
+      tags:
+      - bounties
+      summary: 接单
+      description: Conditional UPDATE ... WHERE status='open' AND version=?; exactly one of N concurrent requests succeeds.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: bounty_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BountyStatusResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-BT-3
+      x-priority: P0
+      x-owner: A
+      x-idempotent: true
+      x-errors:
+      - AI_ONLY_BOUNTY
+      - BOUNTY_ALREADY_TAKEN
+      - CANNOT_TAKE_OWN_BOUNTY
+      - ILLEGAL_STATE_TRANSITION
+      - REPUTATION_TOO_LOW
+      - TAKER_LIMIT_REACHED
+      x-spec-e:
+      - E49
+      - E50
+      - E51
+      - E59
+      - E60
+  /api/v1/bounties/{bounty_id}/submit:
+    post:
+      operationId: submitBountyEvidence
+      tags:
+      - bounties
+      summary: 提交证据
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: bounty_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BountyStatusResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-BT-4
+      - FR-BT-5
+      x-priority: P0
+      x-owner: A
+      x-idempotent: true
+      x-errors:
+      - BOUNTY_DEADLINE_PASSED
+      - FORBIDDEN
+      - ILLEGAL_STATE_TRANSITION
+      x-spec-e:
+      - E52
+      - E53
+  /api/v1/bounties/{bounty_id}/accept:
+    post:
+      operationId: acceptBountyResult
+      tags:
+      - bounties
+      summary: 验收通过
+      description: Posting P-SETTLE.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: bounty_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BountyStatusResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-BT-6
+      x-priority: P0
+      x-owner: A
+      x-idempotent: true
+      x-errors:
+      - FORBIDDEN
+      - ILLEGAL_STATE_TRANSITION
+      - VERSION_CONFLICT
+      x-spec-e:
+      - E55
+  /api/v1/bounties/{bounty_id}/reject:
+    post:
+      operationId: rejectBountyResult
+      tags:
+      - bounties
+      summary: 验收不通过
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: bounty_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RejectRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BountyStatusResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-BT-6
+      x-priority: P0
+      x-owner: A
+      x-idempotent: true
+      x-errors:
+      - FORBIDDEN
+      - ILLEGAL_STATE_TRANSITION
+      - VERSION_CONFLICT
+      x-spec-e:
+      - E55
+  /api/v1/bounties/{bounty_id}/accept-result:
+    post:
+      operationId: acceptRejection
+      tags:
+      - bounties
+      summary: 接受不通过结果（退款）
+      description: Posting P-REFUND.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: bounty_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BountyStatusResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-BT-7
+      x-priority: P0
+      x-owner: A
+      x-idempotent: true
+      x-errors:
+      - FORBIDDEN
+      - ILLEGAL_STATE_TRANSITION
+  /api/v1/bounties/{bounty_id}/arbitration:
+    post:
+      operationId: requestArbitration
+      tags:
+      - bounties
+      summary: 申请仲裁
+      description: 'Taker only, bounty in `rejected`, mode human. No points move here: the 20 % compensation hold was already frozen when the
+        bounty was published, so the poster''s balance cannot block the request.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: bounty_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArbitrationView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-AR-1
+      - FR-AR-5
+      x-priority: P1
+      x-owner: A
+      x-idempotent: true
+      x-errors:
+      - ARBITRATION_ALREADY_REQUESTED
+      - FORBIDDEN
+      - ILLEGAL_STATE_TRANSITION
+      x-spec-e:
+      - E6
+  /api/v1/bounties/{bounty_id}/cancel:
+    post:
+      operationId: cancelBounty
+      tags:
+      - bounties
+      summary: 取消（仅待接单）
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: bounty_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BountyStatusResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-BT-4
+      x-priority: P0
+      x-owner: A
+      x-idempotent: true
+      x-errors:
+      - FORBIDDEN
+      - ILLEGAL_STATE_TRANSITION
+      x-spec-e:
+      - E2
+  /api/v1/bounties/{bounty_id}/ratings:
+    post:
+      operationId: rateBounty
+      tags:
+      - bounties
+      summary: 互评
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: bounty_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RatingRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-BT-8
+      - FR-BT-9
+      x-priority: P2
+      x-owner: A
+      x-idempotent: true
+      x-errors:
+      - FORBIDDEN
+      - ILLEGAL_STATE_TRANSITION
+  /api/v1/arbitrations/{arbitration_id}:
+    get:
+      operationId: getArbitration
+      tags:
+      - arbitration
+      summary: 仲裁（当事人或仲裁员视角）
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: arbitration_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArbitrationView'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-fr:
+      - FR-AR-2
+      x-priority: P1
+      x-owner: A
+      x-idempotent: false
+      x-errors:
+      - FORBIDDEN
+  /api/v1/arbitrations/{arbitration_id}/statement:
+    post:
+      operationId: submitStatement
+      tags:
+      - arbitration
+      summary: 提交陈述
+      description: 'kind=bounty: poster and taker; kind=review: the dissenter only. When the statement deadline passes without one, the case closes
+        automatically against the defaulting side (A3d / R3d).'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: arbitration_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArbitrationView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-AR-4
+      x-priority: P1
+      x-owner: A
+      x-idempotent: true
+      x-errors:
+      - FORBIDDEN
+      - ILLEGAL_STATE_TRANSITION
+      x-spec-e:
+      - E64
+  /api/v1/arbitrations/{arbitration_id}/mediation:
+    post:
+      operationId: respondMediation
+      tags:
+      - arbitration
+      summary: 回应调解
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: arbitration_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MediationRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArbitrationView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-AR-3
+      x-priority: P1
+      x-owner: A
+      x-idempotent: true
+      x-errors:
+      - FORBIDDEN
+      - ILLEGAL_STATE_TRANSITION
+      x-spec-e:
+      - E8
+  /api/v1/arbitrations/{arbitration_id}/recuse:
+    post:
+      operationId: recuseArbitrator
+      tags:
+      - arbitration
+      summary: 仲裁员回避
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: arbitration_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecuseRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-AR-6
+      x-priority: P1
+      x-owner: A
+      x-idempotent: true
+      x-errors:
+      - FORBIDDEN
+      - ILLEGAL_STATE_TRANSITION
+      x-spec-e:
+      - E10
+  /api/v1/arbitrations/{arbitration_id}/vote:
+    post:
+      operationId: voteArbitration
+      tags:
+      - arbitration
+      summary: 裁决投票（理由署名）
+      description: '2 of 3 identical votes close the case. kind=bounty: outcome taker -> P-SETTLE + P-COMPENSATE from the hold; outcome poster
+        -> P-REFUND + P-RELEASE. kind=review: outcome upheld (claim verdict becomes refuted) or dismissed; no points move.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: arbitration_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArbVoteRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArbitrationView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-AR-2
+      - FR-AR-5
+      x-priority: P1
+      x-owner: A
+      x-idempotent: true
+      x-errors:
+      - FORBIDDEN
+      - ILLEGAL_STATE_TRANSITION
+      x-spec-e:
+      - E9
+  /api/v1/reviews/assigned:
+    get:
+      operationId: listAssignedReviews
+      tags:
+      - reviews
+      summary: 我的评审任务
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - open
+          - closed
+          default: open
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewTaskPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-fr:
+      - FR-RV-1
+      - FR-RV-8
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-errors:
+      - FORBIDDEN
+  /api/v1/claims/{claim_id}/review-arbitration:
+    post:
+      operationId: requestReviewArbitration
+      tags:
+      - reviews
+      summary: 申请评审异议仲裁（2:1 时落单的评审员，属实或不实方向都可以）
+      description: 'Only the lone reviewer of a 2:1 panel (two identical votes of one pole, one of the other pole: supported vs refuted, either
+        direction), once per panel, before dissent_until, while the claim is provisional. Pauses the 48 h observation. If upheld, the verdict
+        becomes the dissenter''s own vote. No compensation, no mediation, no points.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: claim_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArbitrationView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-RV-8
+      x-priority: P1
+      x-owner: A
+      x-idempotent: true
+      x-errors:
+      - ARBITRATION_ALREADY_REQUESTED
+      - DISSENT_WINDOW_CLOSED
+      - FORBIDDEN
+      - ILLEGAL_STATE_TRANSITION
+      x-spec-e:
+      - E63
+  /api/v1/reviews/{review_id}/vote:
+    post:
+      operationId: voteReview
+      tags:
+      - reviews
+      summary: 评审投票
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: review_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewVoteRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-RV-1
+      - FR-RV-2
+      x-priority: P1
+      x-owner: B
+      x-idempotent: true
+      x-errors:
+      - FORBIDDEN
+      - ILLEGAL_STATE_TRANSITION
+  /api/v1/reports:
+    post:
+      operationId: createReport
+      tags:
+      - moderation
+      summary: 举报
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-MD-1
+      x-priority: P1
+      x-owner: B
+      x-idempotent: true
+      x-spec-e:
+      - E16
+  /api/v1/tickets/mine:
+    get:
+      operationId: listMyTickets
+      tags:
+      - moderation
+      summary: 我的工单
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-fr:
+      - FR-MD-3
+      - FR-MD-6
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+  /api/v1/appeals:
+    post:
+      operationId: createAppeal
+      tags:
+      - moderation
+      summary: 申诉
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppealRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-MD-5
+      x-priority: P1
+      x-owner: B
+      x-idempotent: true
+      x-errors:
+      - APPEAL_NOT_ALLOWED
+      x-spec-e:
+      - E21
+  /api/v1/tickets/contact:
+    post:
+      operationId: contactModerators
+      tags:
+      - moderation
+      summary: 联系审核团队（咨询工单）
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContactRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-MD-6
+      x-priority: P1
+      x-owner: B
+      x-idempotent: true
+  /api/v1/topup:
+    post:
+      operationId: createTopup
+      tags:
+      - wallet
+      summary: 模拟充值下单
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TopupRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopupOrder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-AC-3
+      x-priority: P0
+      x-owner: A
+      x-idempotent: true
+      x-spec-e:
+      - E42
+      - E44
+  /api/v1/topup/{order_id}:
+    get:
+      operationId: getTopup
+      tags:
+      - wallet
+      summary: 充值订单状态
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: order_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopupOrder'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-fr:
+      - FR-AC-3
+      x-priority: P0
+      x-owner: A
+      x-idempotent: false
+      x-added-by-contract: true
+  /api/v1/topup/{order_id}/callback:
+    post:
+      operationId: topupCallback
+      tags:
+      - wallet
+      summary: 模拟支付网关回调（幂等）
+      description: 'Mock gateway. Signature checked; idempotent on order id: duplicate or late callbacks return the first result, points credited
+        once (posting P-TOPUP, key topup:{order}:credit). Closed orders (30 min) return 409 ILLEGAL_STATE_TRANSITION.'
+      security: []
+      parameters:
+      - name: order_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TopupCallback'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopupOrder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooMany'
+      x-fr:
+      - FR-AC-3
+      x-priority: P0
+      x-owner: A
+      x-idempotent: false
+      x-errors:
+      - FORBIDDEN
+      x-spec-e:
+      - E43
+      x-added-by-contract: true
+  /api/v1/wallet:
+    get:
+      operationId: getWallet
+      tags:
+      - wallet
+      summary: 余额
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Wallet'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-fr:
+      - FR-AC-3
+      x-priority: P0
+      x-owner: A
+      x-idempotent: false
+  /api/v1/wallet/ledger:
+    get:
+      operationId: listLedger
+      tags:
+      - wallet
+      summary: 积分流水
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-fr:
+      - FR-AC-3
+      x-priority: P0
+      x-owner: A
+      x-idempotent: false
+  /api/v1/shop:
+    get:
+      operationId: listShop
+      tags:
+      - shop
+      summary: 商城商品
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ShopItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-fr:
+      - FR-AC-4
+      x-priority: P2
+      x-owner: A
+      x-idempotent: false
+  /api/v1/shop/orders:
+    post:
+      operationId: createShopOrder
+      tags:
+      - shop
+      summary: 兑换商品
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ShopOrderRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShopOrder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-AC-4
+      x-priority: P2
+      x-owner: A
+      x-idempotent: true
+      x-errors:
+      - INSUFFICIENT_BALANCE
+  /api/v1/notifications:
+    get:
+      operationId: listNotifications
+      tags:
+      - notifications
+      summary: 通知列表
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-fr:
+      - FR-AC-5
+      x-priority: P2
+      x-owner: B
+      x-idempotent: false
+  /api/v1/notifications/read:
+    post:
+      operationId: markNotificationsRead
+      tags:
+      - notifications
+      summary: 标记已读
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MarkReadRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-fr:
+      - FR-AC-5
+      x-priority: P2
+      x-owner: B
+      x-idempotent: false
+  /api/v1/settings:
+    get:
+      operationId: getSettings
+      tags:
+      - settings
+      summary: 读取设置
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-fr:
+      - FR-AC-6
+      - FR-PL-4
+      x-priority: P0
+      x-owner: B
+      x-idempotent: false
+      x-added-by-contract: true
+    put:
+      operationId: updateSettings
+      tags:
+      - settings
+      summary: 修改设置（完整网址查询、自动提示、不查询名单）
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettingsUpdate'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-fr:
+      - FR-AC-6
+      - FR-PL-4
+      x-priority: P0
+      x-owner: B
+      x-idempotent: false
+  /api/v1/settings/reviewer:
+    post:
+      operationId: switchReviewer
+      tags:
+      - settings
+      summary: 评审员开关
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleSwitchRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-fr:
+      - FR-AC-6
+      - FR-RV-1
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-errors:
+      - FORBIDDEN
+  /api/v1/settings/arbitrator:
+    post:
+      operationId: switchArbitrator
+      tags:
+      - settings
+      summary: 仲裁员开关
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleSwitchRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-fr:
+      - FR-AR-2
+      - FR-AC-6
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-errors:
+      - FORBIDDEN
+  /api/v1/certifications:
+    post:
+      operationId: createCertification
+      tags:
+      - settings
+      summary: 认证申请
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CertificationRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Certification'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-AC-2
+      x-priority: P2
+      x-owner: B
+      x-idempotent: true
+  /admin/api/v1/auth/login:
+    post:
+      operationId: adminLogin
+      tags:
+      - admin-auth
+      summary: 后台登录第一步（账号密码）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminLoginRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminLoginStep1'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooMany'
+      x-fr:
+      - NFR-SEC
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-errors:
+      - INVALID_CREDENTIALS
+      - LOGIN_LOCKED
+      x-added-by-contract: true
+  /admin/api/v1/auth/verify-2fa:
+    post:
+      operationId: adminVerify2fa
+      tags:
+      - admin-auth
+      summary: 后台登录第二步（二次验证）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminVerify2fa'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooMany'
+      x-fr:
+      - NFR-SEC
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-errors:
+      - INVALID_CREDENTIALS
+      - UNTRUSTED_DEVICE
+      x-added-by-contract: true
+  /admin/api/v1/me:
+    get:
+      operationId: adminMe
+      tags:
+      - admin-auth
+      summary: 后台当前用户、菜单与权限
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminMe'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-fr:
+      - NFR-SEC
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-added-by-contract: true
+  /admin/api/v1/tickets:
+    get:
+      operationId: adminListTickets
+      tags:
+      - admin-tickets
+      summary: 工单列表
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: kind
+        in: query
+        schema:
+          type: string
+      - name: status
+        in: query
+        schema:
+          type: string
+      - name: mine
+        in: query
+        schema:
+          type: boolean
+      - name: q
+        in: query
+        schema:
+          type: string
+          maxLength: 100
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketRowPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-fr:
+      - FR-AD-1
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-roles:
+      - moderator
+      - superadmin
+  /admin/api/v1/tickets/{ticket_id}:
+    get:
+      operationId: adminGetTicket
+      tags:
+      - admin-tickets
+      summary: 工单详情
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: ticket_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketAdminDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-fr:
+      - FR-AD-1
+      - FR-MD-2
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-roles:
+      - moderator
+      - superadmin
+      x-added-by-contract: true
+  /admin/api/v1/tickets/{ticket_id}/claim:
+    post:
+      operationId: adminClaimTicket
+      tags:
+      - admin-tickets
+      summary: 领取（带 version，冲突返回 409）
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: ticket_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClaimTicketRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketRow'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+      x-fr:
+      - FR-AD-1
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-roles:
+      - moderator
+      - superadmin
+      x-errors:
+      - FORBIDDEN
+      - VERSION_CONFLICT
+      x-spec-e:
+      - E17
+  /admin/api/v1/tickets/batch-claim:
+    post:
+      operationId: adminBatchClaim
+      tags:
+      - admin-tickets
+      summary: 批量领取（逐条结果）
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchClaimRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-fr:
+      - FR-AD-1
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-roles:
+      - moderator
+      - superadmin
+  /admin/api/v1/tickets/batch-transfer:
+    post:
+      operationId: adminBatchTransfer
+      tags:
+      - admin-tickets
+      summary: 批量转交（逐条结果）
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchTransferRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-fr:
+      - FR-AD-1
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-roles:
+      - moderator
+      - superadmin
+  /admin/api/v1/tickets/{ticket_id}/transfer:
+    post:
+      operationId: adminTransferTicket
+      tags:
+      - admin-tickets
+      summary: 转交
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: ticket_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketRow'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+      x-fr:
+      - FR-AD-1
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-roles:
+      - moderator
+      - superadmin
+      x-errors:
+      - ILLEGAL_STATE_TRANSITION
+      - VERSION_CONFLICT
+      x-spec-e:
+      - E18
+  /admin/api/v1/tickets/{ticket_id}/escalate:
+    post:
+      operationId: adminEscalateTicket
+      tags:
+      - admin-tickets
+      summary: 升级给超管
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: ticket_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VersionRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketRow'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+      x-fr:
+      - FR-AD-1
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-roles:
+      - moderator
+      - superadmin
+      x-errors:
+      - ILLEGAL_STATE_TRANSITION
+      - VERSION_CONFLICT
+      x-spec-e:
+      - E18
+  /admin/api/v1/tickets/{ticket_id}/release:
+    post:
+      operationId: adminReleaseTicket
+      tags:
+      - admin-tickets
+      summary: 释放回公共池
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: ticket_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VersionRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketRow'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+      x-fr:
+      - FR-AD-1
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-roles:
+      - moderator
+      - superadmin
+      x-errors:
+      - ILLEGAL_STATE_TRANSITION
+      - VERSION_CONFLICT
+      x-spec-e:
+      - E18
+  /admin/api/v1/tickets/{ticket_id}/resolve:
+    post:
+      operationId: adminResolveTicket
+      tags:
+      - admin-tickets
+      summary: 提交处理（action、basis）
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: ticket_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResolveRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketRow'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+      x-fr:
+      - FR-AD-2
+      - FR-MD-4
+      - FR-MD-5
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-roles:
+      - moderator
+      - superadmin
+      x-errors:
+      - ILLEGAL_STATE_TRANSITION
+      - VERSION_CONFLICT
+      x-spec-e:
+      - E20
+      - E22
+  /admin/api/v1/tickets/{ticket_id}/reporter:
+    get:
+      operationId: adminViewReporter
+      tags:
+      - admin-tickets
+      summary: 查看举报人（写入审计）
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: ticket_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReporterView'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-fr:
+      - FR-AD-2
+      - FR-AD-9
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-roles:
+      - moderator
+      - superadmin
+  /admin/api/v1/content/claims:
+    get:
+      operationId: adminListClaims
+      tags:
+      - admin-content
+      summary: 内容管理：说法列表（ES）
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: q
+        in: query
+        schema:
+          type: string
+          maxLength: 100
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - normal
+          - folded
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminClaimPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-fr:
+      - FR-AD-3
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-roles:
+      - moderator
+      - superadmin
+      - ops
+      - finance
+  /admin/api/v1/content/bounties:
+    get:
+      operationId: adminListBounties
+      tags:
+      - admin-content
+      summary: 内容管理：悬赏列表（ES）
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: q
+        in: query
+        schema:
+          type: string
+          maxLength: 100
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - open
+          - in_progress
+          - ai_precheck
+          - pending_acceptance
+          - rejected
+          - arbitrating
+          - completed
+          - refunded
+          - cancelled
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminBountyPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-fr:
+      - FR-AD-3
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-roles:
+      - moderator
+      - superadmin
+      - ops
+      - finance
+  /admin/api/v1/content/claims/{claim_id}/fold:
+    post:
+      operationId: adminFoldClaim
+      tags:
+      - admin-content
+      summary: 折叠说法
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: claim_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FoldRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-fr:
+      - FR-AD-3
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-roles:
+      - moderator
+      - superadmin
+  /admin/api/v1/content/claims/{claim_id}/restore:
+    post:
+      operationId: adminRestoreClaim
+      tags:
+      - admin-content
+      summary: 恢复说法
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: claim_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FoldRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-fr:
+      - FR-AD-3
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-roles:
+      - moderator
+      - superadmin
+  /admin/api/v1/approvals:
+    post:
+      operationId: adminCreateApproval
+      tags:
+      - admin-approvals
+      summary: 申请定论重算或强制结束（二人审批）
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalCreate'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-AD-3
+      - FR-AD-6
+      x-priority: P1
+      x-owner: B
+      x-idempotent: true
+      x-roles:
+      - superadmin
+      - finance
+      x-errors:
+      - ILLEGAL_STATE_TRANSITION
+    get:
+      operationId: adminListApprovals
+      tags:
+      - admin-approvals
+      summary: 审批列表
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-fr:
+      - FR-AD-3
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-roles:
+      - superadmin
+      - finance
+      x-added-by-contract: true
+  /admin/api/v1/approvals/{approval_id}/approve:
+    post:
+      operationId: adminApprove
+      tags:
+      - admin-approvals
+      summary: 审批通过（不能是申请人）
+      description: Executes the approved action in the same transaction after re-validating the target.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: approval_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecisionRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-AD-3
+      x-priority: P1
+      x-owner: B
+      x-idempotent: true
+      x-roles:
+      - superadmin
+      - finance
+      x-errors:
+      - ILLEGAL_STATE_TRANSITION
+      - SELF_APPROVAL_FORBIDDEN
+      - TARGET_STATE_CHANGED
+  /admin/api/v1/approvals/{approval_id}/reject:
+    post:
+      operationId: adminRejectApproval
+      tags:
+      - admin-approvals
+      summary: 审批驳回
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: approval_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecisionRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-AD-3
+      x-priority: P1
+      x-owner: B
+      x-idempotent: true
+      x-roles:
+      - superadmin
+      - finance
+      x-errors:
+      - ILLEGAL_STATE_TRANSITION
+      - SELF_APPROVAL_FORBIDDEN
+  /admin/api/v1/arbitrations:
+    get:
+      operationId: adminListArbitrations
+      tags:
+      - admin-arbitration
+      summary: 仲裁调度列表
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminArbitrationPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-fr:
+      - FR-AD-4
+      x-priority: P2
+      x-owner: B
+      x-idempotent: false
+      x-roles:
+      - moderator
+      - superadmin
+  /admin/api/v1/arbitrations/{arbitration_id}/reassign:
+    post:
+      operationId: adminReassignArbitrator
+      tags:
+      - admin-arbitration
+      summary: 重新指派仲裁员
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: arbitration_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReassignRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminArbitrationRow'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-AD-4
+      x-priority: P2
+      x-owner: B
+      x-idempotent: true
+      x-roles:
+      - moderator
+      - superadmin
+  /admin/api/v1/users:
+    get:
+      operationId: adminListUsers
+      tags:
+      - admin-users
+      summary: 用户查询
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: q
+        in: query
+        schema:
+          type: string
+          maxLength: 100
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-fr:
+      - FR-AD-5
+      x-priority: P2
+      x-owner: B
+      x-idempotent: false
+      x-roles:
+      - moderator
+      - superadmin
+  /admin/api/v1/users/{user_id}/penalty:
+    post:
+      operationId: adminPenalizeUser
+      tags:
+      - admin-users
+      summary: 处罚（按处罚表扣信誉，可封禁）
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PenaltyRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-MD-4
+      - FR-AD-5
+      x-priority: P1
+      x-owner: B
+      x-idempotent: true
+      x-roles:
+      - moderator
+      - superadmin
+  /admin/api/v1/ledger/reconcile:
+    get:
+      operationId: adminReconcile
+      tags:
+      - admin-ledger
+      summary: 对账（触发并返回结果）
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconcileResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-fr:
+      - FR-AD-6
+      x-priority: P1
+      x-owner: A
+      x-idempotent: false
+      x-roles:
+      - finance
+      - superadmin
+  /admin/api/v1/ledger/adjust:
+    post:
+      operationId: adminAdjust
+      tags:
+      - admin-ledger
+      summary: 调账申请
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdjustRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdjustResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-AD-6
+      x-priority: P1
+      x-owner: A
+      x-idempotent: true
+      x-roles:
+      - finance
+      - superadmin
+  /admin/api/v1/config/params:
+    get:
+      operationId: adminListConfig
+      tags:
+      - admin-config
+      summary: 规则参数
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ConfigParam'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-fr:
+      - FR-AD-7
+      x-priority: P2
+      x-owner: A
+      x-idempotent: false
+      x-roles:
+      - ops
+      - superadmin
+    put:
+      operationId: adminPutConfig
+      tags:
+      - admin-config
+      summary: 修改参数（乐观锁 base_version）
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfigPut'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigParam'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+      x-fr:
+      - FR-AD-7
+      x-priority: P2
+      x-owner: A
+      x-idempotent: false
+      x-roles:
+      - ops
+      - superadmin
+      x-errors:
+      - VERSION_CONFLICT
+  /admin/api/v1/config/params/{key}/versions:
+    get:
+      operationId: adminConfigVersions
+      tags:
+      - admin-config
+      summary: 参数历史版本
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: key
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ConfigParam'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-fr:
+      - FR-AD-7
+      x-priority: P2
+      x-owner: A
+      x-idempotent: false
+      x-roles:
+      - ops
+      - superadmin
+      x-added-by-contract: true
+  /admin/api/v1/config/rollback:
+    post:
+      operationId: adminRollbackConfig
+      tags:
+      - admin-config
+      summary: 回滚参数
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfigRollback'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigParam'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-fr:
+      - FR-AD-7
+      x-priority: P2
+      x-owner: A
+      x-idempotent: false
+      x-roles:
+      - ops
+      - superadmin
+  /admin/api/v1/ai/traces:
+    get:
+      operationId: adminListAiTraces
+      tags:
+      - admin-ai
+      summary: AI 监控：轨迹列表
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiTracePage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-fr:
+      - FR-AD-8
+      x-priority: P2
+      x-owner: A
+      x-idempotent: false
+      x-roles:
+      - ops
+      - superadmin
+  /admin/api/v1/ai/traces/{trace_id}:
+    get:
+      operationId: adminGetAiTrace
+      tags:
+      - admin-ai
+      summary: AI 监控：完整轨迹
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: trace_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiTraceDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-fr:
+      - FR-AD-8
+      x-priority: P2
+      x-owner: A
+      x-idempotent: false
+      x-roles:
+      - ops
+      - superadmin
+      x-added-by-contract: true
+  /admin/api/v1/ai/disable:
+    post:
+      operationId: adminDisableAi
+      tags:
+      - admin-ai
+      summary: 停用 UTrust AI
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiDisableRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+      x-fr:
+      - FR-AD-8
+      - FR-BT-11
+      x-priority: P2
+      x-owner: A
+      x-idempotent: true
+      x-roles:
+      - ops
+      - superadmin
+  /admin/api/v1/audit-logs:
+    get:
+      operationId: adminAuditLogs
+      tags:
+      - admin-audit
+      summary: 审计日志
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: actor_id
+        in: query
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - name: action
+        in: query
+        schema:
+          type: string
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditLogPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-fr:
+      - FR-AD-9
+      x-priority: P2
+      x-owner: B
+      x-idempotent: false
+      x-roles:
+      - superadmin
+  /healthz:
+    get:
+      operationId: healthz
+      tags:
+      - ops
+      summary: Liveness (no dependencies checked)
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+      x-fr:
+      - NFR-SKEL
+      x-priority: P0
+      x-owner: A
+      x-idempotent: false
+  /readyz:
+    get:
+      operationId: readyz
+      tags:
+      - ops
+      summary: Readiness (PG, Redis, Kafka reachable)
+      security: []
+      responses:
+        '200':
+          description: Ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      x-fr:
+      - NFR-SKEL
+      x-priority: P0
+      x-owner: A
+      x-idempotent: false
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: access token, 15 min; aud=user or admin
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 64
+        pattern: ^[A-Za-z0-9_-]+$
+      description: 'Client-generated UUID per user action. Same key + same body -> original response replayed with header `Idempotent-Replayed:
+        true`; same key + different body -> 422 IDEMPOTENCY_KEY_REUSED; same key while running -> 409 REQUEST_IN_PROGRESS.'
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: page_size
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 50
+        default: 20
+  responses:
+    BadRequest:
+      description: VALIDATION_FAILED, IDEMPOTENCY_KEY_REQUIRED
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: UNAUTHENTICATED, LOGIN_REQUIRED, INVALID_CREDENTIALS, TWO_FACTOR_REQUIRED
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: FORBIDDEN and the specific 403 codes in the operation's x-errors
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: NOT_FOUND
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: 409 codes in the operation's x-errors (ILLEGAL_STATE_TRANSITION, VERSION_CONFLICT, ...)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unprocessable:
+      description: IDEMPOTENCY_KEY_REUSED
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooMany:
+      description: RATE_LIMITED and specific 429 codes
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+    Unavailable:
+      description: AI_UNAVAILABLE, SERVICE_UNAVAILABLE
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Ulid:
+      type: string
+      pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+      description: 26-char ULID (docs/conventions.md §1)
+      examples:
+      - 01HZ8K3M5Q7R9T1V3X5Z7B9D2F
+    Domain:
+      type: string
+      enum:
+      - livelihood
+      - health
+      - technology
+      - finance
+      - education
+      - culture_sports
+      - politics
+      - rule_of_law
+      - other
+      description: 领域：livelihood=民生, health=健康, technology=科技, finance=财经, education=教育, culture_sports=文体, politics=政治, rule_of_law=法治, other=其他
+    Points:
+      type: integer
+      minimum: 0
+      description: 积分，整数，无小数
+    ErrorCode:
+      type: string
+      enum:
+      - VALIDATION_FAILED
+      - IDEMPOTENCY_KEY_REQUIRED
+      - UNAUTHENTICATED
+      - LOGIN_REQUIRED
+      - INVALID_CREDENTIALS
+      - TWO_FACTOR_REQUIRED
+      - FORBIDDEN
+      - ACCOUNT_BANNED
+      - UNTRUSTED_DEVICE
+      - REPUTATION_TOO_LOW
+      - CANNOT_TAKE_OWN_BOUNTY
+      - AI_ONLY_BOUNTY
+      - VOTE_REQUIRED_FOR_SUMMARY
+      - SELF_APPROVAL_FORBIDDEN
+      - NOT_FOUND
+      - ILLEGAL_STATE_TRANSITION
+      - VERSION_CONFLICT
+      - BOUNTY_ALREADY_TAKEN
+      - TAKER_LIMIT_REACHED
+      - BOUNTY_DEADLINE_PASSED
+      - ARBITRATION_ALREADY_REQUESTED
+      - DISSENT_WINDOW_CLOSED
+      - CLAIM_FOLDED
+      - INSUFFICIENT_BALANCE
+      - EMAIL_TAKEN
+      - PHONE_TAKEN
+      - NICKNAME_TAKEN
+      - APPEAL_NOT_ALLOWED
+      - REQUEST_IN_PROGRESS
+      - TARGET_STATE_CHANGED
+      - IDEMPOTENCY_KEY_REUSED
+      - RATE_LIMITED
+      - LOGIN_LOCKED
+      - BIND_RATE_LIMITED
+      - DAILY_PUBLISH_LIMIT
+      - INTERNAL
+      - AI_UNAVAILABLE
+      - SERVICE_UNAVAILABLE
+    Error:
+      type: object
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          description: 中文，可直接展示
+        request_id:
+          type: string
+        details:
+          description: 'code-specific object; VALIDATION_FAILED -> {fields: [{field, rule, message}]}; REPUTATION_TOO_LOW -> {required, current,
+            missing}'
+      required:
+      - code
+      - message
+      - request_id
+    UserRef:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        nickname:
+          type: string
+      required:
+      - id
+      - nickname
+      description: Public user reference
+    RegisterRequest:
+      type: object
+      properties:
+        nickname:
+          type: string
+          minLength: 2
+          maxLength: 20
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        phone:
+          type: string
+          pattern: ^1[0-9]{10}$
+        password:
+          type: string
+          minLength: 8
+          maxLength: 64
+          description: 至少 8 位且含字母和数字 (E39)
+        channel:
+          type: string
+          enum:
+          - plugin
+          - web
+      required:
+      - nickname
+      - password
+      - channel
+      description: email 和 phone 至少一个
+    LoginRequest:
+      type: object
+      properties:
+        account:
+          type: string
+          description: email or phone
+        password:
+          type: string
+          maxLength: 64
+      required:
+      - account
+      - password
+    RefreshRequest:
+      type: object
+      properties:
+        refresh_token:
+          type: string
+      required:
+      - refresh_token
+    Reputation:
+      type: object
+      properties:
+        domain:
+          $ref: '#/components/schemas/Domain'
+        score:
+          type: integer
+          minimum: 0
+      required:
+      - domain
+      - score
+    UserMe:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        nickname:
+          type: string
+        email_masked:
+          oneOf:
+          - type: string
+          - type: 'null'
+        phone_masked:
+          oneOf:
+          - type: string
+          - type: 'null'
+        kind:
+          type: string
+          enum:
+          - human
+          - ai
+        is_reviewer:
+          type: boolean
+        is_arbitrator:
+          type: boolean
+        reputation:
+          type: array
+          items:
+            $ref: '#/components/schemas/Reputation'
+        certifications:
+          type: array
+          items:
+            type: object
+            properties:
+              type:
+                type: string
+                enum:
+                - real_name
+                - domain
+                - media
+              domain:
+                oneOf:
+                - $ref: '#/components/schemas/Domain'
+                - type: 'null'
+            required:
+            - type
+            - domain
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - nickname
+      - kind
+      - is_reviewer
+      - is_arbitrator
+      - reputation
+      - created_at
+    TokenPair:
+      type: object
+      properties:
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+        expires_in:
+          type: integer
+          description: seconds, 900
+        user:
+          $ref: '#/components/schemas/UserMe'
+      required:
+      - access_token
+      - refresh_token
+      - expires_in
+      - user
+    PublicProfile:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        nickname:
+          type: string
+        reputation:
+          type: array
+          items:
+            $ref: '#/components/schemas/Reputation'
+        claims_count:
+          type: integer
+        evidences_count:
+          type: integer
+        certifications:
+          type: array
+          items:
+            type: string
+      required:
+      - id
+      - nickname
+      - reputation
+      - claims_count
+      - evidences_count
+      - certifications
+      description: Public profile (FR-AC-6/7, P2)
+    ClaimSummary:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        title:
+          type: string
+        domain:
+          $ref: '#/components/schemas/Domain'
+        status:
+          type: string
+          enum:
+          - normal
+          - folded
+        verdict_state:
+          type: string
+          enum:
+          - no_verdict
+          - in_review
+          - provisional
+          - final
+        verdict:
+          oneOf:
+          - type: string
+            enum:
+            - supported
+            - refuted
+          - type: 'null'
+        vote_count:
+          type: integer
+          minimum: 0
+        evidence_count:
+          type: integer
+          minimum: 0
+        comment_count:
+          type: integer
+          minimum: 0
+        hot_score:
+          type: number
+        last_activity_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - title
+      - domain
+      - status
+      - verdict_state
+      - vote_count
+      - evidence_count
+      - comment_count
+      - created_at
+    ClaimPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClaimSummary'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 50
+        total:
+          oneOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        has_more:
+          type: boolean
+      required:
+      - items
+      - page
+      - page_size
+      - has_more
+      description: Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000,
+        hot list).
+    ClaimStats:
+      type: object
+      properties:
+        credible_count:
+          type: integer
+        not_credible_count:
+          type: integer
+        like_count:
+          type: integer
+      required:
+      - credible_count
+      - not_credible_count
+      - like_count
+      description: Only returned to a user who has already voted credibility (spec 8.1)
+    MyVotes:
+      type: object
+      properties:
+        like:
+          type: boolean
+        credibility:
+          oneOf:
+          - type: string
+            enum:
+            - credible
+            - not_credible
+          - type: 'null'
+      required:
+      - like
+      - credibility
+    ClaimDetail:
+      type: object
+      properties:
+        claim:
+          $ref: '#/components/schemas/ClaimSummary'
+        creator:
+          type: object
+          properties:
+            id:
+              $ref: '#/components/schemas/Ulid'
+            nickname:
+              type: string
+          required:
+          - id
+          - nickname
+          description: Public user reference
+        sources_count:
+          type: integer
+        stats:
+          oneOf:
+          - $ref: '#/components/schemas/ClaimStats'
+          - type: 'null'
+        my_votes:
+          oneOf:
+          - $ref: '#/components/schemas/MyVotes'
+          - type: 'null'
+        ai_summary_available:
+          type: boolean
+        bounty_ids:
+          type: array
+          items:
+            $ref: '#/components/schemas/Ulid'
+          description: open or recent bounties on this claim
+        allowed_actions:
+          type: array
+          items:
+            type: string
+      required:
+      - claim
+      - creator
+      - stats
+      - my_votes
+      - ai_summary_available
+      description: 'Guests: stats=null, my_votes=null. Logged in but not yet voted: stats=null. allowed_actions e.g. vote, comment, add_evidence,
+        create_bounty, favourite, report, request_review_arbitration (only for the lone dissenting reviewer of a 2:1 panel, either direction,
+        FR-RV-8)'
+    CreateClaimRequest:
+      type: object
+      properties:
+        title:
+          type: string
+          minLength: 5
+          maxLength: 120
+        domain:
+          $ref: '#/components/schemas/Domain'
+        source_url:
+          type: string
+          maxLength: 2048
+          description: 'optional: bind this URL to the new claim'
+        via:
+          type: string
+          enum:
+          - plugin
+          - web
+          - bounty
+      required:
+      - title
+      - domain
+    VoteRequest:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum:
+          - like
+          - credibility
+        value:
+          type: string
+          enum:
+          - like
+          - credible
+          - not_credible
+      required:
+      - kind
+      - value
+      description: like -> value like; credibility -> credible|not_credible
+    MaterialRef:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        mime:
+          type: string
+        size_bytes:
+          type: integer
+        download_url:
+          type: string
+          format: uri
+      required:
+      - id
+      - mime
+      - size_bytes
+      - download_url
+    Evidence:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        claim_id:
+          $ref: '#/components/schemas/Ulid'
+        author:
+          type: object
+          properties:
+            id:
+              $ref: '#/components/schemas/Ulid'
+            nickname:
+              type: string
+          required:
+          - id
+          - nickname
+          description: Public user reference
+        stance:
+          type: string
+          enum:
+          - support
+          - refute
+        body:
+          type: string
+        source_url:
+          oneOf:
+          - type: string
+          - type: 'null'
+        materials:
+          type: array
+          items:
+            $ref: '#/components/schemas/MaterialRef'
+        status:
+          type: string
+          enum:
+          - active
+          - folded
+        tips_total:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - claim_id
+      - author
+      - stance
+      - body
+      - source_url
+      - materials
+      - status
+      - tips_total
+      - created_at
+    EvidencePage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Evidence'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 50
+        total:
+          oneOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        has_more:
+          type: boolean
+      required:
+      - items
+      - page
+      - page_size
+      - has_more
+      description: Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000,
+        hot list).
+    CreateEvidenceRequest:
+      type: object
+      properties:
+        stance:
+          type: string
+          enum:
+          - support
+          - refute
+        body:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        source_url:
+          type: string
+          maxLength: 2048
+          pattern: ^https?://
+        material_keys:
+          type: array
+          items:
+            type: string
+          maxItems: 5
+      required:
+      - stance
+      - body
+      description: source_url or at least one material key is required (FR-CL-5, E31)
+    Comment:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        claim_id:
+          $ref: '#/components/schemas/Ulid'
+        user:
+          type: object
+          properties:
+            id:
+              $ref: '#/components/schemas/Ulid'
+            nickname:
+              type: string
+          required:
+          - id
+          - nickname
+          description: Public user reference
+        body:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - claim_id
+      - user
+      - body
+      - created_at
+    CommentPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Comment'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 50
+        total:
+          oneOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        has_more:
+          type: boolean
+      required:
+      - items
+      - page
+      - page_size
+      - has_more
+      description: Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000,
+        hot list).
+    CreateCommentRequest:
+      type: object
+      properties:
+        body:
+          type: string
+          minLength: 1
+          maxLength: 500
+      required:
+      - body
+    TipRequest:
+      type: object
+      properties:
+        amount:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: '[PROPOSED] limits in config tip.min_points/tip.max_points'
+      required:
+      - amount
+    TipResult:
+      type: object
+      properties:
+        tip_id:
+          $ref: '#/components/schemas/Ulid'
+        amount:
+          type: integer
+        available_after:
+          $ref: '#/components/schemas/Points'
+      required:
+      - tip_id
+      - amount
+      - available_after
+    AiSummary:
+      type: object
+      properties:
+        claim_id:
+          $ref: '#/components/schemas/Ulid'
+        summary:
+          type: string
+        generated_at:
+          type: string
+          format: date-time
+        evidence_count:
+          type: integer
+        model:
+          type: string
+      required:
+      - claim_id
+      - summary
+      - generated_at
+      - evidence_count
+      - model
+    PresignRequest:
+      type: object
+      properties:
+        filename:
+          type: string
+          maxLength: 200
+        mime:
+          type: string
+          enum:
+          - image/jpeg
+          - image/png
+          - image/webp
+          - application/pdf
+        size_bytes:
+          type: integer
+          minimum: 1
+          maximum: 10485760
+      required:
+      - filename
+      - mime
+      - size_bytes
+    PresignResponse:
+      type: object
+      properties:
+        object_key:
+          type: string
+        upload_url:
+          type: string
+          format: uri
+        method:
+          type: string
+          enum:
+          - PUT
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        expires_in:
+          type: integer
+      required:
+      - object_key
+      - upload_url
+      - method
+      - headers
+      - expires_in
+    LookupRequest:
+      type: object
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+        domain_hash:
+          type: string
+          pattern: ^[0-9a-f]{16}$
+        title:
+          type: string
+          maxLength: 200
+        snippet:
+          type: string
+          maxLength: 500
+      required:
+      - domain_hash
+      description: url omitted when the user disabled full-URL lookup (E12) or the URL exceeds 2048 chars (E24); then only domain_hash/title/snippet
+        are sent
+    LookupCandidate:
+      type: object
+      properties:
+        claim:
+          $ref: '#/components/schemas/ClaimSummary'
+        similarity:
+          type: number
+          minimum: 0
+          maximum: 1
+        rank:
+          type: integer
+          minimum: 1
+          maximum: 5
+      required:
+      - claim
+      - similarity
+      - rank
+    LookupResponse:
+      type: object
+      properties:
+        result_type:
+          type: string
+          enum:
+          - exact
+          - related
+          - none
+          - unverifiable
+        exact:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClaimSummary'
+          description: claims bound to this normalised URL; folded claims omitted (E26)
+        candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/LookupCandidate'
+          maxItems: 5
+          description: only similarity >= lookup.similarity_threshold (E29)
+        can_create:
+          type: boolean
+          description: false for unverifiable pages (E56)
+        url_hash:
+          oneOf:
+          - type: string
+          - type: 'null'
+      required:
+      - result_type
+      - exact
+      - candidates
+      - can_create
+    BindSourceRequest:
+      type: object
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+        candidate_rank:
+          type: integer
+          minimum: 1
+          maximum: 5
+        via:
+          type: string
+          enum:
+          - manual
+          - ai
+      required:
+      - url
+      - via
+    BindSourceResponse:
+      type: object
+      properties:
+        claim_id:
+          $ref: '#/components/schemas/Ulid'
+        url_hash:
+          type: string
+        bound:
+          type: boolean
+      required:
+      - claim_id
+      - url_hash
+      - bound
+    JudgeRequest:
+      type: object
+      properties:
+        title:
+          type: string
+          maxLength: 200
+        snippet:
+          type: string
+          maxLength: 500
+        candidate_ids:
+          type: array
+          items:
+            $ref: '#/components/schemas/Ulid'
+          minItems: 1
+          maxItems: 5
+      required:
+      - candidate_ids
+    JudgeResponse:
+      type: object
+      properties:
+        result:
+          type: string
+          enum:
+          - ok
+          - timeout
+          - unavailable
+        same_claim_id:
+          oneOf:
+          - $ref: '#/components/schemas/Ulid'
+          - type: 'null'
+        reason:
+          oneOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+      required:
+      - result
+    TelemetryEventIn:
+      type: object
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        event_name:
+          type: string
+        event_time:
+          type: string
+          format: date-time
+        session_id:
+          type: string
+          maxLength: 64
+        client:
+          type: string
+          enum:
+          - plugin
+          - web
+        app_version:
+          type: string
+          maxLength: 32
+        anon_id:
+          type: string
+        props:
+          type: object
+      required:
+      - event_id
+      - event_name
+      - event_time
+      - client
+      - props
+      description: 'Strict schema: events/schemas/telemetry.v1.json. user_id comes from the token, never from the body.'
+    TelemetryBatch:
+      type: object
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/TelemetryEventIn'
+          minItems: 1
+          maxItems: 50
+      required:
+      - events
+    TelemetryAccepted:
+      type: object
+      properties:
+        accepted:
+          type: integer
+        dropped:
+          type: integer
+      required:
+      - accepted
+      - dropped
+    ClaimRef:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        title:
+          type: string
+        domain:
+          $ref: '#/components/schemas/Domain'
+      required:
+      - id
+      - title
+      - domain
+    BountySummary:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        claim:
+          $ref: '#/components/schemas/ClaimRef'
+        reward:
+          $ref: '#/components/schemas/Points'
+        mode:
+          type: string
+          enum:
+          - human
+          - ai
+        status:
+          type: string
+          enum:
+          - open
+          - in_progress
+          - ai_precheck
+          - pending_acceptance
+          - rejected
+          - arbitrating
+          - completed
+          - refunded
+          - cancelled
+        deadline:
+          type: string
+          format: date-time
+        min_reputation:
+          type: integer
+          minimum: 0
+          maximum: 100
+        poster:
+          type: object
+          properties:
+            id:
+              $ref: '#/components/schemas/Ulid'
+            nickname:
+              type: string
+          required:
+          - id
+          - nickname
+          description: Public user reference
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - claim
+      - reward
+      - mode
+      - status
+      - deadline
+      - min_reputation
+      - poster
+      - created_at
+    BountyPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/BountySummary'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 50
+        total:
+          oneOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        has_more:
+          type: boolean
+      required:
+      - items
+      - page
+      - page_size
+      - has_more
+      description: Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000,
+        hot list).
+    CreateBountyRequest:
+      type: object
+      properties:
+        claim_id:
+          $ref: '#/components/schemas/Ulid'
+        reward:
+          type: integer
+          minimum: 10
+          maximum: 10000
+        acceptance_criteria:
+          type: string
+          minLength: 10
+          maxLength: 500
+        deadline:
+          type: string
+          format: date-time
+        mode:
+          type: string
+          enum:
+          - human
+          - ai
+        min_reputation:
+          type: integer
+          minimum: 0
+          maximum: 100
+      required:
+      - claim_id
+      - reward
+      - acceptance_criteria
+      - deadline
+      - mode
+      description: deadline within [now+24h, now+30d] (E46). Needs reward + 1 fee available points, plus the 20 % compensation hold floor(reward
+        x 20 / 100) for mode=human (E1); the hold is unfrozen when the bounty ends.
+    SubmissionEvidence:
+      type: object
+      properties:
+        stance:
+          type: string
+          enum:
+          - support
+          - refute
+        body:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        source_url:
+          type: string
+          maxLength: 2048
+          pattern: ^https?://
+        material_keys:
+          type: array
+          items:
+            type: string
+          maxItems: 5
+      required:
+      - stance
+      - body
+    SubmitRequest:
+      type: object
+      properties:
+        evidence:
+          type: array
+          items:
+            $ref: '#/components/schemas/SubmissionEvidence'
+          minItems: 1
+          maxItems: 10
+        note:
+          type: string
+          maxLength: 1000
+      required:
+      - evidence
+    Submission:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        seq:
+          type: integer
+          minimum: 1
+          maximum: 3
+        evidence:
+          type: array
+          items:
+            $ref: '#/components/schemas/SubmissionEvidence'
+        note:
+          oneOf:
+          - type: string
+          - type: 'null'
+        precheck_status:
+          type: string
+          enum:
+          - pending
+          - pass
+          - fail
+          - skipped
+        precheck_reasons:
+          type: array
+          items:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - seq
+      - evidence
+      - note
+      - precheck_status
+      - precheck_reasons
+      - created_at
+    BountyTimelineItem:
+      type: object
+      properties:
+        from_status:
+          oneOf:
+          - type: string
+            enum:
+            - open
+            - in_progress
+            - ai_precheck
+            - pending_acceptance
+            - rejected
+            - arbitrating
+            - completed
+            - refunded
+            - cancelled
+          - type: 'null'
+        to_status:
+          type: string
+          enum:
+          - open
+          - in_progress
+          - ai_precheck
+          - pending_acceptance
+          - rejected
+          - arbitrating
+          - completed
+          - refunded
+          - cancelled
+        reason:
+          type: string
+        actor_type:
+          type: string
+          enum:
+          - user
+          - system
+          - admin
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - from_status
+      - to_status
+      - reason
+      - actor_type
+      - created_at
+    BountyDetail:
+      type: object
+      properties:
+        bounty:
+          $ref: '#/components/schemas/BountySummary'
+        my_role:
+          type: string
+          enum:
+          - poster
+          - taker
+          - other
+        acceptance_criteria:
+          type: string
+        taker:
+          oneOf:
+          - type: object
+            properties:
+              id:
+                $ref: '#/components/schemas/Ulid'
+              nickname:
+                type: string
+            required:
+            - id
+            - nickname
+            description: Public user reference
+          - type: 'null'
+        submissions:
+          type: array
+          items:
+            $ref: '#/components/schemas/Submission'
+        submission_count:
+          type: integer
+        reject_reason:
+          oneOf:
+          - type: string
+          - type: 'null'
+        due_at:
+          oneOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+        ai_precheck_skipped:
+          type: boolean
+        timeline:
+          type: array
+          items:
+            $ref: '#/components/schemas/BountyTimelineItem'
+        arbitration_id:
+          oneOf:
+          - $ref: '#/components/schemas/Ulid'
+          - type: 'null'
+        compensation_hold:
+          $ref: '#/components/schemas/Points'
+        hold_state:
+          type: string
+          enum:
+          - none
+          - held
+          - released
+          - consumed
+          description: none = UTrust AI bounty; held = frozen with the reward; released = unfrozen when the bounty ended; consumed = paid out
+            after the poster lost an arbitration
+        allowed_actions:
+          type: array
+          items:
+            type: string
+            enum:
+            - take
+            - submit
+            - accept
+            - reject
+            - cancel
+            - accept_result
+            - request_arbitration
+            - rate
+      required:
+      - bounty
+      - my_role
+      - acceptance_criteria
+      - submissions
+      - timeline
+      - allowed_actions
+      - compensation_hold
+      - hold_state
+      description: Viewer-specific (spec 8.1). Only poster and taker see submissions and reject_reason; others get empty arrays/null. Requires
+        login (guests see cards only).
+    RejectRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          minLength: 10
+          maxLength: 500
+      required:
+      - reason
+    RatingRequest:
+      type: object
+      properties:
+        stars:
+          type: integer
+          minimum: 1
+          maximum: 5
+        comment:
+          type: string
+          maxLength: 500
+      required:
+      - stars
+    BountyStatusResult:
+      type: object
+      properties:
+        bounty_id:
+          $ref: '#/components/schemas/Ulid'
+        status:
+          type: string
+          enum:
+          - open
+          - in_progress
+          - ai_precheck
+          - pending_acceptance
+          - rejected
+          - arbitrating
+          - completed
+          - refunded
+          - cancelled
+        version:
+          type: integer
+      required:
+      - bounty_id
+      - status
+      - version
+      description: State after the transition
+    ArbRound:
+      type: object
+      properties:
+        n:
+          type: integer
+          minimum: 1
+          maximum: 3
+        ratio:
+          type: integer
+          enum:
+          - 70
+          - 60
+          - 50
+        my_response:
+          oneOf:
+          - type: string
+            enum:
+            - accept
+            - reject
+          - type: 'null'
+        other_response:
+          oneOf:
+          - type: string
+            enum:
+            - accept
+            - reject
+          - type: 'null'
+        deadline:
+          type: string
+          format: date-time
+      required:
+      - n
+      - ratio
+      - my_response
+      - other_response
+      - deadline
+    ArbMember:
+      type: object
+      properties:
+        nickname:
+          type: string
+        status:
+          type: string
+          enum:
+          - active
+          - recused
+        voted:
+          type: boolean
+      required:
+      - nickname
+      - status
+      - voted
+      description: Votes stay hidden until the arbitrator has voted and the case is closed
+    ArbitrationView:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        kind:
+          type: string
+          enum:
+          - bounty
+          - review
+          description: 'bounty = 悬赏仲裁; review = 评审异议仲裁 (FR-RV-8: no mediation, no compensation, no points)'
+        bounty_id:
+          oneOf:
+          - $ref: '#/components/schemas/Ulid'
+          - type: 'null'
+        claim_id:
+          oneOf:
+          - $ref: '#/components/schemas/Ulid'
+          - type: 'null'
+        status:
+          type: string
+          enum:
+          - accepted
+          - awaiting_statements
+          - mediating
+          - deciding
+          - closed
+        round:
+          type: integer
+          minimum: 0
+          maximum: 3
+        my_role:
+          type: string
+          enum:
+          - poster
+          - taker
+          - dissenter
+          - arbitrator
+          description: poster/taker for kind=bounty; dissenter for kind=review
+        due_at:
+          oneOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+        rounds:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArbRound'
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArbMember'
+        applicant_statement:
+          oneOf:
+          - type: string
+          - type: 'null'
+        respondent_statement:
+          oneOf:
+          - type: string
+          - type: 'null'
+        applicant_defaulted:
+          type: boolean
+          description: 'kind=bounty: the taker; kind=review: the dissenter'
+        respondent_defaulted:
+          type: boolean
+          description: 'kind=bounty: the poster; kind=review: always false'
+        outcome:
+          oneOf:
+          - type: string
+            enum:
+            - taker
+            - poster
+            - mediated
+            - upheld
+            - dismissed
+            description: 'kind=bounty: taker|poster|mediated; kind=review: upheld|dismissed'
+          - type: 'null'
+        closed_by:
+          oneOf:
+          - type: string
+            enum:
+            - mediation
+            - vote
+            - default
+            description: default = statement deadline passed, deemed to lose
+          - type: 'null'
+        ruling:
+          oneOf:
+          - type: string
+          - type: 'null'
+        compensation_hold:
+          $ref: '#/components/schemas/Points'
+        compensation:
+          $ref: '#/components/schemas/Points'
+        dissent_decision:
+          oneOf:
+          - type: string
+            enum:
+            - supported
+            - refuted
+            description: 'kind=review: the dissenter''s own vote = the verdict he asks for; upheld sets claims.verdict to it'
+          - type: 'null'
+        allowed_actions:
+          type: array
+          items:
+            type: string
+            enum:
+            - statement
+            - mediation_accept
+            - mediation_reject
+            - recuse
+            - vote
+      required:
+      - id
+      - kind
+      - bounty_id
+      - claim_id
+      - status
+      - round
+      - my_role
+      - due_at
+      - rounds
+      - members
+      - applicant_statement
+      - respondent_statement
+      - applicant_defaulted
+      - respondent_defaulted
+      - outcome
+      - closed_by
+      - ruling
+      - compensation_hold
+      - compensation
+      - dissent_decision
+      - allowed_actions
+    StatementRequest:
+      type: object
+      properties:
+        text:
+          type: string
+          minLength: 10
+          maxLength: 2000
+          description: '[PROPOSED] limits, CI-015'
+      required:
+      - text
+    MediationRequest:
+      type: object
+      properties:
+        response:
+          type: string
+          enum:
+          - accept
+          - reject
+      required:
+      - response
+    RecuseRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          minLength: 5
+          maxLength: 500
+      required:
+      - reason
+    ArbVoteRequest:
+      type: object
+      properties:
+        vote:
+          type: string
+          enum:
+          - taker
+          - poster
+          - uphold
+          - dismiss
+          description: 'kind=bounty: taker|poster; kind=review: uphold (支持异议) | dismiss (驳回异议); a value of the wrong kind -> 422 VALIDATION_FAILED'
+        reason:
+          type: string
+          minLength: 10
+          maxLength: 1000
+          description: signed and public
+      required:
+      - vote
+      - reason
+    ReviewTask:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        panel_id:
+          $ref: '#/components/schemas/Ulid'
+        claim:
+          $ref: '#/components/schemas/ClaimSummary'
+        evidence_count:
+          type: integer
+        due_at:
+          oneOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+        panel_status:
+          type: string
+          enum:
+          - open
+          - closed
+        my_decision:
+          oneOf:
+          - type: string
+            enum:
+            - supported
+            - refuted
+            - insufficient
+          - type: 'null'
+        can_request_arbitration:
+          type: boolean
+          description: true only for the lone reviewer of a 2:1 panel (supported vs refuted, either direction) while now <= dissent_until (FR-RV-8,
+            CI-020)
+        dissent_until:
+          oneOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+        arbitration_id:
+          oneOf:
+          - $ref: '#/components/schemas/Ulid'
+          - type: 'null'
+      required:
+      - id
+      - panel_id
+      - claim
+      - evidence_count
+      - due_at
+      - panel_status
+      - my_decision
+      - can_request_arbitration
+      - dissent_until
+      - arbitration_id
+      description: status=open lists panels waiting for my vote; status=closed lists panels I voted on that closed in the last 7 days
+    ReviewTaskPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReviewTask'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 50
+        total:
+          oneOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        has_more:
+          type: boolean
+      required:
+      - items
+      - page
+      - page_size
+      - has_more
+      description: Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000,
+        hot list).
+    ReviewVoteRequest:
+      type: object
+      properties:
+        decision:
+          type: string
+          enum:
+          - supported
+          - refuted
+          - insufficient
+        reason:
+          type: string
+          minLength: 10
+          maxLength: 500
+          description: signed and public; [PROPOSED] min 10
+      required:
+      - decision
+      - reason
+      description: CI-001 draft semantics
+    ReportRequest:
+      type: object
+      properties:
+        target_type:
+          type: string
+          enum:
+          - claim
+          - comment
+          - bounty
+          - user
+        target_id:
+          $ref: '#/components/schemas/Ulid'
+        category:
+          type: string
+          enum:
+          - fake_evidence
+          - privacy_leak
+          - vote_manipulation
+          - violence_incitement
+          - ad_spam
+          - malicious_report
+          - other
+        detail:
+          type: string
+          maxLength: 1000
+      required:
+      - target_type
+      - target_id
+      - category
+    TicketView:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        kind:
+          type: string
+          enum:
+          - report
+          - appeal
+          - inquiry
+          - certification
+          - arbitration_request
+        stage:
+          type: string
+          enum:
+          - submitted
+          - ai_screening
+          - human_review
+          - resolved
+          - closed
+        status:
+          type: string
+          enum:
+          - pending
+          - processing
+          - done
+        summary:
+          type: string
+        result:
+          oneOf:
+          - type: string
+          - type: 'null'
+        created_at:
+          type: string
+          format: date-time
+        due_at:
+          type: string
+          format: date-time
+        can_appeal:
+          type: boolean
+      required:
+      - id
+      - kind
+      - stage
+      - status
+      - summary
+      - result
+      - created_at
+      - due_at
+      - can_appeal
+    TicketPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TicketView'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 50
+        total:
+          oneOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        has_more:
+          type: boolean
+      required:
+      - items
+      - page
+      - page_size
+      - has_more
+      description: Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000,
+        hot list).
+    AppealRequest:
+      type: object
+      properties:
+        ticket_id:
+          $ref: '#/components/schemas/Ulid'
+        reason:
+          type: string
+          minLength: 10
+          maxLength: 1000
+      required:
+      - ticket_id
+      - reason
+    ContactRequest:
+      type: object
+      properties:
+        subject:
+          type: string
+          minLength: 2
+          maxLength: 100
+        body:
+          type: string
+          minLength: 10
+          maxLength: 1000
+      required:
+      - subject
+      - body
+    TopupRequest:
+      type: object
+      properties:
+        amount_cny:
+          type: integer
+          minimum: 10
+          maximum: 5000
+      required:
+      - amount_cny
+    TopupOrder:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        amount_cny:
+          type: integer
+        points:
+          $ref: '#/components/schemas/Points'
+        status:
+          type: string
+          enum:
+          - pending
+          - paid
+          - closed
+        pay_url:
+          type: string
+          description: mock gateway page; clicking pay calls the callback
+        expires_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - amount_cny
+      - points
+      - status
+      - pay_url
+      - expires_at
+    TopupCallback:
+      type: object
+      properties:
+        gateway_ref:
+          type: string
+          maxLength: 64
+        status:
+          type: string
+          enum:
+          - success
+        signature:
+          type: string
+          description: HMAC-SHA256(order_id|gateway_ref|status, GATEWAY_SECRET)
+      required:
+      - gateway_ref
+      - status
+      - signature
+    Wallet:
+      type: object
+      properties:
+        available:
+          $ref: '#/components/schemas/Points'
+        frozen:
+          $ref: '#/components/schemas/Points'
+        updated_at:
+          type: string
+          format: date-time
+      required:
+      - available
+      - frozen
+      - updated_at
+    LedgerEntryView:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        txn_id:
+          $ref: '#/components/schemas/Ulid'
+        biz_type:
+          type: string
+        ref_type:
+          type: string
+        ref_id:
+          $ref: '#/components/schemas/Ulid'
+        account_kind:
+          type: string
+          enum:
+          - available
+          - frozen
+        direction:
+          type: string
+          enum:
+          - debit
+          - credit
+        amount:
+          $ref: '#/components/schemas/Points'
+        description:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - txn_id
+      - biz_type
+      - ref_type
+      - ref_id
+      - account_kind
+      - direction
+      - amount
+      - description
+      - created_at
+    LedgerPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/LedgerEntryView'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 50
+        total:
+          oneOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        has_more:
+          type: boolean
+      required:
+      - items
+      - page
+      - page_size
+      - has_more
+      description: Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000,
+        hot list).
+    ShopItem:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        name:
+          type: string
+        description:
+          type: string
+        price:
+          $ref: '#/components/schemas/Points'
+      required:
+      - id
+      - name
+      - description
+      - price
+    ShopOrderRequest:
+      type: object
+      properties:
+        item_id:
+          $ref: '#/components/schemas/Ulid'
+      required:
+      - item_id
+    ShopOrder:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        item_id:
+          $ref: '#/components/schemas/Ulid'
+        price:
+          $ref: '#/components/schemas/Points'
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - item_id
+      - price
+      - created_at
+    Notification:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        type:
+          type: string
+        payload:
+          type: object
+        read_at:
+          oneOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - type
+      - payload
+      - read_at
+      - created_at
+    NotificationPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Notification'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 50
+        total:
+          oneOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        has_more:
+          type: boolean
+      required:
+      - items
+      - page
+      - page_size
+      - has_more
+      description: Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000,
+        hot list).
+    MarkReadRequest:
+      type: object
+      properties:
+        ids:
+          type: array
+          items:
+            $ref: '#/components/schemas/Ulid'
+          maxItems: 100
+        all:
+          type: boolean
+    Settings:
+      type: object
+      properties:
+        full_url_lookup:
+          type: boolean
+        auto_hint:
+          type: boolean
+        skip_domains:
+          type: array
+          items:
+            type: string
+            maxLength: 255
+          maxItems: 200
+        is_reviewer:
+          type: boolean
+        is_arbitrator:
+          type: boolean
+      required:
+      - full_url_lookup
+      - auto_hint
+      - skip_domains
+      - is_reviewer
+      - is_arbitrator
+    SettingsUpdate:
+      type: object
+      properties:
+        full_url_lookup:
+          type: boolean
+        auto_hint:
+          type: boolean
+        skip_domains:
+          type: array
+          items:
+            type: string
+            maxLength: 255
+          maxItems: 200
+    RoleSwitchRequest:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+      required:
+      - enabled
+    CertificationRequest:
+      type: object
+      properties:
+        type:
+          type: string
+          enum:
+          - real_name
+          - domain
+          - media
+        domain:
+          $ref: '#/components/schemas/Domain'
+        material_keys:
+          type: array
+          items:
+            type: string
+          minItems: 1
+          maxItems: 5
+        detail:
+          type: string
+          maxLength: 1000
+      required:
+      - type
+      - material_keys
+    Certification:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        type:
+          type: string
+        domain:
+          oneOf:
+          - $ref: '#/components/schemas/Domain'
+          - type: 'null'
+        status:
+          type: string
+          enum:
+          - pending
+          - approved
+          - rejected
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - type
+      - domain
+      - status
+      - created_at
+    FavouritePage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                $ref: '#/components/schemas/Ulid'
+              target_type:
+                type: string
+                enum:
+                - claim
+                - bounty
+              target_id:
+                $ref: '#/components/schemas/Ulid'
+              created_at:
+                type: string
+                format: date-time
+            required:
+            - id
+            - target_type
+            - target_id
+            - created_at
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 50
+        total:
+          oneOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        has_more:
+          type: boolean
+      required:
+      - items
+      - page
+      - page_size
+      - has_more
+      description: Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000,
+        hot list).
+    FavouriteRequest:
+      type: object
+      properties:
+        target_type:
+          type: string
+          enum:
+          - claim
+          - bounty
+        target_id:
+          $ref: '#/components/schemas/Ulid'
+      required:
+      - target_type
+      - target_id
+    Favourite:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        target_type:
+          type: string
+          enum:
+          - claim
+          - bounty
+        target_id:
+          $ref: '#/components/schemas/Ulid'
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - target_type
+      - target_id
+      - created_at
+    AdminLoginRequest:
+      type: object
+      properties:
+        account:
+          type: string
+        password:
+          type: string
+          maxLength: 64
+      required:
+      - account
+      - password
+    AdminLoginStep1:
+      type: object
+      properties:
+        challenge_id:
+          type: string
+        device_trusted:
+          type: boolean
+      required:
+      - challenge_id
+      - device_trusted
+    AdminVerify2fa:
+      type: object
+      properties:
+        challenge_id:
+          type: string
+        code:
+          type: string
+          pattern: ^[0-9]{6}$
+        trust_device:
+          type: boolean
+      required:
+      - challenge_id
+      - code
+    AdminMe:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        nickname:
+          type: string
+        roles:
+          type: array
+          items:
+            type: string
+            enum:
+            - moderator
+            - superadmin
+            - finance
+            - ops
+        menus:
+          type: array
+          items:
+            type: string
+        permissions:
+          type: array
+          items:
+            type: string
+      required:
+      - id
+      - nickname
+      - roles
+      - menus
+      - permissions
+    TicketRow:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        kind:
+          type: string
+        stage:
+          type: string
+        status:
+          type: string
+          enum:
+          - pending
+          - processing
+          - done
+        owner:
+          oneOf:
+          - type: object
+            properties:
+              id:
+                $ref: '#/components/schemas/Ulid'
+              nickname:
+                type: string
+            required:
+            - id
+            - nickname
+            description: Public user reference
+          - type: 'null'
+        target_type:
+          oneOf:
+          - type: string
+          - type: 'null'
+        target_id:
+          oneOf:
+          - $ref: '#/components/schemas/Ulid'
+          - type: 'null'
+        ai_screening:
+          oneOf:
+          - type: object
+          - type: 'null'
+        due_at:
+          type: string
+          format: date-time
+        red_flag:
+          type: boolean
+        version:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - kind
+      - stage
+      - status
+      - owner
+      - target_type
+      - target_id
+      - ai_screening
+      - due_at
+      - red_flag
+      - version
+      - created_at
+    TicketRowPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TicketRow'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 50
+        total:
+          oneOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        has_more:
+          type: boolean
+      required:
+      - items
+      - page
+      - page_size
+      - has_more
+      description: Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000,
+        hot list).
+    TicketAdminDetail:
+      type: object
+      properties:
+        ticket:
+          $ref: '#/components/schemas/TicketRow'
+        reports:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                $ref: '#/components/schemas/Ulid'
+              category:
+                type: string
+              detail:
+                oneOf:
+                - type: string
+                - type: 'null'
+              created_at:
+                type: string
+                format: date-time
+            required:
+            - id
+            - category
+            - detail
+            - created_at
+        target_snapshot:
+          type: object
+        logs:
+          type: array
+          items:
+            type: object
+            properties:
+              action:
+                type: string
+              actor_id:
+                oneOf:
+                - $ref: '#/components/schemas/Ulid'
+                - type: 'null'
+              basis:
+                oneOf:
+                - type: string
+                - type: 'null'
+              created_at:
+                type: string
+                format: date-time
+            required:
+            - action
+            - actor_id
+            - basis
+            - created_at
+      required:
+      - ticket
+      - reports
+      - target_snapshot
+      - logs
+    ClaimTicketRequest:
+      type: object
+      properties:
+        version:
+          type: integer
+          minimum: 1
+      required:
+      - version
+    BatchItem:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        version:
+          type: integer
+          minimum: 1
+      required:
+      - id
+      - version
+    BatchClaimRequest:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/BatchItem'
+          minItems: 1
+          maxItems: 50
+      required:
+      - items
+    BatchTransferRequest:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/BatchItem'
+          minItems: 1
+          maxItems: 50
+        to_user_id:
+          $ref: '#/components/schemas/Ulid'
+      required:
+      - items
+      - to_user_id
+    BatchResult:
+      type: object
+      properties:
+        results:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                $ref: '#/components/schemas/Ulid'
+              ok:
+                type: boolean
+              error_code:
+                oneOf:
+                - $ref: '#/components/schemas/ErrorCode'
+                - type: 'null'
+              version:
+                oneOf:
+                - type: integer
+                - type: 'null'
+            required:
+            - id
+            - ok
+            - error_code
+            - version
+      required:
+      - results
+      description: Per-item results; no whole-batch rollback (spec 8.2)
+    TransferRequest:
+      type: object
+      properties:
+        to_user_id:
+          $ref: '#/components/schemas/Ulid'
+        version:
+          type: integer
+          minimum: 1
+      required:
+      - to_user_id
+      - version
+    VersionRequest:
+      type: object
+      properties:
+        version:
+          type: integer
+          minimum: 1
+      required:
+      - version
+    ResolveRequest:
+      type: object
+      properties:
+        action:
+          type: string
+          enum:
+          - no_action
+          - fold
+          - delete
+          - warn
+          - penalty
+          - restore
+          - approve
+          - reject
+        basis:
+          type: string
+          minLength: 10
+          maxLength: 1000
+        penalty_kind:
+          type: string
+          enum:
+          - fake_evidence
+          - privacy_leak
+          - vote_manipulation
+          - malicious_report
+          - violence_incitement
+          - ad_spam
+          - other
+        version:
+          type: integer
+          minimum: 1
+      required:
+      - action
+      - basis
+      - version
+      description: basis must be >= 10 chars and not a copy of the AI suggestion (E20)
+    ReporterView:
+      type: object
+      properties:
+        reporter:
+          type: object
+          properties:
+            id:
+              $ref: '#/components/schemas/Ulid'
+            nickname:
+              type: string
+          required:
+          - id
+          - nickname
+          description: Public user reference
+        reports:
+          type: array
+          items:
+            type: object
+      required:
+      - reporter
+      - reports
+      description: Viewing writes an audit log
+    AdminClaimRow:
+      type: object
+      properties:
+        claim:
+          $ref: '#/components/schemas/ClaimSummary'
+        creator:
+          type: object
+          properties:
+            id:
+              $ref: '#/components/schemas/Ulid'
+            nickname:
+              type: string
+          required:
+          - id
+          - nickname
+          description: Public user reference
+        open_tickets:
+          type: integer
+      required:
+      - claim
+      - creator
+      - open_tickets
+    AdminClaimPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminClaimRow'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 50
+        total:
+          oneOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        has_more:
+          type: boolean
+      required:
+      - items
+      - page
+      - page_size
+      - has_more
+      description: Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000,
+        hot list).
+    AdminBountyRow:
+      type: object
+      properties:
+        bounty:
+          $ref: '#/components/schemas/BountySummary'
+        taker:
+          oneOf:
+          - type: object
+            properties:
+              id:
+                $ref: '#/components/schemas/Ulid'
+              nickname:
+                type: string
+            required:
+            - id
+            - nickname
+            description: Public user reference
+          - type: 'null'
+        arbitration_id:
+          oneOf:
+          - $ref: '#/components/schemas/Ulid'
+          - type: 'null'
+      required:
+      - bounty
+      - taker
+      - arbitration_id
+    AdminBountyPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminBountyRow'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 50
+        total:
+          oneOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        has_more:
+          type: boolean
+      required:
+      - items
+      - page
+      - page_size
+      - has_more
+      description: Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000,
+        hot list).
+    FoldRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          minLength: 10
+          maxLength: 500
+        ticket_id:
+          $ref: '#/components/schemas/Ulid'
+      required:
+      - reason
+    ApprovalCreate:
+      type: object
+      properties:
+        type:
+          type: string
+          enum:
+          - recompute
+          - force_end
+          - adjust
+        target_type:
+          type: string
+          enum:
+          - claim
+          - bounty
+          - ledger_account
+        target_id:
+          $ref: '#/components/schemas/Ulid'
+        reason:
+          type: string
+          minLength: 10
+          maxLength: 500
+        payload:
+          type: object
+          description: 'force_end: {direction: refund|settle}; adjust: see /ledger/adjust'
+        ref_ticket_id:
+          $ref: '#/components/schemas/Ulid'
+      required:
+      - type
+      - target_type
+      - target_id
+      - reason
+    Approval:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        type:
+          type: string
+        target_type:
+          type: string
+        target_id:
+          $ref: '#/components/schemas/Ulid'
+        applicant:
+          type: object
+          properties:
+            id:
+              $ref: '#/components/schemas/Ulid'
+            nickname:
+              type: string
+          required:
+          - id
+          - nickname
+          description: Public user reference
+        approver:
+          oneOf:
+          - type: object
+            properties:
+              id:
+                $ref: '#/components/schemas/Ulid'
+              nickname:
+                type: string
+            required:
+            - id
+            - nickname
+            description: Public user reference
+          - type: 'null'
+        status:
+          type: string
+          enum:
+          - pending
+          - approved
+          - rejected
+          - expired
+        reason:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - type
+      - target_type
+      - target_id
+      - applicant
+      - approver
+      - status
+      - reason
+      - expires_at
+      - created_at
+    ApprovalPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Approval'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 50
+        total:
+          oneOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        has_more:
+          type: boolean
+      required:
+      - items
+      - page
+      - page_size
+      - has_more
+      description: Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000,
+        hot list).
+    DecisionRequest:
+      type: object
+      properties:
+        note:
+          type: string
+          maxLength: 500
+    AdminArbitrationRow:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        kind:
+          type: string
+          enum:
+          - bounty
+          - review
+        bounty_id:
+          oneOf:
+          - $ref: '#/components/schemas/Ulid'
+          - type: 'null'
+        claim_id:
+          oneOf:
+          - $ref: '#/components/schemas/Ulid'
+          - type: 'null'
+        status:
+          type: string
+        round:
+          type: integer
+        due_at:
+          oneOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+        members:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                $ref: '#/components/schemas/Ulid'
+              nickname:
+                type: string
+            required:
+            - id
+            - nickname
+            description: Public user reference
+        version:
+          type: integer
+      required:
+      - id
+      - kind
+      - bounty_id
+      - claim_id
+      - status
+      - round
+      - due_at
+      - members
+      - version
+    AdminArbitrationPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminArbitrationRow'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 50
+        total:
+          oneOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        has_more:
+          type: boolean
+      required:
+      - items
+      - page
+      - page_size
+      - has_more
+      description: Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000,
+        hot list).
+    ReassignRequest:
+      type: object
+      properties:
+        remove_arbitrator_id:
+          $ref: '#/components/schemas/Ulid'
+        add_arbitrator_id:
+          $ref: '#/components/schemas/Ulid'
+        reason:
+          type: string
+          minLength: 10
+          maxLength: 500
+      required:
+      - remove_arbitrator_id
+      - reason
+    AdminUserRow:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        nickname:
+          type: string
+        status:
+          type: string
+        reputation:
+          type: array
+          items:
+            $ref: '#/components/schemas/Reputation'
+        is_reviewer:
+          type: boolean
+        is_arbitrator:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - nickname
+      - status
+      - reputation
+      - is_reviewer
+      - is_arbitrator
+      - created_at
+    AdminUserPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminUserRow'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 50
+        total:
+          oneOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        has_more:
+          type: boolean
+      required:
+      - items
+      - page
+      - page_size
+      - has_more
+      description: Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000,
+        hot list).
+    PenaltyRequest:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum:
+          - fake_evidence
+          - privacy_leak
+          - vote_manipulation
+          - malicious_report
+          - violence_incitement
+          - ad_spam
+          - other
+        domain:
+          $ref: '#/components/schemas/Domain'
+        ticket_id:
+          $ref: '#/components/schemas/Ulid'
+        note:
+          type: string
+          maxLength: 500
+        ban:
+          type: boolean
+      required:
+      - kind
+      - ticket_id
+      description: delta comes from config reputation.delta.penalty_*; ban/restrict is separate
+    ReconcileResult:
+      type: object
+      properties:
+        checked_count:
+          type: integer
+        diff_count:
+          type: integer
+        total_balance_sum:
+          type: integer
+          description: must be 0
+        diffs:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+              ref:
+                type: string
+              expected:
+                type: integer
+              actual:
+                type: integer
+            required:
+            - kind
+            - ref
+            - expected
+            - actual
+        ran_at:
+          type: string
+          format: date-time
+      required:
+      - checked_count
+      - diff_count
+      - total_balance_sum
+      - diffs
+      - ran_at
+    AdjustRequest:
+      type: object
+      properties:
+        account_id:
+          $ref: '#/components/schemas/Ulid'
+        direction:
+          type: string
+          enum:
+          - credit
+          - debit
+        amount:
+          type: integer
+          minimum: 1
+        reason:
+          type: string
+          minLength: 10
+          maxLength: 500
+        ref_ticket_id:
+          $ref: '#/components/schemas/Ulid'
+        ref_order_id:
+          $ref: '#/components/schemas/Ulid'
+      required:
+      - account_id
+      - direction
+      - amount
+      - reason
+      description: '> approval.adjust_threshold_points (500) creates an approval_request instead of posting'
+    AdjustResult:
+      type: object
+      properties:
+        posted:
+          type: boolean
+        txn_id:
+          oneOf:
+          - $ref: '#/components/schemas/Ulid'
+          - type: 'null'
+        approval_id:
+          oneOf:
+          - $ref: '#/components/schemas/Ulid'
+          - type: 'null'
+      required:
+      - posted
+      - txn_id
+      - approval_id
+    ConfigParam:
+      type: object
+      properties:
+        key:
+          type: string
+        value: {}
+        description:
+          oneOf:
+          - type: string
+          - type: 'null'
+        version:
+          type: integer
+        updated_at:
+          type: string
+          format: date-time
+      required:
+      - key
+      - value
+      - description
+      - version
+      - updated_at
+    ConfigPut:
+      type: object
+      properties:
+        key:
+          type: string
+        value: {}
+        base_version:
+          type: integer
+          minimum: 1
+        reason:
+          type: string
+          minLength: 5
+          maxLength: 200
+      required:
+      - key
+      - value
+      - base_version
+    ConfigRollback:
+      type: object
+      properties:
+        key:
+          type: string
+        to_version:
+          type: integer
+          minimum: 1
+      required:
+      - key
+      - to_version
+    AiTraceRow:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        task:
+          type: string
+        bounty_id:
+          oneOf:
+          - $ref: '#/components/schemas/Ulid'
+          - type: 'null'
+        claim_id:
+          oneOf:
+          - $ref: '#/components/schemas/Ulid'
+          - type: 'null'
+        model:
+          type: string
+        tokens_in:
+          type: integer
+        tokens_out:
+          type: integer
+        cost_micro_cny:
+          type: integer
+        error:
+          oneOf:
+          - type: string
+          - type: 'null'
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - task
+      - bounty_id
+      - claim_id
+      - model
+      - tokens_in
+      - tokens_out
+      - cost_micro_cny
+      - error
+      - created_at
+    AiTracePage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AiTraceRow'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 50
+        total:
+          oneOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        has_more:
+          type: boolean
+      required:
+      - items
+      - page
+      - page_size
+      - has_more
+      description: Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000,
+        hot list).
+    AiTraceDetail:
+      type: object
+      properties:
+        trace:
+          $ref: '#/components/schemas/AiTraceRow'
+        steps:
+          type: array
+          items:
+            type: object
+      required:
+      - trace
+      - steps
+    AiDisableRequest:
+      type: object
+      properties:
+        scope:
+          type: string
+          enum:
+          - verify
+          - all
+        reason:
+          type: string
+          minLength: 5
+          maxLength: 200
+      required:
+      - scope
+      - reason
+    AuditLogRow:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        actor:
+          oneOf:
+          - type: object
+            properties:
+              id:
+                $ref: '#/components/schemas/Ulid'
+              nickname:
+                type: string
+            required:
+            - id
+            - nickname
+            description: Public user reference
+          - type: 'null'
+        action:
+          type: string
+        target_type:
+          oneOf:
+          - type: string
+          - type: 'null'
+        target_id:
+          oneOf:
+          - $ref: '#/components/schemas/Ulid'
+          - type: 'null'
+        detail:
+          type: object
+        ip:
+          oneOf:
+          - type: string
+          - type: 'null'
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - actor
+      - action
+      - target_type
+      - target_id
+      - detail
+      - ip
+      - created_at
+    AuditLogPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditLogRow'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 50
+        total:
+          oneOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        has_more:
+          type: boolean
+      required:
+      - items
+      - page
+      - page_size
+      - has_more
+      description: Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000,
+        hot list).
+    Ok:
+      type: object
+      properties:
+        ok:
+          type: boolean
+      required:
+      - ok
+x-error-catalog:
+- code: VALIDATION_FAILED
+  http: 400
+  spec_e: E20 E31 E39 E42 E45 E46 E52
+  meaning: field-level validation; details.fields = [{field, rule, message}]
+- code: IDEMPOTENCY_KEY_REQUIRED
+  http: 400
+  spec_e: null
+  meaning: state-changing POST without Idempotency-Key
+- code: UNAUTHENTICATED
+  http: 401
+  spec_e: null
+  meaning: missing/expired/invalid access token
+- code: LOGIN_REQUIRED
+  http: 401
+  spec_e: E14
+  meaning: guest called a login-only endpoint; client shows the login prompt (telemetry login_prompted)
+- code: INVALID_CREDENTIALS
+  http: 401
+  spec_e: null
+  meaning: wrong account or password
+- code: TWO_FACTOR_REQUIRED
+  http: 401
+  spec_e: null
+  meaning: admin login step 2 needed
+- code: FORBIDDEN
+  http: 403
+  spec_e: null
+  meaning: role/permission/data-scope check failed
+- code: ACCOUNT_BANNED
+  http: 403
+  spec_e: E41
+  meaning: account is banned
+- code: UNTRUSTED_DEVICE
+  http: 403
+  spec_e: null
+  meaning: admin login from a device that is not trusted
+- code: REPUTATION_TOO_LOW
+  http: 403
+  spec_e: E50
+  meaning: details = {required, current, missing}
+- code: CANNOT_TAKE_OWN_BOUNTY
+  http: 403
+  spec_e: E59
+  meaning: taker is the poster
+- code: AI_ONLY_BOUNTY
+  http: 403
+  spec_e: E60
+  meaning: human tried to take a bounty whose executor is UTrust AI
+- code: VOTE_REQUIRED_FOR_SUMMARY
+  http: 403
+  spec_e: E58
+  meaning: AI summary requested before voting
+- code: SELF_APPROVAL_FORBIDDEN
+  http: 403
+  spec_e: null
+  meaning: approver is the applicant
+- code: NOT_FOUND
+  http: 404
+  spec_e: null
+  meaning: resource missing or not visible to the caller
+- code: ILLEGAL_STATE_TRANSITION
+  http: 409
+  spec_e: null
+  meaning: transition not allowed from the current state (docs/state-machines.md)
+- code: VERSION_CONFLICT
+  http: 409
+  spec_e: E17 E55
+  meaning: optimistic lock lost; client refreshes
+- code: BOUNTY_ALREADY_TAKEN
+  http: 409
+  spec_e: E49
+  meaning: someone else took it first
+- code: TAKER_LIMIT_REACHED
+  http: 409
+  spec_e: E51
+  meaning: taker already has 3 bounties in progress
+- code: BOUNTY_DEADLINE_PASSED
+  http: 409
+  spec_e: E53
+  meaning: submission after the deadline (server time)
+- code: ARBITRATION_ALREADY_REQUESTED
+  http: 409
+  spec_e: E6
+  meaning: one arbitration per bounty, or per review panel
+- code: DISSENT_WINDOW_CLOSED
+  http: 409
+  spec_e: E63
+  meaning: review arbitration requested after dissent_until, or the claim/panel is no longer eligible
+- code: CLAIM_FOLDED
+  http: 409
+  spec_e: E34
+  meaning: claim is folded; no votes, comments or evidence
+- code: INSUFFICIENT_BALANCE
+  http: 409
+  spec_e: E1 E48
+  meaning: available points < reward + fee (+ the 20 % compensation hold for a human bounty), or < price; details {required, available} are the
+    caller's own numbers
+- code: EMAIL_TAKEN
+  http: 409
+  spec_e: E37
+  meaning: ''
+- code: PHONE_TAKEN
+  http: 409
+  spec_e: E37
+  meaning: ''
+- code: NICKNAME_TAKEN
+  http: 409
+  spec_e: E38
+  meaning: ''
+- code: APPEAL_NOT_ALLOWED
+  http: 409
+  spec_e: E21
+  meaning: older than 7 days or already appealed once
+- code: REQUEST_IN_PROGRESS
+  http: 409
+  spec_e: null
+  meaning: same Idempotency-Key is still being processed
+- code: TARGET_STATE_CHANGED
+  http: 409
+  spec_e: null
+  meaning: approval target no longer valid at execution time
+- code: IDEMPOTENCY_KEY_REUSED
+  http: 422
+  spec_e: null
+  meaning: same key, different request body
+- code: RATE_LIMITED
+  http: 429
+  spec_e: null
+  meaning: Nginx or application rate limit; Retry-After header
+- code: LOGIN_LOCKED
+  http: 429
+  spec_e: E40
+  meaning: 5 failures -> locked 15 min
+- code: BIND_RATE_LIMITED
+  http: 429
+  spec_e: E28
+  meaning: 21st bind in one hour
+- code: DAILY_PUBLISH_LIMIT
+  http: 429
+  spec_e: E47
+  meaning: 21st bounty in one day
+- code: INTERNAL
+  http: 500
+  spec_e: null
+  meaning: unexpected; request_id in the body for log lookup
+- code: AI_UNAVAILABLE
+  http: 503
+  spec_e: E15 E57
+  meaning: model/ai-service timeout or budget exhausted
+- code: SERVICE_UNAVAILABLE
+  http: 503
+  spec_e: E13
+  meaning: dependency down; plugin shows the retry message

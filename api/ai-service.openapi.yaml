@@ -1,0 +1,95 @@
+# api/ai-service.openapi.yaml — synchronous HTTP surface of the Python ai-service (contract file, owner only).
+# Everything else (pre-check, summary, verify agent, screening) is asynchronous over Kafka: events/topics.yaml (ai.tasks -> ai.results).
+openapi: 3.1.0
+info:
+  title: YourTrust ai-service (internal)
+  version: 1.0.0
+  description: >
+    Internal only, never exposed through Nginx. The Go server calls it with a 8 s client timeout and treats any error as `unavailable`
+    (FR-PL-6, E15). Authentication: shared secret header `X-Internal-Token` from the environment (AI_SERVICE_TOKEN).
+servers:
+  - url: http://ai-service:8000
+security:
+  - internalToken: []
+tags:
+  - name: ai
+paths:
+  /v1/judge-same-claim:
+    post:
+      operationId: judgeSameClaim
+      tags: [ai]
+      summary: Judge whether the page is the same claim as one of at most 3 candidates (FR-PL-6, P1)
+      description: >
+        Advice only: the response never binds anything. Input text is untrusted (prompt-injection tests in the ai-service test suite).
+        Result cache key: sha256(url_hash + candidate ids), TTL 24 h. Budget exhausted -> 503 with `code: BUDGET_EXHAUSTED`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, candidates]
+              properties:
+                url_hash: {type: [string, "null"], pattern: "^[0-9a-f]{64}$"}
+                title: {type: string, maxLength: 200}
+                snippet: {type: string, maxLength: 500}
+                candidates:
+                  type: array
+                  minItems: 1
+                  maxItems: 3
+                  items:
+                    type: object
+                    required: [id, title]
+                    properties:
+                      id: {type: string, pattern: "^[0-9A-HJKMNP-TV-Z]{26}$"}
+                      title: {type: string, maxLength: 120}
+                      evidence_digest: {type: string, maxLength: 600}
+      responses:
+        "200":
+          description: Judgement
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [result]
+                properties:
+                  result: {type: string, enum: [ok, timeout, unavailable]}
+                  same_claim_id: {type: [string, "null"], pattern: "^[0-9A-HJKMNP-TV-Z]{26}$"}
+                  reason: {type: [string, "null"], maxLength: 200}
+                  model: {type: string}
+                  tokens_in: {type: integer, minimum: 0}
+                  tokens_out: {type: integer, minimum: 0}
+        "401": {description: Missing or wrong X-Internal-Token}
+        "503":
+          description: Model down or budget exhausted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code]
+                properties:
+                  code: {type: string, enum: [MODEL_UNAVAILABLE, BUDGET_EXHAUSTED]}
+  /healthz:
+    get:
+      operationId: aiHealthz
+      tags: [ai]
+      security: []
+      summary: Liveness
+      responses:
+        "200": {description: OK}
+  /readyz:
+    get:
+      operationId: aiReadyz
+      tags: [ai]
+      security: []
+      summary: Readiness (Kafka consumer running, provider config loaded; does not call the model)
+      responses:
+        "200": {description: Ready}
+        "503": {description: Not ready}
+components:
+  securitySchemes:
+    internalToken:
+      type: apiKey
+      in: header
+      name: X-Internal-Token
+  schemas: {}

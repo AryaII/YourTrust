@@ -1,0 +1,88 @@
+# events/topics.yaml — Kafka topics, keys, producers, consumers (contract file, owner only)
+# Source: architecture doc ch.8 (+ telemetry.events, which arch 8.4 lacked: contract-issues CI-012).
+# Rules: every domain message uses events/schemas/envelope.v1.json; producers write the outbox row in the SAME transaction as the business
+# change (the relay publishes); consumers dedupe on event_id via processed_events (same transaction as their effect); retry 3x with
+# backoff (1s, 5s, 30s) then publish to <topic>.dlq and alert; a DLQ message is replayable with `make dlq-replay TOPIC=...`.
+# Messages are produced with key=<partition_key> so per-aggregate order is kept; consumers must not rely on cross-aggregate order.
+version: 1
+defaults:
+  partitions: 3          # compose / dev; a note in the perf report explains what changes in production
+  replication_factor: 1  # single-broker KRaft in compose
+  retention_hours: 168
+  dlq_suffix: ".dlq"
+topics:
+  - name: claim.events
+    partition_key: claim_id
+    producers: [server]
+    envelope: domain
+    events: [claim.created, claim.source_bound, evidence.submitted, vote.cast, comment.created, claim.status_changed, claim.folded, claim.restored, review.panel_opened, review.vote_cast, review.panel_closed, review.arbitration_opened, review.arbitration_status_changed, review.arbitration_closed, reputation.settlement_requested]
+    consumers:
+      - group: hot-score-updater     # recompute hot score for touched claims; ZSET yt:hot (projection, rebuildable from PG)
+        events: [evidence.submitted, vote.cast, comment.created, claim.folded, claim.restored]
+      - group: es-indexer-claims     # P1: index/update/delete in Elasticsearch index yt_claims
+        events: [claim.created, claim.status_changed, claim.folded, claim.restored, evidence.submitted]
+      - group: reputation-settler    # P1: settle/recompute reputation, idempotent on (claim_id, verdict_seq)
+        events: [reputation.settlement_requested]
+      - group: ai-summary-trigger    # enqueue ai.summary_requested when evidence set changes (debounced 30 s)
+        events: [evidence.submitted]
+      - group: notifier-claims       # P2: notify reviewers/authors/dissenter
+        events: [review.panel_opened, claim.status_changed, review.panel_closed, review.arbitration_opened, review.arbitration_closed]
+      - group: telemetry-bridge-claims   # P1: turn review arbitration domain events into telemetry arbitration_opened/closed (kind=review)
+        events: [review.arbitration_opened, review.arbitration_closed]
+  - name: bounty.events
+    partition_key: bounty_id
+    producers: [server]
+    envelope: domain
+    events: [bounty.published, bounty.taken, bounty.submitted, bounty.status_changed, arbitration.opened, arbitration.status_changed, arbitration.closed]
+    consumers:
+      - group: ai-task-dispatcher    # bounty.submitted -> ai.precheck_requested; bounty.published(mode=ai) -> ai.verify_requested
+        events: [bounty.published, bounty.submitted]
+      - group: es-indexer-bounties   # P1
+        events: [bounty.published, bounty.status_changed]
+      - group: notifier-bounties     # P2
+        events: [bounty.taken, bounty.status_changed, arbitration.opened, arbitration.status_changed, arbitration.closed]
+      - group: telemetry-bridge      # turns state changes into server telemetry events (bounty_status_changed, arbitration_*)
+        events: [bounty.status_changed, arbitration.opened, arbitration.closed]
+  - name: ledger.events
+    partition_key: ref_id          # the business object (bounty id, order id) so postings for one bounty stay ordered
+    producers: [server, worker]
+    envelope: domain
+    events: [ledger.posted, topup.completed, ledger.reconciled]
+    consumers:
+      - group: wallet-cache-invalidator   # drop yt:wallet:{user_id}
+        events: [ledger.posted, topup.completed]
+      - group: telemetry-bridge-ledger
+        events: [topup.completed, ledger.reconciled]
+  - name: ai.tasks
+    partition_key: aggregate_id    # bounty_id / claim_id / ticket_id
+    producers: [server]
+    envelope: domain
+    events: [ai.precheck_requested, ai.summary_requested, ai.verify_requested, ai.screen_requested]
+    consumers:
+      - group: ai-service            # Python aiokafka worker; at-least-once, tasks idempotent on task_id
+        events: [ai.precheck_requested, ai.summary_requested, ai.verify_requested, ai.screen_requested]
+  - name: ai.results
+    partition_key: aggregate_id
+    producers: [ai-service]
+    envelope: domain
+    events: [ai.precheck_completed, ai.summary_completed, ai.verify_completed, ai.screen_completed, ai.task_failed]
+    consumers:
+      - group: ai-result-handler     # Go server: applies precheck result to the bounty state machine (B7-B9b), stores summary, submits AI evidence, attaches screening to ticket
+        events: [ai.precheck_completed, ai.summary_completed, ai.verify_completed, ai.screen_completed, ai.task_failed]
+  - name: notify.events
+    partition_key: user_id
+    producers: [server, worker]
+    envelope: domain
+    events: [notification.requested]
+    consumers:
+      - group: notification-writer   # P2: insert into notifications
+        events: [notification.requested]
+  - name: telemetry.events
+    partition_key: event_id
+    producers: [server]            # POST /api/v1/events validates then produces; outbox for server-originated events
+    envelope: none                 # message value = telemetry event, validated by telemetry.v1.json
+    schema: schemas/telemetry.v1.json
+    consumers:
+      - group: telemetry-writer      # INSERT ... ON CONFLICT DO NOTHING into telemetry_events (batch of up to 500 per transaction)
+        events: ["*"]
+# Synchronous (not Kafka): server -> ai-service HTTP for "AI 帮我判断" (FR-PL-6): api/ai-service.openapi.yaml

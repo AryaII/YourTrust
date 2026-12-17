@@ -1,0 +1,139 @@
+# docs/conventions.md — shared conventions
+
+Purpose: close every implicit decision the contracts do not cover, so four agents do not invent
+four answers. Values marked **[PROPOSED]** are the architect's draft and need the owner's
+confirmation at the end of phase 0; once the owner removes the marker they are frozen like the other contracts.
+Source of spec numbers: PRD v1.4 (frozen; v1.3 plus the owner's second round of decisions on 2026-12-17). Chinese terms in parentheses.
+
+## 1. Identifiers
+
+| Thing | Rule |
+|---|---|
+| Business primary keys | **ULID**, 26 chars, Crockford base32 upper-case, regex `^[0-9A-HJKMNP-TV-Z]{26}$`. Generated in Go (`ulid.Make()` with monotonic entropy). DB type `char(26)`. Sortable by creation time. |
+| Event ids (`event_id`, outbox id) | **UUID** (v4 or v7), DB type `uuid`. Spec chapter 12 fixes UUID for `event_id`. |
+| `anon_id` (guest, 访客) | UUID v4 generated on the client. Never stored in a business table. Only appears in telemetry events. |
+| `request_id` | Created by Nginx (`$request_id`) or the first Go middleware if absent; header `X-Request-Id`; returned on every response and put in every log line, Kafka header `x-request-id`, and error body. |
+| IDs in URLs | Always the ULID. Validate format first (cheap cache-penetration guard) → 404 `NOT_FOUND` on malformed id. |
+| `url_hash` | lowercase hex SHA-256 of the **normalised** URL (see §9), 64 chars. |
+| `domain_hash` | first 16 hex chars of SHA-256 of the lower-cased host without `www.` (spec 13.1). Same algorithm in extension, web, server, telemetry. |
+
+## 2. Time
+
+- All stored times are `timestamptz` in **UTC**. API uses RFC 3339 with `Z`, e.g. `2026-12-17T09:30:00Z`. Pages convert to the user's time zone.
+- The **server clock is the only clock** for deadlines (spec E53). Code takes a `Clock` interface from `platform` (real in prod, fake in tests). Tests must not `sleep`.
+- Durations come from `config_params` (seconds or hours, see §10), never literals. Defaults: acceptance timeout 48 h, taker response 48 h, arbitration step 48 h, provisional observation 48 h, bounty result public after 30 days, topup order closes after 30 min.
+- Due times are stored in the row (`due_at` / `deadline`); a worker scans by `(status, due_at)` partial index with `FOR UPDATE SKIP LOCKED` and calls the **same transition function a human action calls** (architecture 9.4). No delayed messages.
+
+## 3. Money (points, 积分)
+
+- Unit: **integer points**, DB `bigint`, JSON integer. **No float/decimal, ever.** `1 CNY = 10 points`; top-up amount is whole CNY, 10–5000.
+- Rounding: **floor** (integer division). Where a split leaves a remainder, the remainder goes to the platform unless a rule below says otherwise.
+- Ledger sign convention: every account is **credit-normal**: `balance = Σcredits − Σdebits`. A posting that "moves X from A to B" = debit A, credit B. Therefore Σ of all account balances is always 0 (use this as a reconciliation invariant). User accounts must stay `balance >= 0`; the `source` (top-up counterparty) account goes negative by the total top-ups.
+- Publish fee: 1 point (`bounty.publish_fee`), never refunded in any terminal state.
+- **Compensation (补偿)** — the poster loses the arbitration (by arbitrator vote, or by default when the statement deadline passes) and no mediation was accepted. With `F` = bounty reward (订单费, the frozen reward):
+  `comp = floor(F × 20 / 100)` · `taker = floor(F × 10 / 100)` · `each of 3 arbitrators = floor(F × 3 / 100)` · `platform = comp − taker − 3 × each`.
+  **Funding (decided 2026-12-17, second round, CI-022):** `comp` is frozen from the poster's `available` points **when the bounty is published** (inside `P-PUBLISH`, together with the reward), so publishing needs `available ≥ reward + 1 + comp` (409 `INSUFFICIENT_BALANCE`, E1) and the poster can never block an arbitration by keeping a low balance. The hold is stored in `bounties.compensation_hold` (`hold_state` `held`), paid out when the poster loses an arbitration (`P-COMPENSATE`, `consumed`) and **unfrozen when the bounty ends in any other way** (`P-RELEASE`, `released`; every terminal transition does one or the other, enforced by the constraint `ck_bounties_hold_terminal`). `mode=ai` bounties have no hold (an AI taker cannot request arbitration, CI-024). The percentages are `arbitration.compensation_pct_*` in `config_params`; `comp` uses their sum **at publish**. At payout the shares are computed from the percentages in force then but clamped so that the three amounts never exceed the stored hold: `taker = min(floor(F×p_taker/100), hold)`, `each = min(floor(F×p_arbitrators/300), floor((hold − taker)/3))` (`p_arbitrators` is the 9 shared by the 3 arbitrators, so each gets `floor(F×3/100)` by default), `platform = hold − taker − 3×each`; the platform share is never negative and the hold is consumed exactly. A review-dissent arbitration (FR-RV-8) has no compensation, no hold and no points.
+  Worked: F=200 → comp 40 = taker 20 + arbitrators 3×6 + platform 2. F=150 → comp 30 = taker 15 + arbitrators 3×4 + platform 3. (Spec 6.3; unit-test both.)
+- **Mediation split** [PROPOSED rounding]: round n has ratio 70/60/50 (% to taker). `taker_amount = floor(F × ratio / 100)`, `poster_amount = F − taker_amount`.
+- Reputation (信誉) is **not** money: stored as events (§ DB `reputation_events`), score = Σdelta per `(user, domain)`, floor 0.
+
+## 4. Errors
+
+Body for every non-2xx (spec §8 says `{code, message}`; `request_id` and `details` are additive):
+
+```json
+{ "code": "BOUNTY_ALREADY_TAKEN", "message": "已被接走", "request_id": "01J…", "details": {} }
+```
+
+- `code`: `UPPER_SNAKE`, stable, machine-readable; the frontend branches on it. `message`: Chinese, user-presentable (wording from the spec where the spec gives it).
+- Status mapping: 400 validation (`VALIDATION_FAILED`, `details.fields[]`) · 401 not authenticated/expired · 403 forbidden (`FORBIDDEN`, `ACCOUNT_BANNED`, `REPUTATION_TOO_LOW`…) · 404 · 409 conflict/illegal transition/version conflict · 422 idempotency key reused with a different body · 429 rate limited (+ `Retry-After`) · 500 `INTERNAL` · 503 dependency down (rare; prefer degrading).
+- The full code list is the `ErrorCode` enum in `api/openapi.yaml`. Adding a code = contract change.
+- Never leak stack traces, SQL, or whether an email exists beyond what the spec shows (E37 does show "already registered").
+
+## 5. Pagination, sorting, filtering
+
+- Query: `page` (1-based, default 1), `page_size` (default 20, max 50). Response envelope: `{ "items": [], "page": 1, "page_size": 20, "total": 134, "has_more": true }` (`total` may be omitted — `null` — for ES/hot lists).
+- Hot list: top **100** only (5 pages × 20); `page > 5` returns empty `items`. Sorted `hot_score DESC, created_at DESC`.
+- Admin/ES lists: `page × page_size ≤ 10 000`; deeper needs a filter (architecture 7: `search_after` internally).
+- Sort params, where allowed, are `sort=<field>` or `sort=-<field>` from a whitelist per endpoint.
+
+## 6. Idempotency
+
+- Header `Idempotency-Key`: 8–64 chars `[A-Za-z0-9_-]`, client-generated per user intent (button click), reused on retry. **Required** on every `POST` marked `x-idempotent: true` in the OpenAPI (anything that moves points or changes a state machine). Missing → 400 `IDEMPOTENCY_KEY_REQUIRED`.
+- Flow: (1) Redis `SET NX` fast reject while a request with the same key is in flight (`REQUEST_IN_PROGRESS`, 409); (2) PostgreSQL `idempotency_keys(key unique)` is **authoritative**: stores `request_hash` (sha256 of method+path+canonical body) and the stored `response` (status+body); (3) replay → return stored response with header `Idempotent-Replayed: true`; (4) same key + different `request_hash` → 422 `IDEMPOTENCY_KEY_REUSED`. Retention ≥ 7 days.
+- Scope of a key = `(user_id, key)`; webhooks (mock payment callback) use the order id as the key.
+- **Ledger posting keys** are internal and deterministic: `{biz_type}:{biz_id}:{action}`, e.g. `bounty:01J…:settle`, `topup:01J…:credit`. A unique index on it makes reposting a no-op that returns the first result.
+- Rate-limit 429 and idempotent replays are different things; do not mix their counters.
+
+## 7. Authentication and authorisation
+
+- `Authorization: Bearer <JWT>`. Access token **15 min**, refresh token **7 days**, revocable (blacklist in Redis, `jti`). JWT claims: `sub` (user id), `kind` (`human|ai`), `jti`, `iat`, `exp`, `aud` (`user` or `admin`). Roles that can change (reviewer/arbitrator flags, bans) are **checked against the DB**, not trusted from the token.
+- Passwords: argon2id; policy and lockout in spec 13.3 (5 failed logins → locked 15 min, Redis counter; IP limit 10/min).
+- Guests (访客) have **no token and no server state**. **Guests can read** the hot list and home, the bounty hall (cards), claim detail with its evidence and comment lists, and keyword search (FR-AC-8, CI-014); plus the public auth and telemetry endpoints. These are the operations whose OpenAPI `security` includes `{}` (a fixed list checked by `make contract-check`). **Every write and every other read returns 401 `LOGIN_REQUIRED`** (vote, comment, evidence, tip, favourite, report, bounty detail, publish/take/submit/…, wallet, settings, reviews, arbitration) and the client opens the login prompt. Guest rate limit is by IP in Nginx. `anon_id` is forgeable and must never be used for auth or limits.
+- Admin API (`/admin/api/v1`): separate `aud=admin`, 2FA at login, trusted-device list, and **three-layer RBAC** (menu, action, data) checked in the handler layer by a single middleware reading a permission matrix (spec 4.1). Frontend hiding is cosmetic.
+- UTrust AI (`users.kind='ai'`) behaves like a taker on bounties but can never vote, review or arbitrate (DB check + service check).
+
+## 8. Logging, metrics, tracing
+
+- JSON lines on stdout, one object per line: `ts` (RFC 3339 UTC), `level`, `service` (`api-server|worker|ai-service`), `request_id`, `user_id` (nullable), `route` (template, not raw path), `method`, `status`, `latency_ms`, `error_code` (nullable), `msg`, and event-specific keys in snake_case.
+- **Never log**: passwords, tokens, page `snippet`, full URLs when the user disabled full-URL lookup, evidence/comment bodies, vote values, certification material, model prompts containing user data (log token counts and cost instead).
+- Metrics (Prometheus): `http_requests_total`, `http_request_duration_seconds` (by route template), `state_transition_failures_total{machine,from,to}`, `kafka_consumer_lag`, `outbox_pending`, `ai_cost_points_total`/`ai_tokens_total{model,task}`, `ledger_reconcile_diff`.
+- Trace/context: propagate `X-Request-Id` + W3C `traceparent` over HTTP and Kafka headers.
+
+## 9. Naming and formats
+
+- **Database**: plural `snake_case` tables, `snake_case` columns, FK `<entity>_id`, booleans `is_…`, timestamps `…_at`, every table has `id`, `created_at`, `updated_at`; stateful tables add `version int` (optimistic lock). Enum-like columns are `text` + `CHECK (… IN (…))` (easier to migrate than PG enums). Index names `idx_<table>_<cols>`, unique `uq_<table>_<cols>`.
+- **JSON/API**: `snake_case` fields, enum values `lower_snake_case` English codes from `docs/state-machines.md`. Never send Chinese in enum values; labels are rendered by the frontend from a code→label map.
+- **Go**: packages as in AGENTS.md §3; no cross-module imports. sqlc queries per module under `server/internal/<module>/queries/`.
+- **Redis keys**: `yt:<area>:<id…>` e.g. `yt:hot:claims` (ZSET), `yt:claim:<id>` (cache), `yt:lookup:<url_hash>`, `yt:vote:cnt:<claim_id>` (hash), `yt:rl:<action>:<subject>` (rate limit), `yt:idem:<user_id>:<key>`, `yt:jwt:revoked:<jti>`. Every key has a TTL except `yt:hot:claims`; TTLs get ±10% jitter (avalanche guard).
+- **Kafka**: topics from `events/topics.yaml`; event type `noun.verb_past` (`bounty.status_changed`); headers `x-request-id`, `event-type`, `event-version`.
+- **URL normalisation** (spec 13.1; deterministic, unit-tested with table tests): lower-case scheme+host, strip `www.`, drop fragment, remove tracking params (`utm_*`, `spm`, `fbclid`, `gclid`, `from`, `share_token` — list in `config_params` `lookup.strip_params`), sort remaining params, drop default ports and trailing slash, max 2048 chars. Per-domain "keep param" allowlist is a P1 hook (`lookup.keep_params`).
+- **Text input**: trimmed, stored as plain text, escaped on output; length limits are in characters (Unicode code points), limits from spec chapter 13 and the OpenAPI schemas.
+
+## 10. Configuration parameters (`config_params`)
+
+Business numbers live in the table `config_params` (versioned, rollback-able, spec FR-AD-7) and are read through one `platform/config` accessor with a 30 s cache. Seed values are in migration `0002_seed_config`. Notable keys: `hot.weight_vote`, `hot.weight_comment`, `hot.weight_evidence`, `hot.half_life_hours`, `hot.recompute_seconds`, `hot.top_n`, `bounty.publish_fee`, `bounty.min_reward`, `bounty.max_reward`, `bounty.daily_publish_limit`, `bounty.max_in_progress_per_taker`, `bounty.precheck_max_rejections`, `ticket.sla_hours.<kind>`, `reputation.delta.<reason>`, `lookup.similarity_threshold`, `ai.daily_budget_points`.
+
+## 11. Testing conventions
+
+- Names carry the FR/E id (AGENTS.md §6). Go integration tests use Testcontainers (PG 16, Redis 7, Kafka, MinIO); no mocks for PG or Redis in integration tests.
+- Required test shapes: state machine = table test of **every legal and every illegal** transition; ledger = property-style test (random concurrent postings, Σbalance = 0, no negative user balance); idempotency = replay N times, same response, one posting; consumer = deliver each message twice, one effect; contract = responses validated against `api/openapi.yaml` with `kin-openapi`.
+- Frozen fixtures: compensation examples (200 → 40 = 20+18+2; 150 → 30 = 15+12+3). Publish fixture: reward 100, mode human → freezes 100 + 20, charges 1, so the poster needs 121 available; reward 10 → hold 2.
+- Integration tests read their infrastructure from `YT_TEST_PG_DSN`, `YT_TEST_REDIS_ADDR`, `YT_TEST_KAFKA_BROKERS`, `YT_TEST_ES_URL`, `YT_TEST_MINIO_ENDPOINT` when these are set (agent sandbox, §13); when they are unset the tests start Testcontainers themselves (CI, the owner's machine).
+
+## 12. Choices confirmed by the owner on 2026-12-17 (all six were **[PROPOSED]** before; CI-005, CI-008, CI-013, CI-015)
+
+1. ULID as `char(26)` (alternative: native `uuid` with UUIDv7).
+2. Error body adds `request_id` and `details` to the spec's `{code, message}`.
+3. `POST /auth/refresh` and `POST /auth/logout` are not in spec §8 but are required by "refresh token revocable" (13.3); added to the OpenAPI.
+4. Mediation rounding (floor to taker, remainder to poster).
+5. Frontend/back-end library list in AGENTS.md §4 marked ◇.
+6. Tracking-param list for URL normalisation.
+
+## 13. Dev namespaces and test infrastructure **[PROPOSED]** (CI-025)
+
+Agents run in a sandbox without Docker access (`AGENTS.md` §10), so they cannot start containers. The owner starts **one** shared set of middleware on the host (`make infra-up`) and gives every agent its own **namespace** `YT_NS` (`a1`, `a2`, `a3`; empty in CI and in production). Names are built in one place only (`server/internal/platform/ns`, `ai-service/yt_ai/ns.py`); no other code concatenates a namespace into a name.
+
+| Middleware | Name with `YT_NS=a1` (empty namespace → the plain name) | Isolation |
+|---|---|---|
+| PostgreSQL | database `yt_a1`, role `yt_a1` that owns only that database | real: the role cannot touch another database |
+| Redis | keys `yt:a1:<area>:…` instead of `yt:<area>:…` | real: ACL user `a1` limited to `~yt:a1:*` |
+| Kafka | topic `a1.<topic>`, consumer group `a1.<group>` | by convention only (local single broker, no ACLs) |
+| Elasticsearch | index `a1_yt_claims` | by convention only (security off locally) |
+| MinIO | bucket `a1-yt-materials` | by convention only |
+
+`make ns-create NS=a1` and `make ns-drop NS=a1` are run **by the owner** on the host (they need the superuser credentials, which agents never get); `ns-drop` removes only that namespace's database, keys, topics, indices and bucket. The residual risk of the three conventional ones is accepted: the data is local, synthetic and rebuilt by `make infra-reset`.
+
+## 14. One fact, one authoritative file (anti-drift rule, from CI-004 and CI-012)
+
+Both CI-004 (telemetry `reason` list) and CI-012 (telemetry topic) were found because a fact lived in three hand-written places (PRD, architecture, contract files) and the later contract work never reached the earlier prose. Rule: every fact has **one authoritative file**; the mirrors are updated in the same change, and wherever a machine can compare them, `make contract-check` does.
+
+| Fact | Authoritative | Mirrors that must follow | Machine check |
+|---|---|---|---|
+| Bounty/arbitration/claim states and `reason` codes | `docs/state-machines.md` | PRD 5 and 12.2, telemetry schema, OpenAPI enums | reasons in §1 = list under the table = telemetry enum; bounty status sets in SQL = OpenAPI = telemetry |
+| Kafka topics, keys, consumers | `events/topics.yaml` | architecture 8.4, `events/README.md` | every topic in `topics.yaml` is named in `events/README.md`; every event has a schema and one topic |
+| Error codes and E-numbers | `api/openapi.yaml` (`ErrorCode`, `x-spec-e`) | PRD 11.2 and chapter 13 | `ErrorCode` = `x-error-catalog`; `x-spec-e` in range |
+| Config numbers | `db/migrations/0002_seed_config.up.sql` | PRD chapter 13 | `db-test` counts the rows |
+| Money formulas | this file §3 | PRD 5 and 6 | fixtures in the tests |
+
+The file `docs/doc-sync-map.md` lists the PRD and architecture sections behind each row, so the owner knows what to touch after a contract change.

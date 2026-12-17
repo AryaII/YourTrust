@@ -1,0 +1,21 @@
+# Code owners (CI-025). Replace ARYAII with your own GitHub username (keep the @) before the first push.
+# With "Require review from Code Owners" switched on in the branch rule, GitHub will not let a pull request that touches
+# these paths be merged without the owner's approval. Everything else is reviewed by the review agent and merged by the owner.
+
+*                               @ARYAII
+
+# contract and rules: only the owner changes them
+/AGENTS.md                      @ARYAII
+/api/                           @ARYAII
+/events/                        @ARYAII
+/db/migrations/                 @ARYAII
+/db/tests/                      @ARYAII
+/docs/state-machines.md         @ARYAII
+/docs/conventions.md            @ARYAII
+/docs/doc-sync-map.md           @ARYAII
+/tools/contract_check.py        @ARYAII
+
+# safety kit and pipeline
+/.claude/                       @ARYAII
+/.devcontainer/                 @ARYAII
+/.github/                       @ARYAII

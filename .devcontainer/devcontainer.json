@@ -1,0 +1,40 @@
+{
+  // Agent sandbox for YourTrust. UNTESTED template: no Docker was available when it was written (see docs/contract-issues.md CI-025).
+  // What it gives an agent: only this repository folder, no Docker socket, no host home folder, no SSH keys,
+  // an outbound network allow-list (init-firewall.sh) and a root-owned policy that the agent cannot edit.
+  "name": "yourtrust-agent-sandbox",
+  "build": { "dockerfile": "Dockerfile", "context": ".." },
+  "remoteUser": "vscode",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
+  "workspaceFolder": "/workspace",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "22" },
+    "ghcr.io/devcontainers/features/go:1": { "version": "1.23" },
+    "ghcr.io/devcontainers/features/python:1": { "version": "3.12" },
+    "ghcr.io/anthropics/devcontainer-features/claude-code:1.0": {}
+  },
+  "runArgs": [
+    "--env-file", "${localWorkspaceFolder}/../agent.env",     // lives NEXT TO the clone folder, not inside it: the agent sees the variables, never the file; written by `make ns-create NS=a1` on the host
+    "--add-host=host.docker.internal:host-gateway",           // how the container reaches the middleware that runs on the host
+    "--cap-add=NET_ADMIN", "--cap-add=NET_RAW",               // needed only by init-firewall.sh; the agent user cannot use them
+    "--memory=6g", "--cpus=3", "--pids-limit=2048"
+  ],
+  "mounts": [
+    // Claude Code login + settings live in a named volume, not in a host folder
+    "source=claude-code-config-${devcontainerId},target=/home/vscode/.claude,type=volume"
+  ],
+  "containerEnv": {
+    "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
+    "DISABLE_AUTOUPDATER": "1",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "YT_SANDBOX": "1"
+  },
+  // one-time setup: git uses the GH_TOKEN of agent.env through the gh credential helper; commit identity of the machine account
+  "postCreateCommand": "gh auth setup-git && git config --global user.name \"$AGENT_GIT_NAME\" && git config --global user.email \"$AGENT_GIT_EMAIL\"",
+  "postStartCommand": "sudo /usr/local/bin/init-firewall.sh",
+  "customizations": {
+    "vscode": {
+      "extensions": ["anthropic.claude-code", "golang.go", "ms-python.python", "dbaeumer.vscode-eslint", "esbenp.prettier-vscode"]
+    }
+  }
+}

@@ -1,0 +1,1494 @@
+{
+  "version": 1,
+  "source": "PRD v1.4 + milestone plan v1.2",
+  "rules": [
+    "A coding agent may change ONLY `passes` (false -> true) and `evidence` of the feature it finished. Never edit ids, titles, priority, milestone, owner or test_pattern; ask the owner through docs/contract-issues.md.",
+    "`passes` may become true only when every test matching test_pattern (and every related exception E-number test) is green in CI. `evidence` = {\"commit\": sha, \"tests\": [names], \"journal\": entry file}.",
+    "Work in milestone order (M0..M8); P2 items start only after M7 gate or when the owner says so.",
+    "Counts are checked by tools/contract_check.py: 62 FR + 10 NFR.",
+    "Items with `\"batch\": \"ai-agent\"` belong to the AI agent batch that is built last (end of P1, before M8); until then publishing a bounty with mode=ai returns AI_UNAVAILABLE. Do not start them earlier."
+  ],
+  "features": [
+    {
+      "id": "FR-PL-1",
+      "title_zh": "插件按网址精确匹配，未命中再检索相似说法",
+      "title_en": "Page lookup: exact URL match, then similar-claim search",
+      "priority": "P0",
+      "milestone": "M2",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.1 FR-PL-1",
+      "related_exceptions": [
+        "E13",
+        "E29",
+        "E56"
+      ],
+      "test_pattern": {
+        "go": "TestFR_PL_1",
+        "python": "test_fr_pl_1",
+        "ts": "describe('FR-PL-1'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-PL-2",
+      "title_zh": "侧边栏默认只展示 3 条事实证据，投票前不显示票数",
+      "title_en": "Sidebar shows 3 evidences, no stats before voting",
+      "priority": "P0",
+      "milestone": "M4",
+      "owner": "C",
+      "supporting": [
+        "B"
+      ],
+      "spec": "PRD 3.1 FR-PL-2",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_PL_2",
+        "python": "test_fr_pl_2",
+        "ts": "describe('FR-PL-2'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-PL-3",
+      "title_zh": "投票后才展示 AI 总结（未投票 403）",
+      "title_en": "AI summary only after voting",
+      "priority": "P0",
+      "milestone": "M3",
+      "owner": "D",
+      "supporting": [
+        "B",
+        "C"
+      ],
+      "spec": "PRD 3.1 FR-PL-3",
+      "related_exceptions": [
+        "E58"
+      ],
+      "test_pattern": {
+        "go": "TestFR_PL_3",
+        "python": "test_fr_pl_3",
+        "ts": "describe('FR-PL-3'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-PL-4",
+      "title_zh": "插件隐私设置：关闭完整网址、关闭自动提示、不查询名单、清除记录",
+      "title_en": "Plugin privacy settings",
+      "priority": "P0",
+      "milestone": "M4",
+      "owner": "C",
+      "supporting": [
+        "B"
+      ],
+      "spec": "PRD 3.1 FR-PL-4",
+      "related_exceptions": [
+        "E11",
+        "E12"
+      ],
+      "test_pattern": {
+        "go": "TestFR_PL_4",
+        "python": "test_fr_pl_4",
+        "ts": "describe('FR-PL-4'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-PL-5",
+      "title_zh": "页面与说法的关联由用户确认（幂等绑定）",
+      "title_en": "User-confirmed URL-to-claim binding",
+      "priority": "P0",
+      "milestone": "M2",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.1 FR-PL-5",
+      "related_exceptions": [
+        "E14",
+        "E27"
+      ],
+      "test_pattern": {
+        "go": "TestFR_PL_5",
+        "python": "test_fr_pl_5",
+        "ts": "describe('FR-PL-5'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-PL-6",
+      "title_zh": "AI 辅助判断候选是否同一说法",
+      "title_en": "AI-assisted same-claim judgement",
+      "priority": "P1",
+      "milestone": "M6",
+      "owner": "D",
+      "supporting": [
+        "B",
+        "C"
+      ],
+      "spec": "PRD 3.1 FR-PL-6",
+      "related_exceptions": [
+        "E15"
+      ],
+      "test_pattern": {
+        "go": "TestFR_PL_6",
+        "python": "test_fr_pl_6",
+        "ts": "describe('FR-PL-6'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-CL-1",
+      "title_zh": "热点首页按热度排序（Redis ZSET，刷新 ≤ 1 分钟）",
+      "title_en": "Hot list by hot score",
+      "priority": "P0",
+      "milestone": "M2",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.2 FR-CL-1",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_CL_1",
+        "python": "test_fr_cl_1",
+        "ts": "describe('FR-CL-1'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-CL-2",
+      "title_zh": "两个搜索框：关键词搜索与网址查询；发起说法",
+      "title_en": "Keyword search and URL lookup; create claim",
+      "priority": "P0",
+      "milestone": "M2",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.2 FR-CL-2",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_CL_2",
+        "python": "test_fr_cl_2",
+        "ts": "describe('FR-CL-2'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-CL-3",
+      "title_zh": "说法页：喜爱度与可信度两条独立百分比条；评论",
+      "title_en": "Claim page with two independent percentage bars; comments",
+      "priority": "P0",
+      "milestone": "M2",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.2 FR-CL-3",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_CL_3",
+        "python": "test_fr_cl_3",
+        "ts": "describe('FR-CL-3'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-CL-4",
+      "title_zh": "每类投票一人一票，可修改，5 秒内更新统计",
+      "title_en": "One vote per kind, editable, stats within 5 s",
+      "priority": "P0",
+      "milestone": "M2",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.2 FR-CL-4",
+      "related_exceptions": [
+        "E33"
+      ],
+      "test_pattern": {
+        "go": "TestFR_CL_4",
+        "python": "test_fr_cl_4",
+        "ts": "describe('FR-CL-4'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-CL-5",
+      "title_zh": "证据必须有来源链接或材料；评论与证据分开",
+      "title_en": "Evidence needs source or material",
+      "priority": "P0",
+      "milestone": "M2",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.2 FR-CL-5",
+      "related_exceptions": [
+        "E31",
+        "E52"
+      ],
+      "test_pattern": {
+        "go": "TestFR_CL_5",
+        "python": "test_fr_cl_5",
+        "ts": "describe('FR-CL-5'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-CL-6",
+      "title_zh": "打赏证据（幂等，不影响信誉）",
+      "title_en": "Tip evidence",
+      "priority": "P1",
+      "milestone": "M5",
+      "owner": "A",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.2 FR-CL-6",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_CL_6",
+        "python": "test_fr_cl_6",
+        "ts": "describe('FR-CL-6'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-CL-7",
+      "title_zh": "收藏说法和悬赏",
+      "title_en": "Favourites",
+      "priority": "P2",
+      "milestone": "P2",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.2 FR-CL-7",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_CL_7",
+        "python": "test_fr_cl_7",
+        "ts": "describe('FR-CL-7'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-RV-1",
+      "title_zh": "评审团 3 人独立投票，2 票通过",
+      "title_en": "Review panel of 3, 2 votes",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.3 FR-RV-1",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_RV_1",
+        "python": "test_fr_rv_1",
+        "ts": "describe('FR-RV-1'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-RV-2",
+      "title_zh": "评审理由署名公开",
+      "title_en": "Signed public review reasons",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.3 FR-RV-2",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_RV_2",
+        "python": "test_fr_rv_2",
+        "ts": "describe('FR-RV-2'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-RV-3",
+      "title_zh": "定论条件：权威一手来源加 2 条独立证据，或评审意见一致",
+      "title_en": "Verdict conditions",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "B",
+      "supporting": [],
+      "spec": "PRD 3.3 FR-RV-3",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_RV_3",
+        "python": "test_fr_rv_3",
+        "ts": "describe('FR-RV-3'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-RV-4",
+      "title_zh": "暂定 → 48 小时观察期 → 定论，并结算信誉",
+      "title_en": "Provisional → final with reputation settlement",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "B",
+      "supporting": [
+        "A"
+      ],
+      "spec": "PRD 3.3 FR-RV-4",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_RV_4",
+        "python": "test_fr_rv_4",
+        "ts": "describe('FR-RV-4'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-RV-5",
+      "title_zh": "定论可被新证据推翻，信誉重算可重试、幂等",
+      "title_en": "Overturn and idempotent reputation recompute",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "B",
+      "supporting": [],
+      "spec": "PRD 3.3 FR-RV-5",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_RV_5",
+        "python": "test_fr_rv_5",
+        "ts": "describe('FR-RV-5'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-RV-6",
+      "title_zh": "信誉按领域计算，不能购买、转让、兑换",
+      "title_en": "Domain reputation, not purchasable",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "B",
+      "supporting": [],
+      "spec": "PRD 3.3 FR-RV-6",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_RV_6",
+        "python": "test_fr_rv_6",
+        "ts": "describe('FR-RV-6'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-RV-7",
+      "title_zh": "信誉加减分用固定步长，参数可配",
+      "title_en": "Fixed reputation steps, configurable",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "B",
+      "supporting": [],
+      "spec": "PRD 3.3 FR-RV-7",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_RV_7",
+        "python": "test_fr_rv_7",
+        "ts": "describe('FR-RV-7'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-RV-8",
+      "title_zh": "评审异议仲裁：评审 2:1（属实对不实，两个方向都可以）时，落单的评审员可申请仲裁；无补偿、无调解、无积分变动",
+      "title_en": "Review-dissent arbitration for the lone reviewer of a 2:1 panel (supported vs refuted, either direction; no compensation, no mediation, no points)",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "A",
+      "supporting": [
+        "B",
+        "C"
+      ],
+      "spec": "PRD 3.3 FR-RV-8",
+      "related_exceptions": [
+        "E63",
+        "E64"
+      ],
+      "test_pattern": {
+        "go": "TestFR_RV_8",
+        "python": "test_fr_rv_8",
+        "ts": "describe('FR-RV-8'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-BT-1",
+      "title_zh": "发布悬赏：冻结赏金并扣 1 积分发布费；真人悬赏同时冻结订单费 20% 作仲裁补偿金，悬赏结束时退回或划转；可用积分不足则不能发布",
+      "title_en": "Publish bounty: freeze reward, charge fee; human bounties also freeze a 20% compensation hold that is unfrozen or paid out when the bounty ends",
+      "priority": "P0",
+      "milestone": "M1",
+      "owner": "A",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.4 FR-BT-1",
+      "related_exceptions": [
+        "E1"
+      ],
+      "test_pattern": {
+        "go": "TestFR_BT_1",
+        "python": "test_fr_bt_1",
+        "ts": "describe('FR-BT-1'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-BT-2",
+      "title_zh": "发布费 1 积分，任何终态都不退",
+      "title_en": "Publish fee never refunded",
+      "priority": "P0",
+      "milestone": "M1",
+      "owner": "A",
+      "supporting": [],
+      "spec": "PRD 3.4 FR-BT-2",
+      "related_exceptions": [
+        "E2"
+      ],
+      "test_pattern": {
+        "go": "TestFR_BT_2",
+        "python": "test_fr_bt_2",
+        "ts": "describe('FR-BT-2'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-BT-3",
+      "title_zh": "接单限制：信誉门槛、不能接自己的、AI 专属真人不能接",
+      "title_en": "Take restrictions",
+      "priority": "P0",
+      "milestone": "M1",
+      "owner": "A",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.4 FR-BT-3",
+      "related_exceptions": [
+        "E49",
+        "E50",
+        "E59",
+        "E60"
+      ],
+      "test_pattern": {
+        "go": "TestFR_BT_3",
+        "python": "test_fr_bt_3",
+        "ts": "describe('FR-BT-3'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-BT-4",
+      "title_zh": "无人接单或截止前未提交 → 自动退款",
+      "title_en": "Timeout refund",
+      "priority": "P0",
+      "milestone": "M1",
+      "owner": "A",
+      "supporting": [],
+      "spec": "PRD 3.4 FR-BT-4",
+      "related_exceptions": [
+        "E2",
+        "E3",
+        "E53"
+      ],
+      "test_pattern": {
+        "go": "TestFR_BT_4",
+        "python": "test_fr_bt_4",
+        "ts": "describe('FR-BT-4'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-BT-5",
+      "title_zh": "提交证据先经 AI 初审，最多退回 2 次，第 3 次重新开放",
+      "title_en": "AI precheck, max 2 returns, reopen on 3rd",
+      "priority": "P0",
+      "milestone": "M3",
+      "owner": "D",
+      "supporting": [
+        "A"
+      ],
+      "spec": "PRD 3.4 FR-BT-5",
+      "related_exceptions": [
+        "E4",
+        "E61"
+      ],
+      "test_pattern": {
+        "go": "TestFR_BT_5",
+        "python": "test_fr_bt_5",
+        "ts": "describe('FR-BT-5'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-BT-6",
+      "title_zh": "发起人验收通过/不通过；48 小时未操作视为通过",
+      "title_en": "Acceptance by poster; auto-accept at 48 h",
+      "priority": "P0",
+      "milestone": "M1",
+      "owner": "A",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.4 FR-BT-6",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_BT_6",
+        "python": "test_fr_bt_6",
+        "ts": "describe('FR-BT-6'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-BT-7",
+      "title_zh": "接单人接受结果或申请仲裁；48 小时无回应视为接受",
+      "title_en": "Taker accepts or requests arbitration",
+      "priority": "P0",
+      "milestone": "M1",
+      "owner": "A",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.4 FR-BT-7",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_BT_7",
+        "python": "test_fr_bt_7",
+        "ts": "describe('FR-BT-7'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-BT-8",
+      "title_zh": "验收后双方互评，计入服务评分，不影响信誉",
+      "title_en": "Mutual service ratings",
+      "priority": "P2",
+      "milestone": "P2",
+      "owner": "A",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.4 FR-BT-8",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_BT_8",
+        "python": "test_fr_bt_8",
+        "ts": "describe('FR-BT-8'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-BT-9",
+      "title_zh": "悬赏结果 30 天后自动公开",
+      "title_en": "Result public after 30 days",
+      "priority": "P2",
+      "milestone": "P2",
+      "owner": "A",
+      "supporting": [],
+      "spec": "PRD 3.4 FR-BT-9",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_BT_9",
+        "python": "test_fr_bt_9",
+        "ts": "describe('FR-BT-9'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-BT-10",
+      "title_zh": "悬赏详情拆成发起人视角和接单人视角",
+      "title_en": "Poster vs taker views",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "A",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.4 FR-BT-10",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_BT_10",
+        "python": "test_fr_bt_10",
+        "ts": "describe('FR-BT-10'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-BT-11",
+      "title_zh": "悬赏详情展示 UTrust AI 核实过程摘要",
+      "title_en": "UTrust AI process summary",
+      "priority": "P2",
+      "milestone": "P2",
+      "owner": "D",
+      "supporting": [
+        "A",
+        "C"
+      ],
+      "spec": "PRD 3.4 FR-BT-11",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_BT_11",
+        "python": "test_fr_bt_11",
+        "ts": "describe('FR-BT-11'"
+      },
+      "passes": false,
+      "evidence": null,
+      "batch": "ai-agent"
+    },
+    {
+      "id": "FR-AR-1",
+      "title_zh": "申请仲裁：每单一次；20% 补偿金已在发布悬赏时冻结，申请时不再检查发起人余额；仲裁期间赏金和补偿金冻结",
+      "title_en": "Arbitration request, once per bounty; the 20% hold was frozen at publish, no balance check at request",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "A",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.5 FR-AR-1",
+      "related_exceptions": [
+        "E6"
+      ],
+      "test_pattern": {
+        "go": "TestFR_AR_1",
+        "python": "test_fr_ar_1",
+        "ts": "describe('FR-AR-1'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AR-2",
+      "title_zh": "3 名无利益关系的仲裁员随机指派，理由署名",
+      "title_en": "3 arbitrators, random, signed",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "A",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.5 FR-AR-2",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_AR_2",
+        "python": "test_fr_ar_2",
+        "ts": "describe('FR-AR-2'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AR-3",
+      "title_zh": "调解最多 3 次，接单人分得 70/60/50%",
+      "title_en": "Up to 3 mediation rounds 70/60/50",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "A",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.5 FR-AR-3",
+      "related_exceptions": [
+        "E8"
+      ],
+      "test_pattern": {
+        "go": "TestFR_AR_3",
+        "python": "test_fr_ar_3",
+        "ts": "describe('FR-AR-3'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AR-4",
+      "title_zh": "48 小时无操作的自动处理：陈述超时视为败诉并自动结案，超时任务幂等",
+      "title_en": "48 h auto-handling; statement timeout = deemed to lose, auto-close",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "A",
+      "supporting": [],
+      "spec": "PRD 3.5 FR-AR-4",
+      "related_exceptions": [
+        "E7",
+        "E8",
+        "E64"
+      ],
+      "test_pattern": {
+        "go": "TestFR_AR_4",
+        "python": "test_fr_ar_4",
+        "ts": "describe('FR-AR-4'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AR-5",
+      "title_zh": "裁决时发起人败诉且双方都未接受调解：从发布时冻结的 20% 中划转补偿（10% 接单人、各 3% 仲裁员、余额归平台）；其余结局退回发起人",
+      "title_en": "Compensation paid from the 20% hold frozen at publish when the poster loses; released otherwise",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "A",
+      "supporting": [],
+      "spec": "PRD 3.5 FR-AR-5",
+      "related_exceptions": [
+        "E9"
+      ],
+      "test_pattern": {
+        "go": "TestFR_AR_5",
+        "python": "test_fr_ar_5",
+        "ts": "describe('FR-AR-5'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AR-6",
+      "title_zh": "仲裁员回避并补派",
+      "title_en": "Arbitrator recusal",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "A",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.5 FR-AR-6",
+      "related_exceptions": [
+        "E10"
+      ],
+      "test_pattern": {
+        "go": "TestFR_AR_6",
+        "python": "test_fr_ar_6",
+        "ts": "describe('FR-AR-6'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-MD-1",
+      "title_zh": "任何人可举报；举报人匿名；重复举报合并",
+      "title_en": "Reporting, anonymous, merged",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.6 FR-MD-1",
+      "related_exceptions": [
+        "E16"
+      ],
+      "test_pattern": {
+        "go": "TestFR_MD_1",
+        "python": "test_fr_md_1",
+        "ts": "describe('FR-MD-1'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-MD-2",
+      "title_zh": "AI 初筛给出建议，仅供参考",
+      "title_en": "AI screening, advisory only",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "D",
+      "supporting": [
+        "B"
+      ],
+      "spec": "PRD 3.6 FR-MD-2",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_MD_2",
+        "python": "test_fr_md_2",
+        "ts": "describe('FR-MD-2'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-MD-3",
+      "title_zh": "工单进度可见",
+      "title_en": "Ticket progress visible",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.6 FR-MD-3",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_MD_3",
+        "python": "test_fr_md_3",
+        "ts": "describe('FR-MD-3'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-MD-4",
+      "title_zh": "处罚表：固定扣分，删除仅用于泄露隐私或违法内容",
+      "title_en": "Penalty table",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "B",
+      "supporting": [],
+      "spec": "PRD 3.6 FR-MD-4",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_MD_4",
+        "python": "test_fr_md_4",
+        "ts": "describe('FR-MD-4'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-MD-5",
+      "title_zh": "7 天内可申诉一次，复核人不得是原处理人",
+      "title_en": "Appeal within 7 days",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.6 FR-MD-5",
+      "related_exceptions": [
+        "E21",
+        "E22"
+      ],
+      "test_pattern": {
+        "go": "TestFR_MD_5",
+        "python": "test_fr_md_5",
+        "ts": "describe('FR-MD-5'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-MD-6",
+      "title_zh": "审核中心统一入口",
+      "title_en": "Moderation centre entry",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.6 FR-MD-6",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_MD_6",
+        "python": "test_fr_md_6",
+        "ts": "describe('FR-MD-6'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AC-1",
+      "title_zh": "注册登录：昵称、邮箱或手机号、密码",
+      "title_en": "Register and login",
+      "priority": "P0",
+      "milestone": "M2",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.7 FR-AC-1",
+      "related_exceptions": [
+        "E37"
+      ],
+      "test_pattern": {
+        "go": "TestFR_AC_1",
+        "python": "test_fr_ac_1",
+        "ts": "describe('FR-AC-1'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AC-2",
+      "title_zh": "认证申请：实名、领域、媒体",
+      "title_en": "Certification",
+      "priority": "P2",
+      "milestone": "P2",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.7 FR-AC-2",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_AC_2",
+        "python": "test_fr_ac_2",
+        "ts": "describe('FR-AC-2'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AC-3",
+      "title_zh": "积分充值（模拟支付），回调重复只入账一次",
+      "title_en": "Top-up with idempotent callback",
+      "priority": "P0",
+      "milestone": "M1",
+      "owner": "A",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.7 FR-AC-3",
+      "related_exceptions": [
+        "E42",
+        "E43"
+      ],
+      "test_pattern": {
+        "go": "TestFR_AC_3",
+        "python": "test_fr_ac_3",
+        "ts": "describe('FR-AC-3'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AC-4",
+      "title_zh": "积分商城（虚拟商品，不限量）",
+      "title_en": "Points shop",
+      "priority": "P2",
+      "milestone": "P2",
+      "owner": "A",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.7 FR-AC-4",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_AC_4",
+        "python": "test_fr_ac_4",
+        "ts": "describe('FR-AC-4'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AC-5",
+      "title_zh": "通知中心与红点",
+      "title_en": "Notifications",
+      "priority": "P2",
+      "milestone": "P2",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.7 FR-AC-5",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_AC_5",
+        "python": "test_fr_ac_5",
+        "ts": "describe('FR-AC-5'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AC-6",
+      "title_zh": "设置页：评审员/仲裁员开关、插件隐私设置",
+      "title_en": "Settings",
+      "priority": "P2",
+      "milestone": "P2",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.7 FR-AC-6",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_AC_6",
+        "python": "test_fr_ac_6",
+        "ts": "describe('FR-AC-6'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AC-7",
+      "title_zh": "个人主页",
+      "title_en": "Profile page",
+      "priority": "P2",
+      "milestone": "P2",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.7 FR-AC-7",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_AC_7",
+        "python": "test_fr_ac_7",
+        "ts": "describe('FR-AC-7'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AC-8",
+      "title_zh": "访客模式：可读热点首页、悬赏广场、说法详情、关键词搜索；所有写操作（投票、评论、证据、悬赏、收藏、举报、充值等）必须先登录；anon_id 本地生成，不与账号合并",
+      "title_en": "Guest mode: read home, bounty hall, claim detail and search; every write needs login; local anon_id",
+      "priority": "P0",
+      "milestone": "M2",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 3.7 FR-AC-8",
+      "related_exceptions": [
+        "E14"
+      ],
+      "test_pattern": {
+        "go": "TestFR_AC_8",
+        "python": "test_fr_ac_8",
+        "ts": "describe('FR-AC-8'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AD-1",
+      "title_zh": "后台工单队列：乐观锁领取，批量领取与转交",
+      "title_en": "Admin ticket queue with optimistic-lock claim",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 4.2 FR-AD-1",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_AD_1",
+        "python": "test_fr_ad_1",
+        "ts": "describe('FR-AD-1'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AD-2",
+      "title_zh": "工单处理规则：依据 ≥ 10 字，查看举报人写审计",
+      "title_en": "Ticket handling rules",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 4.2 FR-AD-2",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_AD_2",
+        "python": "test_fr_ad_2",
+        "ts": "describe('FR-AD-2'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AD-3",
+      "title_zh": "内容管理与二人审批（定论重算、强制结束）",
+      "title_en": "Content management and two-person approval",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 4.2 FR-AD-3",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_AD_3",
+        "python": "test_fr_ad_3",
+        "ts": "describe('FR-AD-3'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AD-4",
+      "title_zh": "仲裁与评审调度",
+      "title_en": "Arbitration/review scheduling",
+      "priority": "P2",
+      "milestone": "P2",
+      "owner": "B",
+      "supporting": [
+        "A",
+        "C"
+      ],
+      "spec": "PRD 4.2 FR-AD-4",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_AD_4",
+        "python": "test_fr_ad_4",
+        "ts": "describe('FR-AD-4'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AD-5",
+      "title_zh": "用户与信誉管理",
+      "title_en": "Users and reputation admin",
+      "priority": "P2",
+      "milestone": "P2",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 4.2 FR-AD-5",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_AD_5",
+        "python": "test_fr_ad_5",
+        "ts": "describe('FR-AD-5'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AD-6",
+      "title_zh": "积分对账与调账",
+      "title_en": "Ledger reconcile and adjust",
+      "priority": "P1",
+      "milestone": "M5",
+      "owner": "A",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 4.2 FR-AD-6",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_AD_6",
+        "python": "test_fr_ad_6",
+        "ts": "describe('FR-AD-6'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AD-7",
+      "title_zh": "规则配置：参数、商品、公告，版本可回滚",
+      "title_en": "Rule configuration with rollback",
+      "priority": "P2",
+      "milestone": "P2",
+      "owner": "A",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 4.2 FR-AD-7",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_AD_7",
+        "python": "test_fr_ad_7",
+        "ts": "describe('FR-AD-7'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AD-8",
+      "title_zh": "UTrust AI 监控与停用",
+      "title_en": "UTrust AI monitoring",
+      "priority": "P2",
+      "milestone": "P2",
+      "owner": "A",
+      "supporting": [
+        "D",
+        "C"
+      ],
+      "spec": "PRD 4.2 FR-AD-8",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_AD_8",
+        "python": "test_fr_ad_8",
+        "ts": "describe('FR-AD-8'"
+      },
+      "passes": false,
+      "evidence": null,
+      "batch": "ai-agent"
+    },
+    {
+      "id": "FR-AD-9",
+      "title_zh": "审计日志（只读，仅超管）",
+      "title_en": "Audit log",
+      "priority": "P2",
+      "milestone": "P2",
+      "owner": "B",
+      "supporting": [
+        "C"
+      ],
+      "spec": "PRD 4.2 FR-AD-9",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_AD_9",
+        "python": "test_fr_ad_9",
+        "ts": "describe('FR-AD-9'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "FR-AD-10",
+      "title_zh": "管理规章",
+      "title_en": "Admin handbook",
+      "priority": "P2",
+      "milestone": "P2",
+      "owner": "C",
+      "supporting": [],
+      "spec": "PRD 4.2 FR-AD-10",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestFR_AD_10",
+        "python": "test_fr_ad_10",
+        "ts": "describe('FR-AD-10'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "NFR-SKEL",
+      "title_zh": "docker compose 一键拉起；健康检查；CI 全绿；迁移可回滚",
+      "title_en": "Skeleton, compose, CI, migrations",
+      "priority": "P0",
+      "milestone": "M0",
+      "owner": "A",
+      "supporting": [
+        "B",
+        "C",
+        "D"
+      ],
+      "spec": "PRD 9 部署（Docker）",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestNfrSkel",
+        "python": "test_nfr_skel",
+        "ts": "describe('NFR-SKEL'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "NFR-SEC",
+      "title_zh": "密码哈希、JWT 过期、三层 RBAC、接口限流、参数化查询、输入校验、后台二次验证",
+      "title_en": "Security baseline",
+      "priority": "P0",
+      "milestone": "M2",
+      "owner": "B",
+      "supporting": [
+        "A"
+      ],
+      "spec": "PRD 9 安全",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestNfrSec",
+        "python": "test_nfr_sec",
+        "ts": "describe('NFR-SEC'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "NFR-CONC",
+      "title_zh": "同一悬赏并发状态转换只有一个成功（100 并发接单恰好 1 个成功）",
+      "title_en": "Concurrency control",
+      "priority": "P0",
+      "milestone": "M1",
+      "owner": "A",
+      "supporting": [],
+      "spec": "PRD 9 并发",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestNfrConc",
+        "python": "test_nfr_conc",
+        "ts": "describe('NFR-CONC'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "NFR-CONS",
+      "title_zh": "积分强一致；调用重放测试；热度和统计最终一致 ≤ 5 秒",
+      "title_en": "Consistency and replay",
+      "priority": "P0",
+      "milestone": "M1",
+      "owner": "A",
+      "supporting": [
+        "B"
+      ],
+      "spec": "PRD 9 一致性",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestNfrCons",
+        "python": "test_nfr_cons",
+        "ts": "describe('NFR-CONS'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "NFR-CACHE",
+      "title_zh": "Redis 缓存：过期、击穿、雪崩防护；Redis 挂掉读降级到 PG；命中率 ≥ 90%",
+      "title_en": "Cache",
+      "priority": "P0",
+      "milestone": "M2",
+      "owner": "B",
+      "supporting": [],
+      "spec": "PRD 9 缓存",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestNfrCache",
+        "python": "test_nfr_cache",
+        "ts": "describe('NFR-CACHE'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "NFR-GW",
+      "title_zh": "Nginx：反向代理、静态资源、限流（429）、HTTPS 终结",
+      "title_en": "Gateway",
+      "priority": "P0",
+      "milestone": "M0",
+      "owner": "A",
+      "supporting": [],
+      "spec": "PRD 9 网关",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestNfrGw",
+        "python": "test_nfr_gw",
+        "ts": "describe('NFR-GW'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "NFR-MQ",
+      "title_zh": "Kafka 异步任务：消费者幂等、失败重试、死信队列、不丢不重",
+      "title_en": "Messaging",
+      "priority": "P1",
+      "milestone": "M5",
+      "owner": "A",
+      "supporting": [
+        "D"
+      ],
+      "spec": "PRD 9 消息队列",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestNfrMq",
+        "python": "test_nfr_mq",
+        "ts": "describe('NFR-MQ'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "NFR-ES",
+      "title_zh": "ES 中文分词检索；索引重建脚本；ES 不可用退回 pg_trgm",
+      "title_en": "Search",
+      "priority": "P1",
+      "milestone": "M6",
+      "owner": "B",
+      "supporting": [],
+      "spec": "PRD 9 搜索",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestNfrEs",
+        "python": "test_nfr_es",
+        "ts": "describe('NFR-ES'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "NFR-EVT",
+      "title_zh": "埋点采集链路：批量上报、校验、幂等落库、按日分区",
+      "title_en": "Telemetry pipeline",
+      "priority": "P1",
+      "milestone": "M7",
+      "owner": "A",
+      "supporting": [
+        "B",
+        "C"
+      ],
+      "spec": "PRD 12 埋点",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestNfrEvt",
+        "python": "test_nfr_evt",
+        "ts": "describe('NFR-EVT'"
+      },
+      "passes": false,
+      "evidence": null
+    },
+    {
+      "id": "NFR-PERF",
+      "title_zh": "读接口 P99 ≤ 200 ms，写接口 P99 ≤ 500 ms；读峰值 2000 QPS（k6 报告）",
+      "title_en": "Performance report",
+      "priority": "P1",
+      "milestone": "M8",
+      "owner": "A",
+      "supporting": [],
+      "spec": "PRD 9 性能",
+      "related_exceptions": [],
+      "test_pattern": {
+        "go": "TestNfrPerf",
+        "python": "test_nfr_perf",
+        "ts": "describe('NFR-PERF'"
+      },
+      "passes": false,
+      "evidence": null
+    }
+  ]
+}

@@ -1,0 +1,1421 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://yourtrust.local/events/schemas/telemetry.v1.json",
+  "title": "Telemetry event v1 (spec chapter 12)",
+  "description": "One telemetry event. Common fields at top level, event-specific fields under `props`. Unknown event_name or props that do not match -> dropped and counted (never an error to the user). `server` events are produced by services through the outbox; `POST /api/v1/events` accepts only events whose x-clients contains plugin or web.",
+  "type": "object",
+  "$defs": {
+    "ulid": {
+      "type": "string",
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+    }
+  },
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "event_time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "user_id": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ulid"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "anon_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "session_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 64
+    },
+    "client": {
+      "type": "string",
+      "enum": [
+        "plugin",
+        "web",
+        "admin",
+        "server"
+      ]
+    },
+    "app_version": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 32
+    },
+    "request_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 64
+    },
+    "event_name": {
+      "type": "string"
+    },
+    "props": {
+      "type": "object"
+    },
+    "received_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "event_id",
+    "event_name",
+    "event_time",
+    "client"
+  ],
+  "unevaluatedProperties": false,
+  "oneOf": [
+    {
+      "title": "panel_opened",
+      "description": "端：plugin；优先级：P0；支撑指标：打开次数",
+      "x-clients": [
+        "plugin"
+      ],
+      "x-priority": "P0",
+      "properties": {
+        "event_name": {
+          "const": "panel_opened"
+        },
+        "client": {
+          "enum": [
+            "plugin"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain_hash": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{16}$"
+            }
+          },
+          "required": [
+            "domain_hash"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "lookup_result",
+      "description": "端：plugin；优先级：P0；支撑指标：精确命中率、转化率",
+      "x-clients": [
+        "plugin"
+      ],
+      "x-priority": "P0",
+      "properties": {
+        "event_name": {
+          "const": "lookup_result"
+        },
+        "client": {
+          "enum": [
+            "plugin"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "result_type": {
+              "type": "string",
+              "enum": [
+                "exact",
+                "related",
+                "none",
+                "unverifiable"
+              ]
+            },
+            "candidate_count": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5
+            },
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "latency_ms": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "result_type",
+            "candidate_count",
+            "latency_ms"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "lookup_bind_confirmed",
+      "description": "端：plugin；优先级：P0；支撑指标：候选确认绑定率",
+      "x-clients": [
+        "plugin"
+      ],
+      "x-priority": "P0",
+      "properties": {
+        "event_name": {
+          "const": "lookup_bind_confirmed"
+        },
+        "client": {
+          "enum": [
+            "plugin"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "candidate_rank": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            "via": {
+              "type": "string",
+              "enum": [
+                "manual",
+                "ai"
+              ]
+            }
+          },
+          "required": [
+            "claim_id",
+            "candidate_rank",
+            "via"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "ai_judge_requested",
+      "description": "端：plugin；优先级：P1；支撑指标：AI 判断使用情况",
+      "x-clients": [
+        "plugin"
+      ],
+      "x-priority": "P1",
+      "properties": {
+        "event_name": {
+          "const": "ai_judge_requested"
+        },
+        "client": {
+          "enum": [
+            "plugin"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "candidate_count": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            "result": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "timeout",
+                "unavailable"
+              ]
+            }
+          },
+          "required": [
+            "candidate_count",
+            "result"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "login_prompted",
+      "description": "端：plugin,web；优先级：P0；支撑指标：访客转化漏斗",
+      "x-clients": [
+        "plugin",
+        "web"
+      ],
+      "x-priority": "P0",
+      "properties": {
+        "event_name": {
+          "const": "login_prompted"
+        },
+        "client": {
+          "enum": [
+            "plugin",
+            "web"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "trigger": {
+              "type": "string",
+              "enum": [
+                "bind_confirm",
+                "create_claim",
+                "vote",
+                "comment",
+                "bounty_detail",
+                "bounty",
+                "profile",
+                "other"
+              ]
+            }
+          },
+          "required": [
+            "trigger"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "bounty_form_opened",
+      "description": "端：web；优先级：P0；支撑指标：悬赏发布漏斗",
+      "x-clients": [
+        "web"
+      ],
+      "x-priority": "P0",
+      "properties": {
+        "event_name": {
+          "const": "bounty_form_opened"
+        },
+        "client": {
+          "enum": [
+            "web"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "entry": {
+              "type": "string",
+              "pattern": "^[a-z_]{1,32}$"
+            }
+          },
+          "required": [
+            "entry"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "search_submitted",
+      "description": "端：web；优先级：P0；支撑指标：搜索无结果率",
+      "x-clients": [
+        "web"
+      ],
+      "x-priority": "P0",
+      "properties": {
+        "event_name": {
+          "const": "search_submitted"
+        },
+        "client": {
+          "enum": [
+            "web"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "keyword_length": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "result_count": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "keyword_length",
+            "result_count"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "setting_changed",
+      "description": "端：plugin,web；优先级：P2；支撑指标：隐私开关使用情况",
+      "x-clients": [
+        "plugin",
+        "web"
+      ],
+      "x-priority": "P2",
+      "properties": {
+        "event_name": {
+          "const": "setting_changed"
+        },
+        "client": {
+          "enum": [
+            "plugin",
+            "web"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "setting_key": {
+              "type": "string",
+              "pattern": "^[a-z_]{1,32}$"
+            },
+            "new_value": {
+              "oneOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "string",
+                  "maxLength": 50
+                }
+              ]
+            }
+          },
+          "required": [
+            "setting_key",
+            "new_value"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "user_registered",
+      "description": "端：server；优先级：P0；支撑指标：注册用户数",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P0",
+      "properties": {
+        "event_name": {
+          "const": "user_registered"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "channel": {
+              "type": "string",
+              "enum": [
+                "plugin",
+                "web"
+              ]
+            }
+          },
+          "required": [
+            "channel"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "claim_created",
+      "description": "端：server；优先级：P0；支撑指标：说法增量",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P0",
+      "properties": {
+        "event_name": {
+          "const": "claim_created"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "plugin",
+                "web",
+                "bounty"
+              ]
+            },
+            "domain": {
+              "type": "string",
+              "enum": [
+                "livelihood",
+                "health",
+                "technology",
+                "finance",
+                "education",
+                "culture_sports",
+                "politics",
+                "rule_of_law",
+                "other"
+              ]
+            }
+          },
+          "required": [
+            "claim_id",
+            "source",
+            "domain"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "evidence_submitted",
+      "description": "端：server；优先级：P0；支撑指标：证据增量",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P0",
+      "properties": {
+        "event_name": {
+          "const": "evidence_submitted"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "evidence_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "source_type": {
+              "type": "string",
+              "enum": [
+                "link",
+                "material",
+                "both"
+              ]
+            }
+          },
+          "required": [
+            "claim_id",
+            "evidence_id",
+            "source_type"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "vote_cast",
+      "description": "端：server；优先级：P0；支撑指标：查询到投票转化率",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P0",
+      "properties": {
+        "event_name": {
+          "const": "vote_cast"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "via": {
+              "type": "string",
+              "enum": [
+                "plugin",
+                "web"
+              ]
+            }
+          },
+          "required": [
+            "claim_id",
+            "via"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "review_closed",
+      "description": "端：server；优先级：P1；支撑指标：北极星、评审中位时长",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P1",
+      "properties": {
+        "event_name": {
+          "const": "review_closed"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "supported",
+                "refuted",
+                "no_verdict"
+              ]
+            },
+            "duration_hours": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "claim_id",
+            "outcome",
+            "duration_hours"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "claim_status_changed",
+      "description": "端：server；优先级：P1；支撑指标：定论被推翻率",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P1",
+      "properties": {
+        "event_name": {
+          "const": "claim_status_changed"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "from_status": {
+              "type": "string",
+              "enum": [
+                "no_verdict",
+                "in_review",
+                "provisional",
+                "final"
+              ]
+            },
+            "to_status": {
+              "type": "string",
+              "enum": [
+                "no_verdict",
+                "in_review",
+                "provisional",
+                "final"
+              ]
+            }
+          },
+          "required": [
+            "claim_id",
+            "from_status",
+            "to_status"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "bounty_published",
+      "description": "端：server；优先级：P0；支撑指标：悬赏成交率",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P0",
+      "properties": {
+        "event_name": {
+          "const": "bounty_published"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "bounty_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "reward": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 10000
+            },
+            "executor": {
+              "type": "string",
+              "enum": [
+                "human",
+                "ai"
+              ]
+            }
+          },
+          "required": [
+            "bounty_id",
+            "reward",
+            "executor"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "bounty_accepted",
+      "description": "端：server；优先级：P0；支撑指标：接单等待时长",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P0",
+      "properties": {
+        "event_name": {
+          "const": "bounty_accepted"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "bounty_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "wait_hours": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "bounty_id",
+            "wait_hours"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "ai_precheck_done",
+      "description": "端：server；优先级：P0；支撑指标：初审与验收一致率、AI 成本",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P0",
+      "properties": {
+        "event_name": {
+          "const": "ai_precheck_done"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "bounty_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "round": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3
+            },
+            "result": {
+              "type": "string",
+              "enum": [
+                "pass",
+                "fail"
+              ]
+            },
+            "latency_ms": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "tokens_in": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "tokens_out": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "model": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "bounty_id",
+            "round",
+            "result",
+            "latency_ms",
+            "tokens_in",
+            "tokens_out",
+            "model"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "bounty_acceptance_decided",
+      "description": "端：server；优先级：P0；支撑指标：初审与验收一致率",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P0",
+      "properties": {
+        "event_name": {
+          "const": "bounty_acceptance_decided"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "bounty_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "decision": {
+              "type": "string",
+              "enum": [
+                "pass",
+                "reject",
+                "auto_pass"
+              ]
+            },
+            "reason_length": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 500
+            }
+          },
+          "required": [
+            "bounty_id",
+            "decision",
+            "reason_length"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "bounty_status_changed",
+      "description": "端：server；优先级：P0；支撑指标：成交率、流单率、仲裁率",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P0",
+      "properties": {
+        "event_name": {
+          "const": "bounty_status_changed"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "bounty_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "from_status": {
+              "type": "string",
+              "enum": [
+                "open",
+                "in_progress",
+                "ai_precheck",
+                "pending_acceptance",
+                "rejected",
+                "arbitrating",
+                "completed",
+                "refunded",
+                "cancelled"
+              ]
+            },
+            "to_status": {
+              "type": "string",
+              "enum": [
+                "open",
+                "in_progress",
+                "ai_precheck",
+                "pending_acceptance",
+                "rejected",
+                "arbitrating",
+                "completed",
+                "refunded",
+                "cancelled"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "published",
+                "taken",
+                "no_taker",
+                "deadline_missed",
+                "cancelled",
+                "submitted",
+                "precheck_failed",
+                "reopened",
+                "precheck_passed",
+                "precheck_skipped",
+                "accepted",
+                "auto_accepted",
+                "rejected",
+                "result_accepted",
+                "auto_result_accepted",
+                "arbitration_requested",
+                "arbitrated",
+                "mediated",
+                "forced"
+              ]
+            }
+          },
+          "required": [
+            "bounty_id",
+            "from_status",
+            "to_status",
+            "reason"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "arbitration_opened",
+      "description": "端：server；优先级：P1；支撑指标：仲裁率（kind 区分悬赏仲裁与评审异议仲裁）",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P1",
+      "properties": {
+        "event_name": {
+          "const": "arbitration_opened"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "bounty",
+                "review"
+              ]
+            },
+            "bounty_id": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/ulid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "claim_id": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/ulid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "bounty_id",
+            "claim_id"
+          ],
+          "description": "kind=bounty: bounty_id set, claim_id null; kind=review: claim_id set, bounty_id null"
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "arbitration_closed",
+      "description": "端：server；优先级：P1；支撑指标：仲裁结果分布（含陈述超时自动结案占比）",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P1",
+      "properties": {
+        "event_name": {
+          "const": "arbitration_closed"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "bounty",
+                "review"
+              ]
+            },
+            "bounty_id": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/ulid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "claim_id": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/ulid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "taker",
+                "poster",
+                "mediated",
+                "upheld",
+                "dismissed"
+              ]
+            },
+            "rounds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3
+            },
+            "closed_by": {
+              "type": "string",
+              "enum": [
+                "mediation",
+                "vote",
+                "default"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "bounty_id",
+            "claim_id",
+            "outcome",
+            "rounds",
+            "closed_by"
+          ],
+          "description": "kind=bounty: outcome taker|poster|mediated; kind=review: outcome upheld|dismissed (rounds = 0)"
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "report_submitted",
+      "description": "端：server；优先级：P1；支撑指标：举报处理时长",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P1",
+      "properties": {
+        "event_name": {
+          "const": "report_submitted"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ticket_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "target_type": {
+              "type": "string",
+              "enum": [
+                "claim",
+                "comment",
+                "bounty",
+                "user"
+              ]
+            },
+            "merged": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ticket_id",
+            "target_type",
+            "merged"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "report_resolved",
+      "description": "端：server；优先级：P1；支撑指标：举报处理时长",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P1",
+      "properties": {
+        "event_name": {
+          "const": "report_resolved"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ticket_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "action": {
+              "type": "string",
+              "pattern": "^[a-z_]{1,32}$"
+            },
+            "duration_hours": {
+              "type": "number",
+              "minimum": 0
+            },
+            "ai_agreed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ticket_id",
+            "action",
+            "duration_hours",
+            "ai_agreed"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "appeal_submitted",
+      "description": "端：server；优先级：P1；支撑指标：申诉率",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P1",
+      "properties": {
+        "event_name": {
+          "const": "appeal_submitted"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ticket_id": {
+              "$ref": "#/$defs/ulid"
+            }
+          },
+          "required": [
+            "ticket_id"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "appeal_resolved",
+      "description": "端：server；优先级：P1；支撑指标：申诉成功率",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P1",
+      "properties": {
+        "event_name": {
+          "const": "appeal_resolved"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ticket_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "result": {
+              "type": "string",
+              "enum": [
+                "success",
+                "fail"
+              ]
+            }
+          },
+          "required": [
+            "ticket_id",
+            "result"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "topup_completed",
+      "description": "端：server；优先级：P0；支撑指标：充值使用情况",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P0",
+      "properties": {
+        "event_name": {
+          "const": "topup_completed"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "points": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 50000
+            }
+          },
+          "required": [
+            "points"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    },
+    {
+      "title": "ledger_reconciled",
+      "description": "端：server；优先级：P1；支撑指标：积分对账差异",
+      "x-clients": [
+        "server"
+      ],
+      "x-priority": "P1",
+      "properties": {
+        "event_name": {
+          "const": "ledger_reconciled"
+        },
+        "client": {
+          "enum": [
+            "server"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "checked_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "diff_count": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "checked_count",
+            "diff_count"
+          ]
+        }
+      },
+      "required": [
+        "event_name",
+        "props"
+      ]
+    }
+  ]
+}

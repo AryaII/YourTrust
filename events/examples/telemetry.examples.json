@@ -1,0 +1,397 @@
+{
+  "panel_opened": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "panel_opened",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "plugin",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "domain_hash": "0123456789abcdef"
+    },
+    "user_id": null,
+    "anon_id": "3f2b8c1e-4d5a-4b6c-9d7e-0123456789ab"
+  },
+  "lookup_result": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "lookup_result",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "plugin",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "result_type": "exact",
+      "candidate_count": 1,
+      "latency_ms": 1
+    },
+    "user_id": null,
+    "anon_id": "3f2b8c1e-4d5a-4b6c-9d7e-0123456789ab"
+  },
+  "lookup_bind_confirmed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "lookup_bind_confirmed",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "plugin",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "candidate_rank": 1,
+      "via": "manual"
+    },
+    "user_id": null,
+    "anon_id": "3f2b8c1e-4d5a-4b6c-9d7e-0123456789ab"
+  },
+  "ai_judge_requested": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "ai_judge_requested",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "plugin",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "candidate_count": 1,
+      "result": "ok"
+    },
+    "user_id": null,
+    "anon_id": "3f2b8c1e-4d5a-4b6c-9d7e-0123456789ab"
+  },
+  "login_prompted": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "login_prompted",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "plugin",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "trigger": "bind_confirm"
+    },
+    "user_id": null,
+    "anon_id": "3f2b8c1e-4d5a-4b6c-9d7e-0123456789ab"
+  },
+  "bounty_form_opened": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "bounty_form_opened",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "web",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "entry": "example"
+    },
+    "user_id": null,
+    "anon_id": "3f2b8c1e-4d5a-4b6c-9d7e-0123456789ab"
+  },
+  "search_submitted": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "search_submitted",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "web",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "keyword_length": 1,
+      "result_count": 1
+    },
+    "user_id": null,
+    "anon_id": "3f2b8c1e-4d5a-4b6c-9d7e-0123456789ab"
+  },
+  "setting_changed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "setting_changed",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "plugin",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "setting_key": "example",
+      "new_value": true
+    },
+    "user_id": null,
+    "anon_id": "3f2b8c1e-4d5a-4b6c-9d7e-0123456789ab"
+  },
+  "user_registered": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "user_registered",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "channel": "plugin"
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  },
+  "claim_created": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "claim_created",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "source": "plugin",
+      "domain": "livelihood"
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  },
+  "evidence_submitted": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "evidence_submitted",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "evidence_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "source_type": "link"
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  },
+  "vote_cast": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "vote_cast",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "via": "plugin"
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  },
+  "review_closed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "review_closed",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "outcome": "supported",
+      "duration_hours": 1.0
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  },
+  "claim_status_changed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "claim_status_changed",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "from_status": "no_verdict",
+      "to_status": "no_verdict"
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  },
+  "bounty_published": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "bounty_published",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "bounty_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "reward": 10,
+      "executor": "human"
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  },
+  "bounty_accepted": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "bounty_accepted",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "bounty_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "wait_hours": 1.0
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  },
+  "ai_precheck_done": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "ai_precheck_done",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "bounty_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "round": 1,
+      "result": "pass",
+      "latency_ms": 1,
+      "tokens_in": 1,
+      "tokens_out": 1,
+      "model": "x"
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  },
+  "bounty_acceptance_decided": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "bounty_acceptance_decided",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "bounty_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "decision": "pass",
+      "reason_length": 1
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  },
+  "bounty_status_changed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "bounty_status_changed",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "bounty_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "from_status": "open",
+      "to_status": "open",
+      "reason": "published"
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  },
+  "arbitration_opened": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "arbitration_opened",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "kind": "bounty",
+      "bounty_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  },
+  "arbitration_closed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "arbitration_closed",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "kind": "bounty",
+      "bounty_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "claim_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "outcome": "taker",
+      "rounds": 1,
+      "closed_by": "mediation"
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  },
+  "report_submitted": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "report_submitted",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "ticket_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "target_type": "claim",
+      "merged": true
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  },
+  "report_resolved": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "report_resolved",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "ticket_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "action": "example",
+      "duration_hours": 1.0,
+      "ai_agreed": true
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  },
+  "appeal_submitted": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "appeal_submitted",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "ticket_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  },
+  "appeal_resolved": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "appeal_resolved",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "ticket_id": "01HZZZZZZZZZZZZZZZZZZ00001",
+      "result": "success"
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  },
+  "topup_completed": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "topup_completed",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "points": 100
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  },
+  "ledger_reconciled": {
+    "event_id": "11111111-1111-4111-8111-111111111111",
+    "event_name": "ledger_reconciled",
+    "event_time": "2026-12-17T08:30:00Z",
+    "client": "server",
+    "session_id": "s-0001",
+    "app_version": "0.1.0",
+    "props": {
+      "checked_count": 1,
+      "diff_count": 1
+    },
+    "request_id": "req-0001",
+    "user_id": "01HZZZZZZZZZZZZZZZZZZ00001"
+  }
+}

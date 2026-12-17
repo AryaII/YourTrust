@@ -1,0 +1,40 @@
+# secrets and local state — never commit
+.env
+.env.*
+!.env.example
+agent.env
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+.credentials.json
+.claude/settings.local.json
+.claude/.credentials.json
+
+# build output and dependencies
+node_modules/
+dist/
+build/
+coverage/
+bin/
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.test
+*.out
+
+# local data of the dev middleware
+.data/
+*.log
+
+# editors and OS
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db

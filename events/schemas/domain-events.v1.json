@@ -1,0 +1,1959 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://yourtrust.local/events/schemas/domain-events.v1.json",
+  "title": "Domain events v1 — envelope + per-type payload",
+  "description": "A message is valid when it matches envelope.v1.json and the oneOf branch whose event_type matches. Adding a field = backward-compatible (event_version stays 1, consumers ignore unknown fields only if the branch allows extras, which none do — so add the field to this file first). Removing/renaming/retyping a field = new event_version and a parallel branch.",
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "envelope.v1.json"
+    }
+  ],
+  "oneOf": [
+    {
+      "title": "claim.created",
+      "description": "说法创建；热度榜初始化、ES 索引",
+      "x-topic": "claim.events",
+      "x-aggregate": "claim",
+      "properties": {
+        "event_type": {
+          "const": "claim.created"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "claim"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "creator_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "domain": {
+              "type": "string",
+              "enum": [
+                "livelihood",
+                "health",
+                "technology",
+                "finance",
+                "education",
+                "culture_sports",
+                "politics",
+                "rule_of_law",
+                "other"
+              ]
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "plugin",
+                "web",
+                "bounty"
+              ]
+            }
+          },
+          "required": [
+            "claim_id",
+            "creator_id",
+            "domain",
+            "source"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "claim.source_bound",
+      "description": "网址绑定到说法",
+      "x-topic": "claim.events",
+      "x-aggregate": "claim",
+      "properties": {
+        "event_type": {
+          "const": "claim.source_bound"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "claim"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "url_hash": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "bound_by": {
+              "$ref": "#/$defs/ulid"
+            }
+          },
+          "required": [
+            "claim_id",
+            "url_hash",
+            "bound_by"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "evidence.submitted",
+      "description": "证据提交；热度、评审触发",
+      "x-topic": "claim.events",
+      "x-aggregate": "claim",
+      "properties": {
+        "event_type": {
+          "const": "evidence.submitted"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "claim"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "evidence_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "author_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "stance": {
+              "type": "string",
+              "enum": [
+                "support",
+                "refute"
+              ]
+            },
+            "source_type": {
+              "type": "string",
+              "enum": [
+                "link",
+                "material",
+                "both"
+              ]
+            }
+          },
+          "required": [
+            "evidence_id",
+            "claim_id",
+            "author_id",
+            "stance",
+            "source_type"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "vote.cast",
+      "description": "投票或取消喜欢；不含投票取值",
+      "x-topic": "claim.events",
+      "x-aggregate": "claim",
+      "properties": {
+        "event_type": {
+          "const": "vote.cast"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "claim"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "user_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "like",
+                "credibility"
+              ]
+            },
+            "removed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "claim_id",
+            "user_id",
+            "kind",
+            "removed"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "comment.created",
+      "description": "评论创建；热度",
+      "x-topic": "claim.events",
+      "x-aggregate": "claim",
+      "properties": {
+        "event_type": {
+          "const": "comment.created"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "claim"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "comment_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "user_id": {
+              "$ref": "#/$defs/ulid"
+            }
+          },
+          "required": [
+            "comment_id",
+            "claim_id",
+            "user_id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "claim.status_changed",
+      "description": "说法定论状态变化",
+      "x-topic": "claim.events",
+      "x-aggregate": "claim",
+      "properties": {
+        "event_type": {
+          "const": "claim.status_changed"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "claim"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "from_status": {
+              "type": "string",
+              "enum": [
+                "no_verdict",
+                "in_review",
+                "provisional",
+                "final"
+              ]
+            },
+            "to_status": {
+              "type": "string",
+              "enum": [
+                "no_verdict",
+                "in_review",
+                "provisional",
+                "final"
+              ]
+            },
+            "verdict": {
+              "enum": [
+                "supported",
+                "refuted",
+                null
+              ]
+            },
+            "verdict_seq": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "claim_id",
+            "from_status",
+            "to_status",
+            "verdict",
+            "verdict_seq"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "claim.folded",
+      "description": "说法折叠；从热度榜和 ES 移除",
+      "x-topic": "claim.events",
+      "x-aggregate": "claim",
+      "properties": {
+        "event_type": {
+          "const": "claim.folded"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "claim"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "ticket_id": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/ulid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "claim_id",
+            "ticket_id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "claim.restored",
+      "description": "说法恢复",
+      "x-topic": "claim.events",
+      "x-aggregate": "claim",
+      "properties": {
+        "event_type": {
+          "const": "claim.restored"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "claim"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "ticket_id": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/ulid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "claim_id",
+            "ticket_id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "review.panel_opened",
+      "description": "评审团组成；通知评审员",
+      "x-topic": "claim.events",
+      "x-aggregate": "claim",
+      "properties": {
+        "event_type": {
+          "const": "review.panel_opened"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "claim"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "panel_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "reviewer_ids": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ulid"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            }
+          },
+          "required": [
+            "panel_id",
+            "claim_id",
+            "reviewer_ids"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "review.vote_cast",
+      "description": "评审员投票",
+      "x-topic": "claim.events",
+      "x-aggregate": "claim",
+      "properties": {
+        "event_type": {
+          "const": "review.vote_cast"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "claim"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "panel_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "reviewer_id": {
+              "$ref": "#/$defs/ulid"
+            }
+          },
+          "required": [
+            "panel_id",
+            "claim_id",
+            "reviewer_id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "review.panel_closed",
+      "description": "评审团结束；2:1（属实对不实，两个方向都可以）时带异议资格：落单评审员及其投票（FR-RV-8）",
+      "x-topic": "claim.events",
+      "x-aggregate": "claim",
+      "properties": {
+        "event_type": {
+          "const": "review.panel_closed"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "claim"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "panel_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "result": {
+              "type": "string",
+              "enum": [
+                "supported",
+                "refuted",
+                "no_verdict"
+              ]
+            },
+            "dissent_reviewer_id": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/ulid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "dissent_until": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "dissent_decision": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "supported",
+                    "refuted"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "panel_id",
+            "claim_id",
+            "result",
+            "dissent_reviewer_id",
+            "dissent_until",
+            "dissent_decision"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "review.arbitration_opened",
+      "description": "评审异议仲裁受理（无补偿、无调解、无积分变动）",
+      "x-topic": "claim.events",
+      "x-aggregate": "claim",
+      "properties": {
+        "event_type": {
+          "const": "review.arbitration_opened"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "claim"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "arbitration_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "panel_id": {
+              "$ref": "#/$defs/ulid"
+            }
+          },
+          "required": [
+            "arbitration_id",
+            "claim_id",
+            "panel_id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "review.arbitration_status_changed",
+      "description": "评审异议仲裁状态变化（accepted → awaiting_statements → deciding → closed）",
+      "x-topic": "claim.events",
+      "x-aggregate": "claim",
+      "properties": {
+        "event_type": {
+          "const": "review.arbitration_status_changed"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "claim"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "arbitration_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "from_status": {
+              "type": "string",
+              "enum": [
+                "accepted",
+                "awaiting_statements",
+                "mediating",
+                "deciding",
+                "closed"
+              ]
+            },
+            "to_status": {
+              "type": "string",
+              "enum": [
+                "accepted",
+                "awaiting_statements",
+                "mediating",
+                "deciding",
+                "closed"
+              ]
+            }
+          },
+          "required": [
+            "arbitration_id",
+            "claim_id",
+            "from_status",
+            "to_status"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "review.arbitration_closed",
+      "description": "评审异议仲裁结案：upheld = 说法定论改为落单评审员的投票并重新观察 48 h；dismissed = 原定论不变并重新观察 48 h",
+      "x-topic": "claim.events",
+      "x-aggregate": "claim",
+      "properties": {
+        "event_type": {
+          "const": "review.arbitration_closed"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "claim"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "arbitration_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "panel_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "upheld",
+                "dismissed"
+              ]
+            },
+            "closed_by": {
+              "type": "string",
+              "enum": [
+                "vote",
+                "default"
+              ]
+            },
+            "verdict": {
+              "type": "string",
+              "enum": [
+                "supported",
+                "refuted"
+              ]
+            }
+          },
+          "required": [
+            "arbitration_id",
+            "claim_id",
+            "panel_id",
+            "outcome",
+            "closed_by",
+            "verdict"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "reputation.settlement_requested",
+      "description": "定论后信誉结算或重算；消费者幂等键 (claim_id, verdict_seq)",
+      "x-topic": "claim.events",
+      "x-aggregate": "claim",
+      "properties": {
+        "event_type": {
+          "const": "reputation.settlement_requested"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "claim"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "verdict_seq": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "settle",
+                "recompute"
+              ]
+            }
+          },
+          "required": [
+            "claim_id",
+            "verdict_seq",
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "bounty.published",
+      "description": "悬赏发布；mode=ai 时通知 AI 代理接单；mode=human 时同时冻结了 20% 仲裁补偿金（compensation_hold）",
+      "x-topic": "bounty.events",
+      "x-aggregate": "bounty",
+      "properties": {
+        "event_type": {
+          "const": "bounty.published"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "bounty"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "bounty_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "poster_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "reward": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 10000
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "human",
+                "ai"
+              ]
+            },
+            "deadline": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "compensation_hold": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "bounty_id",
+            "claim_id",
+            "poster_id",
+            "reward",
+            "mode",
+            "deadline",
+            "compensation_hold"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "bounty.taken",
+      "description": "悬赏被接单",
+      "x-topic": "bounty.events",
+      "x-aggregate": "bounty",
+      "properties": {
+        "event_type": {
+          "const": "bounty.taken"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "bounty"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "bounty_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "taker_id": {
+              "$ref": "#/$defs/ulid"
+            }
+          },
+          "required": [
+            "bounty_id",
+            "taker_id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "bounty.submitted",
+      "description": "接单人提交证据；触发 AI 初审任务",
+      "x-topic": "bounty.events",
+      "x-aggregate": "bounty",
+      "properties": {
+        "event_type": {
+          "const": "bounty.submitted"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "bounty"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "bounty_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "submission_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3
+            }
+          },
+          "required": [
+            "bounty_id",
+            "submission_id",
+            "seq"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "bounty.status_changed",
+      "description": "悬赏状态转换（每个转换都发）；通知、ES、埋点",
+      "x-topic": "bounty.events",
+      "x-aggregate": "bounty",
+      "properties": {
+        "event_type": {
+          "const": "bounty.status_changed"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "bounty"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "bounty_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "from_status": {
+              "type": "string",
+              "enum": [
+                "open",
+                "in_progress",
+                "ai_precheck",
+                "pending_acceptance",
+                "rejected",
+                "arbitrating",
+                "completed",
+                "refunded",
+                "cancelled"
+              ]
+            },
+            "to_status": {
+              "type": "string",
+              "enum": [
+                "open",
+                "in_progress",
+                "ai_precheck",
+                "pending_acceptance",
+                "rejected",
+                "arbitrating",
+                "completed",
+                "refunded",
+                "cancelled"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "published",
+                "taken",
+                "no_taker",
+                "deadline_missed",
+                "cancelled",
+                "submitted",
+                "precheck_failed",
+                "reopened",
+                "precheck_passed",
+                "precheck_skipped",
+                "accepted",
+                "auto_accepted",
+                "rejected",
+                "result_accepted",
+                "auto_result_accepted",
+                "arbitration_requested",
+                "arbitrated",
+                "mediated",
+                "forced"
+              ]
+            },
+            "actor_type": {
+              "type": "string",
+              "enum": [
+                "user",
+                "system",
+                "admin"
+              ]
+            }
+          },
+          "required": [
+            "bounty_id",
+            "from_status",
+            "to_status",
+            "reason",
+            "actor_type"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "arbitration.opened",
+      "description": "悬赏仲裁受理（20% 补偿金在发布悬赏时已冻结，这里是快照；评审异议仲裁见 review.arbitration_opened）",
+      "x-topic": "bounty.events",
+      "x-aggregate": "bounty",
+      "properties": {
+        "event_type": {
+          "const": "arbitration.opened"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "bounty"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "arbitration_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "bounty_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "compensation_hold": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "arbitration_id",
+            "bounty_id",
+            "compensation_hold"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "arbitration.status_changed",
+      "description": "悬赏仲裁状态变化",
+      "x-topic": "bounty.events",
+      "x-aggregate": "bounty",
+      "properties": {
+        "event_type": {
+          "const": "arbitration.status_changed"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "bounty"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "arbitration_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "bounty_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "from_status": {
+              "type": "string",
+              "enum": [
+                "accepted",
+                "awaiting_statements",
+                "mediating",
+                "deciding",
+                "closed"
+              ]
+            },
+            "to_status": {
+              "type": "string",
+              "enum": [
+                "accepted",
+                "awaiting_statements",
+                "mediating",
+                "deciding",
+                "closed"
+              ]
+            },
+            "round": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3
+            }
+          },
+          "required": [
+            "arbitration_id",
+            "bounty_id",
+            "from_status",
+            "to_status",
+            "round"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "arbitration.closed",
+      "description": "悬赏仲裁结案；closed_by=default 表示陈述超时视为败诉、自动结案；compensation 为从冻结额划出的补偿（发起人败诉时 > 0）",
+      "x-topic": "bounty.events",
+      "x-aggregate": "bounty",
+      "properties": {
+        "event_type": {
+          "const": "arbitration.closed"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "bounty"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "arbitration_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "bounty_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "taker",
+                "poster",
+                "mediated"
+              ]
+            },
+            "rounds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3
+            },
+            "ratio": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 50,
+                  "maximum": 70
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "closed_by": {
+              "type": "string",
+              "enum": [
+                "mediation",
+                "vote",
+                "default"
+              ]
+            },
+            "compensation": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "arbitration_id",
+            "bounty_id",
+            "outcome",
+            "rounds",
+            "ratio",
+            "closed_by",
+            "compensation"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "ledger.posted",
+      "description": "一笔记账完成；对账、钱包缓存失效",
+      "x-topic": "ledger.events",
+      "x-aggregate": "ledger_txn",
+      "properties": {
+        "event_type": {
+          "const": "ledger.posted"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "ledger_txn"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "txn_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "biz_key": {
+              "type": "string"
+            },
+            "biz_type": {
+              "type": "string"
+            },
+            "ref_type": {
+              "type": "string"
+            },
+            "ref_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "entries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "account_id": {
+                    "$ref": "#/$defs/ulid"
+                  },
+                  "direction": {
+                    "type": "string",
+                    "enum": [
+                      "debit",
+                      "credit"
+                    ]
+                  },
+                  "amount": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "account_id",
+                  "direction",
+                  "amount"
+                ],
+                "additionalProperties": false
+              },
+              "minItems": 2
+            }
+          },
+          "required": [
+            "txn_id",
+            "biz_key",
+            "biz_type",
+            "ref_type",
+            "ref_id",
+            "entries"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "topup.completed",
+      "description": "充值入账",
+      "x-topic": "ledger.events",
+      "x-aggregate": "topup_order",
+      "properties": {
+        "event_type": {
+          "const": "topup.completed"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "topup_order"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "order_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "user_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "points": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "order_id",
+            "user_id",
+            "points"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "ledger.reconciled",
+      "description": "对账完成；diff_count>0 触发告警并冻结相关账户",
+      "x-topic": "ledger.events",
+      "x-aggregate": "ledger",
+      "properties": {
+        "event_type": {
+          "const": "ledger.reconciled"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "ledger"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "checked_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "diff_count": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "checked_count",
+            "diff_count"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "ai.precheck_requested",
+      "description": "请求 AI 初审",
+      "x-topic": "ai.tasks",
+      "x-aggregate": "bounty",
+      "properties": {
+        "event_type": {
+          "const": "ai.precheck_requested"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "bounty"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "bounty_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "submission_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "round": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3
+            }
+          },
+          "required": [
+            "task_id",
+            "bounty_id",
+            "submission_id",
+            "round"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "ai.summary_requested",
+      "description": "请求 AI 总结；按 (claim_id, evidence_hash) 缓存",
+      "x-topic": "ai.tasks",
+      "x-aggregate": "claim",
+      "properties": {
+        "event_type": {
+          "const": "ai.summary_requested"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "claim"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "evidence_hash": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "task_id",
+            "claim_id",
+            "evidence_hash"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "ai.verify_requested",
+      "description": "请求 UTrust AI 核实（接单人为 AI 时）",
+      "x-topic": "ai.tasks",
+      "x-aggregate": "bounty",
+      "properties": {
+        "event_type": {
+          "const": "ai.verify_requested"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "bounty"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "bounty_id": {
+              "$ref": "#/$defs/ulid"
+            }
+          },
+          "required": [
+            "task_id",
+            "bounty_id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "ai.screen_requested",
+      "description": "请求举报或认证初筛",
+      "x-topic": "ai.tasks",
+      "x-aggregate": "ticket",
+      "properties": {
+        "event_type": {
+          "const": "ai.screen_requested"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "ticket"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "ticket_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "report",
+                "certification"
+              ]
+            }
+          },
+          "required": [
+            "task_id",
+            "ticket_id",
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "ai.precheck_completed",
+      "description": "AI 初审结果",
+      "x-topic": "ai.results",
+      "x-aggregate": "bounty",
+      "properties": {
+        "event_type": {
+          "const": "ai.precheck_completed"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "bounty"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "bounty_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "submission_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "round": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3
+            },
+            "result": {
+              "type": "string",
+              "enum": [
+                "pass",
+                "fail"
+              ]
+            },
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "maxItems": 10
+            },
+            "model": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "tokens_in": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "tokens_out": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "latency_ms": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "task_id",
+            "bounty_id",
+            "submission_id",
+            "round",
+            "result",
+            "reasons",
+            "model",
+            "tokens_in",
+            "tokens_out",
+            "latency_ms"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "ai.summary_completed",
+      "description": "AI 总结结果",
+      "x-topic": "ai.results",
+      "x-aggregate": "claim",
+      "properties": {
+        "event_type": {
+          "const": "ai.summary_completed"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "claim"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "claim_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "evidence_hash": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "summary": {
+              "type": "string",
+              "maxLength": 2000
+            },
+            "model": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "tokens_in": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "tokens_out": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "task_id",
+            "claim_id",
+            "evidence_hash",
+            "summary",
+            "model",
+            "tokens_in",
+            "tokens_out"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "ai.verify_completed",
+      "description": "UTrust AI 核实结果；成功后由 server 以 AI 用户身份提交证据",
+      "x-topic": "ai.results",
+      "x-aggregate": "bounty",
+      "properties": {
+        "event_type": {
+          "const": "ai.verify_completed"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "bounty"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "bounty_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "failed"
+              ]
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "stance": {
+                    "type": "string",
+                    "enum": [
+                      "support",
+                      "refute"
+                    ]
+                  },
+                  "body": {
+                    "type": "string",
+                    "maxLength": 1000
+                  },
+                  "source_url": {
+                    "type": "string",
+                    "maxLength": 2048
+                  }
+                },
+                "required": [
+                  "stance",
+                  "body",
+                  "source_url"
+                ],
+                "additionalProperties": false
+              },
+              "maxItems": 10
+            },
+            "trace_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "model": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "tokens_in": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "tokens_out": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "cost_micro_cny": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "task_id",
+            "bounty_id",
+            "status",
+            "evidence",
+            "trace_id",
+            "model",
+            "tokens_in",
+            "tokens_out",
+            "cost_micro_cny"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "ai.screen_completed",
+      "description": "举报或认证初筛建议，仅供参考",
+      "x-topic": "ai.results",
+      "x-aggregate": "ticket",
+      "properties": {
+        "event_type": {
+          "const": "ai.screen_completed"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "ticket"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "ticket_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "suggestion": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "category": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "confidence": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "required": [
+            "task_id",
+            "ticket_id",
+            "suggestion",
+            "category",
+            "confidence"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "ai.task_failed",
+      "description": "AI 任务重试耗尽；precheck 失败按 E54 跳过初审",
+      "x-topic": "ai.results",
+      "x-aggregate": "ai_task",
+      "properties": {
+        "event_type": {
+          "const": "ai.task_failed"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "ai_task"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "task": {
+              "type": "string",
+              "enum": [
+                "precheck",
+                "summary",
+                "verify",
+                "screen"
+              ]
+            },
+            "error_code": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "retryable": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "task_id",
+            "task",
+            "error_code",
+            "retryable"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "title": "notification.requested",
+      "description": "请求站内通知",
+      "x-topic": "notify.events",
+      "x-aggregate": "user",
+      "properties": {
+        "event_type": {
+          "const": "notification.requested"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "aggregate_type": {
+          "const": "user"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "user_id": {
+              "$ref": "#/$defs/ulid"
+            },
+            "type": {
+              "type": "string",
+              "pattern": "^[a-z_.]{1,48}$"
+            },
+            "payload": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "user_id",
+            "type",
+            "payload"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    }
+  ],
+  "$defs": {
+    "ulid": {
+      "type": "string",
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+    }
+  }
+}

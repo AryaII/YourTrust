@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://yourtrust.local/events/schemas/envelope.v1.json",
+  "title": "Domain event envelope v1",
+  "description": "Every Kafka message on a domain topic (not telemetry.events) has this shape. Kafka headers repeat x-request-id, event-type, event-version for tracing without parsing the body. Consumers dedupe on event_id (table processed_events).",
+  "type": "object",
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "event_type": {
+      "type": "string",
+      "pattern": "^[a-z_]+\\.[a-z_]+$"
+    },
+    "event_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "aggregate_type": {
+      "type": "string"
+    },
+    "aggregate_id": {
+      "type": "string"
+    },
+    "request_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 64
+    },
+    "producer": {
+      "type": "string",
+      "enum": [
+        "server",
+        "worker",
+        "ai-service"
+      ]
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "event_id",
+    "event_type",
+    "event_version",
+    "occurred_at",
+    "aggregate_type",
+    "aggregate_id",
+    "producer",
+    "payload"
+  ],
+  "additionalProperties": false
+}
