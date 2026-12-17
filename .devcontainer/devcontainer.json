@@ -31,7 +31,7 @@
   },
   // one-time setup: git uses the GH_TOKEN of agent.env through the gh credential helper; commit identity of the machine account
   "postCreateCommand": "gh auth setup-git && git config --global user.name \"$AGENT_GIT_NAME\" && git config --global user.email \"$AGENT_GIT_EMAIL\"",
-  "postStartCommand": "sudo /usr/local/bin/init-firewall.sh",
+  "postStartCommand": "sudo /usr/local/sbin/yt-init-firewall.sh",
   "customizations": {
     "vscode": {
       "extensions": ["anthropic.claude-code", "golang.go", "ms-python.python", "dbaeumer.vscode-eslint", "esbenp.prettier-vscode"]

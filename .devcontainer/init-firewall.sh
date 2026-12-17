@@ -37,7 +37,7 @@ done
 iptables -A OUTPUT -p tcp --dport 443 -m set --match-set allowed dst -j ACCEPT
 
 # the Docker host (shared middleware): only the listed TCP ports
-HOST_IP=$(getent hosts host.docker.internal | awk '{print $1}' | head -1 || true)
+HOST_IP=$(getent ahostsv4 host.docker.internal | awk '{print $1}' | head -1 || true)
 if [ -n "$HOST_IP" ]; then
   for port in "${HOST_PORTS[@]}"; do iptables -A OUTPUT -p tcp -d "$HOST_IP" --dport "$port" -j ACCEPT; done
 else
