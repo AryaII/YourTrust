@@ -130,3 +130,73 @@ UTrust AI verification model is decided by an evaluation (~50 samples; candidate
 **Rule.** Everything an agent writes for the owner to read (PR description, final report, review report, questions, new `contract-issues.md` entries) is **bilingual: Chinese first, English second**, same structure and same facts. Code, identifiers, commands and error codes stay as they are. Decided by the owner on 2026-12-17.
 
 (append new entries below this line)
+
+### CI-027 | open | phase0 agent | `AGENTS.md` §5, `docs/conventions.md` §11/§13
+**问题（中文）。** 集成测试变量名两处不一致：`AGENTS.md` §5 写 `YT_TEST_PG_URL`、`YT_TEST_REDIS_URL`，`docs/conventions.md` §11 写 `YT_TEST_PG_DSN`、`YT_TEST_REDIS_ADDR`。另外，沙箱运行时变量（`YT_PG_DSN` 等）在任何契约里都没有列出。
+**我的做法（中文）。** 按优先级更高的 `conventions.md` 用 `YT_TEST_PG_DSN` / `YT_TEST_REDIS_ADDR`；运行时变量名的草案见 `.env.example` 和 `infra/ns/ns-create.sh`（`YT_NS YT_PG_DSN YT_REDIS_ADDR YT_REDIS_USERNAME YT_REDIS_PASSWORD YT_KAFKA_BROKERS YT_ES_URL YT_MINIO_ENDPOINT YT_MINIO_ACCESS_KEY YT_MINIO_SECRET_KEY` 及对应的 `YT_TEST_*`）。
+**建议（中文）。** 负责人修正 `AGENTS.md` §5，并把运行时变量表写进 `conventions.md` §13。
+**Problem (English).** The integration-test variable names differ: `AGENTS.md` §5 says `YT_TEST_PG_URL`, `YT_TEST_REDIS_URL`; `docs/conventions.md` §11 says `YT_TEST_PG_DSN`, `YT_TEST_REDIS_ADDR`. The runtime variables of the sandbox (`YT_PG_DSN` …) are not listed in any contract.
+**What I did (English).** Followed the higher-ranked `conventions.md` (`YT_TEST_PG_DSN` / `YT_TEST_REDIS_ADDR`); the draft runtime names are in `.env.example` and `infra/ns/ns-create.sh` (`YT_NS YT_PG_DSN YT_REDIS_ADDR YT_REDIS_USERNAME YT_REDIS_PASSWORD YT_KAFKA_BROKERS YT_ES_URL YT_MINIO_ENDPOINT YT_MINIO_ACCESS_KEY YT_MINIO_SECRET_KEY` plus the `YT_TEST_*` ones).
+**Proposal (English).** Owner fixes `AGENTS.md` §5 and adds the runtime variable table to `conventions.md` §13.
+
+### CI-028 | open | phase0 agent | `AGENTS.md` §10, `docs/phase0-agent-brief.md` item 8
+**问题（中文）。** `AGENTS.md` §10 把整个 `.github/` 列为负责人专属，但 brief 第 8 项要求 Phase 0 智能体编写 `.github/workflows/ci.yml`（只排除了 PR 模板和 CODEOWNERS）。`guard.py` 没有拦截 `workflows/`。
+**我的做法（中文）。** 按 brief 写了 `.github/workflows/ci.yml`，没有动 PR 模板和 CODEOWNERS；该文件受 CODEOWNERS 保护，合并需要负责人批准。若推送令牌没有 `workflow` 权限，推送会被拒绝，届时我会在 PR 中说明。
+**建议（中文）。** 负责人确认这次例外；之后修改工作流仍走 PR + CODEOWNERS 审批。
+**Problem (English).** `AGENTS.md` §10 lists the whole `.github/` as owner-only, but brief item 8 asks the Phase 0 agent to write `.github/workflows/ci.yml` (it excludes only the PR template and CODEOWNERS). `guard.py` does not block `workflows/`.
+**What I did (English).** Wrote `.github/workflows/ci.yml` as the brief says; did not touch the PR template or CODEOWNERS. The file is CODEOWNERS-protected, so merging needs the owner's approval. If the push token lacks the `workflow` scope the push is refused; the PR will say so.
+**Proposal (English).** Owner confirms this exception; later workflow changes keep going through a PR with CODEOWNERS approval.
+
+### CI-029 | open | phase0 agent | `api/openapi.yaml` (3.1), brief item 3, `AGENTS.md` §4 / rule 7
+**问题（中文）。** brief 要求用 oapi-codegen 生成 Go 类型，但 oapi-codegen v2.4 不支持 OpenAPI 3.1（`oneOf: [$ref, {type: "null"}]` 直接报错）。另外，有几个依赖不在 §4 名单中：oapi-codegen 生成的代码需要 `github.com/oapi-codegen/runtime`；前端类型检查需要 `@types/node`（web 与 extension）和 `@types/chrome`（extension）。
+**我的做法（中文）。** 契约保持 3.1 不变；新增 `server/tools/openapi30/downgrade.py`，只在生成代码时把 3.1 转成临时的 3.0 副本（`type: [T, "null"]` → `nullable`，等等）。生成结果为 `server/internal/platform/oapi/types.gen.go`，CI 会检查它是否最新。
+**建议（中文）。** 批准该转换器和上面四个依赖；或者等 oapi-codegen 支持 3.1 后改用 kin-openapi 3.1。
+**Problem (English).** The brief asks for oapi-codegen Go types, but oapi-codegen v2.4 does not read OpenAPI 3.1 (`oneOf: [$ref, {type: "null"}]` fails). Some dependencies are not on the §4 list: the code oapi-codegen generates needs `github.com/oapi-codegen/runtime`; the frontend type checks need `@types/node` (web and extension) and `@types/chrome` (extension).
+**What I did (English).** The contract stays 3.1. New `server/tools/openapi30/downgrade.py` turns it into a temporary 3.0 copy only as generator input (`type: [T, "null"]` → `nullable`, etc.). The result is `server/internal/platform/oapi/types.gen.go`, and CI checks that it is up to date.
+**Proposal (English).** Approve the converter and the four dependencies above, or move to kin-openapi 3.1 once oapi-codegen supports it.
+
+### CI-030 | open | phase0 agent | `api/openapi.yaml` `x-error-catalog`, conventions §4
+**问题（中文）。** 平台级错误码 `NOT_FOUND`、`INTERNAL`、`SERVICE_UNAVAILABLE`、`RATE_LIMITED` 在契约里没有中文 `message`（`x-error-catalog` 只有 `meaning`），但每个错误响应都必须带中文 message。
+**草拟措辞（中文）。** `NOT_FOUND` 内容不存在或已被删除 · `INTERNAL` 服务器开小差了，请稍后重试 · `SERVICE_UNAVAILABLE` 服务暂时不可用，请稍后重试 · `RATE_LIMITED` 请求过于频繁，请稍后再试（Go 在 `server/internal/platform/errors`，Nginx 在 `infra/nginx/nginx.conf`）。
+**建议（中文）。** 在 `x-error-catalog` 中为每个错误码增加 `message_zh`，并由 `contract_check.py` 检查。
+**Problem (English).** The platform codes `NOT_FOUND`, `INTERNAL`, `SERVICE_UNAVAILABLE` and `RATE_LIMITED` have no Chinese `message` in the contract (`x-error-catalog` has only `meaning`), but every error body needs one.
+**Draft wording (English; the strings are product text, so they stay Chinese).** `NOT_FOUND` 内容不存在或已被删除 ("content does not exist or was deleted") · `INTERNAL` 服务器开小差了，请稍后重试 ("server hiccup, retry later") · `SERVICE_UNAVAILABLE` 服务暂时不可用，请稍后重试 ("service temporarily unavailable") · `RATE_LIMITED` 请求过于频繁，请稍后再试 ("too many requests"). Used in `server/internal/platform/errors` (Go) and `infra/nginx/nginx.conf` (429).
+**Proposal (English).** Add `message_zh` to each `x-error-catalog` entry and let `contract_check.py` check it.
+
+### CI-031 | open | phase0 agent | `.devcontainer/init-firewall.sh`, `server/go.sum`, kafka-go
+**问题（中文）。** 沙箱里下载 Go 模块被防火墙拦截：`proxy.golang.org` 会把大文件重定向到 `storage.googleapis.com`（不在白名单）；而且 Google 会轮换 `proxy.golang.org` 的 IP，启动时解析的地址很快失效，之后连版本列表也拿不到（`dial tcp 142.250.x.x:443: connect: no route to host`）。npm 和 PyPI 正常。
+**影响（中文）。** (1) 没有提交 `server/go.sum`，所以 CI 的 `server`、`db`（migrate 步骤）和 `compose-smoke`（server 镜像构建）在补上之前会失败；(2) Go 代码在沙箱里没有编译过（只有纯标准库的 `tools/lintdeps` 编译并测试过）；(3) `segmentio/kafka-go` 依赖 `klauspost/compress`，下载不了，所以 `/readyz` 暂时用 TCP 连通性检查 Kafka，kafka-go 等 A 实现 outbox relay 时再引入。我没有绕过防火墙（没有用 `GOPROXY=direct` 等方式）。
+**建议（中文）。** 负责人选一种：放行 `storage.googleapis.com` 并定期重新解析域名，或提供一个白名单内的 Go 模块镜像；然后在有网络的机器上执行一次 `cd server && go mod tidy` 并提交 `go.sum`。
+**Problem (English).** Go module downloads are blocked in the sandbox: `proxy.golang.org` redirects large zips to `storage.googleapis.com` (not on the allow-list), and Google rotates the `proxy.golang.org` IPs, so the address resolved at start soon stops working and even version lists fail (`dial tcp 142.250.x.x:443: connect: no route to host`). npm and PyPI work.
+**Impact (English).** (1) `server/go.sum` is not committed, so CI `server`, `db` (migrate step) and `compose-smoke` (server image build) fail until it is added. (2) The Go code was never compiled in the sandbox (only the stdlib-only `tools/lintdeps` was built and tested). (3) `segmentio/kafka-go` needs `klauspost/compress`, which could not be downloaded, so `/readyz` checks Kafka with a TCP dial for now; kafka-go arrives with agent A's outbox relay. I did not route around the firewall (no `GOPROXY=direct` or similar).
+**Proposal (English).** Owner picks one: allow `storage.googleapis.com` and re-resolve the domains periodically, or provide an allow-listed Go module mirror. Then run `cd server && go mod tidy` once on a machine with network and commit `go.sum`.
+
+### CI-032 | open | phase0 agent | `ai-service`, `AGENTS.md` §4
+**问题（中文）。** brief 第 4 项要求 ai-service 用 `events/schemas/*.json` 校验消息，这需要 `jsonschema` 和 `referencing`（`contract_check.py` 已经在用），但它们不在 §4 的 Python 名单中。另外加了 `uvicorn`（运行 FastAPI）和 `types-jsonschema`（mypy）。
+**建议（中文）。** 批准这四个包。
+**Problem (English).** Brief item 4 asks the ai-service to validate messages with `events/schemas/*.json`, which needs `jsonschema` and `referencing` (already used by `contract_check.py`); they are not on the §4 Python list. Also added: `uvicorn` (runs FastAPI) and `types-jsonschema` (mypy).
+**Proposal (English).** Approve these four packages.
+
+### CI-033 | open | phase0 agent | `api/openapi.yaml`, `api/ai-service.openapi.yaml` (Redocly lint)
+**结果（中文）。** 首次用 Redocly（推荐规则）检查：两个文件都**有效，0 个错误**，9 个警告：`info-license` ×2；`no-server-example.com` ×1（`servers[0]` 是 localhost）；`operation-4xx-response` ×4（两个服务的 `/healthz`、`/readyz`）；`no-unused-components` ×1（`UserRef` 未被引用）；`tag-description` ×1（ai-service 的 `ai` 标签）。CI 只在出现错误时失败，警告照常报告，没有放宽任何规则。
+**建议（中文）。** 负责人决定是修正这些警告，还是在 `redocly.yaml` 中关闭对应规则。
+**Result (English).** First Redocly run (recommended rules): both files **valid, 0 errors**, 9 warnings: `info-license` ×2; `no-server-example.com` ×1 (`servers[0]` is localhost); `operation-4xx-response` ×4 (`/healthz`, `/readyz` of both services); `no-unused-components` ×1 (`UserRef` unused); `tag-description` ×1 (ai-service tag `ai`). CI fails on errors only; warnings are reported and no rule was relaxed.
+**Proposal (English).** Owner decides whether to fix them or to switch those rules off in `redocly.yaml`.
+
+### CI-034 | open | phase0 agent | `tools/contract_check.py`
+**问题（中文）。** 检查工具通过“枚举里含有 `pending_acceptance`”来找出 OpenAPI 中的悬赏状态枚举。如果某个枚举里恰好把 `pending_acceptance` 改了名（我在临时副本里改了 `listBounties` 的 `status` 查询参数），这个枚举就不再被找到，检查仍然通过（exit 0）。改其他值（如 `rejected` → `rejected_x`）能被正确发现（exit 1）。
+**建议（中文）。** 按 schema 路径定位枚举（或加 `x-enum-of: bounty_status` 标记），而不是按成员值查找。
+**Problem (English).** The checker finds bounty-status enums in OpenAPI by "the enum contains `pending_acceptance`". Renaming exactly that value in one enum (I did it in a temp copy, on the `status` query parameter of `listBounties`) hides the enum and the check still passes (exit 0). Changing another value (`rejected` → `rejected_x`) is caught (exit 1).
+**Proposal (English).** Locate the enums by schema path (or a marker such as `x-enum-of: bounty_status`) instead of by member value.
+
+### CI-035 | open | phase0 agent | conventions §9 / §1, `testdata/url_normalize.json`
+**问题（中文）。** URL 规范化规则有几处没有写明，我做了确定性的选择并写进了 `testdata/url_normalize.json` 的 `rules`（36 个用例，含 `url_hash`/`domain_hash`）：根路径 `/` 去掉后为空（`https://example.com`）；去掉**所有**结尾 `/`；去掉**所有**前导 `www.`（保证规范化两次结果不变；副作用：`www.com` → `com`）；去掉 `user:pass@`；国际化域名转 punycode；跟踪参数的键不区分大小写；保留的参数原样保留，不解码也不重新编码，按字符串排序；只接受 http/https；规范化**结果**超过 2048 字符时报错 `too_long`（不截断，避免哈希碰撞）。
+**建议（中文）。** 负责人确认或修改；Go 端（B）实现时以该文件为准。
+**Problem (English).** Several points of URL normalisation are not specified. I made deterministic choices and wrote them into the `rules` of `testdata/url_normalize.json` (36 cases with `url_hash`/`domain_hash`): the root path `/` becomes empty (`https://example.com`); **all** trailing `/` are removed; **all** leading `www.` labels are removed (so normalising twice is stable; side effect: `www.com` → `com`); `user:pass@` is dropped; IDN hosts become punycode; tracking keys are matched case-insensitively; kept params stay raw (no decode or re-encode) and are sorted as strings; only http/https are accepted; a **result** longer than 2048 characters is an error `too_long` (no truncation, which would collide hashes).
+**Proposal (English).** Owner confirms or changes these; the Go side (B) implements against that file.
+
+### CI-036 | open | phase0 agent | brief item 5 (web routes), `.gitignore`
+**问题（中文）。** (1) brief 要求按原型页面建路由，但原型不在仓库里；我从 `api/openapi.yaml` 的操作推出 29 个路由（`web/src/routes.tsx`），需要 C 或负责人对照原型调整。(2) `.gitignore`（负责人文件）缺少 `*.egg-info/`：`pip install -e ai-service` 会生成 `ai-service/yt_ai.egg-info/`，我没有提交它。
+**建议（中文）。** (1) 把原型放进仓库或给出页面清单；(2) 在 `.gitignore` 中加入 `*.egg-info/`。
+**Problem (English).** (1) The brief asks for routes for the prototype's pages, but the prototype is not in the repository. I derived 29 routes from the `api/openapi.yaml` operations (`web/src/routes.tsx`); C or the owner should align them with the prototype. (2) `.gitignore` (owner file) lacks `*.egg-info/`: `pip install -e ai-service` creates `ai-service/yt_ai.egg-info/`, which I did not commit.
+**Proposal (English).** (1) Add the prototype or a page list to the repository. (2) Add `*.egg-info/` to `.gitignore`.

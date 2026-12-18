@@ -1,41 +1,61 @@
-# yourtrust-phase0 — contract pack for 有据 YourTrust
+# 有据 YourTrust
 
-This folder is the **Phase 0 contract package**: everything the coding agents need to read before they write code. It contains no application code. Drop it into the root of the new Git repository (keep the paths), then give `docs/phase0-agent-brief.md` to the first agent.
+Crowdsourced fact-checking: a browser side panel shows what the community has found about the page you are reading,
+and a website hosts claims, evidence, votes, review panels and points-backed bounties with arbitration.
+Points are a double-entry ledger in PostgreSQL; every state change is an audited transition with an outbox event.
+AI (Qwen / Claude behind one adapter) only summarises and pre-checks — it never decides and never moves points.
+This repository is built by coding agents under the rules in **[`AGENTS.md`](AGENTS.md)** — read it first.
 
-Source documents (Chinese, in your Claude project): PRD v1.4 (frozen; v1.2 plus the owner decisions of 2026-12-17, two rounds), architecture doc, agent plan, milestone plan. This pack is their English, machine-checkable form for agents. Where they disagree, the order in `AGENTS.md` §0 decides.
+## Architecture
+
+```
+ extension (MV3 side panel) ─┐                       ┌─► PostgreSQL 16 (source of truth: ledger, state machines, outbox)
+ web (React, Vite)  ─────────┼─► Nginx (TLS, rate ───┤─► Redis 7 (cache, counters, rate limits, idempotency marks)
+                             │   limits, request id) │
+                             │        │              ├─► Kafka (KRaft) ◄── outbox relay (worker) ──► consumers
+                             │        ▼              ├─► Elasticsearch 8 + IK (search)
+                             │   server (Go, Gin) ───┤─► MinIO (evidence materials)
+                             │   worker (Go)         └─► ai-service (FastAPI) via ai.tasks / ai.results and HTTP
+```
+
+_(Placeholder; the owner's architecture document has the full picture.)_
+
+## Quick start (owner's host or CI — needs Docker)
+
+```bash
+cp .env.example .env      # then replace every change-me value
+make up                   # builds and starts everything, waits until all containers are healthy
+make smoke                # services healthy, https://localhost/healthz, 44 tables, Kafka topics, MinIO, ES
+```
+
+Agents have no Docker (AGENTS.md §10). The owner runs `make infra-up` (shared middleware) and
+`make ns-create NS=a1 OUT=../agent.env` (one namespace per agent); agents then use the `YT_*` variables.
+Other commands: `make help`.
+
+## Directory map
 
 | Path | What | Who may edit |
 |---|---|---|
-| `AGENTS.md` | Rules for every agent: source-of-truth order, start-of-session routine, 11 collaboration rules, directory ownership, fixed technology choices, commands, definition of done, journal triggers, hard rules | owner |
-| `docs/conventions.md` | IDs, time, money and compensation formula, error body and codes, paging, idempotency, auth, logging, naming, URL normalisation, config, testing, dev namespaces (§13), one fact one file (§14) | owner |
-| `docs/state-machines.md` | Every state machine with English codes, transitions, guards, ledger postings, events; reputation rules | owner |
-| `docs/features.json` | 61 functional requirements + 10 non-functional items with priority, milestone, owner agent, test-name pattern, `passes` flag | owner; agents flip `passes` + `evidence` only |
-| `docs/contract-issues.md` | Gaps found in the PRD and the draft values chosen; agents append change requests here | owner decides; agents append |
-| `docs/phase0-agent-brief.md` | Task brief for the skeleton agent (M0) | owner |
-| `docs/journal/` | Journal template; agents add `entries/*.md` | agents |
-| `db/migrations/` | `0001_init` (44 tables, triggers, constraints) and `0002_seed_config` (85 parameters, platform ledger accounts, shop items), each with `.down.sql` | owner (new migrations are added by agents via an issue) |
-| `db/schema-overview.md`, `db/tests/schema_invariants.sql` | Map of the schema; database-level assertions | owner |
-| `api/openapi.yaml` | 100 operations, 133 schemas, 38 error codes; guest endpoints marked | owner |
-| `api/ai-service.openapi.yaml` | Internal HTTP surface of the Python service | owner |
-| `events/` | 7 Kafka topics, envelope, 35 domain events, 27 telemetry events, examples | owner |
-| `tools/contract_check.py` | Consistency checker (`make contract-check`) | owner |
-| `docs/doc-sync-map.md` | Which file is authoritative for each fact and where it is repeated (CI-004, CI-012) | owner |
-| `.github/pull_request_template.md` | Bilingual seven-point report + Definition of Done; fills the PR description on GitHub | owner |
-| `.github/CODEOWNERS` | Paths only the owner may change (replace `OWNER_GITHUB_USERNAME`) | owner |
-| `.devcontainer/` | Agent sandbox: container, outbound firewall, root-owned policy. **Untested here (no Docker)** | owner |
-| `.claude/settings.json`, `.claude/hooks/guard.py`, `.claude/hooks/test_guard.py` | Permission rules and the PreToolUse guard; `python3 .claude/hooks/test_guard.py` runs 93 checks | owner |
-| `.gitignore` | Keeps secrets, build output and local data out of git | owner |
+| `AGENTS.md` | rules for every agent | owner |
+| `api/` | OpenAPI contracts (public API, ai-service) | owner |
+| `events/` | Kafka topics, envelope, domain and telemetry event schemas, examples | owner |
+| `db/migrations/0001*`, `0002*`, `db/tests/` | schema, seed data, invariants | owner (new migrations via `docs/contract-issues.md`) |
+| `docs/conventions.md`, `docs/state-machines.md`, `docs/doc-sync-map.md` | shared conventions, state machines, fact map | owner |
+| `docs/features.json` | feature checklist | owner; agents flip `passes` + `evidence` only |
+| `docs/contract-issues.md` | gaps and change requests | agents append, owner decides |
+| `tools/contract_check.py`, `tools/db_test.sh` | contract checker, schema test | owner |
+| `.claude/`, `.devcontainer/`, `.github/CODEOWNERS`, `.github/pull_request_template.md`, `.gitignore` | agent sandbox, permissions, review rules | owner |
+| `.github/workflows/` | CI | owner approves (CODEOWNERS) |
+| `server/` | Go API + worker (`internal/platform`, `ledger`, `bounty`, `arbitration`: A; other modules: B) | A / B |
+| `ai-service/` | Python FastAPI service, model and search adapters | D |
+| `web/`, `extension/` | website + admin console, Chrome MV3 side panel | C |
+| `testdata/` | fixtures shared by several languages (URL normalisation) | C / B |
+| `infra/` | Nginx, Kafka/Redis/ES/MinIO setup, namespaces, smoke | A (owner runs the Docker parts) |
+| `tests/e2e/`, `perf/` | end-to-end and k6 tests | owner + test agent |
+| `docs/journal/`, `docs/interview/` | development journal, interview material | agents / journal agent |
 
-## What has been verified
+## Branch protection (GitHub settings, owner)
 
-- `.claude/hooks/guard.py` passes 93 allow/block cases (`python3 .claude/hooks/test_guard.py`).
-- `0001`/`0002` run on PostgreSQL 16, roll back cleanly and run again; `db/tests/schema_invariants.sql` passes (balanced ledger, append-only tables, one vote per user, taker ≠ poster, one arbitration per bounty, one pending approval per target, and more).
-- Every event example validates against its JSON Schema; negative cases (extra fields, wrong enum, server event sent by a client) are rejected; `topics.yaml` and the schemas agree.
-- OpenAPI: all references resolve, every schema is valid JSON Schema 2020-12, operation ids are unique, every PRD chapter-8 operation exists, guest-callable operations equal the FR-AC-8 list, enums agree between SQL, OpenAPI and telemetry.
-
-## What has not been verified
-
-- OpenAPI has not been run through a real linter (none available offline); CI should run `redocly lint`.
-- `.devcontainer/` (Dockerfile, firewall script, devcontainer.json) was written without Docker and has never been built or started; `.claude/settings.json` rule syntax and the managed-settings keys were written from the documentation, not run. The guard script itself is tested (`.claude/hooks/test_guard.py`).
-- No application code exists, so nothing here proves the design performs; that is milestone M8.
-- Values marked `[PROPOSED]` or `draft-in-contract` in `docs/contract-issues.md` are the drafter's choices where the PRD is silent.
+Protect `main`: require a pull request, the CODEOWNERS review, and the status checks `contract`, `db`, `server`,
+`ai-service`, `web`, `extension`, `secrets` (`compose-smoke` runs on `main` and on pull requests that touch
+infrastructure). No force pushes, no deletions. Agents push only their own `agent/*` branch.
