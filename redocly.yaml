@@ -1,0 +1,4 @@
+# OpenAPI lint (`make lint`, CI job `contract`). Recommended ruleset, nothing relaxed: errors fail the build,
+# warnings are reported (9 at Phase 0; listed in docs/contract-issues.md CI-033 for the owner).
+extends:
+  - recommended
