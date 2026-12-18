@@ -1,0 +1,42 @@
+import { render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { describe, expect, it } from 'vitest';
+import { AppRoutes, Providers } from './App';
+import { routerFuture, routes } from './routes';
+
+function at(path: string) {
+  return render(
+    <Providers>
+      <MemoryRouter initialEntries={[path]} future={routerFuture}>
+        <AppRoutes />
+      </MemoryRouter>
+    </Providers>,
+  );
+}
+
+describe('routing skeleton', () => {
+  it('has unique paths and names', () => {
+    expect(new Set(routes.map((r) => r.path)).size).toBe(routes.length);
+    expect(new Set(routes.map((r) => r.name)).size).toBe(routes.length);
+  });
+
+  it('renders the hot list at /', async () => {
+    at('/');
+    expect(await screen.findByText('热榜')).toBeInTheDocument();
+  });
+
+  it('renders a parameterised route', async () => {
+    at('/claims/01HZ8K3M5Q7R9T1V3X5Z7B9D2F');
+    expect(await screen.findByText('说法详情')).toBeInTheDocument();
+  });
+
+  it('renders an admin route', async () => {
+    at('/admin/tickets');
+    expect(await screen.findByText('工单')).toBeInTheDocument();
+  });
+
+  it('renders 404 for unknown paths', async () => {
+    at('/no/such/page');
+    expect(await screen.findByText('页面不存在')).toBeInTheDocument();
+  });
+});

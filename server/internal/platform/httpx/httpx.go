@@ -1,0 +1,145 @@
+// Package httpx builds the Gin engine shared by every module: request id, JSON access log, panic recovery, the
+// standard error body, health endpoints and the route groups modules register on.
+package httpx
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"regexp"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
+	"github.com/AryaII/yourtrust/server/internal/platform/ids"
+	"github.com/AryaII/yourtrust/server/internal/platform/logging"
+	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
+)
+
+// HeaderRequestID is the request id header (docs/conventions.md §1). Nginx sets it; Go creates one if absent.
+const HeaderRequestID = "X-Request-Id"
+
+var requestIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+
+// Routes are the groups a module registers its handlers on.
+type Routes struct {
+	API   *gin.RouterGroup // /api/v1
+	Admin *gin.RouterGroup // /admin/api/v1
+}
+
+// Module is what every internal/<module> package hands to cmd/api: a name and a route registration function.
+type Module struct {
+	Name     string
+	Register func(*Routes)
+}
+
+// NewEngine returns a Gin engine with the shared middleware and the 404/405 bodies.
+func NewEngine(log *slog.Logger) *gin.Engine {
+	gin.SetMode(gin.ReleaseMode)
+	e := gin.New()
+	e.HandleMethodNotAllowed = false
+	e.Use(RequestID(), AccessLog(log), Recovery(log))
+	e.NoRoute(func(c *gin.Context) { WriteError(c, yterr.ErrNotFound) })
+	return e
+}
+
+// Mount creates the route groups and lets every module register.
+func Mount(e *gin.Engine, mods []Module) *Routes {
+	r := &Routes{API: e.Group("/api/v1"), Admin: e.Group("/admin/api/v1")}
+	for _, m := range mods {
+		m.Register(r)
+	}
+	return r
+}
+
+// RequestID takes X-Request-Id from the request (if well-formed) or creates one, and stores it in the context and
+// the response header.
+func RequestID() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := c.GetHeader(HeaderRequestID)
+		if !requestIDRe.MatchString(id) {
+			id = ids.NewULID()
+		}
+		c.Request = c.Request.WithContext(logging.WithRequestID(c.Request.Context(), id))
+		c.Header(HeaderRequestID, id)
+		c.Next()
+	}
+}
+
+// AccessLog writes one JSON line per request with the route template (never the raw path or query).
+func AccessLog(log *slog.Logger) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		start := time.Now()
+		c.Next()
+		route := c.FullPath()
+		if route == "" {
+			route = "unmatched"
+		}
+		code, _ := c.Get(ctxErrorCode)
+		lvl := slog.LevelInfo
+		if c.Writer.Status() >= 500 {
+			lvl = slog.LevelError
+		}
+		log.Log(c.Request.Context(), lvl, "http request",
+			"route", route, "method", c.Request.Method, "status", c.Writer.Status(),
+			"latency_ms", time.Since(start).Milliseconds(), "error_code", code)
+	}
+}
+
+// Recovery turns a panic into 500 INTERNAL with the request id; the panic value is logged, never returned.
+func Recovery(log *slog.Logger) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		defer func() {
+			if p := recover(); p != nil {
+				log.ErrorContext(c.Request.Context(), "panic", "panic", p)
+				WriteError(c, yterr.ErrInternal)
+				c.Abort()
+			}
+		}()
+		c.Next()
+	}
+}
+
+const ctxErrorCode = "yt.error_code"
+
+// WriteError renders err as the standard error body. Errors that are not *yterr.Error become 500 INTERNAL.
+func WriteError(c *gin.Context, err error) {
+	var e *yterr.Error
+	if !errors.As(err, &e) {
+		e = yterr.ErrInternal.Wrap(err)
+	}
+	c.Set(ctxErrorCode, string(e.Code))
+	body := oapi.Error{Code: e.Code, Message: e.Message, RequestId: logging.RequestID(c.Request.Context())}
+	if e.Details != nil {
+		d := e.Details
+		body.Details = &d
+	}
+	c.AbortWithStatusJSON(e.Status, body)
+}
+
+// Check is one readiness probe.
+type Check func(ctx context.Context) error
+
+// Health registers GET /healthz (process alive) and GET /readyz (every check passes within timeout).
+func Health(e *gin.Engine, log *slog.Logger, timeout time.Duration, checks map[string]Check) {
+	e.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, oapi.Ok{Ok: true}) })
+	e.GET("/readyz", func(c *gin.Context) {
+		failed := map[string]string{}
+		for name, chk := range checks {
+			ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
+			err := chk(ctx)
+			cancel()
+			if err != nil {
+				failed[name] = "unreachable"
+				log.WarnContext(c.Request.Context(), "readiness check failed", "check", name, "err", err.Error())
+			}
+		}
+		if len(failed) > 0 {
+			WriteError(c, yterr.ErrUnavailable.WithDetails(map[string]any{"failed": failed}))
+			return
+		}
+		c.JSON(http.StatusOK, oapi.Ok{Ok: true})
+	})
+}

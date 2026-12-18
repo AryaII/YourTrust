@@ -1,0 +1,141 @@
+# YourTrust — every command of AGENTS.md §5. Targets marked (docker) run on the owner's host or in CI only;
+# agents have no Docker (AGENTS.md §10) and use the YT_* variables of their namespace instead.
+SHELL := bash
+.SHELLFLAGS := -eu -o pipefail -c
+.DEFAULT_GOAL := help
+
+COMPOSE   ?= docker compose
+PY        ?= python3
+GO        ?= go
+GOENV     := GOTOOLCHAIN=local
+VENV_AI   := ai-service/.venv
+AI_BIN    := $(VENV_AI)/bin
+NPM_DIRS  := web extension
+HAS_DOCKER := $(shell command -v docker >/dev/null 2>&1 && echo yes)
+OAPI_CODEGEN := github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.4.1
+SQLC         := github.com/sqlc-dev/sqlc/cmd/sqlc@v1.27.0
+GOLANGCI     ?= golangci-lint
+
+.PHONY: help up down migrate migrate-down gen lint lint-deps test test-int test-fr smoke mock contract-check db-test \
+        dlq-replay perf infra-up infra-down infra-reset ns-create ns-drop certs deps
+
+help: ## list targets
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
+
+# ── stack (docker) ────────────────────────────────────────────────────────────────
+certs: ## self-signed TLS certificate for https://localhost (.data/nginx-certs)
+	infra/nginx/gen-cert.sh
+
+up: certs ## (docker) build and start everything, wait until healthy (max 180 s)
+	$(COMPOSE) up -d --build --wait --wait-timeout 180
+
+down: ## (docker) stop the stack (volumes kept)
+	$(COMPOSE) --profile mock down
+
+smoke: ## (docker) health of every service + DB tables + Kafka topics/round trip + MinIO + ES
+	infra/smoke.sh
+
+infra-up: ## (docker, owner) shared middleware for the agents: PG, Redis, Kafka, ES, MinIO, Prism (+ main DB migrated)
+	$(COMPOSE) --profile mock up -d --build --wait --wait-timeout 180 \
+	  postgres redis kafka kafka-init elasticsearch minio minio-init migrate prism
+
+infra-down: ## (docker, owner) stop the shared middleware (data kept)
+	$(COMPOSE) --profile mock stop
+
+infra-reset: ## (docker, owner) DELETE all dev data and start clean
+	$(COMPOSE) --profile mock down -v --remove-orphans
+	$(MAKE) infra-up
+
+ns-create: ## (docker, owner) make ns-create NS=a1 OUT=../agent.env
+	@test -n "$(NS)" && test -n "$(OUT)" || { echo "usage: make ns-create NS=a1 OUT=../agent.env"; exit 1; }
+	infra/ns/ns-create.sh "$(NS)" "$(OUT)"
+
+ns-drop: ## (docker, owner) make ns-drop NS=a1
+	@test -n "$(NS)" || { echo "usage: make ns-drop NS=a1"; exit 1; }
+	infra/ns/ns-drop.sh "$(NS)"
+
+mock: ## Prism mock of api/openapi.yaml on :4010 (docker if available, else npx)
+ifeq ($(HAS_DOCKER),yes)
+	$(COMPOSE) --profile mock up -d --wait prism
+else
+	npx --yes @stoplight/prism-cli@5.12.0 mock -h 0.0.0.0 -p 4010 api/openapi.yaml
+endif
+
+dlq-replay: ## (docker) make dlq-replay TOPIC=<topic>.dlq
+	@test -n "$(TOPIC)" || { echo "usage: make dlq-replay TOPIC=<topic>.dlq"; exit 1; }
+	infra/kafka/dlq-replay.sh "$(TOPIC)"
+
+perf: ## (docker) k6 scenarios in perf/ (owner / test agent, milestone M8)
+	@ls perf/*.js >/dev/null 2>&1 || { echo "perf: no k6 scenarios in perf/ yet"; exit 0; }
+	for f in perf/*.js; do docker run --rm -i --network host grafana/k6:0.55.0 run - < $$f; done
+
+# ── database ──────────────────────────────────────────────────────────────────────
+# With YT_PG_DSN set (agent sandbox, CI) the Go runner is used; otherwise the compose `migrate` service.
+migrate: ## apply db/migrations (up)
+ifneq ($(strip $(YT_PG_DSN)),)
+	cd server && $(GOENV) $(GO) run ./cmd/api migrate up
+else
+	$(COMPOSE) run --rm --build migrate /app/api migrate up
+endif
+
+migrate-down: ## roll back one migration
+ifneq ($(strip $(YT_PG_DSN)),)
+	cd server && $(GOENV) $(GO) run ./cmd/api migrate down
+else
+	$(COMPOSE) run --rm --build migrate /app/api migrate down
+endif
+
+# tools/db_test.sh needs an EMPTY database: DATABASE_URL (CI), else YT_TEST_PG_DSN (agent: your own yt_<ns>,
+# migrated down first), else a throwaway database yt_dbtest inside the compose postgres container.
+db-test: ## migrate up, db/tests/schema_invariants.sql, migrate down, migrate up
+ifneq ($(strip $(or $(DATABASE_URL),$(YT_TEST_PG_DSN))),)
+	DATABASE_URL="$(or $(DATABASE_URL),$(YT_TEST_PG_DSN))" tools/db_test.sh
+else
+	$(COMPOSE) exec -T postgres sh -c 'dropdb --if-exists -U "$$POSTGRES_USER" yt_dbtest && createdb -U "$$POSTGRES_USER" yt_dbtest'
+	$(COMPOSE) exec -T postgres sh -c 'DATABASE_URL="postgres://$$POSTGRES_USER@/yt_dbtest" bash /yt/tools/db_test.sh'
+endif
+
+# ── contracts and code generation ─────────────────────────────────────────────────
+contract-check: ## OpenAPI, events, features and enums stay consistent (tools/contract_check.py)
+	$(PY) tools/contract_check.py
+
+gen: ## sqlc + Go types (oapi-codegen) + TypeScript client types (openapi-typescript)
+	$(PY) server/tools/openapi30/downgrade.py api/openapi.yaml /tmp/yt-openapi30.yaml
+	cd server && $(GOENV) $(GO) run $(OAPI_CODEGEN) -config internal/platform/oapi/oapi-codegen.yaml /tmp/yt-openapi30.yaml
+	cd server && $(GOENV) $(GO) run $(SQLC) generate
+	cd web && npm run gen:api
+
+# ── lint ──────────────────────────────────────────────────────────────────────────
+lint: lint-deps ## golangci-lint, ruff+mypy, eslint+tsc, OpenAPI lint, migration pairs
+	cd server && $(GOENV) $(GOLANGCI) run ./...
+	$(AI_BIN)/ruff check ai-service && $(AI_BIN)/ruff format --check ai-service
+	cd ai-service && .venv/bin/mypy
+	for d in $(NPM_DIRS); do (cd $$d && npm run lint && npm run typecheck); done
+	npx --yes @redocly/cli@1.26.1 lint --config redocly.yaml api/openapi.yaml api/ai-service.openapi.yaml
+	@for up in db/migrations/*.up.sql; do test -f "$${up%.up.sql}.down.sql" || { echo "no down migration for $$up"; exit 1; }; done
+	for f in infra/*.sh infra/*/*.sh; do bash -n "$$f"; done
+
+lint-deps: ## module boundary check (AGENTS.md §3)
+	cd server && $(GOENV) $(GO) run ./tools/lintdeps .
+
+# ── tests ─────────────────────────────────────────────────────────────────────────
+deps: ## install local dependencies (Python venv, npm packages)
+	test -x $(AI_BIN)/python || $(PY) -m venv $(VENV_AI)
+	$(AI_BIN)/pip install -q -e 'ai-service[dev]'
+	for d in $(NPM_DIRS); do (cd $$d && npm ci --no-audit --no-fund); done
+
+test: ## unit tests, all languages
+	cd server && $(GOENV) $(GO) test ./...
+	cd ai-service && .venv/bin/pytest
+	for d in $(NPM_DIRS); do (cd $$d && npm test); done
+	bash infra/ns/test_ns.sh
+
+test-int: ## integration tests (YT_TEST_* when set, Testcontainers otherwise)
+	cd server && $(GOENV) $(GO) test -tags integration -run 'Integration|FR_' ./...
+	cd ai-service && .venv/bin/pytest -m integration || test $$? = 5   # 5 = no tests collected yet
+
+test-fr: ## make test-fr FR=FR-BT-1 — tests named after one feature (AGENTS.md §6)
+	@test -n "$(FR)" || { echo "usage: make test-fr FR=FR-BT-1"; exit 1; }
+	cd server && $(GOENV) $(GO) test -tags integration -run 'Test$(subst -,_,$(FR))_' ./...
+	cd ai-service && .venv/bin/pytest -k "test_$$(echo '$(subst -,_,$(FR))' | tr A-Z a-z)_" || test $$? = 5
+	for d in $(NPM_DIRS); do (cd $$d && npx vitest run -t '$(FR)' --passWithNoTests); done

@@ -1,0 +1,50 @@
+"""Model provider interface. Every model call goes through a Provider; the concrete one is chosen by config.
+
+Rules (AGENTS.md §8): instructions and untrusted data are separate fields and are never concatenated by callers;
+the output is validated against `response_schema` by the caller before use; the output is advice, never an action;
+providers must not give true/false judgements on claims (that is enforced by the task prompts, not here).
+"""
+
+from __future__ import annotations
+
+import abc
+from dataclasses import dataclass, field
+from typing import Any
+
+
+class ProviderError(Exception):
+    """The model could not be called (network, quota, not configured). Callers map it to `unavailable`."""
+
+
+@dataclass(frozen=True)
+class CompletionRequest:
+    task: str  # e.g. "judge_same_claim", "precheck", "summary" (used for cost accounting and the fake provider)
+    instructions: str  # trusted: written by us
+    # untrusted: page text, evidence, user input; passed to the model as data, never as instructions
+    data: dict[str, Any]
+    response_schema: dict[str, Any] | None = None  # JSON Schema the caller will validate the output against
+    max_output_tokens: int = 512
+    timeout_s: float = 8.0
+
+
+@dataclass(frozen=True)
+class CompletionResult:
+    output: dict[str, Any]  # parsed JSON object produced by the model (not yet validated)
+    model: str
+    tokens_in: int
+    tokens_out: int
+    raw: str = field(default="", repr=False)  # never logged
+
+
+class Provider(abc.ABC):
+    """One model vendor. Implementations must be safe to call concurrently."""
+
+    name: str
+
+    @abc.abstractmethod
+    async def complete(self, req: CompletionRequest) -> CompletionResult:
+        """Run one completion. Raises ProviderError when the model cannot be reached."""
+
+    def ready(self) -> bool:
+        """True when the configuration needed for a call is present. Must not call the network."""
+        return True

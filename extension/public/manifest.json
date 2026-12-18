@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "有据 YourTrust",
+  "description": "众包核实：查看当前页面说法的证据与可信度",
+  "version": "0.1.0",
+  "minimum_chrome_version": "116",
+  "action": { "default_title": "有据 YourTrust" },
+  "side_panel": { "default_path": "sidepanel.html" },
+  "background": { "service_worker": "service-worker.js", "type": "module" },
+  "permissions": ["sidePanel", "activeTab", "scripting", "storage"]
+}

@@ -1,0 +1,18 @@
+# Dev host ports (loaded automatically by `docker compose`). Keep in sync with HOST_PORTS in
+# .devcontainer/init-firewall.sh (owner-only). YT_BIND defaults to 127.0.0.1; if the agents' sandbox cannot reach
+# host.docker.internal:<port> on your Docker setup, set YT_BIND=0.0.0.0 in .env (then your LAN can reach them too).
+services:
+  postgres:
+    ports: ["${YT_BIND:-127.0.0.1}:5432:5432"]
+  redis:
+    ports: ["${YT_BIND:-127.0.0.1}:6379:6379"]
+  kafka:
+    ports: ["${YT_BIND:-127.0.0.1}:9092:9092"]
+  elasticsearch:
+    ports: ["${YT_BIND:-127.0.0.1}:9200:9200"]
+  minio:
+    ports: ["${YT_BIND:-127.0.0.1}:9000:9000", "127.0.0.1:9001:9001"]
+  prism:
+    ports: ["${YT_BIND:-127.0.0.1}:4010:4010"]
+  nginx:
+    ports: ["${YT_BIND:-127.0.0.1}:443:443", "${YT_BIND:-127.0.0.1}:8443:443", "127.0.0.1:80:80"]

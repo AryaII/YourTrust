@@ -1,0 +1,229 @@
+# YourTrust dev stack. Start: `cp .env.example .env && make up` (owner's host or CI; agents have no Docker).
+# Host ports are in docker-compose.override.yml (picked up automatically). They must match HOST_PORTS in
+# .devcontainer/init-firewall.sh: 5432 PostgreSQL, 6379 Redis, 9092 Kafka, 9200 Elasticsearch, 9000 MinIO,
+# 4010 Prism, 8443 Nginx (https; 443 as well for https://localhost).
+name: yourtrust
+
+x-go-env: &go-env
+  YT_ENV: ${YT_ENV:-dev}
+  YT_LOG_LEVEL: ${YT_LOG_LEVEL:-info}
+  YT_PG_DSN: postgres://${POSTGRES_USER:-yt}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-yourtrust}?sslmode=disable
+  YT_REDIS_ADDR: redis:6379
+  YT_REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+  YT_KAFKA_BROKERS: kafka:29092
+  YT_ES_URL: http://elasticsearch:9200
+  YT_MINIO_ENDPOINT: minio:9000
+  YT_MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env}
+  YT_MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
+  YT_JWT_SECRET: ${YT_JWT_SECRET:?set YT_JWT_SECRET in .env}
+  AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN:?set AI_SERVICE_TOKEN in .env}
+  YT_AI_SERVICE_URL: http://ai-service:8000
+  YT_MIGRATIONS_DIR: /app/db/migrations
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-yt}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-yourtrust}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db:/yt/db:ro          # make db-test runs tools/db_test.sh inside the container
+      - ./tools:/yt/tools:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    entrypoint: ["/bin/sh", "/yt/redis-entrypoint.sh"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+    volumes:
+      - redisdata:/data
+      - ./infra/redis/entrypoint.sh:/yt/redis-entrypoint.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  kafka:
+    image: apache/kafka:3.8.1
+    user: "0:0" # named volume is root-owned; dev only
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk # any fixed 22-char base64 UUID (dev single node)
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      # INTERNAL for compose services, EXTERNAL for the owner's host and the agents' sandboxes (host.docker.internal:9092)
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://${KAFKA_EXTERNAL_HOST:-host.docker.internal}:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    volumes:
+      - kafkadata:/var/lib/kafka/data
+      - ./events:/yt/events:ro
+      - ./infra/kafka:/yt/kafka:ro
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:29092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 20s
+
+  kafka-init: # creates the 7 topics of events/topics.yaml and their .dlq topics, then exits
+    image: apache/kafka:3.8.1
+    depends_on:
+      kafka: { condition: service_healthy }
+    environment:
+      BOOTSTRAP: kafka:29092
+    volumes:
+      - ./events:/yt/events:ro
+      - ./infra/kafka:/yt/kafka:ro
+    entrypoint: ["/bin/bash", "/yt/kafka/create-topics.sh", ""]
+    restart: "no"
+
+  elasticsearch:
+    build: ./infra/elasticsearch
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: -Xms1g -Xmx1g
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=2s' >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  minio:
+    image: minio/minio:RELEASE.2024-12-18T13-15-44Z
+    command: server /data --console-address :9001
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
+    volumes:
+      - miniodata:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  minio-init: # creates the bucket yt-materials, then exits
+    image: minio/mc:RELEASE.2024-11-21T17-21-54Z
+    depends_on:
+      minio: { condition: service_healthy }
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null && mc mb --ignore-existing local/yt-materials
+    restart: "no"
+
+  migrate: # applies db/migrations, then exits
+    build: { context: ., dockerfile: server/Dockerfile }
+    command: ["/app/api", "migrate", "up"]
+    environment: *go-env
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  server:
+    build: { context: ., dockerfile: server/Dockerfile }
+    command: ["/app/api", "serve"]
+    environment:
+      <<: *go-env
+      YT_HTTP_ADDR: ":8080"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      kafka-init: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "/app/api", "healthcheck", "http://127.0.0.1:8080/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  worker:
+    build: { context: ., dockerfile: server/Dockerfile }
+    command: ["/app/worker"]
+    environment:
+      <<: *go-env
+      YT_HTTP_ADDR: ":8081"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      kafka-init: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "/app/api", "healthcheck", "http://127.0.0.1:8081/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  ai-service:
+    build: { context: ., dockerfile: ai-service/Dockerfile }
+    environment:
+      YT_LOG_LEVEL: ${YT_LOG_LEVEL:-info}
+      YT_KAFKA_BROKERS: kafka:29092
+      AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN}
+      YT_AI_PROVIDER: ${YT_AI_PROVIDER:-fake}
+      YT_AI_MODEL: ${YT_AI_MODEL:-}
+      YT_AI_QWEN_API_KEY: ${YT_AI_QWEN_API_KEY:-}
+      YT_AI_QWEN_BASE_URL: ${YT_AI_QWEN_BASE_URL:-}
+      YT_AI_ANTHROPIC_API_KEY: ${YT_AI_ANTHROPIC_API_KEY:-}
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+
+  web:
+    build: { context: ., dockerfile: web/Dockerfile }
+
+  nginx:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./.data/nginx-certs:/etc/nginx/certs:ro # made by infra/nginx/gen-cert.sh (`make up` runs it)
+    depends_on:
+      server: { condition: service_healthy }
+      web: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8088/nginx-health >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  prism: # Prism mock of api/openapi.yaml for the frontend (`make mock`)
+    image: stoplight/prism:5.12.0
+    profiles: ["mock"]
+    command: ["mock", "-h", "0.0.0.0", "-p", "4010", "/yt/api/openapi.yaml"]
+    volumes:
+      - ./api:/yt/api:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4010/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:
+  redisdata:
+  kafkadata:
+  esdata:
+  miniodata:

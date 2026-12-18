@@ -1,0 +1,102 @@
+// Command worker runs the background jobs: outbox relay, timeout scans, reconciliation (agent A) and the
+// cache/ES consumers (agent B). Each job lives in its own file in this directory and appends itself to `jobs`
+// from an init function via register (AGENTS.md §3). Phase 0 has no jobs: the worker starts, serves /healthz
+// for the container healthcheck and shuts down cleanly on SIGTERM.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+
+	"github.com/AryaII/yourtrust/server/internal/platform/config"
+	"github.com/AryaII/yourtrust/server/internal/platform/db"
+	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
+	"github.com/AryaII/yourtrust/server/internal/platform/logging"
+)
+
+// Job is one background loop. It must return when ctx is cancelled.
+type Job struct {
+	Name string
+	Run  func(ctx context.Context, d Deps) error
+}
+
+// Deps are the shared handles a job gets.
+type Deps struct {
+	Cfg config.Config
+	Log *slog.Logger
+}
+
+var jobs []Job
+
+// register adds a job; call it from an init function in this package.
+func register(j Job) { jobs = append(jobs, j) } //nolint:unused // used by the job files agents A and B add
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.Load("worker")
+	if err != nil {
+		return err
+	}
+	log := logging.New(cfg.Service, cfg.LogLevel)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := db.Open(ctx, cfg.PGDSN)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	e := httpx.NewEngine(log)
+	httpx.Health(e, log, cfg.ReadyTimeout, map[string]httpx.Check{
+		"postgres": func(ctx context.Context) error { return db.Ping(ctx, pool) },
+	})
+	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: e, ReadHeaderTimeout: cfg.ReadyTimeout * 5}
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error("health server", "err", err.Error())
+			stop()
+		}
+	}()
+
+	var wg sync.WaitGroup
+	d := Deps{Cfg: cfg, Log: log}
+	for _, j := range jobs {
+		wg.Add(1)
+		go func(j Job) {
+			defer wg.Done()
+			if err := j.Run(ctx, d); err != nil && !errors.Is(err, context.Canceled) {
+				log.Error("job stopped", "job", j.Name, "err", err.Error())
+				stop()
+			}
+		}(j)
+	}
+	log.Info("worker started", "jobs", len(jobs), "ns", cfg.NS)
+	<-ctx.Done()
+	log.Info("shutting down", "timeout", cfg.ShutdownTimeout.String())
+	sctx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	defer cancel()
+	_ = srv.Shutdown(sctx)
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-sctx.Done():
+		return errors.New("jobs did not stop within YT_SHUTDOWN_TIMEOUT")
+	}
+	log.Info("stopped")
+	return nil
+}
