@@ -111,31 +111,40 @@ services:
       retries: 30
       start_period: 30s
 
+  # MinIO no longer publishes community images on Docker Hub (contract-issues CI-037). Interim: Chainguard images,
+  # same software and S3 API. They have no shell, curl or wget, so: no healthcheck on `minio`; readiness is the
+  # one-shot job `minio-ready` (`mc ready` polls every 5 s until the server answers); services that need MinIO wait
+  # for `minio-init` with `service_completed_successfully`. Every mc container runs exactly one mc command and gets
+  # its alias from MC_HOST_local (no `mc alias set`). Digests are pinned by the owner after the first good pull.
   minio:
-    image: minio/minio:RELEASE.2024-12-18T13-15-44Z
-    command: server /data --console-address :9001
+    image: cgr.dev/chainguard/minio:latest
+    user: "0:0" # named volume is root-owned (also volumes made by the old minio/minio image); dev only
+    command: ["server", "/data", "--console-address", ":9001"] # the image's entrypoint is the minio binary
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
     volumes:
       - miniodata:/data
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
 
-  minio-init: # creates the bucket yt-materials, then exits
-    image: minio/mc:RELEASE.2024-11-21T17-21-54Z
+  minio-ready: # waits until MinIO answers its health endpoint, then exits 0 (mc ready never gives up on its own)
+    image: cgr.dev/chainguard/minio-client:latest
+    command: ["ready", "local"] # the image's entrypoint is the mc binary
+    environment: &mc-env
+      # alias `local` as root; MINIO_ROOT_USER / MINIO_ROOT_PASSWORD must be URL-safe (see .env.example)
+      MC_HOST_local: http://${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env}:${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}@minio:9000
+      MC_CONFIG_DIR: /tmp/.mc # mc writes its config dir at start; /tmp is writable for any user
     depends_on:
-      minio: { condition: service_healthy }
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
-    entrypoint:
-      - /bin/sh
-      - -c
-      - mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null && mc mb --ignore-existing local/yt-materials
+      minio: { condition: service_started }
+    restart: "no"
+
+  # creates the bucket yt-materials (idempotent), then exits. infra/smoke.sh and infra/ns/*.sh also run single mc
+  # commands through this service: `docker compose run --rm --no-deps -T minio-init <mc args>`.
+  minio-init:
+    image: cgr.dev/chainguard/minio-client:latest
+    command: ["mb", "--ignore-existing", "local/yt-materials"]
+    environment: *mc-env
+    depends_on:
+      minio-ready: { condition: service_completed_successfully }
     restart: "no"
 
   migrate: # applies db/migrations, then exits
@@ -156,6 +165,7 @@ services:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
       kafka-init: { condition: service_completed_successfully }
+      minio-init: { condition: service_completed_successfully } # bucket exists (MinIO has no healthcheck)
     healthcheck:
       test: ["CMD", "/app/api", "healthcheck", "http://127.0.0.1:8080/readyz"]
       interval: 5s
@@ -172,6 +182,7 @@ services:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
       kafka-init: { condition: service_completed_successfully }
+      minio-init: { condition: service_completed_successfully } # bucket exists (MinIO has no healthcheck)
     healthcheck:
       test: ["CMD", "/app/api", "healthcheck", "http://127.0.0.1:8081/healthz"]
       interval: 5s
