@@ -28,10 +28,15 @@ pg_super() { "${COMPOSE[@]}" exec -T postgres psql -q -v ON_ERROR_STOP=1 -U "$PO
 # redis-cli as the default user inside the redis container; commands on stdin. REDIS_PASSWORD is the container's env.
 redis_super() { "${COMPOSE[@]}" exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" exec redis-cli' ; }
 
-# shell inside the minio container with the `local` alias set as root; script on stdin.
-minio_sh() {
-  { echo 'mc alias set local http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null'; cat; } \
-    | "${COMPOSE[@]}" exec -T minio sh -s
+# One mc command as root, in a throwaway container of the minio-init service (its MC_HOST_local is the `local`
+# alias). The MinIO images have no shell (CI-037), so there is no script-on-stdin any more: one call per mc command.
+# stdin is passed through (mc reads a missing secret key from stdin); extra `docker compose run` options (e.g. -v)
+# go before `--`: mc_run [-v host:ctr:ro ...] -- <mc args>.
+mc_run() {
+  local opts=()
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do opts+=("$1"); shift; done
+  [ "${1:-}" = -- ] && shift
+  "${COMPOSE[@]}" run --rm --no-deps -T ${opts[@]+"${opts[@]}"} minio-init "$@"
 }
 
 kafka_topics() { "${COMPOSE[@]}" exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:29092 "$@"; }

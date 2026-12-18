@@ -41,18 +41,21 @@ echo "ns-create: kafka topics ${NS}.*"
 "${COMPOSE[@]}" exec -T kafka bash /yt/kafka/create-topics.sh "${NS}." | tail -1
 
 echo "ns-create: minio bucket ${BUCKET} and user ${NS}"
-minio_sh >/dev/null <<MINIO
-set -e
-mc mb --ignore-existing local/${BUCKET}
-cat > /tmp/yt-${NS}-policy.json <<'JSON'
+# stdin is /dev/null unless mc must read something, so compose never forwards the owner's terminal.
+mc_run -- mb --ignore-existing "local/${BUCKET}" </dev/null >/dev/null
+# The policy file (no secret in it) is bind-mounted read-only: the mc image has no shell to write it inside.
+mkdir -p .data
+POLICY="$(mktemp "$ROOT/.data/yt-${NS}-policy.XXXXXX")"
+trap 'rm -f "$POLICY"' EXIT
+chmod 644 "$POLICY" # mc may run as a non-root user in the container
+cat > "$POLICY" <<JSON
 {"Version":"2012-10-17","Statement":[
  {"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::${BUCKET}","arn:aws:s3:::${BUCKET}/*"]}]}
 JSON
-mc admin policy create local yt-${NS} /tmp/yt-${NS}-policy.json
-rm -f /tmp/yt-${NS}-policy.json
-mc admin user add local ${NS} ${MINIO_PW}
-mc admin policy attach local yt-${NS} --user ${NS} 2>/dev/null || true
-MINIO
+mc_run -v "$POLICY:/yt/policy.json:ro" -- admin policy create local "yt-${NS}" /yt/policy.json </dev/null >/dev/null
+# Secret key on stdin (mc reads it when only ACCESSKEY is given), never on a command line.
+printf '%s\n' "$MINIO_PW" | mc_run -- admin user add local "${NS}" >/dev/null
+mc_run -- admin policy attach local "yt-${NS}" --user "${NS}" </dev/null >/dev/null 2>&1 || true
 
 echo "ns-create: writing YT_* lines to ${OUT} (values not shown)"
 PG_DSN="postgres://${ROLE}:${PG_PW}@${HOST}:5432/${DB}?sslmode=disable"

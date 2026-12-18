@@ -35,9 +35,7 @@ for i in $("${COMPOSE[@]}" exec -T elasticsearch curl -fsS "http://localhost:920
 done
 
 echo "ns-drop: minio bucket ${BUCKET}, user and policy ${NS}"
-minio_sh >/dev/null <<MINIO
-mc rb --force local/${BUCKET} 2>/dev/null || true
-mc admin user rm local ${NS} 2>/dev/null || true
-mc admin policy rm local yt-${NS} 2>/dev/null || true
-MINIO
+mc_run -- rb --force "local/${BUCKET}" </dev/null >/dev/null 2>&1 || true
+mc_run -- admin user rm local "${NS}" </dev/null >/dev/null 2>&1 || true
+mc_run -- admin policy rm local "yt-${NS}" </dev/null >/dev/null 2>&1 || true
 echo "ns-drop: namespace ${NS} removed"
