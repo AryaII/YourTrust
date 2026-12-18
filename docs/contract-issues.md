@@ -141,11 +141,11 @@ UTrust AI verification model is decided by an evaluation (~50 samples; candidate
 
 ### CI-028 | open | phase0 agent | `AGENTS.md` §10, `docs/phase0-agent-brief.md` item 8
 **问题（中文）。** `AGENTS.md` §10 把整个 `.github/` 列为负责人专属，但 brief 第 8 项要求 Phase 0 智能体编写 `.github/workflows/ci.yml`（只排除了 PR 模板和 CODEOWNERS）。`guard.py` 没有拦截 `workflows/`。
-**我的做法（中文）。** 按 brief 写了 `.github/workflows/ci.yml`，没有动 PR 模板和 CODEOWNERS；该文件受 CODEOWNERS 保护，合并需要负责人批准。若推送令牌没有 `workflow` 权限，推送会被拒绝，届时我会在 PR 中说明。
-**建议（中文）。** 负责人确认这次例外；之后修改工作流仍走 PR + CODEOWNERS 审批。
+**我的做法（中文）。** 按 brief 写了工作流，没有动 PR 模板和 CODEOWNERS。推送 `.github/workflows/ci.yml` 时 GitHub 拒绝（`refusing to allow a Personal Access Token to create or update workflow … without workflow scope`），所以我没有找别的令牌，而是把同一文件放在 `infra/ci/github-workflow-ci.yml`，由负责人移动到 `.github/workflows/ci.yml` 并推送。在此之前 CI 不会运行。
+**建议（中文）。** 负责人安装该工作流，并确认这次例外；之后修改工作流仍由负责人推送（智能体令牌保持没有 `workflow` 权限）。
 **Problem (English).** `AGENTS.md` §10 lists the whole `.github/` as owner-only, but brief item 8 asks the Phase 0 agent to write `.github/workflows/ci.yml` (it excludes only the PR template and CODEOWNERS). `guard.py` does not block `workflows/`.
-**What I did (English).** Wrote `.github/workflows/ci.yml` as the brief says; did not touch the PR template or CODEOWNERS. The file is CODEOWNERS-protected, so merging needs the owner's approval. If the push token lacks the `workflow` scope the push is refused; the PR will say so.
-**Proposal (English).** Owner confirms this exception; later workflow changes keep going through a PR with CODEOWNERS approval.
+**What I did (English).** Wrote the workflow as the brief says; did not touch the PR template or CODEOWNERS. GitHub refused the push of `.github/workflows/ci.yml` (`refusing to allow a Personal Access Token to create or update workflow … without workflow scope`). I did not look for another token; the same file is in `infra/ci/github-workflow-ci.yml`, and the owner moves it to `.github/workflows/ci.yml` and pushes it. Until then CI does not run.
+**Proposal (English).** Owner installs the workflow and confirms the exception; later workflow changes are pushed by the owner (agent tokens keep no `workflow` scope).
 
 ### CI-029 | open | phase0 agent | `api/openapi.yaml` (3.1), brief item 3, `AGENTS.md` §4 / rule 7
 **问题（中文）。** brief 要求用 oapi-codegen 生成 Go 类型，但 oapi-codegen v2.4 不支持 OpenAPI 3.1（`oneOf: [$ref, {type: "null"}]` 直接报错）。另外，有几个依赖不在 §4 名单中：oapi-codegen 生成的代码需要 `github.com/oapi-codegen/runtime`；前端类型检查需要 `@types/node`（web 与 extension）和 `@types/chrome`（extension）。
