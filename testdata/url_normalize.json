@@ -1,0 +1,257 @@
+{
+  "rules": [
+    "Source: docs/conventions.md §9 and §1 (spec 13.1). Shared by extension (TypeScript), web and server (Go); both run every case.",
+    "1. Trim surrounding whitespace. Only http and https are accepted, otherwise error unsupported_scheme; unparsable input -> invalid_url.",
+    "2. Scheme and host are lower-cased; an internationalised host is converted to ASCII (punycode, WHATWG URL rules).",
+    "3. Every leading 'www.' label is removed from the host (www.www.example.com -> example.com), so normalising twice gives the same result.",
+    "4. User info (user:password@) is removed.",
+    "5. Default ports are removed (80 for http, 443 for https); other ports are kept.",
+    "6. The fragment (#...) is removed.",
+    "7. Query: split the raw query on '&', drop empty parts; the key is the raw text before the first '='. A part is removed when its lower-cased key starts with 'utm_' or equals one of spm, fbclid, gclid, from, share_token (config_params lookup.strip_params). Kept parts are NOT decoded or re-encoded, and are sorted by plain string comparison of (key, whole part). No parts left -> no '?'.",
+    "8. Path: percent-encoded as by the WHATWG URL parser (non-ASCII -> UTF-8 %XX, upper-case hex); case is kept; all trailing '/' are removed, so the root path becomes empty (https://example.com).",
+    "9. The result must be at most 2048 characters, otherwise error too_long.",
+    "url_hash = lowercase hex SHA-256 of the normalised URL (UTF-8). domain_hash = first 16 hex chars of SHA-256 of the normalised host (no port)."
+  ],
+  "cases": [
+    {
+      "input": "https://example.com/",
+      "note": "root slash removed",
+      "normalized": "https://example.com",
+      "url_hash": "100680ad546ce6a577f42f52df33b4cfdca756859e664b8d7de329b150d09ce9",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com",
+      "note": "already normal",
+      "normalized": "https://example.com",
+      "url_hash": "100680ad546ce6a577f42f52df33b4cfdca756859e664b8d7de329b150d09ce9",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "HTTPS://WWW.Example.COM/News/A",
+      "note": "scheme/host lower-cased, www removed, path case kept",
+      "normalized": "https://example.com/News/A",
+      "url_hash": "ae6d6389a136b74f54050995e7f5af0f33ca1c7b78ecec152629eb29c5fd8d3d",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://www.example.com/a/b/",
+      "note": "trailing slash",
+      "normalized": "https://example.com/a/b",
+      "url_hash": "ed1d4137647b6cd085dda5d4a5b637b5e59f138e23ee1f99565e18872685c866",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a//",
+      "note": "all trailing slashes",
+      "normalized": "https://example.com/a",
+      "url_hash": "2dce0a4c50441bfccfa9caf4b58c3cba6e06c420505dd829f0436de1aa44baac",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "http://example.com:80/a",
+      "note": "default http port",
+      "normalized": "http://example.com/a",
+      "url_hash": "5bd48fa66118084cc32779267a31116dc05c70bcbca0f28e990cd58ce10afeae",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com:443/a",
+      "note": "default https port",
+      "normalized": "https://example.com/a",
+      "url_hash": "2dce0a4c50441bfccfa9caf4b58c3cba6e06c420505dd829f0436de1aa44baac",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com:8443/a",
+      "note": "non-default port kept",
+      "normalized": "https://example.com:8443/a",
+      "url_hash": "be01f593553344991b58f8c4c408bb6cb9e5a4c0ea6efe0606b17e90f67e7f8c",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "http://example.com:443/a",
+      "note": "443 is not default for http",
+      "normalized": "http://example.com:443/a",
+      "url_hash": "67ed72d8d40dd09af6dfa75baaa25e5cdc8e22d0453416102cb3dd25657312ef",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a#section-2",
+      "note": "fragment dropped",
+      "normalized": "https://example.com/a",
+      "url_hash": "2dce0a4c50441bfccfa9caf4b58c3cba6e06c420505dd829f0436de1aa44baac",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a?b=2&a=1",
+      "note": "params sorted",
+      "normalized": "https://example.com/a?a=1&b=2",
+      "url_hash": "051029b6a13fc6686e4523427e03b3a177e6970f9bfe03b026a9a023819b902a",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a?utm_source=x&id=7&utm_medium=y&utm_campaign=z&utm_term=t&utm_content=c",
+      "note": "utm_* removed",
+      "normalized": "https://example.com/a?id=7",
+      "url_hash": "c0ba1e9ccd88788c8de13753dc53d0722dbc47e783eca52c77c94e1e8123353b",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a?utm_foo=1&id=7",
+      "note": "any utm_ prefix removed",
+      "normalized": "https://example.com/a?id=7",
+      "url_hash": "c0ba1e9ccd88788c8de13753dc53d0722dbc47e783eca52c77c94e1e8123353b",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a?UTM_Source=1&id=7",
+      "note": "tracking keys compared lower-case",
+      "normalized": "https://example.com/a?id=7",
+      "url_hash": "c0ba1e9ccd88788c8de13753dc53d0722dbc47e783eca52c77c94e1e8123353b",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a?spm=1.2.3&fbclid=abc&gclid=def&from=timeline&share_token=s&id=7",
+      "note": "every tracking param removed",
+      "normalized": "https://example.com/a?id=7",
+      "url_hash": "c0ba1e9ccd88788c8de13753dc53d0722dbc47e783eca52c77c94e1e8123353b",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a?utm_source=x",
+      "note": "no params left -> no question mark",
+      "normalized": "https://example.com/a",
+      "url_hash": "2dce0a4c50441bfccfa9caf4b58c3cba6e06c420505dd829f0436de1aa44baac",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a?",
+      "note": "empty query",
+      "normalized": "https://example.com/a",
+      "url_hash": "2dce0a4c50441bfccfa9caf4b58c3cba6e06c420505dd829f0436de1aa44baac",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a?&&id=7&",
+      "note": "empty parts dropped",
+      "normalized": "https://example.com/a?id=7",
+      "url_hash": "c0ba1e9ccd88788c8de13753dc53d0722dbc47e783eca52c77c94e1e8123353b",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a?b=&a",
+      "note": "empty values and bare keys kept",
+      "normalized": "https://example.com/a?a&b=",
+      "url_hash": "a149f30b03e30057c1501cc13eb80c575397524eba84e3d389a16c022735232f",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a?x=2&x=1",
+      "note": "repeated keys sorted by whole part",
+      "normalized": "https://example.com/a?x=1&x=2",
+      "url_hash": "7131b54920dbcc49cb9836e6536f795e9c9675aba659d8fb614f0b9cd13664ec",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a?q=%E4%B8%AD&k=a%20b",
+      "note": "query not re-encoded",
+      "normalized": "https://example.com/a?k=a%20b&q=%E4%B8%AD",
+      "url_hash": "12ca79b6b371ffef8d9550f5fbf768fe3db7607cb3deff53b1d01ee80dfabe0e",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a?fromage=1",
+      "note": "only exact key 'from' is removed",
+      "normalized": "https://example.com/a?fromage=1",
+      "url_hash": "a8f2579f3cbc152a9a2f390a536d92d855c56915ee136560b34168ce7bf69eea",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/新闻/a",
+      "note": "non-ASCII path percent-encoded",
+      "normalized": "https://example.com/%E6%96%B0%E9%97%BB/a",
+      "url_hash": "c4780f87926731a7c1d5d45eb6ef49b4c0dedfd7ccda7b9bf638ca20e7746211",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://例子.测试/a",
+      "note": "IDN host to punycode",
+      "normalized": "https://xn--fsqu00a.xn--0zwm56d/a",
+      "url_hash": "3f551982f7971891d09dc55041a331bb1b4c106a7f297d1db3d946f8a271df61",
+      "domain_hash": "e1ed2c25b368ec37"
+    },
+    {
+      "input": "https://user:pass@example.com/a",
+      "note": "user info removed",
+      "normalized": "https://example.com/a",
+      "url_hash": "2dce0a4c50441bfccfa9caf4b58c3cba6e06c420505dd829f0436de1aa44baac",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://www2.example.com/a",
+      "note": "only the exact www. label is removed",
+      "normalized": "https://www2.example.com/a",
+      "url_hash": "5dd1db21db63e23c381aff9abb00e48863a0b563002dd7fc5dc07373541dc5c6",
+      "domain_hash": "494c31143bf67dd5"
+    },
+    {
+      "input": "https://www.www.example.com/a",
+      "note": "all leading www. labels are removed (idempotent)",
+      "normalized": "https://example.com/a",
+      "url_hash": "2dce0a4c50441bfccfa9caf4b58c3cba6e06c420505dd829f0436de1aa44baac",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "  https://example.com/a  ",
+      "note": "surrounding whitespace trimmed",
+      "normalized": "https://example.com/a",
+      "url_hash": "2dce0a4c50441bfccfa9caf4b58c3cba6e06c420505dd829f0436de1aa44baac",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://m.weibo.cn/status/123?from=timeline&luicode=10000011",
+      "note": "real-world shape",
+      "normalized": "https://m.weibo.cn/status/123?luicode=10000011",
+      "url_hash": "6f2ccf642a8912f6a7217818b2dcd39fa8286bf15caba8cf3d89d58efb803658",
+      "domain_hash": "93c864e0e02aaa35"
+    },
+    {
+      "input": "ftp://example.com/a",
+      "note": "only http(s)",
+      "error": "unsupported_scheme"
+    },
+    {
+      "input": "javascript:alert(1)",
+      "note": "only http(s)",
+      "error": "unsupported_scheme"
+    },
+    {
+      "input": "chrome://extensions",
+      "note": "browser pages are never looked up",
+      "error": "unsupported_scheme"
+    },
+    {
+      "input": "not a url",
+      "note": "unparsable",
+      "error": "invalid_url"
+    },
+    {
+      "input": "",
+      "note": "empty",
+      "error": "invalid_url"
+    },
+    {
+      "input": "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "note": "normalised length 2050 > 2048",
+      "error": "too_long"
+    },
+    {
+      "input": "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "note": "normalised length exactly 2048",
+      "normalized": "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "url_hash": "994af9f3be7c97f6f96ffc5ad9ee750bd059bdf07a1da95b2e17b4640bbe9d1b",
+      "domain_hash": "a379a6f6eeafb9a5"
+    }
+  ]
+}
