@@ -17,7 +17,7 @@
     "--env-file", "${localWorkspaceFolder}/../agent.env",     // lives NEXT TO the clone folder, not inside it: the agent sees the variables, never the file; written by `make ns-create NS=a1` on the host
     "--add-host=host.docker.internal:host-gateway",           // how the container reaches the middleware that runs on the host
     "--cap-add=NET_ADMIN", "--cap-add=NET_RAW",               // needed only by init-firewall.sh; the agent user cannot use them
-    "--memory=6g", "--cpus=3", "--pids-limit=2048"
+    "--memory=4g", "--cpus=3", "--pids-limit=2048"
   ],
   "mounts": [
     // Claude Code login + settings live in a named volume, not in a host folder
