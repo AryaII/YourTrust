@@ -120,6 +120,7 @@ Write one file per entry: `docs/journal/entries/YYYYMMDD-HHMM-<agent>-<topic>.md
 you found and fixed a bug; you changed or deviated from a contract; you made a design trade-off;
 you measured performance; the owner rejected or sent back your approach.
 Never record secrets, tokens or user data. Do not rewrite history; the journal agent curates later.
+When running `git commit`, never include `Co-Authored-By:` lines or any AI co-author attribution. Use only the requested commit message.
 
 ## 8. Hard rules that are easy to get wrong
 
@@ -136,6 +137,7 @@ Never record secrets, tokens or user data. Do not rewrite history; the journal a
 ## 9. Reports to the owner are bilingual (CI-026)
 
 Everything you write **for the owner to read** is **Chinese first, then English**, same structure, same facts, no extra or missing point on either side: the pull-request description (the seven-point report, template `.github/pull_request_template.md`), the final message of a session, review-agent findings, questions to the owner, new entries in `docs/contract-issues.md`, journal entries. Code, identifiers, commands, file paths and error codes are never translated. If you must choose between brevity and a complete bilingual report, keep it complete and cut detail instead.
+When a task needs the owner to run something on the host (Docker, make infra-*, make ns-*), the final message ends with a numbered procedure in the order to run it: prerequisites first (for example cp .env.example .env and which variables to fill), then each exact command with the result to expect and what to do if it fails.
 
 ## 10. Safety boundaries (CI-025)
 
