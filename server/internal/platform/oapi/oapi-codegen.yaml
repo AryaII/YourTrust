@@ -1,0 +1,5 @@
+# oapi-codegen config: types only (AGENTS.md §4, brief item 3). Input is the 3.0 copy made by tools/openapi30/downgrade.py.
+package: oapi
+generate:
+  models: true
+output: internal/platform/oapi/types.gen.go

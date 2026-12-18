@@ -1,0 +1,44 @@
+package config
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+
+func TestLoadDefaults(t *testing.T) {
+	c, err := load("api-server", env(map[string]string{"YT_PG_DSN": "postgres://x"}))
+	require.NoError(t, err)
+	require.Equal(t, ":8080", c.HTTPAddr)
+	require.Equal(t, []string{"localhost:9092"}, c.KafkaBrokers)
+	require.Equal(t, 15*time.Second, c.ShutdownTimeout)
+}
+
+func TestLoadRequiresDSN(t *testing.T) {
+	_, err := load("api-server", env(nil))
+	require.Error(t, err)
+}
+
+func TestLoadBrokersAndDurations(t *testing.T) {
+	c, err := load("worker", env(map[string]string{
+		"YT_PG_DSN": "x", "YT_KAFKA_BROKERS": "a:1, b:2,", "YT_SHUTDOWN_TIMEOUT": "3", "YT_READY_TIMEOUT": "500ms",
+	}))
+	require.NoError(t, err)
+	require.Equal(t, []string{"a:1", "b:2"}, c.KafkaBrokers)
+	require.Equal(t, 3*time.Second, c.ShutdownTimeout)
+	require.Equal(t, 500*time.Millisecond, c.ReadyTimeout)
+}
+
+func TestValidNS(t *testing.T) {
+	cases := map[string]bool{
+		"a1": true, "agent0123456789x": true, "a": false, "1a": false, "A1": false, "a-1": false, "agent0123456789xy": false, "": false,
+	}
+	for s, ok := range cases {
+		require.Equal(t, ok, ValidNS(s), s)
+	}
+	_, err := load("api-server", env(map[string]string{"YT_PG_DSN": "x", "YT_NS": "Bad"}))
+	require.Error(t, err)
+}

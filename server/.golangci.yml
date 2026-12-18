@@ -1,0 +1,23 @@
+# golangci-lint v1.62 (AGENTS.md §4). Defaults (errcheck, gosimple, govet, ineffassign, staticcheck, unused) plus:
+linters:
+  enable:
+    - gofmt
+    - goimports
+    - misspell
+    - bodyclose
+    - noctx
+    - errorlint
+    - gosec
+    - revive
+linters-settings:
+  goimports:
+    local-prefixes: github.com/AryaII/yourtrust/server
+  gosec:
+    excludes:
+      - G104 # duplicate of errcheck
+issues:
+  exclude-dirs:
+    - internal/platform/oapi # generated
+  exclude-rules:
+    - path: _test\.go
+      linters: [gosec, noctx]

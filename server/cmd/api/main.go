@@ -1,0 +1,141 @@
+// Command api is the YourTrust HTTP API server.
+//
+//	api                  serve HTTP (default)
+//	api serve            same
+//	api migrate up       apply every migration in YT_MIGRATIONS_DIR
+//	api migrate down     roll back one migration
+//	api migrate version  print the current version
+//	api healthcheck URL  exit 0 when URL answers 200 (container healthcheck)
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/AryaII/yourtrust/server/internal/account"
+	"github.com/AryaII/yourtrust/server/internal/admin"
+	"github.com/AryaII/yourtrust/server/internal/ai"
+	"github.com/AryaII/yourtrust/server/internal/arbitration"
+	"github.com/AryaII/yourtrust/server/internal/bounty"
+	"github.com/AryaII/yourtrust/server/internal/claim"
+	"github.com/AryaII/yourtrust/server/internal/ledger"
+	"github.com/AryaII/yourtrust/server/internal/lookup"
+	"github.com/AryaII/yourtrust/server/internal/moderation"
+	"github.com/AryaII/yourtrust/server/internal/notification"
+	"github.com/AryaII/yourtrust/server/internal/platform/config"
+	"github.com/AryaII/yourtrust/server/internal/platform/db"
+	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
+	"github.com/AryaII/yourtrust/server/internal/platform/kafka"
+	"github.com/AryaII/yourtrust/server/internal/platform/logging"
+	ytredis "github.com/AryaII/yourtrust/server/internal/platform/redis"
+	"github.com/AryaII/yourtrust/server/internal/review"
+	"github.com/AryaII/yourtrust/server/internal/vote"
+)
+
+// modules is the one list of everything mounted on the API.
+func modules() []httpx.Module {
+	return []httpx.Module{
+		account.Module(), claim.Module(), vote.Module(), lookup.Module(),
+		bounty.Module(), ledger.Module(), arbitration.Module(),
+		review.Module(), moderation.Module(), admin.Module(), notification.Module(), ai.Module(),
+	}
+}
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 2 && args[0] == "healthcheck" { // container healthcheck: no config needed, distroless has no curl
+		return healthcheck(args[1])
+	}
+	cfg, err := config.Load("api-server")
+	if err != nil {
+		return err
+	}
+	log := logging.New(cfg.Service, cfg.LogLevel)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cmd := "serve"
+	if len(args) > 0 {
+		cmd = args[0]
+	}
+	switch cmd {
+	case "serve":
+		return serve(ctx, cfg, log)
+	case "migrate":
+		if len(args) != 2 {
+			return errors.New("usage: api migrate up|down|version")
+		}
+		out, err := db.Migrate(ctx, cfg.PGDSN, cfg.MigrationsDir, args[1])
+		if err != nil {
+			return err
+		}
+		log.Info("migrate "+args[1], "result", out)
+		return nil
+	default:
+		return fmt.Errorf("unknown command %q (serve | migrate up|down|version)", cmd)
+	}
+}
+
+func healthcheck(url string) error {
+	c := http.Client{Timeout: 3 * time.Second}
+	resp, err := c.Get(url) //nolint:noctx // one-shot probe
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s: status %d", url, resp.StatusCode)
+	}
+	return nil
+}
+
+func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+	pool, err := db.Open(ctx, cfg.PGDSN)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	rdb := ytredis.New(ytredis.Options{Addr: cfg.RedisAddr, Username: cfg.RedisUsername, Password: cfg.RedisPassword})
+	defer func() { _ = rdb.Close() }()
+
+	e := httpx.NewEngine(log)
+	httpx.Health(e, log, cfg.ReadyTimeout, map[string]httpx.Check{
+		"postgres": func(ctx context.Context) error { return db.Ping(ctx, pool) },
+		"redis":    func(ctx context.Context) error { return ytredis.Ping(ctx, rdb) },
+		"kafka":    func(ctx context.Context) error { return kafka.Ping(ctx, cfg.KafkaBrokers) },
+	})
+	httpx.Mount(e, modules())
+
+	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: e, ReadHeaderTimeout: cfg.ReadyTimeout * 5}
+	errc := make(chan error, 1)
+	go func() {
+		log.Info("listening", "addr", cfg.HTTPAddr, "ns", cfg.NS)
+		errc <- srv.ListenAndServe()
+	}()
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	log.Info("shutting down", "timeout", cfg.ShutdownTimeout.String())
+	sctx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	defer cancel()
+	if err := srv.Shutdown(sctx); err != nil {
+		return fmt.Errorf("graceful shutdown: %w", err)
+	}
+	log.Info("stopped")
+	return nil
+}

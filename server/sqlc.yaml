@@ -1,0 +1,12 @@
+# sqlc config (AGENTS.md §4: pgx v5 + sqlc, no ORM). Add one block per module with queries under
+# internal/<module>/queries/ (docs/conventions.md §9). Phase 0 has only the platform health query.
+version: "2"
+sql:
+  - engine: postgresql
+    schema: ../db/migrations
+    queries: internal/platform/db/queries
+    gen:
+      go:
+        package: dbq
+        out: internal/platform/db/dbq
+        sql_package: pgx/v5
