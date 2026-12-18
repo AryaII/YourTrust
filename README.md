@@ -32,6 +32,13 @@ Agents have no Docker (AGENTS.md §10). The owner runs `make infra-up` (shared m
 `make ns-create NS=a1 OUT=../agent.env` (one namespace per agent); agents then use the `YT_*` variables.
 Other commands: `make help`.
 
+**MinIO images (interim, CI-037).** MinIO no longer publishes community images, so the stack uses
+`cgr.dev/chainguard/minio` and `cgr.dev/chainguard/minio-client`. They have no shell or curl: `minio` has no
+healthcheck, the job `minio-ready` (`mc ready`) waits for it, `minio-init` creates the bucket, and services that need
+MinIO wait for `minio-init`. To run an mc command yourself:
+`docker compose run --rm --no-deps -T minio-init <mc args>` (e.g. `ls local/yt-materials`). MinIO root credentials
+must be URL-safe (`.env.example`).
+
 ## Directory map
 
 | Path | What | Who may edit |
