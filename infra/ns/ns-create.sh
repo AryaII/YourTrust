@@ -5,7 +5,8 @@
 #   Redis       ACL user <ns> limited to keys and channels yt:<ns>:*
 #   Kafka       topics <ns>.<topic> and <ns>.<topic>.dlq for every topic of events/topics.yaml
 #   ES          index prefix <ns>_ (indices are created by the application)
-#   MinIO       bucket <ns>-yt-materials and user <ns> with access to that bucket only
+#   MinIO       bucket <ns>-yt-materials and user yt-<ns> (policy yt-<ns>) with access to that bucket only
+#               (access key yt-<ns>: MinIO needs 3-20 characters, NS may have 2)
 # Idempotent: running it again rotates the passwords and rewrites the same YT_* lines; other lines of OUT are kept.
 # NS_HOST (default host.docker.internal) is the host name the agent sandbox uses to reach the middleware.
 source "$(dirname "$0")/lib.sh"
@@ -15,7 +16,7 @@ check_ns "$NS"
 [ -n "$OUT" ] || die "OUT is required (file that receives the YT_* lines)"
 load_env
 HOST="${NS_HOST:-host.docker.internal}"
-ROLE="yt_${NS}"; DB="yt_${NS}"; BUCKET="${NS}-yt-materials"
+ROLE="yt_${NS}"; DB="yt_${NS}"; BUCKET="${NS}-yt-materials"; MINIO_KEY="$(minio_key "$NS")"; POLICY_NAME="yt-${NS}"
 PG_PW="$(rand_secret)"; REDIS_PW="$(rand_secret)"; MINIO_PW="$(rand_secret)"
 
 echo "ns-create: postgres database and role ${ROLE}"
@@ -40,7 +41,7 @@ REDIS
 echo "ns-create: kafka topics ${NS}.*"
 "${COMPOSE[@]}" exec -T kafka bash /yt/kafka/create-topics.sh "${NS}." | tail -1
 
-echo "ns-create: minio bucket ${BUCKET} and user ${NS}"
+echo "ns-create: minio bucket ${BUCKET}, user ${MINIO_KEY}, policy ${POLICY_NAME}"
 # stdin is /dev/null unless mc must read something, so compose never forwards the owner's terminal.
 mc_run -- mb --ignore-existing "local/${BUCKET}" </dev/null >/dev/null
 # The policy file (no secret in it) is bind-mounted read-only: the mc image has no shell to write it inside.
@@ -52,10 +53,16 @@ cat > "$POLICY" <<JSON
 {"Version":"2012-10-17","Statement":[
  {"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::${BUCKET}","arn:aws:s3:::${BUCKET}/*"]}]}
 JSON
-mc_run -v "$POLICY:/yt/policy.json:ro" -- admin policy create local "yt-${NS}" /yt/policy.json </dev/null >/dev/null
+mc_run -v "$POLICY:/yt/policy.json:ro" -- admin policy create local "${POLICY_NAME}" /yt/policy.json </dev/null >/dev/null
 # Secret key on stdin (mc reads it when only ACCESSKEY is given), never on a command line.
-printf '%s\n' "$MINIO_PW" | mc_run -- admin user add local "${NS}" >/dev/null
-mc_run -- admin policy attach local "yt-${NS}" --user "${NS}" </dev/null >/dev/null 2>&1 || true
+printf '%s\n' "$MINIO_PW" | mc_run -- admin user add local "${MINIO_KEY}" >/dev/null
+# attach fails with "already attached" when ns-create runs again; that is fine, so its exit code is not trusted:
+# the user's policies are checked right after, and a user without the policy stops the script.
+attach_out="$(mc_run -- admin policy attach local "${POLICY_NAME}" --user "${MINIO_KEY}" </dev/null 2>&1)" || true
+if ! mc_run -- admin user info local "${MINIO_KEY}" --json </dev/null 2>/dev/null | policy_attached "${POLICY_NAME}"; then
+  printf '%s\n' "$attach_out" | tail -n 3 >&2
+  die "minio user ${MINIO_KEY} does not have policy ${POLICY_NAME} attached (see the mc output above); namespace NOT ready"
+fi
 
 echo "ns-create: writing YT_* lines to ${OUT} (values not shown)"
 PG_DSN="postgres://${ROLE}:${PG_PW}@${HOST}:5432/${DB}?sslmode=disable"
@@ -68,7 +75,7 @@ set_env_lines "$OUT" \
   "YT_KAFKA_BROKERS=${HOST}:9092" \
   "YT_ES_URL=http://${HOST}:9200" \
   "YT_MINIO_ENDPOINT=${HOST}:9000" \
-  "YT_MINIO_ACCESS_KEY=${NS}" \
+  "YT_MINIO_ACCESS_KEY=${MINIO_KEY}" \
   "YT_MINIO_SECRET_KEY=${MINIO_PW}" \
   "YT_TEST_PG_DSN=${PG_DSN}" \
   "YT_TEST_REDIS_ADDR=${HOST}:6379" \

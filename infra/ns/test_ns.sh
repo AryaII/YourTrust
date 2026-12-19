@@ -27,4 +27,21 @@ chmod 644 "$f"; set_env_lines "$f" "YT_NS=a1"
 [ "$(stat -c %a "$f")" = 600 ] && ok "existing file forced to 600" || bad "mode not fixed"
 rm -f "$f" && rmdir "$tmpd"
 
+# MinIO access key: 3-20 characters for every valid NS (2-16 characters)
+for n in a1 ab agent0123456789x; do
+  k="$(minio_key "$n")"
+  [ "$k" = "yt-$n" ] && [ ${#k} -ge 3 ] && [ ${#k} -le 20 ] && ok "minio key $k (${#k} chars)" || bad "minio key '$k' for $n"
+done
+
+# policy_attached: parses `mc admin user info --json` (and the text form), exact name match
+pa() { printf '%s\n' "$2" | policy_attached "$1"; }
+pa yt-a1 '{"status":"success","accessKey":"yt-a1","policyName":"yt-a1","userStatus":"enabled"}' && ok "json: attached" || bad "json: attached not seen"
+pa yt-a1 '{"accessKey":"yt-a1","policyName": "readwrite,yt-a1"}' && ok "json: one of several" || bad "json: several not split"
+pa yt-a1 '{"accessKey":"yt-a1","userStatus":"enabled"}' && bad "json: no policyName accepted" || ok "json: no policy -> not attached"
+pa yt-a1 '{"accessKey":"yt-a1","policyName":""}' && bad "json: empty accepted" || ok "json: empty -> not attached"
+pa yt-a1 '{"accessKey":"yt-a10","policyName":"yt-a10"}' && bad "json: prefix yt-a10 accepted" || ok "json: yt-a10 is not yt-a1"
+pa yt-a1 '' && bad "empty output accepted" || ok "empty output -> not attached"
+pa yt-a1 "$(printf 'AccessKey: yt-a1\nStatus: enabled\nPolicyName: yt-a1\nMemberOf: []')" && ok "text: attached" || bad "text: attached not seen"
+pa yt-a1 "$(printf 'AccessKey: yt-a1\nPolicyName: \n')" && bad "text: empty accepted" || ok "text: empty -> not attached"
+
 [ "$fails" = 0 ] && echo "test_ns: all passed" || { echo "test_ns: $fails failed"; exit 1; }

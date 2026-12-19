@@ -39,6 +39,25 @@ mc_run() {
   "${COMPOSE[@]}" run --rm --no-deps -T ${opts[@]+"${opts[@]}"} minio-init "$@"
 }
 
+# MinIO access key of namespace $1. MinIO needs 3-20 characters and NS may be 2 ([a-z][a-z0-9]{1,15}), so the key
+# is yt-<ns> (5-19 characters). The policy has the same name.
+minio_key() { printf 'yt-%s' "$1"; }
+
+# policy_attached POLICY < output of `mc admin user info ALIAS KEY --json` (or its text form): exit 0 when POLICY is
+# one of the user's policies. Reads "policyName":"a,b" (JSON) or "PolicyName: a,b" (text); exact name match only.
+# NOTE: the field name and the comma-separated form come from the mc source, not from a run on the real image.
+policy_attached() {
+  local want="$1" out names p
+  out="$(cat)"
+  names="$(printf '%s\n' "$out" | sed -n -E 's/.*"policyName"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p; s/^[[:space:]]*PolicyName:[[:space:]]*(.*)$/\1/p' | head -n 1)"
+  local IFS=','
+  for p in $names; do
+    p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"
+    [ "$p" = "$want" ] && return 0
+  done
+  return 1
+}
+
 kafka_topics() { "${COMPOSE[@]}" exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:29092 "$@"; }
 
 rand_secret() { openssl rand -hex 24; }
