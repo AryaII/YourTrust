@@ -1017,8 +1017,40 @@
         "python": "test_fr_ac_3",
         "ts": "describe('FR-AC-3'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "26aab11c98ca2e2d9046cdb81f72326369cb1294",
+        "tests": [
+          "TestFR_AC_3_E42_AmountOutOfRangeOrNotInteger",
+          "TestFR_AC_3_E42_ParseIntLiteral",
+          "TestFR_AC_3_E43_DuplicateCallbackCreditsOnce",
+          "TestFR_AC_3_E43_SignatureIsHMACOfOrderRefStatus",
+          "TestFR_AC_3_E44_PageClosedOrderStaysPendingThenCloses",
+          "TestFR_AC_3_TopupCreditsAvailable",
+          "TestFR_AC_3_CreateTopupIdempotencyKey",
+          "TestFR_AC_3_CreateTopupIdempotencyWithoutRedis",
+          "TestFR_AC_3_CallbackSignatureAndNotFound",
+          "TestFR_AC_3_AuthAndOwnership",
+          "TestFR_AC_3_ListLedgerPaging",
+          "TestFR_AC_3_PostingReplay_PTopup",
+          "TestFR_AC_3_PostingReplay_PPublish",
+          "TestFR_AC_3_PostingReplay_PSettle",
+          "TestFR_AC_3_PostingReplay_PRefund",
+          "TestFR_AC_3_PostingReplay_PRelease",
+          "TestFR_AC_3_InsufficientFundsWritesNothing",
+          "TestFR_AC_3_FailedPostingLeavesNoTxnEvenIfCallerCommits",
+          "TestFR_AC_3_PostingKeyReusedForOtherRefFails",
+          "TestFR_AC_3_PostingKeyReusedWithOtherAmountFails",
+          "TestFR_AC_3_ConcurrentPostingsKeepInvariants",
+          "TestFR_AC_3_TopupPostingShape",
+          "TestFR_AC_3_CompensationHoldFixtures",
+          "TestFR_AC_3_BountyPostingsShape",
+          "TestFR_AC_3_PostingValidateRejects",
+          "TestFR_AC_3_DescribeKeys"
+        ],
+        "output": "go test -tags integration -count=1 -v -run 'TestFR_AC_3_' ./internal/ledger/ -> 26 PASS, 0 FAIL, ok github.com/AryaII/yourtrust/server/internal/ledger 3.345s; -race -count=3 ok",
+        "journal": "docs/journal/entries/20261219-2010-a-ledger-idempotency-in-business-tx.md"
+      }
     },
     {
       "id": "FR-AC-4",
