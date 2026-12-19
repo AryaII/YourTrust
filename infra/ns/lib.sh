@@ -28,10 +28,34 @@ pg_super() { "${COMPOSE[@]}" exec -T postgres psql -q -v ON_ERROR_STOP=1 -U "$PO
 # redis-cli as the default user inside the redis container; commands on stdin. REDIS_PASSWORD is the container's env.
 redis_super() { "${COMPOSE[@]}" exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" exec redis-cli' ; }
 
-# shell inside the minio container with the `local` alias set as root; script on stdin.
-minio_sh() {
-  { echo 'mc alias set local http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null'; cat; } \
-    | "${COMPOSE[@]}" exec -T minio sh -s
+# One mc command as root, in a throwaway container of the minio-init service (its MC_HOST_local is the `local`
+# alias). The MinIO images have no shell (CI-037), so there is no script-on-stdin any more: one call per mc command.
+# stdin is passed through (mc reads a missing secret key from stdin); extra `docker compose run` options (e.g. -v)
+# go before `--`: mc_run [-v host:ctr:ro ...] -- <mc args>.
+mc_run() {
+  local opts=()
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do opts+=("$1"); shift; done
+  [ "${1:-}" = -- ] && shift
+  "${COMPOSE[@]}" run --rm --no-deps -T ${opts[@]+"${opts[@]}"} minio-init "$@"
+}
+
+# MinIO access key of namespace $1. MinIO needs 3-20 characters and NS may be 2 ([a-z][a-z0-9]{1,15}), so the key
+# is yt-<ns> (5-19 characters). The policy has the same name.
+minio_key() { printf 'yt-%s' "$1"; }
+
+# policy_attached POLICY < output of `mc admin user info ALIAS KEY --json` (or its text form): exit 0 when POLICY is
+# one of the user's policies. Reads "policyName":"a,b" (JSON) or "PolicyName: a,b" (text); exact name match only.
+# NOTE: the field name and the comma-separated form come from the mc source, not from a run on the real image.
+policy_attached() {
+  local want="$1" out names p
+  out="$(cat)"
+  names="$(printf '%s\n' "$out" | sed -n -E 's/.*"policyName"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p; s/^[[:space:]]*PolicyName:[[:space:]]*(.*)$/\1/p' | head -n 1)"
+  local IFS=','
+  for p in $names; do
+    p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"
+    [ "$p" = "$want" ] && return 0
+  done
+  return 1
 }
 
 kafka_topics() { "${COMPOSE[@]}" exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:29092 "$@"; }

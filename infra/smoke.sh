@@ -10,10 +10,15 @@ fails=0
 pass() { echo "PASS $*"; }
 fail() { echo "FAIL $*"; fails=$((fails + 1)); }
 
-# 1. containers: long-running ones healthy, one-shot jobs exited 0
+# 1. containers: long-running ones healthy, one-shot jobs exited 0. The MinIO image has no shell or curl, so it has no
+#    healthcheck (CI-037): "running" is enough here, readiness is proved by the minio-ready job and by check 5.
+NO_HEALTHCHECK=" minio "
 while read -r svc state health exitcode; do
   case "$state" in
-    running) [ "$health" = healthy ] && pass "container $svc healthy" || fail "container $svc is $state/${health:-no-healthcheck}" ;;
+    running)
+      if [ "$health" = healthy ]; then pass "container $svc healthy"
+      elif [ "$health" = - ] && [[ "$NO_HEALTHCHECK" == *" $svc "* ]]; then pass "container $svc running (no healthcheck by design)"
+      else fail "container $svc is $state/${health:-no-healthcheck}"; fi ;;
     exited)  [ "$exitcode" = 0 ] && pass "job $svc completed" || fail "job $svc exited $exitcode" ;;
     *)       fail "container $svc is $state" ;;
   esac
@@ -21,7 +26,13 @@ done < <("${C[@]}" ps -a --format '{{.Service}} {{.State}} {{.Health}} {{.ExitCo
 
 # 2. HTTP through Nginx
 code=$(curl -ks -o /dev/null -w '%{http_code}' "https://localhost:${HTTPS_PORT}/healthz" || true)
-[ "$code" = 200 ] && pass "https://localhost:${HTTPS_PORT}/healthz 200" || fail "https://localhost:${HTTPS_PORT}/healthz -> $code"
+if [ "$code" = 200 ]; then
+  pass "https://localhost:${HTTPS_PORT}/healthz 200"
+elif [ "$code" = 000 ]; then
+  fail "https://localhost:${HTTPS_PORT}/healthz -> 000 (no connection: the Nginx gateway is started by \`make up\`; \`make infra-up\` does not include it)"
+else
+  fail "https://localhost:${HTTPS_PORT}/healthz -> $code"
+fi
 
 # 3. PostgreSQL: schema and seed (counts from db/schema-overview.md)
 q() { "${C[@]}" exec -T postgres sh -c 'psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' sh "$1"; }
@@ -48,8 +59,8 @@ got=$("${C[@]}" exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstr
 "${C[@]}" exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:29092 --delete --topic "$topic" >/dev/null || true
 [ "$(echo "$got" | tr -d '\r')" = "$msg" ] && pass "kafka: produce/consume round trip" || fail "kafka: round trip got '$got'"
 
-# 5. MinIO bucket
-if "${C[@]}" exec -T minio sh -c 'mc alias set local http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null && mc ls local/yt-materials >/dev/null'; then
+# 5. MinIO bucket: one mc command in a throwaway minio-init container (alias `local` from its MC_HOST_local)
+if "${C[@]}" run --rm --no-deps -T minio-init ls local/yt-materials >/dev/null </dev/null; then
   pass "minio: bucket yt-materials"
 else
   fail "minio: bucket yt-materials missing"

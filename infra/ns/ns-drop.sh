@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # make ns-drop NS=a1 — removes everything of namespace NS (database + role, Redis user + keys, Kafka topics + groups,
-# ES indices, MinIO bucket + user + policy). Idempotent: missing pieces are skipped. The OUT file is not touched.
+# ES indices, MinIO bucket + user yt-<ns> + policy yt-<ns>). Idempotent: missing pieces are skipped. The OUT file is not touched.
 source "$(dirname "$0")/lib.sh"
 
 NS="${1:-}"
 check_ns "$NS"
 load_env
-ROLE="yt_${NS}"; DB="yt_${NS}"; BUCKET="${NS}-yt-materials"
+ROLE="yt_${NS}"; DB="yt_${NS}"; BUCKET="${NS}-yt-materials"; MINIO_KEY="$(minio_key "$NS")"; POLICY_NAME="yt-${NS}"
 
 echo "ns-drop: postgres ${DB} / ${ROLE}"
 pg_super <<SQL
@@ -34,10 +34,8 @@ for i in $("${COMPOSE[@]}" exec -T elasticsearch curl -fsS "http://localhost:920
   "${COMPOSE[@]}" exec -T elasticsearch curl -fsS -X DELETE "http://localhost:9200/${i}" >/dev/null
 done
 
-echo "ns-drop: minio bucket ${BUCKET}, user and policy ${NS}"
-minio_sh >/dev/null <<MINIO
-mc rb --force local/${BUCKET} 2>/dev/null || true
-mc admin user rm local ${NS} 2>/dev/null || true
-mc admin policy rm local yt-${NS} 2>/dev/null || true
-MINIO
+echo "ns-drop: minio bucket ${BUCKET}, user ${MINIO_KEY}, policy ${POLICY_NAME}"
+mc_run -- rb --force "local/${BUCKET}" </dev/null >/dev/null 2>&1 || true
+mc_run -- admin user rm local "${MINIO_KEY}" </dev/null >/dev/null 2>&1 || true
+mc_run -- admin policy rm local "${POLICY_NAME}" </dev/null >/dev/null 2>&1 || true
 echo "ns-drop: namespace ${NS} removed"
