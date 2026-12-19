@@ -34,6 +34,7 @@ yourself**: write the problem to `docs/contract-issues.md` and carry on with som
 2. **Stay in your directory** (§3). Out-of-scope commits are sent back.
 3. **One agent = one full clone folder + one branch**, inside its own sandbox container (§10): `agent/a-ledger`, `agent/b-content`, `agent/c-frontend`, `agent/d-ai`. Not a git worktree: a worktree points back to files outside its folder. One feature per commit series; commit messages say what and why.
 4. **Merge order**: contracts → A → B → D → C. Backend before frontend. CI green + review pass before merge.
+   Merge policy (owner): squash-merge only, so one feature is one commit on `main`; merge only when CI is green and every review finding is fixed or answered in the PR; delete the agent branch after the merge; the next feature starts from the latest `main`.
 5. **Definition of done** (§6) is checked per feature, not per day.
 6. **Boot routine** (§1) every session; one feature at a time.
 7. **No new dependency or middleware** unless approved via `docs/contract-issues.md`.
@@ -94,7 +95,7 @@ make dlq-replay TOPIC=<topic>.dlq   # replay dead-letter messages after a fix
 make perf          # k6 scenarios in perf/ (owner/test agent)
 
 # Run by the OWNER on the host (agents cannot run Docker, §10):
-make infra-up      # start the shared dev middleware (PostgreSQL, Redis, Kafka, ES, MinIO, Nginx, mock) on the host
+make infra-up      # start the shared dev middleware (PostgreSQL, Redis, Kafka, ES, MinIO, Prism mock; the Nginx gateway comes with `make up`) on the host
 make infra-down
 make infra-reset   # delete all dev data and start clean
 make ns-create NS=a1 OUT=../agent.env   # create namespace a1 (database+role, Redis prefix+ACL user, Kafka/ES/MinIO prefixes) and write its `YT_*` credentials into OUT (other lines of OUT stay untouched)
@@ -102,7 +103,6 @@ make ns-drop NS=a1                      # delete everything of namespace a1
 ```
 
 `make test-int` reads `YT_TEST_PG_URL`, `YT_TEST_REDIS_URL`, `YT_TEST_KAFKA_BROKERS`, `YT_TEST_ES_URL`, `YT_TEST_MINIO_ENDPOINT` (set in the sandbox from `agent.env`); when they are not set it starts Testcontainers (CI and the owner's host). `docs/conventions.md` §13 has the details.
-```
 
 ## 6. Definition of done (per feature)
 

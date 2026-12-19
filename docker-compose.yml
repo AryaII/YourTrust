@@ -117,7 +117,7 @@ services:
   # for `minio-init` with `service_completed_successfully`. Every mc container runs exactly one mc command and gets
   # its alias from MC_HOST_local (no `mc alias set`). Digests are pinned by the owner after the first good pull.
   minio:
-    image: cgr.dev/chainguard/minio:latest
+    image: cgr.dev/chainguard/minio:latest@sha256:a9e0dbb756a51d4fdbf529f1b8918ef497578517cb964d9a1c57ab7978dacd4a
     user: "0:0" # named volume is root-owned (also volumes made by the old minio/minio image); dev only
     command: ["server", "/data", "--console-address", ":9001"] # the image's entrypoint is the minio binary
     environment:
@@ -127,7 +127,7 @@ services:
       - miniodata:/data
 
   minio-ready: # waits until MinIO answers its health endpoint, then exits 0 (mc ready never gives up on its own)
-    image: cgr.dev/chainguard/minio-client:latest
+    image: cgr.dev/chainguard/minio-client:latest@sha256:cc9ffb16e7edded457951b7a198c31c8e53b9ef4a47a2dc2c43078e98f8989a3
     command: ["ready", "local"] # the image's entrypoint is the mc binary
     environment: &mc-env
       # alias `local` as root; MINIO_ROOT_USER / MINIO_ROOT_PASSWORD must be URL-safe (see .env.example)
@@ -140,7 +140,7 @@ services:
   # creates the bucket yt-materials (idempotent), then exits. infra/smoke.sh and infra/ns/*.sh also run single mc
   # commands through this service: `docker compose run --rm --no-deps -T minio-init <mc args>`.
   minio-init:
-    image: cgr.dev/chainguard/minio-client:latest
+    image: cgr.dev/chainguard/minio-client:latest@sha256:cc9ffb16e7edded457951b7a198c31c8e53b9ef4a47a2dc2c43078e98f8989a3
     command: ["mb", "--ignore-existing", "local/yt-materials"]
     environment: *mc-env
     depends_on:

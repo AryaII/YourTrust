@@ -120,7 +120,7 @@ Agents run in a sandbox without Docker access (`AGENTS.md` §10), so they cannot
 | Redis | keys `yt:a1:<area>:…` instead of `yt:<area>:…` | real: ACL user `a1` limited to `~yt:a1:*` |
 | Kafka | topic `a1.<topic>`, consumer group `a1.<group>` | by convention only (local single broker, no ACLs) |
 | Elasticsearch | index `a1_yt_claims` | by convention only (security off locally) |
-| MinIO | bucket `a1-yt-materials` | by convention only |
+| MinIO | bucket `a1-yt-materials` | real: user `yt-a1` and policy `yt-a1`, limited to that bucket |
 
 `make ns-create NS=a1` and `make ns-drop NS=a1` are run **by the owner** on the host (they need the superuser credentials, which agents never get); `ns-drop` removes only that namespace's database, keys, topics, indices and bucket. The residual risk of the three conventional ones is accepted: the data is local, synthetic and rebuilt by `make infra-reset`.
 
