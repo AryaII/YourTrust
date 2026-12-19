@@ -55,6 +55,15 @@ for spec in $(grep -oE 'github\.com/[A-Za-z0-9_./-]+@v[0-9][A-Za-z0-9.+-]*' /rep
   (cd /tmp && go install "$spec") || failed+=("$spec")
 done
 
+# 3b) binaries built once here, not in the agent container: infra/deps/go-tools.txt -> /deps/bin
+mkdir -p /deps/bin
+while read -r spec || [ -n "$spec" ]; do
+  spec="${spec%%#*}"; spec="${spec//[[:space:]]/}"
+  [ -z "$spec" ] && continue
+  echo "binary tool: $spec"
+  (cd /tmp && GOBIN=/deps/bin go install "$spec") || failed+=("$spec")
+done < /repo/infra/deps/go-tools.txt
+
 {
   go list -m -f '{{if and (not .Main) (not .Indirect)}}{{.Path}}@{{.Version}}{{end}}' all
   while read -r line || [ -n "$line" ]; do

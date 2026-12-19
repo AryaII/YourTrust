@@ -1,0 +1,3 @@
+# Go programs compiled ONCE on the host by warm.sh into /opt/yt-deps/bin (agents never compile them).
+# Keep in sync with the golangci-lint version that CI uses (.github/workflows/ci.yml).
+github.com/golangci/golangci-lint/cmd/golangci-lint@v1.62.2
