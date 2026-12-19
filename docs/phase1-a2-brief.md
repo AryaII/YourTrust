@@ -1,0 +1,76 @@
+# Phase 1 agent brief — B: accounts, claims, votes and page lookup (milestone M2)
+
+You are **agent a2** (role **B** in `AGENTS.md`). The contracts (OpenAPI, SQL migrations, event schemas, conventions, state machines, feature list) and the Phase 0 skeleton exist. **Your job is the M2 business logic: register and login, claims, evidence, comments, votes, the URL lookup and binding, the hot list, keyword search, and the cache and security baseline.** Do not edit contract files. If a contract is wrong or blocks you, append an entry to `docs/contract-issues.md` and work around it with a stub.
+
+Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §4 dependencies, §6 definition of done, §8, §9, §10), `docs/conventions.md` (§4 errors, §5 pagination, §6 idempotency, §7 authentication, §11 testing, §13 dev namespaces), `docs/journal/README.md`, `db/schema-overview.md`, `events/README.md`, `events/topics.yaml`, `testdata/url_normalize.json` (the URL normalisation rules; CI-035 says B implements against this file), and in `docs/spec/prd-v1.4.md`: 3.1, 3.2, 3.7 (FR-AC-1, FR-AC-8), 8, 9, 11.3, 13.1, 13.2, 13.3. In `docs/spec/architecture.md`: 6 (Redis), 9.6 (page lookup), 11.1 (security), 11.3 (degradation). Also the M2 rows of `docs/spec/milestone-plan.md` (milestone table and interview-points table); its header lists two rules that are stale. Where documents disagree, follow `AGENTS.md` §0; the contract files rank above PRD and plan text.
+
+## Your features (`docs/features.json`, owner B, milestone M2)
+
+| FR / NFR | What | E numbers listed in `features.json` |
+|---|---|---|
+| FR-AC-1 | `register`, `login`, `refreshToken`, `logout`, `getMe`: argon2id hashes, access token 15 min, refresh token 7 days and revocable, login lock | E37, E38, E39, E40, E41 |
+| FR-AC-8 | guest mode: reads are open, every write needs a login | E14 |
+| FR-PL-1 | `lookupClaims`: exact match on the normalised URL (`url_hash`), then similar claims by `pg_trgm`, at most 5, below-threshold hidden | E13, E24, E25, E26, E29, E56 |
+| FR-PL-5 | `bindClaimSource`: user-confirmed and idempotent, at most 20 per user per hour | E14, E27, E28 |
+| FR-CL-1 | `getHotClaims`: Redis ZSET, recomputed at least every minute | none |
+| FR-CL-2 | `searchClaims` (keyword, `pg_trgm`) and `createClaim` with the similar-title hint | E30, E36 |
+| FR-CL-3 | `getClaim` with the two independent percentage bars; `listComments`, `createComment` | none |
+| FR-CL-4 | `castVote`, `removeLike`: one vote per kind, editable, stats within 5 s | E33, E34 |
+| FR-CL-5 | `listEvidences`, `createEvidence`: source link or material; evidence and comments stay separate | E31, E32, E52 |
+| NFR-SEC | password hashing, token expiry, role checks on every endpoint, rate limits, parameterised queries, input validation (admin 2FA is the admin API, M7) | none |
+| NFR-CACHE | cache expiry, penetration, breakdown, avalanche; Redis down falls back to PostgreSQL; hit rate at least 90% | E35 |
+
+Test names follow `test_pattern.go`: `TestFR_PL_1…`, `TestNfrSec…`, `TestNfrCache…`. The `python` and `ts` patterns belong to D and C; do not write them. Read `rules` in `docs/features.json` before you flip `passes`; if the rules need a test that belongs to another agent and does not exist yet, say so in the report and flip only what the rules allow.
+
+**Notes on the E numbers.** E13: the Go side returns the contract's error quickly when a dependency fails; the sidebar message is C's. E24: a lookup with no `url` but with `domain_hash`, title and snippet is treated as a miss and goes to the similar-claim step. E34: one table-driven test covers vote, comment and evidence on a folded claim. E35: the fallback reads `claims.hot_score`, which the minute job writes next to the Redis ZSET. E36: M2 has no Elasticsearch, so `pg_trgm` is the main path; keep search behind a small interface so ES can replace it later. E52: the claim-evidence rule; the bounty evidence path is a1's.
+
+## Out of scope (do not build)
+
+- Operations not listed above: `getUserProfile` (FR-AC-7), `judgeSameClaim` (M6, D), `getAiSummary` and E57, E58 (M3, D), `tipEvidence` (M5, A), `postEvents`, `presignUpload`, favourites, settings, notifications, certifications, and every bounty, wallet, arbitration, review, report, ticket and admin operation.
+- Material upload: no MinIO code and no Elasticsearch client. Evidence may carry material references; validate their shape only (E31, E52). If the contract needs more, record it in `docs/contract-issues.md`.
+- Kafka relay and consumers (M5). Where `events/topics.yaml` defines an event for your state change, write the outbox row in the same transaction through `platform/outbox`; you do not publish it.
+
+## How to build it
+
+- **Order of PRs** (one feature per PR, `AGENTS.md` §1; the owner may let you combine two small ones): FR-AC-1 (with the hashing, tokens and auth middleware it needs, inside your own packages) → FR-AC-8 → FR-CL-2 → FR-CL-3 → FR-CL-5 → FR-CL-4 → FR-PL-1 → FR-PL-5 → FR-CL-1 → NFR-CACHE → NFR-SEC (the rest). After each PR send the final report and **stop**. Continue only when the owner says it is merged; then reset your branch to `origin/main`. Branch: `agent/b-content`.
+- **Shared pieces belong to A.** `platform/idempotency` and the write side of `platform/outbox` are built by a1 in its first PR; you do not edit anything under `internal/platform/`. Until the owner says that PR is merged, build what does not need them (FR-AC-1, FR-AC-8, FR-PL-1 reads, search, hot-list reads), then rebase and wire them in. If you need something in `platform/` (for example a shared middleware), keep a copy inside your own package and record it in `docs/contract-issues.md`.
+- **PostgreSQL is the truth, Redis is an accelerator.** The vote unique key `(claim_id, user_id, kind)` decides one vote per kind; Redis `SETNX` and `HINCRBY` only speed it up and can be rebuilt from PostgreSQL. Never let a correctness decision depend on Redis.
+- **Passwords and tokens.** argon2id from `golang.org/x/crypto/argon2` with parameters you can lower in tests; never log or return a password. JWT via `github.com/golang-jwt/jwt/v5`; it is already in the offline cache (`infra/deps/go-resolved.txt` lists the exact version). Refresh tokens are revocable through a Redis blacklist; when Redis is unavailable refresh fails closed, not open. Write down why in the journal.
+- **Rate limits** use a Redis Lua script (atomic token bucket or sliding window). Limits: register and login 10 per minute per IP, 5 failed logins lock the account for 15 minutes, 30 votes per minute per user, 20 bindings per hour per user. When Redis is unavailable, fall back to an in-process limiter that is stricter on writes (architecture 11.3). `lookupClaims` is limited by Nginx, not by you.
+- **Cache** (architecture 6): TTL with random jitter, empty-result caching with a short TTL, one rebuild per key under concurrent misses (`singleflight`), delete the cache entry after a successful write. Time comes from `platform/clock`.
+- **Hot list**: a scan in `server/cmd/worker/`, in its own file with one registration line in `main.go`; the formula is in PRD 13.2 (`hot_score` row); top 100 only. Running it twice changes nothing.
+- A new dependency beyond the two above: stop that feature and report module and version (`AGENTS.md` §4). Push your branch; the owner opens the PR (you cannot use `gh`).
+- **Journal.** For every technical point (hot score and why it is recomputed each minute, the three cache failure modes, Lua rate limiting, vote uniqueness, argon2id, JWT and revocation) write: why you used it, what it solves, the risk, and how it could be optimised. These are the interview answers.
+
+## Tests (what "done" means)
+
+- Name tests after `test_pattern.go` and write one E-numbered test for every E number above (naming rule: `AGENTS.md` §6 and `docs/conventions.md`). `make test-fr FR=FR-CL-4` must run and pass them.
+- Integration tests (`-tags integration`, names matching `Integration|FR_`) run against your own namespace on the host middleware. List the variable names only (`env | cut -d= -f1 | grep '^YT_'`), never print values. You cannot stop host Redis or run Docker: simulate a Redis outage with a client that returns errors.
+- Negative tests are required: wrong or missing token, banned user, replay of the same idempotency key, concurrent duplicate votes.
+
+## Acceptance (all must be true; paste the evidence into your journal entry)
+
+| Check | How |
+|---|---|
+| 100 parallel identical `castVote` calls by one user leave exactly one vote row and a correct count (E33) | integration test |
+| Every in-scope operation tested for no token, valid token and banned user; guests can read, every write returns 401 | one table-driven test |
+| Redis failing: hot list, claim detail, vote counts and search still answer from PostgreSQL (E35, E36) | test with an erroring Redis client |
+| Cache: 50 parallel misses on one key cause one database read; missing ids do not hit the database twice; TTLs are jittered | NFR-CACHE tests |
+| Limits: 21st binding in an hour returns 429 (E28); the 5th failed login locks for 15 minutes (E40); 50 parallel calls at a limit of N let exactly N through | tests with a fake clock |
+| Bind then lookup shows the new binding at once; repeating or racing the same bind changes nothing (E27) | integration test |
+| No password or token in any log line or response body | log-capture test |
+| `make lint`, `make lint-deps`, `make test`, `make test-int`, `make contract-check` green; `make smoke` needs Docker, the owner runs it | local run, then CI |
+| Nothing changed under `api/`, `db/migrations/`, `events/`, `docs/state-machines.md`, `docs/conventions.md`; in `docs/features.json` only `passes` and `evidence` of the finished feature | `git diff --stat origin/main -- <paths>` |
+
+When a feature's tests are green, set `passes: true` and fill `evidence` = `{"commit": <sha>, "tests": [names], "journal": <entry file>}` in the last commit of the PR, as `docs/features.json` rules say.
+
+## Do not
+
+- Do not edit contract files, other agents' directories (A: `platform`, `ledger`, `bounty`; D: `ai-service/`; C: `web/`, `extension/`), `.devcontainer/`, `.claude/`, `.github/` (`AGENTS.md` §10).
+- Do not add dependencies beyond the above, do not commit secrets, `.env` or `agent.env`, do not print environment values.
+- Do not try to run Docker or `sudo`; both are blocked on purpose.
+- Do not skip a failing check by weakening it. If something cannot be made to work, stub it, write the journal entry, and list it under "Not done" in the report.
+
+## Final report to the owner (bilingual, Chinese first, `AGENTS.md` §9)
+
+The same text goes into the PR description (`.github/pull_request_template.md`). Say what runs, what is stubbed, what you appended to `docs/contract-issues.md`, the test names and results per E number, the branch and the commit SHA. If something must run on the host (`make smoke`, anything that needs Docker), end with numbered steps and the expected output.
