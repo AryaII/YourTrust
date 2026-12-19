@@ -481,8 +481,38 @@
         "python": "test_fr_bt_1",
         "ts": "describe('FR-BT-1'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "4f2d3783fc17b1a8767079bfe64a3bd7560e4101",
+        "tests": [
+          "TestFR_BT_1_PublishHuman_Integration",
+          "TestFR_BT_1_MinReputationTiers_Integration",
+          "TestFR_BT_1_E1_InsufficientBalance_Integration",
+          "TestFR_BT_1_E45_RewardInvalid_Integration",
+          "TestFR_BT_1_E46_DeadlineRange_Integration",
+          "TestFR_BT_1_E47_DailyLimit_Integration",
+          "TestFR_BT_1_E47_DailyLimitConcurrent_Integration",
+          "TestFR_BT_1_E48_ConcurrentPublish_Integration",
+          "TestFR_BT_1_E48_PublishRacesOtherDebit_Integration",
+          "TestFR_BT_1_IdempotentReplay_Integration",
+          "TestFR_BT_1_E34_ClaimFolded_Integration",
+          "TestFR_BT_1_E57_ModeAIUnavailable_Integration",
+          "TestFR_BT_1_RequestValidation_Integration",
+          "TestFR_BT_1_E47_DayBoundsBeijing",
+          "TestFR_BT_1_ReputationTiersFromSeed",
+          "TestFR_BT_1_E1_RequiredAmount",
+          "TestFR_BT_1_AllowedActions",
+          "TestFR_BT_1_TransitionTable",
+          "TestFR_BT_1_TerminalStatesHaveNoExit",
+          "TestFR_BT_1_TerminalTransitionsSettleTheHold",
+          "TestFR_BT_1_ReasonCodesMatchContract",
+          "TestFR_BT_1_PublishRule",
+          "TestFR_BT_1_SQLDirectory_Integration",
+          "TestFR_BT_1_SQLDirectoryPoolBound_Integration"
+        ],
+        "output": "go test -tags integration -count=1 -v -run 'FR_BT_1' ./internal/bounty/ ./cmd/api/ -> 24 PASS, 0 FAIL, ok github.com/AryaII/yourtrust/server/internal/bounty 3.926s, ok github.com/AryaII/yourtrust/server/cmd/api 0.564s; -race -count=3 ok; make test-fr FR=FR-BT-1 ok",
+        "journal": "docs/journal/entries/20261219-2120-a-ledger-daily-limit-in-postgres.md"
+      }
     },
     {
       "id": "FR-BT-2",
