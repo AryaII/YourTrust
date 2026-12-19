@@ -26,7 +26,13 @@ done < <("${C[@]}" ps -a --format '{{.Service}} {{.State}} {{.Health}} {{.ExitCo
 
 # 2. HTTP through Nginx
 code=$(curl -ks -o /dev/null -w '%{http_code}' "https://localhost:${HTTPS_PORT}/healthz" || true)
-[ "$code" = 200 ] && pass "https://localhost:${HTTPS_PORT}/healthz 200" || fail "https://localhost:${HTTPS_PORT}/healthz -> $code"
+if [ "$code" = 200 ]; then
+  pass "https://localhost:${HTTPS_PORT}/healthz 200"
+elif [ "$code" = 000 ]; then
+  fail "https://localhost:${HTTPS_PORT}/healthz -> 000 (no connection: the Nginx gateway is started by \`make up\`; \`make infra-up\` does not include it)"
+else
+  fail "https://localhost:${HTTPS_PORT}/healthz -> $code"
+fi
 
 # 3. PostgreSQL: schema and seed (counts from db/schema-overview.md)
 q() { "${C[@]}" exec -T postgres sh -c 'psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' sh "$1"; }
