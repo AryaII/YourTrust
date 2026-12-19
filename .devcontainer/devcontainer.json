@@ -21,16 +21,22 @@
   ],
   "mounts": [
     // Claude Code login + settings live in a named volume, not in a host folder
-    "source=claude-code-config-${devcontainerId},target=/home/vscode/.claude,type=volume"
+    "source=claude-code-config-${devcontainerId},target=/home/vscode/.claude,type=volume",
+    "source=yt-deps,target=/opt/yt-deps,type=volume,readonly"
   ],
   "containerEnv": {
     "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
     "DISABLE_AUTOUPDATER": "1",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-    "YT_SANDBOX": "1"
+    "YT_SANDBOX": "1",
+    "GOPROXY": "file:///opt/yt-deps/mod/cache/download",
+    "GOSUMDB": "off",
+    "PIP_NO_INDEX": "1",
+    "PIP_FIND_LINKS": "/opt/yt-deps/wheels",
+    "PIP_DISABLE_PIP_VERSION_CHECK": "1"
   },
   // one-time setup: git uses the GH_TOKEN of agent.env through the gh credential helper; commit identity of the machine account
-  "postCreateCommand": "gh auth setup-git && git config --global user.name \"$AGENT_GIT_NAME\" && git config --global user.email \"$AGENT_GIT_EMAIL\"",
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
   "postStartCommand": "sudo /usr/local/sbin/yt-init-firewall.sh",
   "customizations": {
     "vscode": {
