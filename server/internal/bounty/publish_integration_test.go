@@ -6,16 +6,21 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/internal/ledger"
+	"github.com/AryaII/yourtrust/server/internal/platform/db"
 	"github.com/AryaII/yourtrust/server/internal/platform/idempotency"
+	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
 )
@@ -137,14 +142,14 @@ func TestFR_BT_1_E1_InsufficientBalance_Integration(t *testing.T) {
 	assert.Equal(t, string(oapi.INSUFFICIENTBALANCE), errCode(t, w))
 	body := decode[map[string]any](t, w)
 	assert.Equal(t, map[string]any{"required": float64(121), "available": float64(120)}, body["details"])
-	h.requireNothingWritten(poster, 120)
+	h.requireNothingWritten(poster, 120, 0)
 
 	// a user without any ledger account yet
 	empty := h.user()
 	w = h.publish(empty, h.req(claim, 10))
 	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	assert.Equal(t, map[string]any{"required": float64(13), "available": float64(0)}, decode[map[string]any](t, w)["details"])
-	h.requireNothingWritten(empty, 0)
+	h.requireNothingWritten(empty, 0, 0)
 
 	// exactly enough succeeds and leaves 0
 	h.fund(poster, 1)
@@ -173,7 +178,7 @@ func TestFR_BT_1_E45_RewardInvalid_Integration(t *testing.T) {
 	w := h.publish(poster, missing)
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Equal(t, []string{"reward"}, errFields(t, w))
-	h.requireNothingWritten(poster, 50_000)
+	h.requireNothingWritten(poster, 50_000, 0)
 
 	for _, ok := range []int64{10, 10000} {
 		w := h.publish(poster, h.req(claim, ok))
@@ -212,7 +217,7 @@ func TestFR_BT_1_E46_DeadlineRange_Integration(t *testing.T) {
 		require.Equalf(t, http.StatusBadRequest, w.Code, "%s: %s", name, w.Body.String())
 		assert.Equalf(t, []string{"deadline"}, errFields(t, w), name)
 	}
-	h.requireNothingWritten(poster, 10_000)
+	h.requireNothingWritten(poster, 10_000, 0)
 
 	for _, ok := range []time.Time{now.Add(24 * time.Hour), now.Add(30 * 24 * time.Hour), now.Add(24 * time.Hour).In(DayZone)} {
 		w := h.publish(poster, at(ok))
@@ -267,14 +272,13 @@ func TestFR_BT_1_E47_DailyLimitConcurrent_Integration(t *testing.T) {
 	poster, claim := h.user(), h.newClaim(false)
 	h.fund(poster, 10_000)
 	codes := h.parallel(30, func(int) (string, any) { return newKey(), h.req(claim, 10) }, poster)
-	assert.Equal(t, 20, codes[http.StatusCreated])
-	assert.Equal(t, 10, codes[http.StatusTooManyRequests])
+	assert.Equal(t, map[string]int{"201": 20, "429 DAILY_PUBLISH_LIMIT": 10}, codes)
 	assert.Equal(t, int64(20), h.bounties(poster))
 	requireLedgerInvariants(t, h.pool)
 }
 
-// parallel fires n publishes of poster at once and counts the status codes.
-func (h *harness) parallel(n int, mk func(i int) (key string, body any), poster string) map[int]int {
+// parallel fires n publishes of poster at once and counts the outcomes: "201", or "<status> <error code>".
+func (h *harness) parallel(n int, mk func(i int) (key string, body any), poster string) map[string]int {
 	type req struct {
 		key  string
 		body any
@@ -284,7 +288,7 @@ func (h *harness) parallel(n int, mk func(i int) (key string, body any), poster 
 		reqs[i].key, reqs[i].body = mk(i)
 	}
 	var mu sync.Mutex
-	codes := map[int]int{}
+	codes := map[string]int{}
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 	for i := range reqs {
@@ -293,8 +297,16 @@ func (h *harness) parallel(n int, mk func(i int) (key string, body any), poster 
 			defer wg.Done()
 			<-start
 			w := h.do(poster, r.key, r.body)
+			outcome := strconv.Itoa(w.Code)
+			if w.Code >= 400 {
+				var e struct {
+					Code string `json:"code"`
+				}
+				_ = json.Unmarshal(w.Body.Bytes(), &e)
+				outcome += " " + e.Code
+			}
 			mu.Lock()
-			codes[w.Code]++
+			codes[outcome]++
 			mu.Unlock()
 		}(reqs[i])
 	}
@@ -312,10 +324,56 @@ func TestFR_BT_1_E48_ConcurrentPublish_Integration(t *testing.T) {
 		poster := h.user()
 		h.fund(poster, 121)
 		codes := h.parallel(8, func(int) (string, any) { return newKey(), h.req(claim, 100) }, poster)
-		require.Equalf(t, map[int]int{http.StatusCreated: 1, http.StatusConflict: 7}, codes, "round %d", round)
+		require.Equalf(t, map[string]int{"201": 1, "409 INSUFFICIENT_BALANCE": 7}, codes, "round %d", round)
 		assert.Equal(t, int64(1), h.bounties(poster))
 		assert.Zero(t, h.balance(poster, ledger.KindAvailable))
 		assert.Equal(t, int64(120), h.balance(poster, ledger.KindFrozen))
+	}
+	requireLedgerInvariants(t, h.pool)
+}
+
+// E48 at the ledger: the publishes above are serialised by the per-poster lock first, so here a publish races a
+// second debit of the same available balance that does not take that lock (a direct P-PUBLISH of another bounty
+// id). The account row locks must let exactly one of them through.
+func TestFR_BT_1_E48_PublishRacesOtherDebit_Integration(t *testing.T) {
+	h := newHarness(t)
+	claim := h.newClaim(false)
+	p := ledger.NewPoster(h.clk, outbox.ProducerServer)
+	for round := 0; round < 10; round++ {
+		poster := h.user()
+		h.fund(poster, 121)
+		var w *httptest.ResponseRecorder
+		var otherErr error
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			w = h.publish(poster, h.req(claim, 100))
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			otherErr = db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
+				_, err := p.Post(context.Background(), tx, ledger.PublishPosting(ids.NewULID(), poster, 100, 1, 20))
+				return err
+			})
+		}()
+		close(start)
+		wg.Wait()
+
+		var nf *ledger.InsufficientFundsError
+		if w.Code == http.StatusCreated {
+			require.ErrorAsf(t, otherErr, &nf, "round %d: both debits succeeded", round)
+			assert.Equal(t, int64(1), h.bounties(poster))
+		} else {
+			require.Equalf(t, http.StatusConflict, w.Code, "round %d: %s", round, w.Body.String())
+			assert.Equal(t, string(oapi.INSUFFICIENTBALANCE), errCode(t, w))
+			require.NoErrorf(t, otherErr, "round %d: neither debit succeeded", round)
+			h.requireNothingWritten(poster, 0, 120)
+		}
+		assert.Zero(t, h.balance(poster, ledger.KindAvailable))
 	}
 	requireLedgerInvariants(t, h.pool)
 }
@@ -348,8 +406,8 @@ func TestFR_BT_1_IdempotentReplay_Integration(t *testing.T) {
 			k2 := newKey()
 			b2 := h.req(claim, 10)
 			codes := h.parallel(8, func(int) (string, any) { return k2, b2 }, poster)
-			assert.Equal(t, 8, codes[http.StatusCreated]+codes[http.StatusConflict], codes)
-			assert.GreaterOrEqual(t, codes[http.StatusCreated], 1)
+			assert.Equal(t, 8, codes["201"]+codes["409 REQUEST_IN_PROGRESS"], codes)
+			assert.GreaterOrEqual(t, codes["201"], 1)
 			assert.Equal(t, int64(2), h.bounties(poster))
 			assert.Equal(t, int64(879-13), h.balance(poster, ledger.KindAvailable))
 			requireLedgerInvariants(t, h.pool)
@@ -369,7 +427,7 @@ func TestFR_BT_1_E34_ClaimFolded_Integration(t *testing.T) {
 	w = h.publish(poster, h.req("01ARZ3NDEKTSV4RRFFQ69G5FAV", 100))
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	assert.Equal(t, []string{"claim_id"}, errFields(t, w))
-	h.requireNothingWritten(poster, 1000)
+	h.requireNothingWritten(poster, 1000, 0)
 }
 
 // E57 / features.json rule 5: mode=ai publishing is refused until the AI-agent batch.
@@ -382,7 +440,7 @@ func TestFR_BT_1_E57_ModeAIUnavailable_Integration(t *testing.T) {
 	w := h.publish(poster, body)
 	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
 	assert.Equal(t, string(oapi.AIUNAVAILABLE), errCode(t, w))
-	h.requireNothingWritten(poster, 1000)
+	h.requireNothingWritten(poster, 1000, 0)
 }
 
 func TestFR_BT_1_RequestValidation_Integration(t *testing.T) {
@@ -403,7 +461,11 @@ func TestFR_BT_1_RequestValidation_Integration(t *testing.T) {
 		fields []string
 	}{
 		"criteria too short": {func(b map[string]any) { b["acceptance_criteria"] = "太短了" }, []string{"acceptance_criteria"}},
-		"criteria 501":       {func(b map[string]any) { b["acceptance_criteria"] = string(make([]rune, 501)) }, []string{"acceptance_criteria"}},
+		"criteria 501":       {func(b map[string]any) { b["acceptance_criteria"] = strings.Repeat("证", 501) }, []string{"acceptance_criteria"}},
+		"criteria NUL":       {func(b map[string]any) { b["acceptance_criteria"] = strings.Repeat("\u0000", 10) }, []string{"acceptance_criteria"}},
+		"criteria NUL mixed": {func(b map[string]any) { b["acceptance_criteria"] = "需要提供原始出处\u0000链接和截图" }, []string{"acceptance_criteria"}},
+		"criteria blank":     {func(b map[string]any) { b["acceptance_criteria"] = strings.Repeat(" ", 20) }, []string{"acceptance_criteria"}},
+		"criteria padded":    {func(b map[string]any) { b["acceptance_criteria"] = "   太短了太短了   " }, []string{"acceptance_criteria"}},
 		"mode":               {func(b map[string]any) { b["mode"] = "robot" }, []string{"mode"}},
 		"claim id":           {func(b map[string]any) { b["claim_id"] = "nope" }, []string{"claim_id"}},
 		"several": {func(b map[string]any) {
@@ -419,14 +481,17 @@ func TestFR_BT_1_RequestValidation_Integration(t *testing.T) {
 	}
 	w = h.publish(poster, `[1,2]`)
 	require.Equal(t, http.StatusBadRequest, w.Code)
-	h.requireNothingWritten(poster, 1000)
+	h.requireNothingWritten(poster, 1000, 0)
 
 	// 500 multi-byte characters are within the limit (characters, not bytes)
 	b := h.req(claim, 100)
-	crit := make([]rune, 500)
-	for i := range crit {
-		crit[i] = '证'
-	}
-	b["acceptance_criteria"] = string(crit)
+	b["acceptance_criteria"] = strings.Repeat("证", 500)
 	require.Equal(t, http.StatusCreated, h.publish(poster, b).Code)
+
+	// surrounding whitespace is trimmed before counting and storing; line breaks inside are kept
+	b = h.req(claim, 10)
+	b["acceptance_criteria"] = "  第一行：原始出处\n第二行：截图  "
+	w = h.publish(poster, b)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	assert.Equal(t, "第一行：原始出处\n第二行：截图", decode[oapi.BountyDetail](t, w).AcceptanceCriteria)
 }

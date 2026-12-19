@@ -14,13 +14,15 @@ the table, that terminal states have no exit, that every transition into a termi
 
 ## Publish, B1 (FR-BT-1) — `POST /api/v1/bounties`
 
-One transaction, under `platform/idempotency` (same key → one bounty, replay returns the stored 201):
+`PublishConfig` reads every `config_params` value **before** the transaction opens: `params.Reader` queries the pool
+on a cache miss, and a request that holds its transaction connection while waiting for a second one can exhaust the
+pool. Then one transaction, under `platform/idempotency` (same key → one bounty, replay returns the stored 201):
 
 1. Validate the raw JSON (`ParsePublish`): `reward` a bare integer in [10, 10000] (E45; `10.5`, `"100"`, `1e2` are
-   400), `deadline` in [now + 24 h, now + 30 d] (E46), `acceptance_criteria` 10–500 characters, `mode`, optional
+   400), `deadline` in [now + 24 h, now + 30 d] (E46), `acceptance_criteria` 10–500 characters after trimming, no control characters except line breaks and tabs, `mode`, optional
    `min_reputation` 0–100. All failing fields are listed in `details.fields`.
 2. `mode=ai` → 503 `AI_UNAVAILABLE` (features.json rule 5, until the AI-agent batch).
-3. `Directory.Claim`: unknown → 400 (`claim_id`), folded → 409 `CLAIM_FOLDED`.
+3. `Directory.Claim` on the transaction, claim row `FOR SHARE` (a fold waits for the commit): unknown → 400 (`claim_id`), folded → 409 `CLAIM_FOLDED`.
 4. `min_reputation` = explicit value, else the tier of `bounty.min_reputation_tiers`; hold
    T = floor(reward × (10 + 9 + 1) / 100) for `human`.
 5. E47: `pg_advisory_xact_lock` per poster, count the poster's bounties of the current **Beijing** calendar day; the 21st
@@ -34,7 +36,7 @@ One transaction, under `platform/idempotency` (same key → one bounty, replay r
 ## Cross-module data
 
 `api.go` declares `Directory` (claim title/domain/folded, user nickname). Until module B exposes them,
-`cmd/api/directory.go` implements it with read-only SQL (CI-040). Tests use a fake plus `testenv.NewClaim` rows.
+`cmd/api/directory.go` implements it with read-only SQL on the caller's transaction, never a second pool connection (CI-040). Bounty tests use a fake plus `testenv.NewClaim` rows; `cmd/api/directory_integration_test.go` tests the real adapter, including 12 concurrent publishes on a 2-connection pool.
 
 ## Tests
 

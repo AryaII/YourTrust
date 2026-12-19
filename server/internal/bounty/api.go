@@ -7,6 +7,8 @@ package bounty
 import (
 	"context"
 	"errors"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // ClaimInfo is what a bounty needs to know about its claim.
@@ -22,7 +24,11 @@ var ErrClaimNotFound = errors.New("claim not found")
 
 // Directory reads data owned by module B (claims, users). Until B exposes it in claim/api.go and account/api.go,
 // cmd/api provides a read-only adapter (docs/contract-issues.md CI-040).
+//
+// Both methods run on the caller's transaction tx, never on a second pool connection: a request that already holds
+// a transaction connection and waits for another one can exhaust the pool. Claim must lock the claim row against
+// concurrent changes (FOR SHARE), so a claim cannot be folded between the check and the commit (E34).
 type Directory interface {
-	Claim(ctx context.Context, id string) (ClaimInfo, error) // ErrClaimNotFound when absent
-	Nickname(ctx context.Context, userID string) (string, error)
+	Claim(ctx context.Context, tx pgx.Tx, id string) (ClaimInfo, error) // ErrClaimNotFound when absent
+	Nickname(ctx context.Context, tx pgx.Tx, userID string) (string, error)
 }

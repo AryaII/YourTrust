@@ -151,7 +151,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log,
 		GatewaySecret: []byte(cfg.GatewaySecret), PayURL: cfg.MockGatewayURL,
 	}, bounty.Deps{
-		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log, Directory: sqlDirectory{pool: pool},
+		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log, Directory: sqlDirectory{},
 	}))
 
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: e, ReadHeaderTimeout: cfg.ReadyTimeout * 5}

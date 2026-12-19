@@ -35,13 +35,20 @@ func (h *handlers) createBounty(c *gin.Context) {
 		return
 	}
 	p, _ := auth.FromContext(c.Request.Context())
+	// config_params are read before the transaction opens: inside it, a cache miss would take a second pool
+	// connection while this request already holds one.
+	cfg, err := h.svc.PublishConfig(c.Request.Context())
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
 	h.idem.Handle(c, p.UserID, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
 		now := h.svc.Clock.Now()
-		in, err := h.svc.ParsePublish(ctx, body, now)
+		in, err := h.svc.ParsePublish(cfg, body, now)
 		if err != nil {
 			return 0, nil, err
 		}
-		d, err := h.svc.Publish(ctx, tx, p.UserID, in, now)
+		d, err := h.svc.Publish(ctx, tx, cfg, p.UserID, in, now)
 		if err != nil {
 			return 0, nil, err
 		}

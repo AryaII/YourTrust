@@ -35,7 +35,7 @@ type fakeDir struct {
 	claims map[string]ClaimInfo
 }
 
-func (d *fakeDir) Claim(_ context.Context, id string) (ClaimInfo, error) {
+func (d *fakeDir) Claim(_ context.Context, _ pgx.Tx, id string) (ClaimInfo, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	c, ok := d.claims[id]
@@ -45,7 +45,7 @@ func (d *fakeDir) Claim(_ context.Context, id string) (ClaimInfo, error) {
 	return c, nil
 }
 
-func (d *fakeDir) Nickname(_ context.Context, userID string) (string, error) {
+func (d *fakeDir) Nickname(_ context.Context, _ pgx.Tx, userID string) (string, error) {
 	return nickOf(userID), nil
 }
 
@@ -183,15 +183,16 @@ func (h *harness) bounties(poster string) int64 {
 	return h.count(`SELECT count(*) FROM bounties WHERE poster_id=$1`, poster)
 }
 
-// requireNothingWritten checks that a refused publish left no bounty, no event, no outbox row and no money moved.
-func (h *harness) requireNothingWritten(poster string, available int64) {
+// requireNothingWritten checks that a refused publish left no bounty, no event, no outbox row and no money moved:
+// the poster's balances are exactly available and frozen.
+func (h *harness) requireNothingWritten(poster string, available, frozen int64) {
 	h.t.Helper()
 	require.Zero(h.t, h.bounties(poster))
 	require.Zero(h.t, h.count(`SELECT count(*) FROM bounty_events WHERE actor_id=$1`, poster))
 	require.Zero(h.t, h.count(`SELECT count(*) FROM outbox_events WHERE event_type=$1 AND payload->'payload'->>'poster_id'=$2`,
 		EventPublished, poster))
 	require.Equal(h.t, available, h.balance(poster, ledger.KindAvailable))
-	require.Zero(h.t, h.balance(poster, ledger.KindFrozen))
+	require.Equal(h.t, frozen, h.balance(poster, ledger.KindFrozen))
 }
 
 // requireLedgerInvariants checks docs/state-machines.md §7 over the whole database.

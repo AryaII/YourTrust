@@ -7,7 +7,9 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -81,41 +83,47 @@ type PublishInput struct {
 	MinReputation      *int64
 }
 
-type publishLimits struct {
-	minReward, maxReward int64
-	minDeadline          time.Duration
-	maxDeadline          time.Duration
+// PublishConfig is the snapshot of config_params that one publish uses.
+type PublishConfig struct {
+	minReward, maxReward     int64
+	minDeadline, maxDeadline time.Duration
+	fee, holdPct, dailyLimit int64
+	tiers                    []reputationTier
 }
 
-func (s *Service) limits(ctx context.Context) (l publishLimits, err error) {
+// PublishConfig reads the parameters of B1. Call it BEFORE opening the transaction: params.Reader queries the pool
+// on a cache miss, and a request that holds a transaction connection while it waits for a second one can exhaust
+// the pool (every concurrent request does the same).
+func (s *Service) PublishConfig(ctx context.Context) (c PublishConfig, err error) {
 	var h, d int64
-	if l.minReward, err = s.Params.Int(ctx, ParamMinReward); err != nil {
-		return
+	for _, p := range []struct {
+		key string
+		dst *int64
+	}{
+		{ParamMinReward, &c.minReward}, {ParamMaxReward, &c.maxReward}, {ParamDeadlineMinHours, &h},
+		{ParamDeadlineMaxDays, &d}, {ParamPublishFee, &c.fee}, {ParamDailyPublishLimit, &c.dailyLimit},
+	} {
+		if *p.dst, err = s.Params.Int(ctx, p.key); err != nil {
+			return PublishConfig{}, err
+		}
 	}
-	if l.maxReward, err = s.Params.Int(ctx, ParamMaxReward); err != nil {
-		return
+	c.minDeadline = time.Duration(h) * time.Hour
+	c.maxDeadline = time.Duration(d) * 24 * time.Hour
+	if c.holdPct, err = s.holdPct(ctx); err != nil {
+		return PublishConfig{}, err
 	}
-	if h, err = s.Params.Int(ctx, ParamDeadlineMinHours); err != nil {
-		return
+	if err = s.Params.JSON(ctx, ParamReputationTiers, &c.tiers); err != nil {
+		return PublishConfig{}, err
 	}
-	if d, err = s.Params.Int(ctx, ParamDeadlineMaxDays); err != nil {
-		return
-	}
-	l.minDeadline = time.Duration(h) * time.Hour
-	l.maxDeadline = time.Duration(d) * 24 * time.Hour
-	return
+	return c, nil
 }
 
 // ParsePublish validates the raw createBounty body (E45, E46 and the schema rules) against now. Every failing
 // field is reported in details.fields; the message is the first failure's.
-func (s *Service) ParsePublish(ctx context.Context, body []byte, now time.Time) (PublishInput, error) {
+func (s *Service) ParsePublish(l PublishConfig, body []byte, now time.Time) (PublishInput, error) {
 	obj, ok := jsonx.Object(body)
 	if !ok {
 		return PublishInput{}, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON 对象"})
-	}
-	l, err := s.limits(ctx)
-	if err != nil {
-		return PublishInput{}, err
 	}
 	var in PublishInput
 	var fields []yterr.FieldError
@@ -136,8 +144,14 @@ func (s *Service) ParsePublish(ctx context.Context, body []byte, now time.Time) 
 		in.Reward = v
 	}
 
-	if v, ok := jsonx.String(obj["acceptance_criteria"]); !ok || utf8.RuneCountInString(v) < 10 || utf8.RuneCountInString(v) > 500 {
+	// Stored trimmed; length in characters as PostgreSQL char_length counts them. Control characters other than
+	// line breaks and tabs are refused (U+0000 cannot be stored in text and would otherwise become a 500).
+	if v, ok := jsonx.String(obj["acceptance_criteria"]); !ok {
 		bad("acceptance_criteria", "length", "验收标准须为 10 到 500 个字")
+	} else if v = strings.TrimSpace(v); utf8.RuneCountInString(v) < 10 || utf8.RuneCountInString(v) > 500 {
+		bad("acceptance_criteria", "length", "验收标准须为 10 到 500 个字")
+	} else if hasControl(v) {
+		bad("acceptance_criteria", "charset", "验收标准不能包含控制字符")
 	} else {
 		in.AcceptanceCriteria = v
 	}
@@ -172,6 +186,19 @@ func (s *Service) ParsePublish(ctx context.Context, body []byte, now time.Time) 
 		return PublishInput{}, yterr.Validation(fields[0].Message, fields...)
 	}
 	return in, nil
+}
+
+// hasControl reports a Unicode control character other than \n, \r and \t (invalid UTF-8 counts too).
+func hasControl(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' {
+			return true
+		}
+	}
+	return false
 }
 
 type reputationTier struct {
@@ -211,13 +238,13 @@ func DayBounds(now time.Time) (start, end time.Time) {
 
 // Publish is B1. Everything runs in tx (the idempotency transaction): daily limit, bounty row, bounty_events row,
 // P-PUBLISH and the bounty.published outbox row commit together or not at all.
-func (s *Service) Publish(ctx context.Context, tx pgx.Tx, posterID string, in PublishInput, now time.Time) (oapi.BountyDetail, error) {
+func (s *Service) Publish(ctx context.Context, tx pgx.Tx, cfg PublishConfig, posterID string, in PublishInput, now time.Time) (oapi.BountyDetail, error) {
 	rule, _ := Lookup(StatusNone, TrigPublish)
 
 	if in.Mode == ModeAI { // features.json rule 5: the AI taker ships with the ai-agent batch
 		return oapi.BountyDetail{}, errAIUnavailable
 	}
-	claim, err := s.Dir.Claim(ctx, in.ClaimID)
+	claim, err := s.Dir.Claim(ctx, tx, in.ClaimID)
 	if errors.Is(err, ErrClaimNotFound) {
 		return oapi.BountyDetail{}, yterr.Validation("说法不存在", yterr.FieldError{Field: "claim_id", Rule: "exists", Message: "说法不存在"})
 	}
@@ -231,29 +258,16 @@ func (s *Service) Publish(ctx context.Context, tx pgx.Tx, posterID string, in Pu
 	minRep := int64(0)
 	if in.MinReputation != nil {
 		minRep = *in.MinReputation
-	} else {
-		var tiers []reputationTier
-		if err := s.Params.JSON(ctx, ParamReputationTiers, &tiers); err != nil {
-			return oapi.BountyDetail{}, err
-		}
-		if minRep, err = tierFor(tiers, in.Reward); err != nil {
-			return oapi.BountyDetail{}, err
-		}
+	} else if minRep, err = tierFor(cfg.tiers, in.Reward); err != nil {
+		return oapi.BountyDetail{}, err
 	}
 	if minRep < 0 || minRep > 100 {
 		return oapi.BountyDetail{}, fmt.Errorf("min_reputation %d out of range", minRep)
 	}
-	fee, err := s.Params.Int(ctx, ParamPublishFee)
-	if err != nil {
-		return oapi.BountyDetail{}, err
-	}
+	fee := cfg.fee
 	hold, holdState := int64(0), "none"
 	if in.Mode == ModeHuman {
-		pct, err := s.holdPct(ctx)
-		if err != nil {
-			return oapi.BountyDetail{}, err
-		}
-		hold, holdState = ledger.CompensationHold(in.Reward, pct), "held"
+		hold, holdState = ledger.CompensationHold(in.Reward, cfg.holdPct), "held"
 	}
 
 	// E47: count today's publishes under a per-poster lock, in PostgreSQL (money and state never depend on Redis).
@@ -261,10 +275,7 @@ func (s *Service) Publish(ctx context.Context, tx pgx.Tx, posterID string, in Pu
 	if err := q.LockPosterPublish(ctx, posterID); err != nil {
 		return oapi.BountyDetail{}, fmt.Errorf("publish lock: %w", err)
 	}
-	limit, err := s.Params.Int(ctx, ParamDailyPublishLimit)
-	if err != nil {
-		return oapi.BountyDetail{}, err
-	}
+	limit := cfg.dailyLimit
 	dayStart, dayEnd := DayBounds(now)
 	n, err := q.CountPublishedSince(ctx, bountydb.CountPublishedSinceParams{PosterID: posterID, Since: dayStart, Until: dayEnd})
 	if err != nil {
@@ -310,7 +321,7 @@ func (s *Service) Publish(ctx context.Context, tx pgx.Tx, posterID string, in Pu
 		return oapi.BountyDetail{}, fmt.Errorf("outbox %s: %w", EventPublished, err)
 	}
 
-	nick, err := s.Dir.Nickname(ctx, posterID)
+	nick, err := s.Dir.Nickname(ctx, tx, posterID)
 	if err != nil {
 		return oapi.BountyDetail{}, fmt.Errorf("poster nickname: %w", err)
 	}
