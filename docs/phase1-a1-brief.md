@@ -1,0 +1,74 @@
+# Phase 1 agent brief — A: ledger and bounty (milestone M1)
+
+You are **agent a1** (role **A** in `AGENTS.md`). The contracts (OpenAPI, SQL migrations, event schemas, conventions, state machines, feature list) and the Phase 0 skeleton exist. **Your job is the M1 business logic: the points ledger and the bounty state machine.** This is money code: correctness, idempotency and concurrency matter more than speed. Do not edit contract files. If a contract is wrong or blocks you, append an entry to `docs/contract-issues.md` and work around it with a stub.
+
+Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §6 definition of done, §8, §9, §10), `docs/conventions.md`, `docs/journal/README.md`, `db/schema-overview.md`, `events/README.md`, `docs/state-machines.md` (bounty machine B1–B17, postings `P-*`, invariants), and in `docs/spec/prd-v1.4.md`: 3.4, FR-AC-3 in 3.7, 5.1, 6, 8.1, 9, 13.3, 13.4. Also `docs/spec/milestone-plan.md` §3 (row M1) and §4 items 3 and 5; its header lists two rules that are stale. Where documents disagree, follow `AGENTS.md` §0; the contract files and CI-022 rank above PRD and plan text. One known case: the PRD E1 row in 11.1 says "balance below reward + 1", which is only the `mode=ai` case; B1 says `mode=human` needs `available ≥ reward + 1 + floor(reward×20/100)`.
+
+## Your features (`docs/features.json`, owner A, milestone M1)
+
+| FR / NFR | What | E numbers listed in `features.json` |
+|---|---|---|
+| FR-AC-3 | simulated top-up and wallet: `createTopup`, `getTopup`, `topupCallback`, `getWallet`, `listLedger` (`P-TOPUP`). **The ledger core ships in this PR** | E42, E43 |
+| FR-BT-1 | publish, B1 (`createBounty`, `P-PUBLISH`) | E1 |
+| FR-BT-2 | the 1-point fee is never refunded; cancel, B4 (`cancelBounty`) | E2 |
+| FR-BT-3 | take, B2 (`takeBounty`) | E49, E50, E59, E60 |
+| FR-BT-4 | submit evidence, B5 (`submitBountyEvidence`); expiry, B3 and B6 (worker scan) | E2, E3, E53 |
+| FR-BT-6 | accept B10 / reject B11 (`acceptBountyResult`, `rejectBountyResult`), 48 h auto-accept | none |
+| FR-BT-7 | accept the rejection, B12 (`acceptRejection`), 48 h no-reply refund | none |
+| NFR-CONC, NFR-CONS | concurrency and consistency suites | none |
+
+Postings you implement: `P-TOPUP`, `P-PUBLISH`, `P-SETTLE`, `P-REFUND`, `P-RELEASE`.
+
+**Extra E-numbered tests.** These belong to your area in the PRD E table but are not in the `related_exceptions` of your features. Write an E-numbered test for each anyway; the owner decides whether to add them to `features.json`: E44 (top-up page closed, order stays pending, a late callback credits once), E45 (reward not an integer or outside 10–10000), E46 (deadline outside 24 h to 30 days), E47 (21st publish of the day returns 429), E48 (two publishes race for a balance that covers one), E51 (taker already has 3 in progress), E52 (bounty evidence path: no source and no material, or more than 10 items), E55 (accept races the 48 h auto-accept).
+
+## Out of scope (do not build)
+
+- AI pre-check outcomes B7, B8, B9, B9b and E4, E54, E61: FR-BT-5 is M3 (owner D). Because B5 leaves a bounty in `ai_precheck`, you may add the pure domain transition functions for B7–B9b (same locking code, unit tests only). Do not write the `ai.precheck.completed` consumer and do not flip FR-BT-5. Until M3, tests drive those transitions by calling the domain function.
+- `mode=ai` publishing returns `AI_UNAVAILABLE` (`docs/features.json` rule 5).
+- Arbitration, mediation, compensation payout, force end: B13–B17, `P-MEDIATE`, `P-COMPENSATE`, `requestArbitration` (M7). Do not register `requestArbitration`.
+- Reconcile job and admin endpoints (`adminReconcile`, `adminAdjust`), `P-TIP`, `P-SHOP`, `P-ADJUST`, `rateBounty`, and the Kafka relay of the outbox (M5). You write outbox rows in the same transaction as the state change; you do not publish them.
+
+## How to build it
+
+- **Order of PRs** (one feature per PR, `AGENTS.md` §1): FR-AC-3 (with the ledger core, `platform/idempotency` and the write side of `platform/outbox`) → FR-BT-1 → FR-BT-2 → FR-BT-3 → FR-BT-4 → FR-BT-6 → FR-BT-7 → NFR-CONC and NFR-CONS. After each PR, send the final report and **stop**. Continue only when the owner says the PR is merged; then reset your branch to `origin/main`.
+- Points are integers. `floor(reward×20/100)` is integer arithmetic. No floating point anywhere in money code.
+- Every business operation is **one database transaction**: idempotency key (the posting keys in `docs/state-machines.md`, for example `bounty:{id}:publish`; the HTTP `idempotency-key` for B1), a conditional state change guarded by the current state or version (the loser gets the 409 named in the table), account rows locked in ascending id order, balanced entries (debits equal credits), and the event row in the outbox, all committed together or not at all.
+- Time comes from `platform/clock` (injectable), never `time.Now()` in domain code. Expiry and the 48 h timeouts are scans in `server/cmd/worker/` using `FOR UPDATE SKIP LOCKED`; running a scan twice changes nothing. Put your code in your own files (for example `server/cmd/worker/bounty_jobs.go`) and keep your edit to `main.go` to one registration line. B also registers jobs in the worker; whoever merges second rebases.
+- Cross-module data (for example the domain reputation behind E50): do not import another module. Go through an interface in `internal/bounty/api.go`. If the contracts do not say how to get the data, record it in `docs/contract-issues.md` and use a stub.
+- You need a new dependency: stop that feature and report module and version (`AGENTS.md` §4). The owner adds it to the offline cache.
+- Push your branch `agent/a-ledger`; the owner opens the PR in the browser (you cannot use `gh`).
+
+## Tests (what "done" means)
+
+- Name tests after `test_pattern` in `docs/features.json` (Go: `TestFR_BT_1_…`) and write one E-numbered test for every E number above (naming rule: `AGENTS.md` §6 and `docs/conventions.md`). `make test-fr FR=FR-BT-1` must run and pass them.
+- Unit: a **table-driven test over the whole bounty transition table**: every state × trigger, legal pairs succeed, all other pairs are rejected and change nothing.
+- Integration (`-tags integration`, names matching `Integration|FR_`): run against your own namespace on the host middleware, using the `YT_*` variables of your sandbox. List the names only (`env | cut -d= -f1 | grep '^YT_'`), never print values. You cannot run Docker or Testcontainers.
+- Negative tests are required: illegal transition, replay of the same idempotency key, concurrent winners.
+
+## Acceptance (all must be true; paste the evidence into your journal entry)
+
+| Check | How |
+|---|---|
+| 100 concurrent `takeBounty` calls: exactly 1 success, 99 × 409 `BOUNTY_ALREADY_TAKEN` | NFR-CONC integration test |
+| After the concurrency suite: Σ over all accounts = 0; every `txn_id` debits = credits; `Σ user.frozen = Σ non-terminal (reward + hold)` | NFR-CONS test running the invariant SQL |
+| Duplicate and late top-up callbacks credit once (E43) | integration test |
+| Every `P-*` posting replayed with the same key changes no balance | one test per posting |
+| Every terminal state reached in tests: no fee refund, and for `mode=human` no hold left over | FR-BT-2 test; `ck_bounties_hold_terminal` |
+| 48 h boundary: accept racing the auto-accept, one wins and the other gets 409 (E55) | test with a fake clock |
+| A caller who is not a party to the bounty gets 403 on every bounty endpoint | one test per endpoint |
+| `make lint`, `make lint-deps`, `make test`, `make test-int`, `make contract-check` green | local run, then CI |
+| `make smoke` needs Docker: you cannot run it; the owner runs it on the host after merge | say so in the report |
+| Nothing changed under `api/`, `db/migrations/`, `events/`, `docs/state-machines.md`, `docs/conventions.md`; in `docs/features.json` only `passes` and `evidence` of the finished feature | `git diff --stat origin/main -- <paths>` |
+
+When a feature's tests are green, set `passes: true` and fill `evidence` = `{"commit": <sha of the commit that adds the code and tests>, "tests": [names], "journal": <entry file>}` in the last commit of the PR. That is the only change you may make to `docs/features.json`. Write a journal entry whenever `docs/journal/README.md` asks for one.
+
+## Do not
+
+- Do not edit contract files, other agents' directories (B: `account`, `claim`, `vote`, `lookup`; D: `ai-service/`), `.devcontainer/`, `.claude/`, `.github/` (`AGENTS.md` §10).
+- Do not add dependencies beyond `AGENTS.md` §4, do not commit secrets, `.env` or `agent.env`, do not print environment values.
+- Do not try to run Docker or `sudo`; both are blocked on purpose.
+- Do not skip a failing check by weakening it. If something cannot be made to work, stub it, write the journal entry, and list it under "Not done" in the report.
+
+## Final report to the owner (bilingual, Chinese first, `AGENTS.md` §9)
+
+The same text goes into the PR description (`.github/pull_request_template.md`). Say what runs, what is stubbed, what you appended to `docs/contract-issues.md`, the test names and results per E number, the branch and the commit SHA. If something must run on the host (`make smoke`, anything that needs Docker), end with numbered steps and the expected output.
