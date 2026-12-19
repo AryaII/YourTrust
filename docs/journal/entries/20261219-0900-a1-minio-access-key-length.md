@@ -1,0 +1,8 @@
+# MinIO 访问密钥过短、策略挂载失败被吞掉 / MinIO access key too short, failed policy attach was swallowed
+- agent: a1 (fix-minio-images) · feature: none (infra, `make ns-create`) · type: bug
+- context: 负责人在主机上用真实 Docker 测试 PR #2 / the owner tested PR #2 on the host with real Docker
+- problem / decision: (1) NS 可以只有 2 个字符（a1），MinIO 要求访问密钥 3-20 个字符，`mc admin user add local a1` 失败；(2) `policy attach … >/dev/null 2>&1 || true` 会让没有权限的用户也打印 “namespace ready” / (1) NS may be 2 characters (a1) but MinIO needs 3-20, so `mc admin user add local a1` failed; (2) `policy attach … >/dev/null 2>&1 || true` would print "namespace ready" for a user without permissions
+- how found: 负责人报告 "access key length should be between 3 and 20"；第 2 点是负责人审查发现 / owner reported "access key length should be between 3 and 20"; point 2 came from the owner's review
+- fix / choice: 访问密钥改为 `yt-<ns>`（5-19 个字符，`minio_key`）；attach 的退出码不可信（重跑时 “already attached”），改为用 `mc admin user info --json` 检查策略，没有就 die。没选“只看 attach 的退出码” / access key is now `yt-<ns>` (5-19 chars, `minio_key`); attach's exit code cannot be trusted (re-run says "already attached"), so `mc admin user info --json` is checked and the script dies if the policy is missing. Rejected: trusting attach's exit code
+- result: `test_ns.sh` 新增 11 个用例通过；替身 docker 测试 ok / rerun / broken 三种情况（broken 时 exit 1，不写 OUT）/ 11 new cases in `test_ns.sh` pass; stub docker covers ok / rerun / broken (broken: exit 1, OUT not written)
+- follow-up: `mc admin user info --json` 的真实输出格式待负责人在主机上确认 / the real output format of `mc admin user info --json` must be confirmed by the owner on the host
