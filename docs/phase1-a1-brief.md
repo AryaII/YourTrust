@@ -8,18 +8,18 @@ Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §6 defini
 
 | FR / NFR | What | E numbers listed in `features.json` |
 |---|---|---|
-| FR-AC-3 | simulated top-up and wallet: `createTopup`, `getTopup`, `topupCallback`, `getWallet`, `listLedger` (`P-TOPUP`). **The ledger core ships in this PR** | E42, E43 |
-| FR-BT-1 | publish, B1 (`createBounty`, `P-PUBLISH`) | E1 |
+| FR-AC-3 | simulated top-up and wallet: `createTopup`, `getTopup`, `topupCallback`, `getWallet`, `listLedger` (`P-TOPUP`). **The ledger core ships in this PR** | E42, E43, E44 |
+| FR-BT-1 | publish, B1 (`createBounty`, `P-PUBLISH`) | E1, E45, E46, E47, E48 |
 | FR-BT-2 | the 1-point fee is never refunded; cancel, B4 (`cancelBounty`) | E2 |
-| FR-BT-3 | take, B2 (`takeBounty`) | E49, E50, E59, E60 |
-| FR-BT-4 | submit evidence, B5 (`submitBountyEvidence`); expiry, B3 and B6 (worker scan) | E2, E3, E53 |
-| FR-BT-6 | accept B10 / reject B11 (`acceptBountyResult`, `rejectBountyResult`), 48 h auto-accept | none |
+| FR-BT-3 | take, B2 (`takeBounty`) | E49, E50, E51, E59, E60 |
+| FR-BT-4 | submit evidence, B5 (`submitBountyEvidence`); expiry, B3 and B6 (worker scan) | E2, E3, E52, E53 |
+| FR-BT-6 | accept B10 / reject B11 (`acceptBountyResult`, `rejectBountyResult`), 48 h auto-accept | E55 |
 | FR-BT-7 | accept the rejection, B12 (`acceptRejection`), 48 h no-reply refund | none |
 | NFR-CONC, NFR-CONS | concurrency and consistency suites | none |
 
 Postings you implement: `P-TOPUP`, `P-PUBLISH`, `P-SETTLE`, `P-REFUND`, `P-RELEASE`.
 
-**Extra E-numbered tests.** These belong to your area in the PRD E table but are not in the `related_exceptions` of your features. Write an E-numbered test for each anyway; the owner decides whether to add them to `features.json`: E44 (top-up page closed, order stays pending, a late callback credits once), E45 (reward not an integer or outside 10–10000), E46 (deadline outside 24 h to 30 days), E47 (21st publish of the day returns 429), E48 (two publishes race for a balance that covers one), E51 (taker already has 3 in progress), E52 (bounty evidence path: no source and no material, or more than 10 items), E55 (accept races the 48 h auto-accept).
+**What the E numbers added to your features mean.** All of them are in `related_exceptions` now, so a feature's `passes` only flips when its E tests are green. Write one E-numbered test for each: E44 (top-up page closed, order stays pending, a late callback credits once), E45 (reward not an integer or outside 10–10000), E46 (deadline outside 24 h to 30 days), E47 (21st publish of the day returns 429), E48 (two publishes race for a balance that covers one), E51 (taker already has 3 in progress), E52 (bounty evidence path: no source and no material, or more than 10 items; it is also listed under FR-CL-5, owner B, which owns the claim-evidence path), E55 (accept races the 48 h auto-accept).
 
 ## Out of scope (do not build)
 

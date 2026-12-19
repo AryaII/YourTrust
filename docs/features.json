@@ -22,6 +22,9 @@
       "spec": "PRD 3.1 FR-PL-1",
       "related_exceptions": [
         "E13",
+        "E24",
+        "E25",
+        "E26",
         "E29",
         "E56"
       ],
@@ -44,7 +47,9 @@
         "B"
       ],
       "spec": "PRD 3.1 FR-PL-2",
-      "related_exceptions": [],
+      "related_exceptions": [
+        "E23"
+      ],
       "test_pattern": {
         "go": "TestFR_PL_2",
         "python": "test_fr_pl_2",
@@ -66,6 +71,7 @@
       ],
       "spec": "PRD 3.1 FR-PL-3",
       "related_exceptions": [
+        "E57",
         "E58"
       ],
       "test_pattern": {
@@ -112,7 +118,8 @@
       "spec": "PRD 3.1 FR-PL-5",
       "related_exceptions": [
         "E14",
-        "E27"
+        "E27",
+        "E28"
       ],
       "test_pattern": {
         "go": "TestFR_PL_5",
@@ -176,7 +183,10 @@
         "C"
       ],
       "spec": "PRD 3.2 FR-CL-2",
-      "related_exceptions": [],
+      "related_exceptions": [
+        "E30",
+        "E36"
+      ],
       "test_pattern": {
         "go": "TestFR_CL_2",
         "python": "test_fr_cl_2",
@@ -217,7 +227,8 @@
       ],
       "spec": "PRD 3.2 FR-CL-4",
       "related_exceptions": [
-        "E33"
+        "E33",
+        "E34"
       ],
       "test_pattern": {
         "go": "TestFR_CL_4",
@@ -240,6 +251,7 @@
       "spec": "PRD 3.2 FR-CL-5",
       "related_exceptions": [
         "E31",
+        "E32",
         "E52"
       ],
       "test_pattern": {
@@ -458,7 +470,11 @@
       ],
       "spec": "PRD 3.4 FR-BT-1",
       "related_exceptions": [
-        "E1"
+        "E1",
+        "E45",
+        "E46",
+        "E47",
+        "E48"
       ],
       "test_pattern": {
         "go": "TestFR_BT_1",
@@ -502,6 +518,7 @@
       "related_exceptions": [
         "E49",
         "E50",
+        "E51",
         "E59",
         "E60"
       ],
@@ -525,6 +542,7 @@
       "related_exceptions": [
         "E2",
         "E3",
+        "E52",
         "E53"
       ],
       "test_pattern": {
@@ -548,6 +566,7 @@
       "spec": "PRD 3.4 FR-BT-5",
       "related_exceptions": [
         "E4",
+        "E54",
         "E61"
       ],
       "test_pattern": {
@@ -569,7 +588,9 @@
         "C"
       ],
       "spec": "PRD 3.4 FR-BT-6",
-      "related_exceptions": [],
+      "related_exceptions": [
+        "E55"
+      ],
       "test_pattern": {
         "go": "TestFR_BT_6",
         "python": "test_fr_bt_6",
@@ -941,7 +962,11 @@
       ],
       "spec": "PRD 3.7 FR-AC-1",
       "related_exceptions": [
-        "E37"
+        "E37",
+        "E38",
+        "E39",
+        "E40",
+        "E41"
       ],
       "test_pattern": {
         "go": "TestFR_AC_1",
@@ -984,7 +1009,8 @@
       "spec": "PRD 3.7 FR-AC-3",
       "related_exceptions": [
         "E42",
-        "E43"
+        "E43",
+        "E44"
       ],
       "test_pattern": {
         "go": "TestFR_AC_3",
@@ -1107,7 +1133,11 @@
         "C"
       ],
       "spec": "PRD 4.2 FR-AD-1",
-      "related_exceptions": [],
+      "related_exceptions": [
+        "E17",
+        "E18",
+        "E19"
+      ],
       "test_pattern": {
         "go": "TestFR_AD_1",
         "python": "test_fr_ad_1",
@@ -1127,7 +1157,9 @@
         "C"
       ],
       "spec": "PRD 4.2 FR-AD-2",
-      "related_exceptions": [],
+      "related_exceptions": [
+        "E20"
+      ],
       "test_pattern": {
         "go": "TestFR_AD_2",
         "python": "test_fr_ad_2",
@@ -1147,7 +1179,9 @@
         "C"
       ],
       "spec": "PRD 4.2 FR-AD-3",
-      "related_exceptions": [],
+      "related_exceptions": [
+        "E5"
+      ],
       "test_pattern": {
         "go": "TestFR_AD_3",
         "python": "test_fr_ad_3",
@@ -1386,7 +1420,9 @@
       "owner": "B",
       "supporting": [],
       "spec": "PRD 9 缓存",
-      "related_exceptions": [],
+      "related_exceptions": [
+        "E35"
+      ],
       "test_pattern": {
         "go": "TestNfrCache",
         "python": "test_nfr_cache",
