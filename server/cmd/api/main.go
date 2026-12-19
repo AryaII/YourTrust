@@ -44,10 +44,10 @@ import (
 )
 
 // modules is the one list of everything mounted on the API.
-func modules(ld ledger.Deps) []httpx.Module {
+func modules(ld ledger.Deps, bd bounty.Deps) []httpx.Module {
 	return []httpx.Module{
 		account.Module(), claim.Module(), vote.Module(), lookup.Module(),
-		bounty.Module(), ledger.Module(ld), arbitration.Module(),
+		bounty.Module(bd), ledger.Module(ld), arbitration.Module(),
 		review.Module(), moderation.Module(), admin.Module(), notification.Module(), ai.Module(),
 	}
 }
@@ -150,6 +150,8 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	httpx.Mount(e, modules(ledger.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log,
 		GatewaySecret: []byte(cfg.GatewaySecret), PayURL: cfg.MockGatewayURL,
+	}, bounty.Deps{
+		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log, Directory: sqlDirectory{pool: pool},
 	}))
 
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: e, ReadHeaderTimeout: cfg.ReadyTimeout * 5}

@@ -16,6 +16,7 @@ type Error struct {
 	Code    oapi.ErrorCode
 	Message string
 	Details any
+	Headers map[string]string // extra response headers, e.g. Retry-After on 429
 	cause   error
 }
 
@@ -36,6 +37,17 @@ func New(status int, code oapi.ErrorCode, message string) *Error {
 
 // WithDetails returns a copy with details set.
 func (e *Error) WithDetails(d any) *Error { c := *e; c.Details = d; return &c }
+
+// WithHeader returns a copy that also sets response header k to v.
+func (e *Error) WithHeader(k, v string) *Error {
+	c := *e
+	c.Headers = make(map[string]string, len(e.Headers)+1)
+	for hk, hv := range e.Headers {
+		c.Headers[hk] = hv
+	}
+	c.Headers[k] = v
+	return &c
+}
 
 // Wrap returns a copy that remembers cause for the logs.
 func (e *Error) Wrap(cause error) *Error { c := *e; c.cause = cause; return &c }

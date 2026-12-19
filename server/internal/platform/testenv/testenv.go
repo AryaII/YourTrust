@@ -94,6 +94,31 @@ func NewUser(t testing.TB, pool *pgxpool.Pool, kind string) string {
 	return id
 }
 
+// Claim is the test view of a claim row.
+type Claim struct {
+	ID, Title, Domain string
+	Folded            bool
+}
+
+// NewClaim inserts a claim row created by creatorID (status folded when folded is true) and returns it. claims
+// belongs to the claim module; tests only need a row to satisfy the foreign keys.
+func NewClaim(t testing.TB, pool *pgxpool.Pool, creatorID string, folded bool) Claim {
+	t.Helper()
+	c := Claim{ID: ids.NewULID(), Domain: "health", Folded: folded}
+	c.Title = "测试说法 " + c.ID[len(c.ID)-8:]
+	status := "normal"
+	if folded {
+		status = "folded"
+	}
+	_, err := pool.Exec(context.Background(),
+		`INSERT INTO claims (id, title, domain, creator_id, status) VALUES ($1, $2, $3::yt_domain, $4, $5)`,
+		c.ID, c.Title, c.Domain, creatorID, status)
+	if err != nil {
+		t.Fatalf("insert claim: %v", err)
+	}
+	return c
+}
+
 func migrationsDir() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {

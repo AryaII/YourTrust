@@ -1,0 +1,50 @@
+package bounty
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/AryaII/yourtrust/server/internal/platform/auth"
+	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
+	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
+	"github.com/AryaII/yourtrust/server/internal/platform/idempotency"
+)
+
+// maxBody bounds request bodies of this module (acceptance_criteria is at most 500 characters).
+const maxBody = 16 << 10
+
+type handlers struct {
+	svc  *Service
+	idem *idempotency.Service
+}
+
+func (h *handlers) routes(r *httpx.Routes, v auth.Verifier) {
+	authed := auth.Required(v)
+	r.API.POST("/bounties", authed, h.createBounty)
+}
+
+// createBounty: POST /bounties (x-idempotent), B1. The request is validated inside the idempotency run, so a replay
+// returns the stored 201 even after the deadline window or the daily count has moved on.
+func (h *handlers) createBounty(c *gin.Context) {
+	body, err := idempotency.ReadBody(c, maxBody)
+	if err != nil {
+		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON 对象"}))
+		return
+	}
+	p, _ := auth.FromContext(c.Request.Context())
+	h.idem.Handle(c, p.UserID, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+		now := h.svc.Clock.Now()
+		in, err := h.svc.ParsePublish(ctx, body, now)
+		if err != nil {
+			return 0, nil, err
+		}
+		d, err := h.svc.Publish(ctx, tx, p.UserID, in, now)
+		if err != nil {
+			return 0, nil, err
+		}
+		return http.StatusCreated, d, nil
+	})
+}

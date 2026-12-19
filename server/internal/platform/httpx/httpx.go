@@ -111,6 +111,9 @@ func WriteError(c *gin.Context, err error) {
 		e = yterr.ErrInternal.Wrap(err)
 	}
 	c.Set(ctxErrorCode, string(e.Code))
+	for k, v := range e.Headers {
+		c.Header(k, v)
+	}
 	body := oapi.Error{Code: e.Code, Message: e.Message, RequestId: logging.RequestID(c.Request.Context())}
 	if e.Details != nil {
 		d := e.Details

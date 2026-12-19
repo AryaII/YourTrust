@@ -13,7 +13,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
+	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
+	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
 
 func newTestEngine(checks map[string]Check) (*gin.Engine, *bytes.Buffer) {
@@ -92,4 +94,22 @@ func TestMalformedRequestIDIsReplaced(t *testing.T) {
 	e, _ := newTestEngine(nil)
 	w := do(e, http.MethodGet, "/healthz", map[string]string{HeaderRequestID: "bad id\nwith newline"})
 	require.Regexp(t, `^[0-9A-HJKMNP-TV-Z]{26}$`, w.Header().Get(HeaderRequestID))
+}
+
+// An *Error with headers (e.g. Retry-After on 429) sets them on the response; WithHeader copies, so the shared
+// sentinel error stays without headers.
+func TestWriteErrorHeaders(t *testing.T) {
+	base := yterr.New(http.StatusTooManyRequests, oapi.RATELIMITED, "请求过于频繁，请稍后再试")
+	withRetry := base.WithHeader("Retry-After", "60")
+	require.Nil(t, base.Headers)
+	e := gin.New()
+	e.GET("/x", func(c *gin.Context) { WriteError(c, withRetry) })
+	w := do(e, http.MethodGet, "/x", nil)
+	require.Equal(t, http.StatusTooManyRequests, w.Code)
+	require.Equal(t, "60", w.Header().Get("Retry-After"))
+	require.Equal(t, string(oapi.RATELIMITED), body(t, w)["code"])
+
+	again := withRetry.WithHeader("X-Other", "1")
+	require.Len(t, withRetry.Headers, 1)
+	require.Len(t, again.Headers, 2)
 }
