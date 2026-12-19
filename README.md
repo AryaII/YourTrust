@@ -32,6 +32,14 @@ Agents have no Docker (AGENTS.md §10). The owner runs `make infra-up` (shared m
 `make ns-create NS=a1 OUT=../agent.env` (one namespace per agent); agents then use the `YT_*` variables.
 Other commands: `make help`.
 
+**`up --wait` and one-shot jobs.** `docker compose up --wait` waits for a one-shot job (`kafka-init`, `minio-ready`,
+`minio-init`, `migrate`) to exit only when a selected service depends on it with `service_completed_successfully`;
+otherwise it reports "container … exited (0)" as a failure. `make up` starts the whole stack, where `server` and
+`worker` depend on every job, so `--wait` is fine there. `make infra-up` starts only the middleware, so it runs
+`infra/infra-up.sh`: `up --wait` for the long-running services, then the jobs in `depends_on` order with their exit
+codes checked; it exits non-zero and names the service on any failure (timeout `INFRA_WAIT_TIMEOUT`, default 180 s).
+Do not run `docker compose up --wait` on a hand-picked subset that includes a job.
+
 **MinIO images (interim, CI-037).** MinIO no longer publishes community images, so the stack uses
 `cgr.dev/chainguard/minio` and `cgr.dev/chainguard/minio-client`. They have no shell or curl: `minio` has no
 healthcheck, the job `minio-ready` (`mc ready`) waits for it, `minio-init` creates the bucket, and services that need

@@ -26,6 +26,9 @@ help: ## list targets
 certs: ## self-signed TLS certificate for https://localhost (.data/nginx-certs)
 	infra/nginx/gen-cert.sh
 
+# `--wait` is safe here: every one-shot job (kafka-init, minio-ready, minio-init, migrate) has a dependent with
+# `service_completed_successfully` (server, worker, minio-init), so Compose waits for it to exit 0. For a subset of
+# services without those dependents use infra/infra-up.sh (see its header), not `up --wait`.
 up: certs ## (docker) build and start everything, wait until healthy (max 180 s)
 	$(COMPOSE) up -d --build --wait --wait-timeout 180
 
@@ -36,8 +39,7 @@ smoke: ## (docker) health of every service + DB tables + Kafka topics/round trip
 	infra/smoke.sh
 
 infra-up: ## (docker, owner) shared middleware for the agents: PG, Redis, Kafka, ES, MinIO, Prism (+ main DB migrated)
-	$(COMPOSE) --profile mock up -d --build --wait --wait-timeout 180 \
-	  postgres redis kafka kafka-init elasticsearch minio minio-init migrate prism
+	COMPOSE="$(COMPOSE)" infra/infra-up.sh
 
 infra-down: ## (docker, owner) stop the shared middleware (data kept)
 	$(COMPOSE) --profile mock stop
@@ -56,7 +58,7 @@ ns-drop: ## (docker, owner) make ns-drop NS=a1
 
 mock: ## Prism mock of api/openapi.yaml on :4010 (docker if available, else npx)
 ifeq ($(HAS_DOCKER),yes)
-	$(COMPOSE) --profile mock up -d --wait prism
+	$(COMPOSE) --profile mock up -d --wait prism   # prism is long-running and has no dependencies: --wait is fine
 else
 	npx --yes @stoplight/prism-cli@5.12.0 mock -h 0.0.0.0 -p 4010 api/openapi.yaml
 endif
@@ -129,6 +131,7 @@ test: ## unit tests, all languages
 	cd ai-service && .venv/bin/pytest
 	for d in $(NPM_DIRS); do (cd $$d && npm test); done
 	bash infra/ns/test_ns.sh
+	bash infra/test_infra_up.sh
 
 test-int: ## integration tests (YT_TEST_* when set, Testcontainers otherwise)
 	cd server && $(GOENV) $(GO) test -tags integration -run 'Integration|FR_' ./...
