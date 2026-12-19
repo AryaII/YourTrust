@@ -1,7 +1,7 @@
 // Command worker runs the background jobs: outbox relay, timeout scans, reconciliation (agent A) and the
 // cache/ES consumers (agent B). Each job lives in its own file in this directory and appends itself to `jobs`
-// from an init function via register (AGENTS.md §3). Phase 0 has no jobs: the worker starts, serves /healthz
-// for the container healthcheck and shuts down cleanly on SIGTERM.
+// from an init function via register (AGENTS.md §3). Jobs so far: topup-close-scan (ledger_jobs.go, agent A).
+// The worker serves /healthz for the container healthcheck and shuts down cleanly on SIGTERM.
 package main
 
 import (
@@ -14,6 +14,8 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AryaII/yourtrust/server/internal/platform/config"
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
@@ -29,14 +31,15 @@ type Job struct {
 
 // Deps are the shared handles a job gets.
 type Deps struct {
-	Cfg config.Config
-	Log *slog.Logger
+	Cfg  config.Config
+	Log  *slog.Logger
+	Pool *pgxpool.Pool
 }
 
 var jobs []Job
 
 // register adds a job; call it from an init function in this package.
-func register(j Job) { jobs = append(jobs, j) } //nolint:unused // used by the job files agents A and B add
+func register(j Job) { jobs = append(jobs, j) }
 
 func main() {
 	if err := run(); err != nil {
@@ -73,7 +76,7 @@ func run() error {
 	}()
 
 	var wg sync.WaitGroup
-	d := Deps{Cfg: cfg, Log: log}
+	d := Deps{Cfg: cfg, Log: log, Pool: pool}
 	for _, j := range jobs {
 		wg.Add(1)
 		go func(j Job) {

@@ -1,0 +1,113 @@
+//go:build integration
+
+// Package testenv gives integration tests their infrastructure (docs/conventions.md §11, §13).
+//
+// It reads YT_TEST_PG_DSN and YT_TEST_REDIS_ADDR (with YT_REDIS_USERNAME / YT_REDIS_PASSWORD / YT_NS of the
+// namespace) when they are set — the agent sandbox — and migrates the database up once per test process.
+// When they are not set the test is skipped: the Testcontainers fallback needs github.com/testcontainers/testcontainers-go,
+// which cannot be resolved from the offline module cache yet (docs/contract-issues.md CI-039).
+// Values of the variables are never printed.
+package testenv
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	goredis "github.com/redis/go-redis/v9"
+
+	"github.com/AryaII/yourtrust/server/internal/platform/db"
+	"github.com/AryaII/yourtrust/server/internal/platform/ids"
+	"github.com/AryaII/yourtrust/server/internal/platform/ns"
+)
+
+var (
+	migrateOnce sync.Once
+	migrateErr  error
+)
+
+// PG returns a pool on the test database, migrated up. The pool is closed when the test ends.
+func PG(t testing.TB) *pgxpool.Pool {
+	t.Helper()
+	dsn := os.Getenv("YT_TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("YT_TEST_PG_DSN not set; Testcontainers fallback not available offline (CI-039)")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	migrateOnce.Do(func() {
+		dir, err := migrationsDir()
+		if err != nil {
+			migrateErr = err
+			return
+		}
+		_, migrateErr = db.Migrate(ctx, dsn, dir, "up")
+	})
+	if migrateErr != nil {
+		t.Fatalf("migrate up: %v", migrateErr)
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse YT_TEST_PG_DSN: %v", err)
+	}
+	cfg.MaxConns = 40
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("connect postgres: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+// Redis returns a client in the test namespace, or nil when YT_TEST_REDIS_ADDR is not set (Redis is optional).
+func Redis(t testing.TB) (*goredis.Client, ns.NS) {
+	t.Helper()
+	addr := os.Getenv("YT_TEST_REDIS_ADDR")
+	n := ns.NS(os.Getenv("YT_NS"))
+	if addr == "" {
+		return nil, n
+	}
+	c := goredis.NewClient(&goredis.Options{Addr: addr, Username: os.Getenv("YT_REDIS_USERNAME"), Password: os.Getenv("YT_REDIS_PASSWORD")})
+	t.Cleanup(func() { _ = c.Close() })
+	return c, n
+}
+
+// NewUser inserts a user row (kind human or ai) for tests and returns its id. users belongs to the account module;
+// tests only need a row to satisfy the foreign keys.
+func NewUser(t testing.TB, pool *pgxpool.Pool, kind string) string {
+	t.Helper()
+	id := ids.NewULID()
+	var email any
+	if kind != "ai" {
+		email = "t" + id[len(id)-12:] + "@test.local"
+	}
+	nick := "t_" + id[len(id)-16:]
+	_, err := pool.Exec(context.Background(),
+		`INSERT INTO users (id, nickname, email, kind) VALUES ($1, $2, lower($3::text), $4)`, id, nick, email, kind)
+	if err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	return id
+}
+
+func migrationsDir() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		cand := filepath.Join(dir, "db", "migrations")
+		if st, err := os.Stat(cand); err == nil && st.IsDir() {
+			return cand, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", os.ErrNotExist
+		}
+		dir = parent
+	}
+}

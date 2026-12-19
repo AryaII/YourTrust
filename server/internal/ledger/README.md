@@ -1,0 +1,52 @@
+# internal/ledger — points ledger, top-up, wallet (agent A)
+
+Contracts: `docs/state-machines.md` §6 (`topup_orders`) and §7 (postings, invariants), `docs/conventions.md` §3 and §6,
+PRD 13.3 (FR-AC-3, E42–E44).
+
+## Ledger core (`api.go`, `post.go`)
+
+`Poster.Post(ctx, tx, posting)` runs inside the caller's transaction, so the state change, the entries and the outbox
+row commit together or not at all:
+
+1. `INSERT ledger_txns (biz_key) ON CONFLICT DO NOTHING` — a repeated key is a no-op that returns the first txn id
+   (`Result.Replayed`); a key reused for a different `ref_id` is an error.
+2. User accounts are created on first use; every touched account is locked `FOR UPDATE` **in ascending id order**.
+3. A user account that would go below 0 → `*InsufficientFundsError`, nothing written (DB `CHECK` is the backstop).
+4. Balances updated, two entries per leg (debit `From`, credit `To`), `ledger.posted` outbox row. The deferred
+   trigger re-checks debits = credits at commit.
+
+Postings built here (amounts are `int64`, `CompensationHold = reward × pct / 100` with integer division):
+
+| Func | Key | Legs |
+|---|---|---|
+| `TopupPosting` | `topup:{order}:credit` | source → user.available |
+| `PublishPosting` | `bounty:{id}:publish` | poster.available → poster.frozen (reward); → platform_income (fee); → poster.frozen (hold, human only) |
+| `SettlePosting` | `bounty:{id}:settle` | poster.frozen → taker.available (reward) |
+| `RefundPosting` | `bounty:{id}:refund` | poster.frozen → poster.available (reward); fee never returned |
+| `ReleasePosting` | `bounty:{id}:hold_release` | poster.frozen → poster.available (hold); `ok=false` when hold is 0 |
+
+## Top-up (FR-AC-3)
+
+| Endpoint | Notes |
+|---|---|
+| `POST /api/v1/topup` | login + `Idempotency-Key`; `amount_cny` must be a bare JSON integer within `topup.min_cny`–`topup.max_cny` (E42 → 400, no order); points = amount × `topup.points_per_cny`; `expires_at` = now + `topup.close_minutes` |
+| `GET /api/v1/topup/{id}` | own orders only (another user's → 404) |
+| `POST /api/v1/topup/{id}/callback` | mock gateway, no login; `signature` = hex HMAC-SHA256(`order_id\|gateway_ref\|status`, `YT_GATEWAY_SECRET`) → 403 when wrong. Order row locked; `pending` → `paid` + `P-TOPUP` + `topup.completed` in one transaction. Already `paid` → the first result, no second credit (E43). `closed` or past `expires_at` → 409 `ILLEGAL_STATE_TRANSITION` |
+| `GET /api/v1/wallet` | balances from PostgreSQL (no cache: points are strongly consistent) |
+| `GET /api/v1/wallet/ledger` | own entries, newest first, `page`/`page_size` (≤ 50) |
+
+Worker job `topup-close-scan` (`cmd/worker/ledger_jobs.go`, every 30 s): `pending` orders past `expires_at` →
+`closed`, `FOR UPDATE SKIP LOCKED`, no posting (E44). Running it twice changes nothing.
+
+`pay_url` = `YT_MOCK_GATEWAY_URL` + `/{order_id}`. The gateway page itself is not in the contract (CI-038).
+
+## Tests
+
+```bash
+cd server
+go test ./internal/ledger/                                          # unit: posting shapes, fixtures, parsing
+go test -tags integration -run 'FR_AC_3' ./internal/ledger/        # needs YT_TEST_PG_DSN (+ YT_TEST_REDIS_ADDR)
+```
+
+Integration tests use the namespace database, create their own users, use a fake clock, and check the global ledger
+invariants (Σ balances = 0, every txn balanced, no negative user account, balance = Σ entries) after money moves.

@@ -29,21 +29,24 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/lookup"
 	"github.com/AryaII/yourtrust/server/internal/moderation"
 	"github.com/AryaII/yourtrust/server/internal/notification"
+	"github.com/AryaII/yourtrust/server/internal/platform/auth"
+	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 	"github.com/AryaII/yourtrust/server/internal/platform/config"
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
 	"github.com/AryaII/yourtrust/server/internal/platform/kafka"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
+	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 	ytredis "github.com/AryaII/yourtrust/server/internal/platform/redis"
 	"github.com/AryaII/yourtrust/server/internal/review"
 	"github.com/AryaII/yourtrust/server/internal/vote"
 )
 
 // modules is the one list of everything mounted on the API.
-func modules() []httpx.Module {
+func modules(ld ledger.Deps) []httpx.Module {
 	return []httpx.Module{
 		account.Module(), claim.Module(), vote.Module(), lookup.Module(),
-		bounty.Module(), ledger.Module(), arbitration.Module(),
+		bounty.Module(), ledger.Module(ld), arbitration.Module(),
 		review.Module(), moderation.Module(), admin.Module(), notification.Module(), ai.Module(),
 	}
 }
@@ -103,6 +106,10 @@ func healthcheck(url string) error {
 }
 
 func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+	// fail fast: without these every login-only endpoint would answer 401 and every top-up callback 500
+	if cfg.JWTSecret == "" || cfg.GatewaySecret == "" {
+		return errors.New("YT_JWT_SECRET and YT_GATEWAY_SECRET must be set")
+	}
 	pool, err := db.Open(ctx, cfg.PGDSN)
 	if err != nil {
 		return err
@@ -117,7 +124,12 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		"redis":    func(ctx context.Context) error { return ytredis.Ping(ctx, rdb) },
 		"kafka":    func(ctx context.Context) error { return kafka.Ping(ctx, cfg.KafkaBrokers) },
 	})
-	httpx.Mount(e, modules())
+	nsp, clk := ns.NS(cfg.NS), clock.Real{}
+	verifier := &auth.JWT{Secret: []byte(cfg.JWTSecret), Redis: rdb, NS: nsp, Log: log}
+	httpx.Mount(e, modules(ledger.Deps{
+		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log,
+		GatewaySecret: []byte(cfg.GatewaySecret), PayURL: cfg.MockGatewayURL,
+	}))
 
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: e, ReadHeaderTimeout: cfg.ReadyTimeout * 5}
 	errc := make(chan error, 1)

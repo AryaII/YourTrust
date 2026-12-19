@@ -13,9 +13,14 @@ Go 1.23 · Gin · pgx v5 + sqlc · golang-migrate · go-redis v9 · slog JSON lo
 | `internal/platform/db` | pgx pool, `SELECT 1` ping, golang-migrate runner (bookkeeping table in schema `yt_migrate`, so `public` holds exactly the 44 contract tables) |
 | `internal/platform/{redis,kafka}` | client + readiness ping (Kafka: TCP reachability until kafka-go arrives with the outbox relay, CI-031) |
 | `internal/platform/{clock,ids,ns}` | clock interface + fake, ULID, the only place that builds namespaced names |
-| `internal/platform/{idempotency,outbox}` | empty in Phase 0 (agent A) |
+| `internal/platform/idempotency` | `Idempotency-Key` flow (conventions §6): Redis in-flight mark + `idempotency_keys` row in the business transaction; replay, 422 on reuse |
+| `internal/platform/outbox` | write side of the transactional outbox: full envelope in `outbox_events.payload` (relay: M5) |
+| `internal/platform/auth` | `Required` middleware (guest → 401 `LOGIN_REQUIRED`, bad token → 401 `UNAUTHENTICATED`), HS256 JWT verifier (`aud=user`, revocation list in Redis); `authtest` for tests |
+| `internal/platform/params` | `config_params` reader, integers only, 30 s cache |
+| `internal/platform/testenv` | integration-test infrastructure from `YT_TEST_*` (build tag `integration`) |
+| `internal/ledger` | points ledger core (`api.go`: `Poster`, postings `P-TOPUP/PUBLISH/SETTLE/REFUND/RELEASE`), top-up, wallet, ledger list (FR-AC-3); see its README |
 | `internal/platform/oapi` | **generated** types from `api/openapi.yaml` (`make gen`; oapi-codegen reads a 3.0 copy made by `tools/openapi30`) |
-| `internal/<module>/` | `doc.go` + `module.go` (`Module()` registers routes; none yet). Other modules may use only what `api.go` declares |
+| `internal/<module>/` | `doc.go` + `module.go` (`Module()` registers routes). Other modules may use only what `api.go` declares |
 | `tools/lintdeps` | `make lint-deps`: module boundary check |
 | `tools/openapi30` | 3.1 → 3.0 converter used only as code-generator input (the contract stays 3.1) |
 | `sqlc.yaml` | sqlc config; queries per module under `internal/<module>/queries/` |
@@ -24,6 +29,7 @@ Go 1.23 · Gin · pgx v5 + sqlc · golang-migrate · go-redis v9 · slog JSON lo
 make lint-deps
 YT_PG_DSN=postgres://… make migrate        # or migrate-down
 cd server && go test ./... && go run ./cmd/api
+go test -tags integration -run 'Integration|FR_' ./...   # needs YT_TEST_PG_DSN (+ YT_TEST_REDIS_ADDR); skipped otherwise
 ```
 
 **Phase 0 note:** `go.sum` is not committed yet. The agent sandbox could not download modules (the Go proxy
