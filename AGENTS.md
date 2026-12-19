@@ -13,8 +13,8 @@ Chinese terms are given in parentheses once, so you can match them against the s
 
 1. `docs/state-machines.md`, `api/openapi.yaml`, `db/migrations/`, `events/schemas/` — the **contracts**.
 2. `docs/conventions.md` — shared decisions the contracts do not spell out (money, time, errors, ids, paging…).
-3. The PRD / requirement spec (中文, "PRD 与需求规格 v1.4", frozen; v1.2 plus the owner decisions of 2026-12-17, two rounds): FR numbers, acceptance criteria, chapter 13 field tables, exceptions E23–E64 (**E62 is retired**: merged into E1 `INSUFFICIENT_BALANCE`, CI-022).
-4. The architecture doc (中文): why each middleware is used and how.
+3. The PRD / requirement spec — `docs/spec/prd-v1.4.md` (中文, "PRD 与需求规格 v1.4", frozen; v1.2 plus the owner decisions of 2026-12-17, two rounds): FR numbers, acceptance criteria, chapter 13 field tables, exceptions E23–E64 (**E62 is retired**: merged into E1 `INSUFFICIENT_BALANCE`, CI-022).
+4. The architecture doc — `docs/spec/architecture.md` (中文): why each middleware is used and how.
 5. `docs/features.json` — the feature checklist (what is done, what is not).
 
 If two sources disagree, the higher one wins. If a contract is wrong or silent, **do not decide
