@@ -48,3 +48,27 @@ var (
 	ErrUnavailable = New(http.StatusServiceUnavailable, oapi.SERVICEUNAVAILABLE, "服务暂时不可用，请稍后重试")
 	ErrRateLimited = New(http.StatusTooManyRequests, oapi.RATELIMITED, "请求过于频繁，请稍后再试")
 )
+
+// Shared errors of the M1 modules. Wording: LOGIN_REQUIRED is the spec's E14 prompt; the others are drafts listed in
+// docs/contract-issues.md CI-038 (the spec gives no text for them).
+var (
+	ErrLoginRequired   = New(http.StatusUnauthorized, oapi.LOGINREQUIRED, "完整功能请登录")
+	ErrUnauthenticated = New(http.StatusUnauthorized, oapi.UNAUTHENTICATED, "登录已过期，请重新登录")
+	ErrForbidden       = New(http.StatusForbidden, oapi.FORBIDDEN, "没有权限执行该操作")
+	ErrIllegalState    = New(http.StatusConflict, oapi.ILLEGALSTATETRANSITION, "当前状态不允许该操作，请刷新后重试")
+)
+
+// FieldError is one entry of details.fields of VALIDATION_FAILED (docs/conventions.md §4).
+type FieldError struct {
+	Field   string `json:"field"`
+	Rule    string `json:"rule"`
+	Message string `json:"message"`
+}
+
+// Validation returns 400 VALIDATION_FAILED with the user-facing message and details.fields.
+func Validation(message string, fields ...FieldError) *Error {
+	if fields == nil {
+		fields = []FieldError{}
+	}
+	return New(http.StatusBadRequest, oapi.VALIDATIONFAILED, message).WithDetails(map[string]any{"fields": fields})
+}

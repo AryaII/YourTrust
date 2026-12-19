@@ -27,6 +27,9 @@ type Config struct {
 	MigrationsDir   string        // YT_MIGRATIONS_DIR
 	ShutdownTimeout time.Duration // YT_SHUTDOWN_TIMEOUT (seconds or Go duration)
 	ReadyTimeout    time.Duration // YT_READY_TIMEOUT: per-dependency timeout of /readyz
+	JWTSecret       string        // YT_JWT_SECRET: HS256 key of the access token (secret, never logged)
+	GatewaySecret   string        // YT_GATEWAY_SECRET: HMAC key of the mock payment gateway callback (secret, never logged)
+	MockGatewayURL  string        // YT_MOCK_GATEWAY_URL: base of TopupOrder.pay_url (the mock gateway page)
 }
 
 // Load reads the environment. svc is the log `service` value of the calling binary.
@@ -36,19 +39,22 @@ func Load(svc string) (Config, error) {
 
 func load(svc string, get func(string) string) (Config, error) {
 	c := Config{
-		Service:       svc,
-		Env:           def(get("YT_ENV"), "dev"),
-		NS:            get("YT_NS"),
-		HTTPAddr:      def(get("YT_HTTP_ADDR"), ":8080"),
-		LogLevel:      def(get("YT_LOG_LEVEL"), "info"),
-		PGDSN:         get("YT_PG_DSN"),
-		RedisAddr:     def(get("YT_REDIS_ADDR"), "localhost:6379"),
-		RedisUsername: get("YT_REDIS_USERNAME"),
-		RedisPassword: get("YT_REDIS_PASSWORD"),
-		KafkaBrokers:  splitList(def(get("YT_KAFKA_BROKERS"), "localhost:9092")),
-		ESURL:         def(get("YT_ES_URL"), "http://localhost:9200"),
-		MinIOEndpoint: def(get("YT_MINIO_ENDPOINT"), "localhost:9000"),
-		MigrationsDir: def(get("YT_MIGRATIONS_DIR"), "../db/migrations"),
+		Service:        svc,
+		Env:            def(get("YT_ENV"), "dev"),
+		NS:             get("YT_NS"),
+		HTTPAddr:       def(get("YT_HTTP_ADDR"), ":8080"),
+		LogLevel:       def(get("YT_LOG_LEVEL"), "info"),
+		PGDSN:          get("YT_PG_DSN"),
+		RedisAddr:      def(get("YT_REDIS_ADDR"), "localhost:6379"),
+		RedisUsername:  get("YT_REDIS_USERNAME"),
+		RedisPassword:  get("YT_REDIS_PASSWORD"),
+		KafkaBrokers:   splitList(def(get("YT_KAFKA_BROKERS"), "localhost:9092")),
+		ESURL:          def(get("YT_ES_URL"), "http://localhost:9200"),
+		MinIOEndpoint:  def(get("YT_MINIO_ENDPOINT"), "localhost:9000"),
+		MigrationsDir:  def(get("YT_MIGRATIONS_DIR"), "../db/migrations"),
+		JWTSecret:      get("YT_JWT_SECRET"),
+		GatewaySecret:  get("YT_GATEWAY_SECRET"),
+		MockGatewayURL: def(get("YT_MOCK_GATEWAY_URL"), "/mock-gateway/topup"),
 	}
 	var err error
 	if c.ShutdownTimeout, err = duration(get, "YT_SHUTDOWN_TIMEOUT", 15*time.Second); err != nil {

@@ -1,6 +1,21 @@
-# sqlc config (AGENTS.md §4: pgx v5 + sqlc, no ORM). Add one block per module with queries under
-# internal/<module>/queries/ (docs/conventions.md §9). Phase 0 has only the platform health query.
+# sqlc config (AGENTS.md §4: pgx v5 + sqlc, no ORM). One block per package with queries under
+# internal/<module>/queries/ (docs/conventions.md §9). Generated code is committed; regenerate with `make gen`.
 version: "2"
+overrides:
+  go:
+    overrides:
+      - db_type: "timestamptz"
+        go_type: "time.Time"
+      - db_type: "timestamptz"
+        nullable: true
+        go_type: { type: "time.Time", pointer: true }
+      - db_type: "bpchar"
+        go_type: "string"
+      - db_type: "bpchar"
+        nullable: true
+        go_type: { type: "string", pointer: true }
+      - db_type: "uuid"
+        go_type: "github.com/google/uuid.UUID"
 sql:
   - engine: postgresql
     schema: ../db/migrations
@@ -10,3 +25,37 @@ sql:
         package: dbq
         out: internal/platform/db/dbq
         sql_package: pgx/v5
+  - engine: postgresql
+    schema: ../db/migrations
+    queries: internal/platform/params/queries
+    gen:
+      go: &gogen
+        package: paramsdb
+        out: internal/platform/params/paramsdb
+        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
+        omit_unused_structs: true
+  - engine: postgresql
+    schema: ../db/migrations
+    queries: internal/platform/outbox/queries
+    gen:
+      go:
+        <<: *gogen
+        package: outboxdb
+        out: internal/platform/outbox/outboxdb
+  - engine: postgresql
+    schema: ../db/migrations
+    queries: internal/platform/idempotency/queries
+    gen:
+      go:
+        <<: *gogen
+        package: idemdb
+        out: internal/platform/idempotency/idemdb
+  - engine: postgresql
+    schema: ../db/migrations
+    queries: internal/ledger/queries
+    gen:
+      go:
+        <<: *gogen
+        package: ledgerdb
+        out: internal/ledger/ledgerdb

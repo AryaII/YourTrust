@@ -1,0 +1,147 @@
+package ledger
+
+// api.go is the only part of this package other modules may use (make lint-deps). It declares the account
+// references, the postings of docs/state-machines.md §7 that agent A owns in M1, and the Poster interface.
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
+)
+
+// AccountKind is ledger_accounts.kind.
+type AccountKind string
+
+// Account kinds (docs/state-machines.md §7).
+const (
+	KindAvailable       AccountKind = "available"
+	KindFrozen          AccountKind = "frozen"
+	KindPlatformIncome  AccountKind = "platform_income"
+	KindPlatformPayable AccountKind = "platform_payable"
+	KindSource          AccountKind = "source"
+)
+
+// Account names one ledger account. UserID is empty for platform and external accounts.
+type Account struct {
+	UserID string
+	Kind   AccountKind
+}
+
+// IsUser reports whether the account belongs to a user (balance must stay >= 0).
+func (a Account) IsUser() bool { return a.UserID != "" }
+
+func (a Account) String() string {
+	if a.IsUser() {
+		return a.UserID + "." + string(a.Kind)
+	}
+	return string(a.Kind)
+}
+
+// Account helpers.
+func UserAvailable(userID string) Account { return Account{UserID: userID, Kind: KindAvailable} }
+func UserFrozen(userID string) Account    { return Account{UserID: userID, Kind: KindFrozen} }
+func PlatformIncome() Account             { return Account{Kind: KindPlatformIncome} }
+func Source() Account                     { return Account{Kind: KindSource} }
+
+// Leg moves Amount from From to To: debit From, credit To (credit-normal accounts, docs/conventions.md §3).
+type Leg struct {
+	From, To Account
+	Amount   int64
+}
+
+// Posting is one business posting: one ledger_txns row, two entries per leg, one idempotency key.
+type Posting struct {
+	Key     string // {biz_type}:{biz_id}:{action}
+	BizType string // topup | bounty
+	RefType string // topup_order | bounty
+	RefID   string // the business object (ULID)
+	Legs    []Leg
+}
+
+// Result of Post. Replayed is true when the key was already posted; nothing was written then.
+type Result struct {
+	TxnID    string
+	Replayed bool
+}
+
+// Poster writes postings inside the caller's transaction (the same one as the state change, AGENTS.md §8).
+type Poster interface {
+	Post(ctx context.Context, tx pgx.Tx, p Posting) (Result, error)
+}
+
+// NewPoster returns the PostgreSQL Poster. Every new posting also writes a ledger.posted outbox row in the same
+// transaction; producer is outbox.ProducerServer or outbox.ProducerWorker.
+func NewPoster(clk clock.Clock, producer string) Poster {
+	return &poster{out: outbox.Writer{Producer: producer, Clock: clk}}
+}
+
+// InsufficientFundsError means a user account would go below zero. Callers map it to their own error
+// (for example 409 INSUFFICIENT_BALANCE with the caller's own required/available, E1).
+type InsufficientFundsError struct {
+	Account  Account
+	Balance  int64 // balance before the posting
+	Required int64 // amount the posting takes out of the account
+}
+
+func (e *InsufficientFundsError) Error() string {
+	return fmt.Sprintf("insufficient funds on %s: balance %d, required %d", e.Account, e.Balance, e.Required)
+}
+
+// Biz types and ref types used in posting keys and ledger_txns.
+const (
+	BizTopup  = "topup"
+	BizBounty = "bounty"
+	RefTopup  = "topup_order"
+	RefBounty = "bounty"
+)
+
+// TopupPosting is P-TOPUP: source → user.available (points). Key topup:{order}:credit.
+func TopupPosting(orderID, userID string, points int64) Posting {
+	return Posting{
+		Key: BizTopup + ":" + orderID + ":credit", BizType: BizTopup, RefType: RefTopup, RefID: orderID,
+		Legs: []Leg{{From: Source(), To: UserAvailable(userID), Amount: points}},
+	}
+}
+
+// CompensationHold is T = floor(reward × pct / 100), integer arithmetic only (docs/conventions.md §3).
+func CompensationHold(reward, pct int64) int64 { return reward * pct / 100 }
+
+// PublishPosting is P-PUBLISH: poster.available → poster.frozen (reward); poster.available → platform_income (fee);
+// and, for mode=human only (hold > 0), poster.available → poster.frozen (hold). Key bounty:{id}:publish.
+func PublishPosting(bountyID, posterID string, reward, fee, hold int64) Posting {
+	legs := []Leg{{From: UserAvailable(posterID), To: UserFrozen(posterID), Amount: reward}}
+	if fee > 0 {
+		legs = append(legs, Leg{From: UserAvailable(posterID), To: PlatformIncome(), Amount: fee})
+	}
+	if hold > 0 {
+		legs = append(legs, Leg{From: UserAvailable(posterID), To: UserFrozen(posterID), Amount: hold})
+	}
+	return bountyPosting(bountyID, "publish", legs)
+}
+
+// SettlePosting is P-SETTLE: poster.frozen → taker.available (reward). Key bounty:{id}:settle.
+func SettlePosting(bountyID, posterID, takerID string, reward int64) Posting {
+	return bountyPosting(bountyID, "settle", []Leg{{From: UserFrozen(posterID), To: UserAvailable(takerID), Amount: reward}})
+}
+
+// RefundPosting is P-REFUND: poster.frozen → poster.available (reward); the fee is never returned. Key bounty:{id}:refund.
+func RefundPosting(bountyID, posterID string, reward int64) Posting {
+	return bountyPosting(bountyID, "refund", []Leg{{From: UserFrozen(posterID), To: UserAvailable(posterID), Amount: reward}})
+}
+
+// ReleasePosting is P-RELEASE: poster.frozen → poster.available (hold). Key bounty:{id}:hold_release.
+// ok is false when there is nothing to release (hold_state 'none', mode=ai): the caller skips the posting.
+func ReleasePosting(bountyID, posterID string, hold int64) (p Posting, ok bool) {
+	if hold <= 0 {
+		return Posting{}, false
+	}
+	return bountyPosting(bountyID, "hold_release", []Leg{{From: UserFrozen(posterID), To: UserAvailable(posterID), Amount: hold}}), true
+}
+
+func bountyPosting(bountyID, action string, legs []Leg) Posting {
+	return Posting{Key: BizBounty + ":" + bountyID + ":" + action, BizType: BizBounty, RefType: RefBounty, RefID: bountyID, Legs: legs}
+}
