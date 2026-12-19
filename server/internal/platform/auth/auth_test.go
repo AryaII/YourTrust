@@ -48,6 +48,11 @@ func TestJWTVerify(t *testing.T) {
 		"bad subject": sign(t, secret, jwt.SigningMethodHS256, claims("me", "user", "human", now.Add(time.Minute))),
 		"bad kind":    sign(t, secret, jwt.SigningMethodHS256, claims(uid, "user", "robot", now.Add(time.Minute))),
 		"garbage":     "a.b.c",
+		"no jti": func() string {
+			c := claims(uid, "user", "human", now.Add(time.Minute))
+			c.ID = ""
+			return sign(t, secret, jwt.SigningMethodHS256, c)
+		}(),
 	}
 	for name, tok := range bad {
 		_, err := v.Verify(context.Background(), tok)

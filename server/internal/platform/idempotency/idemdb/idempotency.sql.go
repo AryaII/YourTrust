@@ -41,6 +41,7 @@ func (q *Queries) ClaimKey(ctx context.Context, arg ClaimKeyParams) (string, err
 }
 
 const completeKey = `-- name: CompleteKey :exec
+
 UPDATE idempotency_keys SET state = 'done', response_status = $2, response_body = $3 WHERE id = $1
 `
 
@@ -50,6 +51,7 @@ type CompleteKeyParams struct {
 	ResponseBody   []byte
 }
 
+// same expression and type as uq_idempotency_keys
 func (q *Queries) CompleteKey(ctx context.Context, arg CompleteKeyParams) error {
 	_, err := q.db.Exec(ctx, completeKey, arg.ID, arg.ResponseStatus, arg.ResponseBody)
 	return err
@@ -58,7 +60,7 @@ func (q *Queries) CompleteKey(ctx context.Context, arg CompleteKeyParams) error 
 const getKey = `-- name: GetKey :one
 SELECT id, request_hash, state, response_status, response_body
 FROM idempotency_keys
-WHERE COALESCE(user_id, '') = $1::text AND key = $2
+WHERE COALESCE(user_id, '') = $1::bpchar AND key = $2
 `
 
 type GetKeyParams struct {

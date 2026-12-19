@@ -53,27 +53,40 @@ func (p Posting) Deltas() (net, out map[Account]int64) {
 }
 
 // Post writes p in tx. Order of work, all in the caller's transaction:
-//  1. insert ledger_txns(biz_key) ON CONFLICT DO NOTHING — a repeat of the key is a no-op returning the first txn;
+//  1. insert ledger_txns(biz_key) ON CONFLICT DO NOTHING — a repeat of the key is a no-op returning the first txn
+//     (after checking that the stored entries are the same legs: a key reused with other amounts is an error);
 //  2. make sure the user accounts exist, then lock every touched account FOR UPDATE in ascending id order;
 //  3. refuse if a user account would go negative (the CHECK constraint is the backstop);
 //  4. update balances, insert two entries per leg, insert the ledger.posted outbox row.
+//
+// All of it runs inside a savepoint: on any error Post rolls the savepoint back, so even a caller that ignores the
+// error and commits cannot leave a ledger_txns row without entries (which would turn every retry into a no-op).
 func (ps *poster) Post(ctx context.Context, tx pgx.Tx, p Posting) (Result, error) {
 	if err := p.Validate(); err != nil {
 		return Result{}, err
 	}
+	sp, err := tx.Begin(ctx) // pgx: a nested Begin is a SAVEPOINT
+	if err != nil {
+		return Result{}, fmt.Errorf("posting %q savepoint: %w", p.Key, err)
+	}
+	res, err := ps.post(ctx, sp, p)
+	if err != nil {
+		_ = sp.Rollback(ctx)
+		return Result{}, err
+	}
+	if err := sp.Commit(ctx); err != nil { // RELEASE SAVEPOINT
+		return Result{}, fmt.Errorf("posting %q release savepoint: %w", p.Key, err)
+	}
+	return res, nil
+}
+
+func (ps *poster) post(ctx context.Context, tx pgx.Tx, p Posting) (Result, error) {
 	q := ledgerdb.New(tx)
 	txnID, err := q.InsertTxn(ctx, ledgerdb.InsertTxnParams{
 		ID: ids.NewULID(), BizKey: p.Key, BizType: p.BizType, RefType: p.RefType, RefID: p.RefID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		prev, err := q.GetTxnByBizKey(ctx, p.Key)
-		if err != nil {
-			return Result{}, fmt.Errorf("posting %q replay: %w", p.Key, err)
-		}
-		if prev.BizType != p.BizType || prev.RefType != p.RefType || prev.RefID != p.RefID {
-			return Result{}, fmt.Errorf("posting %q replay: key already used for %s %s", p.Key, prev.RefType, prev.RefID)
-		}
-		return Result{TxnID: prev.ID, Replayed: true}, nil
+		return replay(ctx, q, p)
 	}
 	if err != nil {
 		return Result{}, fmt.Errorf("posting %q: %w", p.Key, err)
@@ -143,6 +156,45 @@ func (ps *poster) Post(ctx context.Context, tx pgx.Tx, p Posting) (Result, error
 		return Result{}, err
 	}
 	return Result{TxnID: txnID}, nil
+}
+
+// replay returns the first txn of p.Key after checking that it is the same posting: same business reference and
+// the same multiset of entries (owner, kind, direction, amount). Anything else is a programming error, never a
+// silent no-op.
+func replay(ctx context.Context, q *ledgerdb.Queries, p Posting) (Result, error) {
+	prev, err := q.GetTxnByBizKey(ctx, p.Key)
+	if err != nil {
+		return Result{}, fmt.Errorf("posting %q replay: %w", p.Key, err)
+	}
+	if prev.BizType != p.BizType || prev.RefType != p.RefType || prev.RefID != p.RefID {
+		return Result{}, fmt.Errorf("posting %q replay: key already used for %s %s", p.Key, prev.RefType, prev.RefID)
+	}
+	rows, err := q.TxnEntries(ctx, prev.ID)
+	if err != nil {
+		return Result{}, fmt.Errorf("posting %q replay entries: %w", p.Key, err)
+	}
+	want := map[string]int{}
+	for _, l := range p.Legs {
+		want[entryKey(l.From, "debit", l.Amount)]++
+		want[entryKey(l.To, "credit", l.Amount)]++
+	}
+	for _, r := range rows {
+		a := Account{Kind: AccountKind(r.Kind)}
+		if r.OwnerID != nil {
+			a.UserID = *r.OwnerID
+		}
+		want[entryKey(a, r.Direction, r.Amount)]--
+	}
+	for k, n := range want {
+		if n != 0 {
+			return Result{}, fmt.Errorf("posting %q replay: stored entries differ from this posting (%s)", p.Key, k)
+		}
+	}
+	return Result{TxnID: prev.ID, Replayed: true}, nil
+}
+
+func entryKey(a Account, dir string, amount int64) string {
+	return fmt.Sprintf("%s|%s|%d", a, dir, amount)
 }
 
 // resolve returns the ledger_accounts id of every account the posting touches, creating missing user accounts.

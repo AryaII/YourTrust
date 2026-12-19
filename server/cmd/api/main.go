@@ -106,6 +106,10 @@ func healthcheck(url string) error {
 }
 
 func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+	// fail fast: without these every login-only endpoint would answer 401 and every top-up callback 500
+	if cfg.JWTSecret == "" || cfg.GatewaySecret == "" {
+		return errors.New("YT_JWT_SECRET and YT_GATEWAY_SECRET must be set")
+	}
 	pool, err := db.Open(ctx, cfg.PGDSN)
 	if err != nil {
 		return err

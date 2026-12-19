@@ -9,7 +9,7 @@ RETURNING id;
 -- name: GetKey :one
 SELECT id, request_hash, state, response_status, response_body
 FROM idempotency_keys
-WHERE COALESCE(user_id, '') = @user_scope::text AND key = @key;
+WHERE COALESCE(user_id, '') = @user_scope::bpchar AND key = @key;   -- same expression and type as uq_idempotency_keys
 
 -- name: CompleteKey :exec
 UPDATE idempotency_keys SET state = 'done', response_status = $2, response_body = $3 WHERE id = $1;

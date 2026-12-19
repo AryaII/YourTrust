@@ -161,9 +161,11 @@ func TestFR_AC_3_PostingKeyReusedForOtherRefFails(t *testing.T) {
 	require.Error(t, err)
 }
 
-// Property-style concurrency test (docs/conventions.md §11): many goroutines post random publish / refund / settle /
-// release postings over a small set of users, including replays of the same keys. Afterwards the global ledger
-// invariants hold, no user account is negative, and each bounty key was posted at most once.
+// Property-style concurrency test (docs/conventions.md §11). 40 bounty lifecycles over 6 users run concurrently
+// (16 workers); inside a lifecycle the steps keep their real order (publish → settle or refund → hold release), and
+// every step is sent twice at the same moment to race the replay path. Only a publish may fail, and only with
+// InsufficientFunds (then that bounty stops). Afterwards: at least one lifecycle ran, every started key was posted
+// exactly once, nothing stays frozen, user points = top-ups − fees, and the global invariants hold.
 func TestFR_AC_3_ConcurrentPostingsKeepInvariants(t *testing.T) {
 	h := newHarness(t)
 	users := make([]string, 6)
@@ -171,68 +173,133 @@ func TestFR_AC_3_ConcurrentPostingsKeepInvariants(t *testing.T) {
 		users[i] = h.user()
 		h.fund(users[i], 30) // 300 points each
 	}
-	type bounty struct{ id, poster, taker string }
-	bounties := make([]bounty, 40)
-	for i := range bounties {
-		p := users[i%len(users)]
-		bounties[i] = bounty{id: ids.NewULID(), poster: p, taker: users[(i+1)%len(users)]}
+	type lifecycle struct {
+		id    string
+		steps []Posting
 	}
 	rng := rand.New(rand.NewSource(42))
-	var jobs []Posting
-	for _, b := range bounties {
+	lcs := make([]lifecycle, 40)
+	for i := range lcs {
+		id, poster, taker := ids.NewULID(), users[i%len(users)], users[(i+1)%len(users)]
 		reward := int64(10 + rng.Intn(90))
 		hold := CompensationHold(reward, 20)
-		jobs = append(jobs, PublishPosting(b.id, b.poster, reward, 1, hold), PublishPosting(b.id, b.poster, reward, 1, hold))
+		end := RefundPosting(id, poster, reward)
 		if rng.Intn(2) == 0 {
-			jobs = append(jobs, SettlePosting(b.id, b.poster, b.taker, reward))
-		} else {
-			jobs = append(jobs, RefundPosting(b.id, b.poster, reward))
+			end = SettlePosting(id, poster, taker, reward)
 		}
-		rel, _ := ReleasePosting(b.id, b.poster, hold)
-		jobs = append(jobs, rel)
+		rel, _ := ReleasePosting(id, poster, hold)
+		lcs[i] = lifecycle{id: id, steps: []Posting{PublishPosting(id, poster, reward, 1, hold), end, rel}}
 	}
-	rng.Shuffle(len(jobs), func(i, j int) { jobs[i], jobs[j] = jobs[j], jobs[i] })
 
-	var wg sync.WaitGroup
-	ch := make(chan Posting)
 	var mu sync.Mutex
-	unexpected := []error{}
+	var unexpected []error
+	published := map[string]bool{}
+	var wg sync.WaitGroup
+	ch := make(chan lifecycle)
 	for w := 0; w < 16; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for p := range ch {
-				_, err := h.post(p)
-				var ins *InsufficientFundsError
-				// a settle/refund/release that runs before its publish lacks frozen funds: expected, nothing written
-				if err != nil && !errors.As(err, &ins) {
+			for lc := range ch {
+				for n, step := range lc.steps {
+					errs := make([]error, 2)
+					var pair sync.WaitGroup
+					for k := range errs {
+						pair.Add(1)
+						go func(k int) { defer pair.Done(); _, errs[k] = h.post(step) }(k)
+					}
+					pair.Wait()
+					// On publish, either copy may be refused for lack of funds; the two copies can see different
+					// balances (the refused one rolls back, other lifecycles of the same poster release funds, then
+					// the waiting copy succeeds). The bounty started if any copy succeeded.
+					started := n != 0
 					mu.Lock()
-					unexpected = append(unexpected, err)
+					for _, err := range errs {
+						var ins *InsufficientFundsError
+						switch {
+						case err == nil:
+							started = true
+						case n == 0 && errors.As(err, &ins):
+						default:
+							unexpected = append(unexpected, err)
+						}
+					}
+					if n == 0 && started {
+						published[lc.id] = true
+					}
 					mu.Unlock()
+					if !started {
+						break // publish refused: nothing written, the bounty never started
+					}
 				}
 			}
 		}()
 	}
-	for _, p := range jobs {
-		ch <- p
+	for _, lc := range lcs {
+		ch <- lc
 	}
 	close(ch)
 	wg.Wait()
+
 	require.Empty(t, unexpected)
-	requireLedgerInvariants(t, h.pool)
-	for _, b := range bounties {
-		require.LessOrEqual(t, h.count(`SELECT count(*) FROM ledger_txns WHERE biz_key=$1`, "bounty:"+b.id+":publish"), int64(1))
+	require.NotEmpty(t, published, "at least one lifecycle must have run")
+	var fees int64
+	for _, lc := range lcs {
+		want := int64(0)
+		if published[lc.id] {
+			want, fees = 1, fees+1
+		}
+		for _, step := range lc.steps {
+			require.Equal(t, want, h.count(`SELECT count(*) FROM ledger_txns WHERE biz_key=$1`, step.Key), step.Key)
+		}
 	}
-	var users0 int64
+	var total int64
 	for _, u := range users {
-		users0 += h.balance(u, KindAvailable) + h.balance(u, KindFrozen)
+		require.Zero(t, h.balance(u, KindFrozen), "every lifecycle ended, nothing may stay frozen")
+		total += h.balance(u, KindAvailable)
 	}
-	keys := make([]string, 0, len(bounties))
-	for _, b := range bounties {
-		keys = append(keys, "bounty:"+b.id+":publish")
-	}
-	fees := h.count(`SELECT count(*) FROM ledger_txns WHERE biz_key = ANY($1)`, keys)
-	require.EqualValues(t, int64(len(users))*300-fees, users0, "user points = top-ups − fees consumed")
+	require.Equal(t, int64(len(users))*300-fees, total, "user points = top-ups − fees consumed")
+	requireLedgerInvariants(t, h.pool)
+}
+
+// Review finding 1: a caller that ignores Post's error and commits must not leave a ledger_txns row behind (the
+// savepoint inside Post is rolled back), so the same key still posts once funds exist.
+func TestFR_AC_3_FailedPostingLeavesNoTxnEvenIfCallerCommits(t *testing.T) {
+	h := newHarness(t)
+	u := h.user()
+	p := PublishPosting(ids.NewULID(), u, 100, 1, 20)
+	err := db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
+		_, perr := h.svc.Poster.Post(context.Background(), tx, p)
+		var ins *InsufficientFundsError
+		require.True(t, errors.As(perr, &ins), "got %v", perr)
+		return nil // swallow the error and commit
+	})
+	require.NoError(t, err)
+	require.Zero(t, h.count(`SELECT count(*) FROM ledger_txns WHERE biz_key=$1`, p.Key))
+
+	h.fund(u, 13)
+	res, err := h.post(p)
+	require.NoError(t, err)
+	require.False(t, res.Replayed, "the key was never used")
+	require.EqualValues(t, 120, h.balance(u, KindFrozen))
+}
+
+// Review finding 2: the same key with other amounts or another counterparty is a programming error, not a replay.
+func TestFR_AC_3_PostingKeyReusedWithOtherAmountFails(t *testing.T) {
+	h := newHarness(t)
+	poster, taker, other := h.user(), h.user(), h.user()
+	h.fund(poster, 30)
+	b := ids.NewULID()
+	_, err := h.post(PublishPosting(b, poster, 200, 1, 40))
+	require.NoError(t, err)
+	_, err = h.post(SettlePosting(b, poster, taker, 150))
+	require.NoError(t, err)
+	_, err = h.post(SettlePosting(b, poster, taker, 200))
+	require.ErrorContains(t, err, "stored entries differ")
+	_, err = h.post(SettlePosting(b, poster, other, 150))
+	require.ErrorContains(t, err, "stored entries differ")
+	require.EqualValues(t, 150, h.balance(taker, KindAvailable))
+	require.Zero(t, h.balance(other, KindAvailable))
 }
 
 func firstTxn(t *testing.T, h *harness, key string) string {

@@ -8,6 +8,11 @@ RETURNING id;
 -- name: GetTxnByBizKey :one
 SELECT id, biz_type, ref_type, ref_id FROM ledger_txns WHERE biz_key = $1;
 
+-- name: TxnEntries :many
+SELECT a.owner_id, a.kind, e.direction, e.amount
+FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id
+WHERE e.txn_id = $1;
+
 -- name: EnsureUserAccount :exec
 INSERT INTO ledger_accounts (id, owner_type, owner_id, kind)
 VALUES ($1, 'user', $2, $3)

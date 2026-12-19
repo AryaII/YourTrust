@@ -106,10 +106,11 @@ func (j *JWT) Verify(ctx context.Context, token string) (Principal, error) {
 	if err != nil {
 		return Principal{}, ErrInvalidToken
 	}
-	if !ids.ValidULID(cl.Subject) || (cl.Kind != "human" && cl.Kind != "ai") {
+	// jti is required (conventions §7): without it the token could not be revoked by logout
+	if !ids.ValidULID(cl.Subject) || (cl.Kind != "human" && cl.Kind != "ai") || cl.ID == "" {
 		return Principal{}, ErrInvalidToken
 	}
-	if j.Redis != nil && cl.ID != "" {
+	if j.Redis != nil {
 		n, err := j.Redis.Exists(ctx, j.NS.RedisKey("jwt", "revoked", cl.ID)).Result()
 		switch {
 		case err != nil:

@@ -469,6 +469,44 @@ func (q *Queries) ResolveAccounts(ctx context.Context, userIds []string) ([]Reso
 	return items, nil
 }
 
+const txnEntries = `-- name: TxnEntries :many
+SELECT a.owner_id, a.kind, e.direction, e.amount
+FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id
+WHERE e.txn_id = $1
+`
+
+type TxnEntriesRow struct {
+	OwnerID   *string
+	Kind      string
+	Direction string
+	Amount    int64
+}
+
+func (q *Queries) TxnEntries(ctx context.Context, txnID string) ([]TxnEntriesRow, error) {
+	rows, err := q.db.Query(ctx, txnEntries, txnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TxnEntriesRow
+	for rows.Next() {
+		var i TxnEntriesRow
+		if err := rows.Scan(
+			&i.OwnerID,
+			&i.Kind,
+			&i.Direction,
+			&i.Amount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const userBalances = `-- name: UserBalances :many
 SELECT kind, balance, updated_at FROM ledger_accounts WHERE owner_type = 'user' AND owner_id = $1
 `
