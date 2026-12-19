@@ -4,6 +4,25 @@ You are **agent a2** (role **B** in `AGENTS.md`). The contracts (OpenAPI, SQL mi
 
 Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §4 dependencies, §6 definition of done, §8, §9, §10), `docs/conventions.md` (§4 errors, §5 pagination, §6 idempotency, §7 authentication, §11 testing, §13 dev namespaces), `docs/journal/README.md`, `db/schema-overview.md`, `events/README.md`, `events/topics.yaml`, `testdata/url_normalize.json` (the URL normalisation rules; CI-035 says B implements against this file), and in `docs/spec/prd-v1.4.md`: 3.1, 3.2, 3.7 (FR-AC-1, FR-AC-8), 8, 9, 11.3, 13.1, 13.2, 13.3. In `docs/spec/architecture.md`: 6 (Redis), 9.6 (page lookup), 11.1 (security), 11.3 (degradation). Also the M2 rows of `docs/spec/milestone-plan.md` (milestone table and interview-points table); its header lists two rules that are stale. Where documents disagree, follow `AGENTS.md` §0; the contract files rank above PRD and plan text.
 
+## Update (owner, 2026-12-20): a1's first PR is merged, this section overrides older text
+
+`main` is now `f21a13d`: a1's FR-AC-3 PR (#13) is merged, so the shared pieces exist. Where this section and the text below disagree, this section wins. It replaces three older instructions: wait for the owner's merge notice before using `platform/idempotency` and `platform/outbox` (this section is that notice); keep a private copy of shared middleware inside your own package; and build the token checking and auth middleware inside your own packages. Hashing and token **issuing** stay yours. Token **checking** does not.
+
+**Use these, do not copy them.** You still do not edit anything under `internal/platform/`; import it.
+- `platform/auth`: the `Required(v)` middleware, `Principal`, `FromContext`, and `auth.JWT` (the verifier). `platform/auth/authtest` has a fake `Verifier` for handler tests. See `server/cmd/api/main.go` and `server/internal/ledger/module.go` for how a verifier and a module are wired.
+- `platform/idempotency`, the write side of `platform/outbox`, `platform/db` (`InTx`), `platform/params`, `platform/testenv`.
+- If one of them cannot do what you need, stop that feature and append a contract issue. Do not fork it.
+
+**Token contract** (CI-038 item 5, owner decision 2026-12-20). The verifier in `platform/auth` is the reference; you issue exactly what it accepts.
+- Algorithm HS256 only. The key is `config.JWTSecret` (env `YT_JWT_SECRET`). Never log it.
+- Access token: `aud` = `user`; `kind` = `human` or `ai` (anything else is rejected); `sub` = the user id (a valid ULID); `jti` = a non-empty unique id; `exp` is required and you must set it at most 15 minutes after issue (the verifier only needs `exp` to be present and still in the future, the 15-minute limit is yours to keep).
+- Refresh token: `aud` = `refresh` (never `user`), so the access-token verifier rejects it; 7-day life; it carries a `jti` too.
+- Revocation: logout revokes the `jti` of the access token it was called with and, if the client sends it, the refresh token's. Write the `jti` to the key the verifier reads, `yt:jwt:revoked:<jti>`, built with the same helper the verifier uses (`NS.RedisKey("jwt", "revoked", jti)`, see `platform/auth/auth.go`; `cmd/api/main.go` shows where that `NS` value comes from), with a TTL equal to the token's remaining life.
+- Redis down: the access-token check fails **open** (the verifier lets the token through and logs a warning; it lives in `platform/`, do not change it). Refresh fails **closed**, as already stated under "How to build it".
+- Why: access tokens are checked on every request, so availability wins and the 15-minute life bounds the risk. Refresh is rare and long-lived, so it must not work when revocation cannot be checked.
+
+**Tests.** Use `authtest.Verifier` for handler tests (its token is a bare ULID, or `ai:<ULID>`). Login, refresh and logout tests must use real tokens from your issuer and check them with `auth.JWT` in the same test, so the two sides cannot drift apart: an access token from your issuer passes `auth.JWT.Verify`; a refresh token does not.
+
 ## Your features (`docs/features.json`, owner B, milestone M2)
 
 | FR / NFR | What | E numbers listed in `features.json` |
