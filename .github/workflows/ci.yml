@@ -1,0 +1,190 @@
+# CI for YourTrust (brief item 8). PROPOSAL: the owner moves this file to .github/workflows/ci.yml; the agent token has
+# no `workflow` scope, so agents cannot push workflow files (docs/contract-issues.md CI-028).
+# Branch protection on main should require: contract, db, server, ai-service, web, extension, secrets (+ compose-smoke).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: ai-service/pyproject.toml }
+      - run: pip install pyyaml jsonschema referencing
+      - run: make contract-check
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - name: OpenAPI lint (Redocly, recommended rules)
+        run: npx --yes @redocly/cli@1.26.1 lint --config redocly.yaml api/openapi.yaml api/ai-service.openapi.yaml
+      - name: Contract files unchanged outside the owner's commits
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
+          changed=$(git diff --name-only "origin/${{ github.base_ref }}" HEAD -- api/ events/ db/migrations/0001_init.up.sql db/migrations/0001_init.down.sql \
+            db/migrations/0002_seed_config.up.sql db/migrations/0002_seed_config.down.sql docs/state-machines.md docs/conventions.md tools/contract_check.py)
+          if [ -n "$changed" ]; then echo "::warning::contract files changed (CODEOWNERS review required): $changed"; fi
+
+  db:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: yt, POSTGRES_PASSWORD: ci-only-password, POSTGRES_DB: yt_ci }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U yt" --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgres://yt:ci-only-password@localhost:5432/yt_ci
+      YT_PG_DSN: postgres://yt:ci-only-password@localhost:5432/yt_ci?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client >/dev/null
+      - name: make db-test (up, invariants, down, up)
+        run: make db-test
+      - name: reset for the migrate runner
+        run: |
+          for f in $(ls db/migrations/*.down.sql | sort -r); do psql "$DATABASE_URL" -q -v ON_ERROR_STOP=1 -f "$f"; done
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.23", cache-dependency-path: server/go.sum }
+      - name: make migrate / migrate-down twice / migrate (Go runner, golang-migrate)
+        run: |
+          count() { psql "$DATABASE_URL" -At -c "$1"; }
+          tables="select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind in ('r','p') and not c.relispartition"
+          make migrate
+          echo "tables=$(count "$tables") config=$(count 'select count(*) from config_params') accounts=$(count 'select count(*) from ledger_accounts') default_partition=$(count "select count(*) from pg_class where relname='telemetry_events_default'")"
+          test "$(count "$tables")" = 44 && test "$(count 'select count(*) from config_params')" = 85 && test "$(count 'select count(*) from ledger_accounts')" = 3
+          make migrate-down && make migrate-down
+          test "$(count "$tables")" = 0
+          make migrate
+          test "$(count "$tables")" = 44
+          echo "migrate up/down/down/up OK"
+
+  server:
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: server } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.23", cache-dependency-path: server/go.sum }
+      - run: go mod verify
+      - run: go build ./...
+      - run: go vet ./...
+      - uses: golangci/golangci-lint-action@v6
+        with: { version: v1.62.2, working-directory: server }
+      - run: go test -race ./...
+      - run: go run ./tools/lintdeps .
+      - name: generated API types are up to date
+        working-directory: .
+        run: |
+          pip install -q pyyaml
+          python3 server/tools/openapi30/downgrade.py api/openapi.yaml /tmp/yt-openapi30.yaml
+          (cd server && go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.4.1 -config internal/platform/oapi/oapi-codegen.yaml /tmp/yt-openapi30.yaml)
+          git diff --exit-code server/internal/platform/oapi
+
+  ai-service:
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: ai-service } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: ai-service/pyproject.toml }
+      - run: pip install -e '.[dev]'
+      - run: ruff check . && ruff format --check .
+      - run: mypy
+      - run: pytest
+
+  web:
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: web } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22", cache: npm, cache-dependency-path: web/package-lock.json }
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: generated API types are up to date
+        run: npm run gen:api && git diff --exit-code src/api/schema.d.ts
+
+  extension:
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: extension } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22", cache: npm, cache-dependency-path: extension/package-lock.json }
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  secrets:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: gitleaks detect over the full history (fails on any finding)
+        run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.21.2 detect --source /repo --redact --verbose --exit-code 1
+
+  compose-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: run only on main or when infrastructure changed
+        id: gate
+        run: |
+          if [ "${{ github.event_name }}" = push ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          git diff --name-only "origin/${{ github.base_ref }}...HEAD" > /tmp/changed
+          if grep -qE '^(docker-compose|infra/|Makefile|\.env\.example|server/Dockerfile|ai-service/Dockerfile|web/Dockerfile|web/nginx-static\.conf|db/migrations/|events/topics\.yaml|\.github/workflows/)' /tmp/changed; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+      - name: configure .env (placeholders are fine for CI)
+        if: steps.gate.outputs.run == 'true'
+        run: cp .env.example .env && sed -i 's/^KAFKA_EXTERNAL_HOST=.*/KAFKA_EXTERNAL_HOST=localhost/' .env
+      - name: make up (all containers healthy within 180 s)
+        if: steps.gate.outputs.run == 'true'
+        run: time make up
+      - name: make smoke
+        if: steps.gate.outputs.run == 'true'
+        run: make smoke
+      - name: guest rate limit returns 429 with the error body
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          : > /tmp/codes
+          for i in $(seq 1 130); do
+            code=$(curl -ks -o /tmp/rl.body -w '%{http_code}' https://localhost/healthz)
+            echo "$code" >> /tmp/codes
+            if [ "$code" = 429 ]; then cp /tmp/rl.body /tmp/rl429.body; fi
+          done
+          sort /tmp/codes | uniq -c
+          test -s /tmp/rl429.body
+          cat /tmp/rl429.body; echo
+          grep -q '"code":"RATE_LIMITED"' /tmp/rl429.body
+      - name: make db-test (throwaway database in the compose postgres)
+        if: steps.gate.outputs.run == 'true'
+        run: make db-test
+      - name: logs on failure
+        if: failure() && steps.gate.outputs.run == 'true'
+        run: docker compose ps -a && docker compose logs --tail 80
+      - name: tear down
+        if: always() && steps.gate.outputs.run == 'true'
+        run: docker compose --profile mock down -v
