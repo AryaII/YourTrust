@@ -575,8 +575,32 @@
         "python": "test_fr_bt_3",
         "ts": "describe('FR-BT-3'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "a94aa16ab229568aa5649ae92191875d1fd5630f",
+        "tests": [
+          "TestFR_BT_3_TakeOpen_Integration",
+          "TestFR_BT_3_E49_ConcurrentTake_Integration",
+          "TestFR_BT_3_E50_ReputationTooLow_Integration",
+          "TestFR_BT_3_E51_TakerLimit_Integration",
+          "TestFR_BT_3_E51_TakerLimitConcurrent_Integration",
+          "TestFR_BT_3_E59_OwnBounty_Integration",
+          "TestFR_BT_3_E60_AIOnly_Integration",
+          "TestFR_BT_3_ExcludedTaker_Integration",
+          "TestFR_BT_3_TakeReplay_Integration",
+          "TestFR_BT_3_TakeIllegalStates_Integration",
+          "TestFR_BT_3_TakeCancelRace_Integration",
+          "TestFR_BT_3_TakeAccess_Integration",
+          "TestFR_BT_3_TakePoolBound_Integration",
+          "TestFR_BT_3_ApplyTakeNeedsTaker",
+          "TestFR_BT_3_ApplyRefusesReopenUntilFRBT5",
+          "TestFR_BT_3_TakeRule",
+          "TestFR_BT_3_SQLDirectoryTaker_Integration",
+          "TestFR_BT_3_SQLDirectoryTakePoolBound_Integration"
+        ],
+        "output": "go test -tags integration -count=1 -v -run 'TestFR_BT_3_' ./internal/bounty/ ./cmd/api/ -> 18 PASS, 0 FAIL, ok internal/bounty, ok cmd/api; -race -count=2 ok; E51 concurrent -count=5 ok; make test-fr FR=FR-BT-3 ok",
+        "journal": "docs/journal/entries/20261220-1602-a-ledger-take-per-taker-lock.md"
+      }
     },
     {
       "id": "FR-BT-4",
