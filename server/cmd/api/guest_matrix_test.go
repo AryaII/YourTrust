@@ -99,6 +99,9 @@ type mountedRoute struct {
 
 func (r mountedRoute) String() string { return r.Op.ID + " (" + r.Method + " " + r.Path + ")" }
 
+// Admin reports a route of the admin API (/admin/api/v1, aud=admin), which guest mode does not cover.
+func (r mountedRoute) Admin() bool { return strings.HasPrefix(r.Path, "/admin/") }
+
 // mountedRoutes returns every route of e under the API prefixes and fails for a route the contract does not have.
 func mountedRoutes(t *testing.T, e *gin.Engine, c *contract) []mountedRoute {
 	t.Helper()
@@ -189,6 +192,8 @@ func TestFR_AC_8_E14_GuestWritesNeedLogin(t *testing.T) {
 		path := concretePath(r.Path)
 		if r.Op.Guest {
 			guests++
+			// Only the gate is checked here: without a database a guest handler may fail (a nil-pool panic becomes
+			// 500 through Recovery). The integration test checks that guest routes answer below 500.
 			w, eb := call(e, r.Method, path, "")
 			require.NotEqual(t, "LOGIN_REQUIRED", eb.Code, "%s is guest-callable in the contract but asked for login", r)
 			require.NotEqual(t, http.StatusUnauthorized, w.Code, "%s: a guest without a token got 401 (%s)", r, eb.Code)
@@ -197,10 +202,17 @@ func TestFR_AC_8_E14_GuestWritesNeedLogin(t *testing.T) {
 		gated++
 		w, eb := call(e, r.Method, path, "")
 		require.Equal(t, http.StatusUnauthorized, w.Code, "%s without a token", r)
+		checkErrorBody(t, c, r, w)
+		if r.Admin() {
+			// The admin API (aud=admin, M7) has its own login; its no-token code is open (CI-044). A user token is
+			// never enough.
+			w, _ = call(e, r.Method, path, "Bearer "+pair.Access)
+			require.Equal(t, http.StatusUnauthorized, w.Code, "%s: a user-audience token passed the admin gate", r)
+			continue
+		}
 		require.Equal(t, "LOGIN_REQUIRED", eb.Code, "%s without a token", r)
 		require.Equal(t, "完整功能请登录", eb.Message, "%s: E14 wording", r)
 		require.NotEmpty(t, eb.RequestID, "%s: request_id", r)
-		checkErrorBody(t, c, r, w)
 
 		for name, h := range map[string]string{
 			"expired access token":      "Bearer " + expired.Access,

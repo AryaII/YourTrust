@@ -73,6 +73,8 @@ func TestFR_AC_8_E14_GuestGateTouchesNothing_Integration(t *testing.T) {
 	rc := &redisCounter{}
 	if rdb != nil {
 		rdb.AddHook(rc)
+	} else {
+		t.Log("YT_TEST_REDIS_ADDR not set: the zero-Redis-commands and revoked-token checks are skipped")
 	}
 
 	c := loadContract(t)
@@ -96,7 +98,9 @@ func TestFR_AC_8_E14_GuestGateTouchesNothing_Integration(t *testing.T) {
 		rc.cmds.Store(0)
 		w, eb := call(e, r.Method, path, "")
 		require.Equal(t, http.StatusUnauthorized, w.Code, "%s", r)
-		require.Equal(t, "LOGIN_REQUIRED", eb.Code, "%s", r)
+		if !r.Admin() { // admin no-token code: CI-044
+			require.Equal(t, "LOGIN_REQUIRED", eb.Code, "%s", r)
+		}
 		checkErrorBody(t, c, r, w)
 		require.Zero(t, dbc.acquires.Load(), "%s: a guest request acquired a database connection", r)
 		require.Zero(t, dbc.queries.Load(), "%s: a guest request ran a query", r)
@@ -106,6 +110,10 @@ func TestFR_AC_8_E14_GuestGateTouchesNothing_Integration(t *testing.T) {
 		pair, err := tok.Issue(user, "human", 0, time.Hour)
 		require.NoError(t, err)
 		w, eb = call(e, r.Method, path, "Bearer "+pair.Access)
+		if r.Admin() { // a user-audience token never passes the admin gate; admin tokens come with M7
+			require.Equal(t, http.StatusUnauthorized, w.Code, "%s: a user token passed the admin gate", r)
+			continue
+		}
 		require.NotEqual(t, http.StatusUnauthorized, w.Code, "%s: a valid token was refused (%s)", r, eb.Code)
 		require.Less(t, w.Code, 500, "%s: valid token, %d %s", r, w.Code, eb.Code)
 
