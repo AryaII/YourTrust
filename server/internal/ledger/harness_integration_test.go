@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -35,14 +36,28 @@ type harness struct {
 	e    *gin.Engine
 }
 
-func newHarness(t *testing.T) *harness { return buildHarness(t, true) }
+func newHarness(t *testing.T) *harness { return buildHarness(t, true, 0) }
 
 // newHarnessWithoutRedis proves that correctness never depends on Redis (AGENTS.md §8).
-func newHarnessWithoutRedis(t *testing.T) *harness { return buildHarness(t, false) }
+func newHarnessWithoutRedis(t *testing.T) *harness { return buildHarness(t, false, 0) }
 
-func buildHarness(t *testing.T, withRedis bool) *harness {
+// newHarnessMaxConns mounts the module on its own pool of maxConns connections (pool exhaustion tests).
+func newHarnessMaxConns(t *testing.T, maxConns int32) *harness {
+	return buildHarness(t, true, maxConns)
+}
+
+// buildHarness uses the shared test pool, or a separate pool of maxConns connections when maxConns > 0.
+func buildHarness(t *testing.T, withRedis bool, maxConns int32) *harness {
 	t.Helper()
-	pool := testenv.PG(t)
+	pool := testenv.PG(t) // skips without YT_TEST_PG_DSN, migrates up once
+	if maxConns > 0 {
+		cfg, err := pgxpool.ParseConfig(os.Getenv("YT_TEST_PG_DSN"))
+		require.NoError(t, err)
+		cfg.MaxConns = maxConns
+		pool, err = pgxpool.NewWithConfig(context.Background(), cfg)
+		require.NoError(t, err)
+		t.Cleanup(pool.Close)
+	}
 	rdb, n := testenv.Redis(t)
 	if !withRedis {
 		rdb = nil
@@ -62,6 +77,11 @@ func (h *harness) user() string { return testenv.NewUser(h.t, h.pool, "human") }
 
 // do sends a request; user "" means no Authorization header, key "" means no Idempotency-Key.
 func (h *harness) do(method, path, user, key string, body any) *httptest.ResponseRecorder {
+	return h.doCtx(context.Background(), method, path, user, key, body)
+}
+
+// doCtx is do with a request context (a deadline lets a starved request fail instead of hanging the test).
+func (h *harness) doCtx(ctx context.Context, method, path, user, key string, body any) *httptest.ResponseRecorder {
 	var rd io.Reader
 	switch b := body.(type) {
 	case nil:
@@ -72,7 +92,7 @@ func (h *harness) do(method, path, user, key string, body any) *httptest.Respons
 		require.NoError(h.t, err)
 		rd = bytes.NewReader(raw)
 	}
-	req := httptest.NewRequest(method, path, rd)
+	req := httptest.NewRequestWithContext(ctx, method, path, rd)
 	req.Header.Set("Content-Type", "application/json")
 	if user != "" {
 		req.Header.Set("Authorization", "Bearer "+user)

@@ -51,12 +51,27 @@ type Service struct {
 	PayURL        string // base of TopupOrder.pay_url; "/<order id>" is appended
 }
 
-func (s *Service) topupLimits(ctx context.Context) (lo, hi int64, err error) {
-	if lo, err = s.Params.Int(ctx, ParamTopupMinCNY); err != nil {
-		return
+// TopupConfig is the snapshot of config_params that one top-up order uses.
+type TopupConfig struct {
+	minCNY, maxCNY, pointsPerCNY, closeMinutes int64
+}
+
+// TopupConfig reads the parameters of createTopup. Call it BEFORE opening the transaction: params.Reader queries
+// the pool on a cache miss, and a request that holds a transaction connection while it waits for a second one can
+// exhaust the pool (every concurrent request does the same).
+func (s *Service) TopupConfig(ctx context.Context) (c TopupConfig, err error) {
+	for _, p := range []struct {
+		key string
+		dst *int64
+	}{
+		{ParamTopupMinCNY, &c.minCNY}, {ParamTopupMaxCNY, &c.maxCNY},
+		{ParamTopupPointsPerCNY, &c.pointsPerCNY}, {ParamTopupCloseMinutes, &c.closeMinutes},
+	} {
+		if *p.dst, err = s.Params.Int(ctx, p.key); err != nil {
+			return TopupConfig{}, err
+		}
 	}
-	hi, err = s.Params.Int(ctx, ParamTopupMaxCNY)
-	return
+	return c, nil
 }
 
 // errAmount is E42: amount not an integer, or outside [lo, hi] yuan. No order is created.
@@ -67,27 +82,17 @@ func errAmount(lo, hi int64) *yterr.Error {
 
 // CreateTopup validates amountCNY (E42) and creates a pending order inside tx. raw is the JSON literal of
 // amount_cny exactly as sent ("100", "10.5", "\"100\"" …), so a non-integer is rejected instead of truncated.
-func (s *Service) CreateTopup(ctx context.Context, tx pgx.Tx, userID, raw string) (oapi.TopupOrder, error) {
-	lo, hi, err := s.topupLimits(ctx)
-	if err != nil {
-		return oapi.TopupOrder{}, err
-	}
+// cfg comes from TopupConfig, read before tx was opened; nothing here takes a second pool connection.
+func (s *Service) CreateTopup(ctx context.Context, tx pgx.Tx, cfg TopupConfig, userID, raw string) (oapi.TopupOrder, error) {
+	lo, hi := cfg.minCNY, cfg.maxCNY
 	amount, ok := parseIntLiteral(raw)
 	if !ok || amount < lo || amount > hi || amount < 0 || amount > math.MaxInt32 {
 		return oapi.TopupOrder{}, errAmount(lo, hi)
 	}
-	perCNY, err := s.Params.Int(ctx, ParamTopupPointsPerCNY)
-	if err != nil {
-		return oapi.TopupOrder{}, err
-	}
-	closeMin, err := s.Params.Int(ctx, ParamTopupCloseMinutes)
-	if err != nil {
-		return oapi.TopupOrder{}, err
-	}
 	now := s.Clock.Now()
 	row, err := ledgerdb.New(tx).InsertTopupOrder(ctx, ledgerdb.InsertTopupOrderParams{
-		ID: ids.NewULID(), UserID: userID, AmountCny: int32(amount), Points: amount * perCNY,
-		ExpiresAt: now.Add(time.Duration(closeMin) * time.Minute),
+		ID: ids.NewULID(), UserID: userID, AmountCny: int32(amount), Points: amount * cfg.pointsPerCNY,
+		ExpiresAt: now.Add(time.Duration(cfg.closeMinutes) * time.Minute),
 	})
 	if err != nil {
 		return oapi.TopupOrder{}, fmt.Errorf("insert topup order: %w", err)

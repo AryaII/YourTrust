@@ -50,12 +50,19 @@ func (h *handlers) createTopup(c *gin.Context) {
 		return
 	}
 	uid := userID(c)
+	// config_params are read before the transaction opens: inside it, a cache miss would take a second pool
+	// connection while this request already holds one.
+	cfg, err := h.svc.TopupConfig(c.Request.Context())
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
 	h.idem.Handle(c, uid, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
 		var req map[string]json.RawMessage
 		if err := json.Unmarshal(body, &req); err != nil {
 			return 0, nil, badJSON()
 		}
-		o, err := h.svc.CreateTopup(ctx, tx, uid, string(req["amount_cny"]))
+		o, err := h.svc.CreateTopup(ctx, tx, cfg, uid, string(req["amount_cny"]))
 		if err != nil {
 			return 0, nil, err
 		}
