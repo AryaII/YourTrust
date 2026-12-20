@@ -104,14 +104,17 @@ func TestFR_CL_2_ParseSearch(t *testing.T) {
 
 	for raw, want := range map[string][]string{
 		"q=" + strings.Repeat("%E5%AD%97", QueryMax+1): {"q:max_length"},
-		"q=a%00b":               {"q:charset"},
-		"q=%FF":                 {"q:charset"},
-		"domain=sports":         {"domain:enum"},
-		"page=0":                {"page:min_1"},
-		"page=x":                {"page:min_1"},
-		"page_size=0":           {"page_size:range_1_50"},
-		"page_size=51":          {"page_size:range_1_50"},
-		"page=201&page_size=50": {"page:max_depth"},
+		"q=a%00b":                   {"q:charset"},
+		"q=%FF":                     {"q:charset"},
+		"domain=sports":             {"domain:enum"},
+		"page=0":                    {"page:min_1"},
+		"page=x":                    {"page:min_1"},
+		"page_size=0":               {"page_size:range_1_50"},
+		"page_size=51":              {"page_size:range_1_50"},
+		"page=201&page_size=50":     {"page:max_depth"},
+		"page=10001":                {"page:max_depth"},
+		"page=99999999999999999999": {"page:max_depth"},
+		"page=-1":                   {"page:min_1"},
 	} {
 		_, err := parseSearch(searchCtx(raw))
 		require.Equal(t, want, fieldsOf(t, err), raw)
@@ -147,6 +150,15 @@ func TestFR_CL_2_E36_FallbackSearcher(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 9, r.Total, "primary answered")
 	require.Equal(t, 2, pg.calls, "PostgreSQL not asked when the primary answered")
+}
+
+func TestFR_CL_2_HasMore(t *testing.T) {
+	require.True(t, hasMore(1, 20, 21))
+	require.False(t, hasMore(1, 20, 20))
+	require.False(t, hasMore(2, 20, 21))
+	require.True(t, hasMore(199, 50, 1_000_000), "page 200 × 50 = 10 000 is still reachable")
+	require.False(t, hasMore(200, 50, 1_000_000), "page 201 would be beyond the depth cap")
+	require.False(t, hasMore(10000, 1, 1_000_000))
 }
 
 func TestFR_CL_2_LikeEscape(t *testing.T) {

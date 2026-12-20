@@ -223,10 +223,15 @@ func TestFR_CL_2_CreateClaimInvalid_Integration(t *testing.T) {
 	}
 	require.Equal(t, before, h.count(`SELECT count(*) FROM claims WHERE creator_id = $1`, u), "nothing created")
 
+	// a body over 16 KiB is refused as too large, not as invalid JSON
+	w := h.create(u, "", map[string]any{"title": "一二三四五六", "domain": "health", "pad": string(bytes.Repeat([]byte("x"), maxBody))})
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), `"max_bytes"`)
+
 	// no Idempotency-Key → 400, nothing created
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/claims", bytes.NewReader([]byte(`{"title":"一二三四五六","domain":"health"}`)))
 	req.Header.Set("Authorization", "Bearer "+u)
-	w := httptest.NewRecorder()
+	w = httptest.NewRecorder()
 	h.e.ServeHTTP(w, req)
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	require.Contains(t, w.Body.String(), "IDEMPOTENCY_KEY_REQUIRED")
@@ -412,6 +417,14 @@ func mustJSON(t *testing.T, v any) []byte {
 func TestFR_CL_2_SearchLatest_Integration(t *testing.T) {
 	h := newHarness(t, 0, nil)
 	u := h.user()
+	// Rows dated in the future would sort first in every later "newest" or hot-list test of this namespace: fold
+	// them when the test ends (and any an interrupted earlier run left behind).
+	foldFuture := func() {
+		_, err := h.pool.Exec(context.Background(), `UPDATE claims SET status = 'folded' WHERE created_at >= '2199-01-01' AND status = 'normal'`)
+		require.NoError(t, err)
+	}
+	foldFuture()
+	t.Cleanup(foldFuture)
 	// far in the future and later than any earlier run of this test (the shared test database keeps their rows)
 	h.clk.Set(time.Date(2199, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Since(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))).Truncate(time.Microsecond))
 	var made []string

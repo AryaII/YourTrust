@@ -67,13 +67,16 @@ var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // Search implements Searcher. It runs in one read-only transaction on one connection: the similarity threshold is
 // set transaction-locally, so it cannot leak to another request that later uses the same pooled connection.
+// Total counts every match, also beyond MaxSearchDepth.
 func (s PGSearcher) Search(ctx context.Context, q SearchQuery) (SearchResult, error) {
 	var res SearchResult
 	if q.Page < 1 || q.PageSize < 1 || q.PageSize > MaxPageSize || q.Page*q.PageSize > MaxSearchDepth {
 		return res, fmt.Errorf("search: page %d × %d out of range", q.Page, q.PageSize)
 	}
 	off, lim := int32((q.Page-1)*q.PageSize), int32(q.PageSize) //nolint:gosec // both <= MaxSearchDepth, checked above
-	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	// REPEATABLE READ: the page and its count read one snapshot, so total and has_more agree with items even while
+	// claims are created or folded.
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return res, fmt.Errorf("search: begin: %w", err)
 	}

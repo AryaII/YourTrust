@@ -30,6 +30,10 @@ func (h *handlers) routes(r *httpx.Routes, v auth.Verifier) {
 	r.API.POST("/claims", auth.Required(v), h.createClaim)
 }
 
+const depthMsg = "最多只能翻到第 10000 条结果，请换个关键词或加筛选"
+
+func isDigits(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }
+
 // parseSearch validates the query string of searchClaims.
 func parseSearch(c *gin.Context) (SearchQuery, error) {
 	q := SearchQuery{Page: 1, PageSize: DefaultPageSize}
@@ -54,10 +58,14 @@ func parseSearch(c *gin.Context) (SearchQuery, error) {
 		}
 	}
 	if s, ok := c.GetQuery("page"); ok {
-		if n, err := strconv.Atoi(s); err == nil && n >= 1 && n <= MaxSearchDepth {
-			q.Page = n
-		} else {
+		n, err := strconv.Atoi(s)
+		switch {
+		case err != nil && !isDigits(s), err == nil && n < 1:
 			bad("page", "min_1", "页码须为正整数")
+		case err != nil || n > MaxSearchDepth: // digits too large for int, or beyond the depth cap
+			bad("page", "max_depth", depthMsg)
+		default:
+			q.Page = n
 		}
 	}
 	if s, ok := c.GetQuery("page_size"); ok {
@@ -68,7 +76,7 @@ func parseSearch(c *gin.Context) (SearchQuery, error) {
 		}
 	}
 	if len(fields) == 0 && q.Page*q.PageSize > MaxSearchDepth {
-		bad("page", "max_depth", "最多只能翻到第 10000 条结果，请换个关键词或加筛选")
+		bad("page", "max_depth", depthMsg)
 	}
 	if len(fields) > 0 {
 		return SearchQuery{}, yterr.Validation("搜索参数不正确", fields...)
@@ -104,16 +112,25 @@ func (h *handlers) searchClaims(c *gin.Context) {
 	total := int(res.Total)
 	c.JSON(http.StatusOK, oapi.ClaimPage{
 		Items: items, Page: q.Page, PageSize: q.PageSize, Total: &total,
-		HasMore: int64(q.Page*q.PageSize) < res.Total,
+		HasMore: hasMore(q.Page, q.PageSize, res.Total),
 	})
+}
+
+// hasMore: the next page must exist and be reachable (beyond MaxSearchDepth it would answer 400).
+func hasMore(page, size int, total int64) bool {
+	return int64(page*size) < total && (page+1)*size <= MaxSearchDepth
 }
 
 // createClaim: POST /claims (x-idempotent) → 201 ClaimDetail. The body is validated inside the idempotency run, so a
 // replay returns the stored 201.
 func (h *handlers) createClaim(c *gin.Context) {
-	body, err := idempotency.ReadBody(c, maxBody)
+	body, err := idempotency.ReadBody(c, maxBody+1) // one byte more, to tell "too large" from "invalid"
 	if err != nil {
 		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON 对象"}))
+		return
+	}
+	if len(body) > maxBody {
+		httpx.WriteError(c, yterr.Validation("请求内容过长", yterr.FieldError{Field: "body", Rule: "max_bytes", Message: "请求内容过长"}))
 		return
 	}
 	p, _ := auth.FromContext(c.Request.Context())
