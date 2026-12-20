@@ -1,0 +1,8 @@
+# 取消（B4）先锁行再做条件更新，并发输家得到 409 非法转换 / Cancel (B4) locks the row before the conditional update, so concurrent losers get 409 ILLEGAL_STATE_TRANSITION
+- agent: a-ledger (a1) · feature: FR-BT-2 (E2) · type: trade-off
+- context: 共用转换函数 `Apply`（B3–B17 都走它），第一个使用者是取消 / the shared transition function `Apply` (used by B3–B17), first caller is cancel
+- decision: 只用 `UPDATE … WHERE status AND version` 时，并发输家得到 `VERSION_CONFLICT`，但 `cancelBounty` 的 `x-errors` 只列了 `ILLEGAL_STATE_TRANSITION` / with a bare conditional UPDATE the loser gets `VERSION_CONFLICT`, which `cancelBounty` does not list
+- choice: 先 `SELECT … FOR UPDATE`（锁序：悬赏行 → 账户行升序），再查表、再做条件更新作为兜底；未选：输家返回 `VERSION_CONFLICT` / lock the row first (order: bounty row → accounts ascending), then the table lookup, the conditional UPDATE stays as a backstop; rejected: return `VERSION_CONFLICT` to losers
+- how found: `TestFR_BT_2_E2_CancelConcurrent_Integration`（12 并发：1 × 200 + 11 × 409 `ILLEGAL_STATE_TRANSITION`，退款 1 次）；另发现 `updated_at` 由触发器 `trg_bounties_touch` 写，查询里不再设置 / 12 racers: 1 × 200 + 11 × 409, one refund; also found `updated_at` is owned by a trigger, so the query no longer sets it
+- result: FR-BT-2 共 11 个测试通过（含 `-race`、`-count=3`）；2 连接池 12 并发取消 180 ms 完成；B3/B4/B6/B10/B12/B15/B17 每个终态：平台只留 1 积分发布费 / 11 FR-BT-2 tests green (also `-race`, `-count=3`); 12 cancels on a 2-connection pool in 180 ms; every terminal rule keeps exactly the 1-point fee
+- follow-up: CI-045（B17 从 `open` 强制完成没有接单人；截止后扫描前的取消；`VERSION_CONFLICT` 措辞）/ CI-045 (B17 force-complete from `open` has no taker; cancel after the deadline before the scan; `VERSION_CONFLICT` wording)

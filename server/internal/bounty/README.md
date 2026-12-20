@@ -33,6 +33,32 @@ pool. Then one transaction, under `platform/idempotency` (same key → one bount
    available}` (E1; E48: the account row locks make exactly one of N racers win).
 8. Outbox `bounty.published` (payload exactly the 7 schema keys). No `bounty.status_changed` for B1 (CI-042).
 
+## Transitions after B1 (`transition.go`)
+
+`Apply(ctx, tx, b, trigger, actorID, now)` is §0 rule 2 in one place; human actions and the timeout scans call it
+(rule 3). The caller first loads the row with `lockForTransition` (`SELECT … FOR UPDATE`, unknown id → 404), so a
+concurrent transition of the same bounty waits and then sees the new status. Then, in the caller's transaction:
+rule lookup (not in the table → 409 `ILLEGAL_STATE_TRANSITION`, nothing written) → `UPDATE … WHERE id, status,
+version` (`version+1`; 0 rows → 409 `VERSION_CONFLICT`) → `bounty_events` row → the rule's postings → outbox
+`bounty.status_changed` (5 schema keys). Lock order is always bounty row → ledger accounts (ascending id).
+The postings of one rule go through `ledger.Poster.PostAll`, which locks the accounts of **all** of them in one
+ascending pass (P-SETTLE + P-RELEASE touch three accounts; locking posting by posting deadlocked two users who are
+each other's poster and taker, `TestFR_BT_2_SettleRoleSwapNoDeadlock_Integration`). `Apply` runs in a savepoint:
+on any error nothing is left behind even if the caller (a batch scan) commits.
+
+Postings (`rulePostings`): `P-REFUND` (reward only, **the fee is never returned**, FR-BT-2), `P-SETTLE` (needs a
+taker; B17 `force_complete` from `open` is refused, CI-045), `P-RELEASE` (skipped when `hold_state='none'`, i.e.
+`mode=ai`; sets `hold_state='released'`, which `ck_bounties_hold_terminal` requires for a terminal row). `P-MEDIATE`
+and `P-COMPENSATE` return an error until M7.
+
+## Cancel, B4 (FR-BT-2, E2) — `POST /api/v1/bounties/{bounty_id}/cancel`
+
+Under `platform/idempotency` (replay → stored 200 + `Idempotent-Replayed: true`). Lock the row; caller ≠ poster → 403
+`FORBIDDEN`; `Apply(TrigCancel)`: only from `open` → `cancelled`, `P-REFUND` + `P-RELEASE`, the 1-point fee stays in
+`platform_income`. Any other status → 409 `ILLEGAL_STATE_TRANSITION`. Response `BountyStatusResult {bounty_id,
+status, version}`. No `config_params` are read, so the transaction never needs a second pool connection. A bounty
+past its deadline that the B3 scan has not reached is still `open` and may be cancelled (CI-045).
+
 ## Cross-module data
 
 `api.go` declares `Directory` (claim title/domain/folded, user nickname). Until module B exposes them,
@@ -45,7 +71,16 @@ cd server
 go test -run FR_BT_1 ./internal/bounty/                                     # unit: state table, tiers, day bounds
 go test -tags integration -race -count=3 -run FR_BT_1 ./internal/bounty/    # needs YT_TEST_PG_DSN (+ YT_TEST_REDIS_ADDR)
 make test-fr FR=FR-BT-1
+go test -tags integration -race -run FR_BT_2 ./internal/bounty/                    # cancel, fee never refunded
+make test-fr FR=FR-BT-2
 ```
+
+FR-BT-2 tests: cancel of a human bounty (999/0 after 1000 → publish 100 → cancel; exact `bounty_events` row and
+outbox payload), of an `ai` bounty (no `P-RELEASE`, `hold_state` stays `none`), replay with and without Redis, 409
+from each of the 8 other states with nothing written, 403/404/401/400, 12 concurrent cancels (1 × 200 + 11 × 409,
+and the same key from 12 goroutines: one execution), 12 cancels on a 2-connection pool, and every terminal rule
+reachable before M7 (B3, B4, B6, B10 ×2, B12 ×2, B15, B17) driven through `Apply`: platform keeps exactly the fee,
+frozen returns to 0, hold released, the postings replay as no-ops, no trigger leaves the terminal state.
 
 Integration tests: `E1` (120 points for a 121 publish, a user with no account, exactly enough), `E45`, `E46` (both
 bounds to the second), `E47` (20 OK, 21st 429 + `Retry-After`, 23:59:59 still the same day, next Beijing day resets,

@@ -80,6 +80,59 @@ func (ps *poster) Post(ctx context.Context, tx pgx.Tx, p Posting) (Result, error
 	return res, nil
 }
 
+// PostAll: see Poster. One savepoint around the whole step; each Post inside it nests its own savepoint and locks
+// accounts this transaction already holds, so it never waits.
+func (ps *poster) PostAll(ctx context.Context, tx pgx.Tx, list []Posting) ([]Result, error) {
+	if len(list) == 0 {
+		return nil, nil
+	}
+	var legs []Leg
+	for _, p := range list {
+		if err := p.Validate(); err != nil {
+			return nil, err
+		}
+		legs = append(legs, p.Legs...)
+	}
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("posting %q savepoint: %w", list[0].Key, err)
+	}
+	out, err := ps.postAll(ctx, sp, list, legs)
+	if err != nil {
+		_ = sp.Rollback(ctx)
+		return nil, err
+	}
+	if err := sp.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("posting %q release savepoint: %w", list[0].Key, err)
+	}
+	return out, nil
+}
+
+func (ps *poster) postAll(ctx context.Context, tx pgx.Tx, list []Posting, legs []Leg) ([]Result, error) {
+	q := ledgerdb.New(tx)
+	accIDs, err := resolve(ctx, q, Posting{Key: list[0].Key + "+", Legs: legs})
+	if err != nil {
+		return nil, err
+	}
+	sorted := make([]string, 0, len(accIDs))
+	for _, id := range accIDs {
+		sorted = append(sorted, id)
+	}
+	sort.Strings(sorted)
+	if _, err := q.LockAccounts(ctx, sorted); err != nil {
+		return nil, fmt.Errorf("posting %q lock: %w", list[0].Key, err)
+	}
+	out := make([]Result, 0, len(list))
+	for _, p := range list {
+		r, err := ps.Post(ctx, tx, p)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
 func (ps *poster) post(ctx context.Context, tx pgx.Tx, p Posting) (Result, error) {
 	q := ledgerdb.New(tx)
 	txnID, err := q.InsertTxn(ctx, ledgerdb.InsertTxnParams{

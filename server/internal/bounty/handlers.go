@@ -24,6 +24,26 @@ type handlers struct {
 func (h *handlers) routes(r *httpx.Routes, v auth.Verifier) {
 	authed := auth.Required(v)
 	r.API.POST("/bounties", authed, h.createBounty)
+	r.API.POST("/bounties/:bounty_id/cancel", authed, h.cancelBounty)
+}
+
+// cancelBounty: POST /bounties/{bounty_id}/cancel (x-idempotent), B4. No body and no config_params: the transaction
+// uses only its own connection.
+func (h *handlers) cancelBounty(c *gin.Context) {
+	body, err := idempotency.ReadBody(c, maxBody)
+	if err != nil {
+		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON"}))
+		return
+	}
+	p, _ := auth.FromContext(c.Request.Context())
+	id := c.Param("bounty_id")
+	h.idem.Handle(c, p.UserID, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+		r, err := h.svc.Cancel(ctx, tx, p.UserID, id, h.svc.Clock.Now())
+		if err != nil {
+			return 0, nil, err
+		}
+		return http.StatusOK, r, nil
+	})
 }
 
 // createBounty: POST /bounties (x-idempotent), B1. The request is validated inside the idempotency run, so a replay
