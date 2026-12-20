@@ -43,7 +43,7 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-
 
 ## Contract questions: file ONE entry before PR 1 coding
 
-The task events carry ids only. Open questions go into one new `docs/contract-issues.md` entry (next free CI number; fetch and rebase first, other agents also add entries). Use the existing format and give the owner options with your recommendation. Until the owner decides, build against the stand-ins named here and do not invent a wire format.
+The task events carry ids only. Open questions go into one new `docs/contract-issues.md` entry (in your own section of that file, ID `CI-D-001`; the rules are at the bottom of the file). Use the existing format and give the owner options with your recommendation. Until the owner decides, build against the stand-ins named here and do not invent a wire format.
 
 1. **Where does the text come from?** `ai.precheck_requested` has bounty, submission and round ids; `ai.summary_requested` has claim id and `evidence_hash`. The model needs the text. Options: (a) Go exposes read-only internal endpoints that ai-service calls; (b) the event payload carries the text (changes `events/schemas`); (c) ai-service reads PostgreSQL (breaks the module boundary). Recommend (a). Stand-in: a `ContentSource` Protocol with a fake; the real client is not written.
 2. **What does `evidence_hash` cover**, and may ai-service ask for the evidence that matches that hash? Stand-in: the content source raises a "content changed" error when it cannot serve the hashed snapshot.

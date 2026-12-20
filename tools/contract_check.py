@@ -219,6 +219,43 @@ for md in ["AGENTS.md", "docs/conventions.md"]:
         if "*" in ref or "<" in ref or "{" in ref: continue
         if not (ROOT / ref).exists(): fail(f"{md} references missing file {ref}")
 
+# contract-issues.md: one ID per entry, one section per author, no new global counter (2026-12-20)
+_ci = (ROOT / "docs/contract-issues.md").read_text(encoding="utf-8")
+_cut, _sec, _seen, _found = None, None, {}, set()
+for _n, _line in enumerate(_ci.splitlines(), 1):
+    if _line.startswith("## New entries from 2026-12-20"):
+        _cut = _n
+        continue
+    _m = re.match(r"## Entries - .*\(CI-([OABD])-nnn\)", _line)
+    if _m:
+        _sec = _m.group(1)
+        _found.add(_sec)
+        continue
+    _m = re.match(r"### (CI-[A-Za-z0-9-]+)", _line)
+    if not _m:
+        continue
+    _id = _m.group(1)
+    if _id in _seen:
+        fail(f"contract-issues.md line {_n}: {_id} is already used on line {_seen[_id]}")
+    _seen[_id] = _n
+    _old, _new = re.fullmatch(r"CI-\d{3}", _id), re.fullmatch(r"CI-([OABD])-\d{3}", _id)
+    if _cut is None:
+        if not _old:
+            fail(f"contract-issues.md line {_n}: {_id} is above the 'New entries' line but is not an old-style CI-nnn")
+    elif _old:
+        fail(f"contract-issues.md line {_n}: {_id} is a new entry with an old-style number; use CI-<letter>-nnn in your own section")
+    elif not _new:
+        fail(f"contract-issues.md line {_n}: {_id} is not CI-<O|A|B|D>-nnn")
+    elif _new.group(1) != _sec:
+        fail(f"contract-issues.md line {_n}: {_id} is in the section of author {_sec}; move it to its own section")
+if _cut is None:
+    fail("contract-issues.md: the 'New entries from 2026-12-20' section is missing")
+for _k, _who in (("O", "the owner"), ("A", "agent A"), ("B", "agent B"), ("D", "agent D")):
+    if _k not in _found:
+        fail(f"contract-issues.md: the section of author {_k} is missing")
+    if f"<!-- new entries of {_who} go above this line -->" not in _ci:
+        fail(f"contract-issues.md: the marker line of {_who} is missing")
+
 # informational: FRs with no API operation (UI-only, consumer-only or rule-only items)
 bound = {fr for _, _, o in ops for fr in o.get("x-fr", [])}
 info = sorted(i for i in frs if i not in bound)

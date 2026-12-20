@@ -2,8 +2,8 @@
 
 How to use this file
 - **Owner** (the human) is the only one who edits contract files: `AGENTS.md`, `docs/conventions.md`, `docs/state-machines.md`, `docs/features.json` (except `passes`/`evidence`), `db/migrations/0001*`, `0002*`, `api/*.yaml`, `events/**`, `tools/contract_check.py`.
-- An agent that finds a gap, a contradiction or needs a change **appends a new entry at the bottom** (next `CI-nnn`, status `open`) and keeps working on the part that is not blocked; it does not edit the contract itself and does not guess silently.
-- Entry format: `CI-nnn | status | raised by | affects (files/FR/E) | problem | proposal`. Owner sets `status` to `decided` (with the decision) or `rejected`, then edits the contract and bumps nothing else.
+- An agent that finds a gap, a contradiction or needs a change **appends a new entry at the end of its own section** (see "New entries" at the bottom of this file; ID `CI-<letter>-nnn`, status `open`) and keeps working on the part that is not blocked; it does not edit the contract itself and does not guess silently.
+- Entry format: `CI-<id> | status | raised by | affects (files/FR/E) | problem | proposal` (`<id>` is `nnn` for the history below, `<letter>-nnn` for new entries). Owner sets `status` to `decided` (with the decision) or `rejected`, then edits the contract and bumps nothing else.
 - Statuses: `open` · `draft-in-contract` (the contract already contains a **draft** value; agents may build on it, owner confirms or changes it) · `decided` · `decided-in-contract` (fixed by the architect, no owner decision needed) · `rejected`.
 - Items below were found while drafting the Phase 0 contract from PRD v1.2 (decisions of 2026-12-17, two rounds, are recorded per item). Decisions of 2026-12-18: CI-024 and CI-025 confirmed as drafted; no item is `draft-in-contract` any more.
 
@@ -276,3 +276,25 @@ UTrust AI verification model is decided by an evaluation (~50 samples; candidate
 **Problem (English).** (1) B17 allows force-ending "any non-terminal except `arbitrating`" as `completed` (`P-SETTLE` + `P-RELEASE`), but an `open` bounty has no taker: `P-SETTLE` (`poster.frozen → taker.available`) has no payee, and `ck_bounties_taker_state` rejects a `completed` row without `taker_id`. (2) A bounty whose deadline has passed but which the B3 scan has not reached yet is still `open`; the spec says only "cancel only while open" and does not say whether a cancel after the deadline is allowed. (3) The spec gives no Chinese text for `VERSION_CONFLICT`; the wording is a draft: "数据已被更新，请刷新后重试".
 **What I did (English).** (1) The state table `state.go` still mirrors the contract (the row is listed), but the shared transition function `Apply` refuses `P-SETTLE` without a taker, returns an error and writes nothing; covered by `TestFR_BT_2_FeeNeverRefundedAnyTerminal_Integration/B17_open_settle_refused`. B17 is M7/P2; this PR exposes no entry point for it. (2) The cancel is allowed (the bounty is `open`, so B4 is legal) and ends `cancelled`; the money result equals B3 (reward and hold back, fee kept), only the end state name differs. (3) Wording as above, in `internal/bounty/transition.go`. The row is locked `FOR UPDATE` before every transition, so the API does not return this error in practice: a concurrent loser gets `ILLEGAL_STATE_TRANSITION` (the only code in `cancelBounty`'s `x-errors`).
 **Proposal (English).** (1) Restrict B17 `force_complete` to states with a taker (`in_progress`, `ai_precheck`, `pending_acceptance`, `rejected`); from `open` only `force_refund`. (2) Confirm that a cancel after the deadline and before the scan is B4; or add `now < deadline` to the B4 guard (the poster then waits for the scan). (3) Confirm the wording.
+
+## New entries from 2026-12-20 on (one section per author)
+
+IDs of new entries are `CI-<letter>-nnn`, numbered per author from 001: `CI-O-nnn` owner, `CI-A-nnn` agent A (a1), `CI-B-nnn` agent B (a2), `CI-D-nnn` agent D (a3). The numbers `CI-001` to `CI-045` above are history and keep their numbers; nobody adds a new `CI-nnn`.
+To add an entry, put it **directly above your own marker line** (`<!-- new entries of agent X go above this line -->`) in your own section: never in another author's section, never at the end of the file. Do not renumber or edit another author's entry. If a merge of `origin/main` conflicts in this file, keep both sides' text.
+`tools/contract_check.py` fails when an ID is used twice, when an entry sits in the wrong section, when a marker or section is missing, or when an old-style `CI-nnn` appears below this line.
+
+## Entries - owner (CI-O-nnn)
+
+<!-- new entries of the owner go above this line -->
+
+## Entries - agent A, a1 (CI-A-nnn)
+
+<!-- new entries of agent A go above this line -->
+
+## Entries - agent B, a2 (CI-B-nnn)
+
+<!-- new entries of agent B go above this line -->
+
+## Entries - agent D, a3 (CI-D-nnn)
+
+<!-- new entries of agent D go above this line -->
