@@ -369,3 +369,41 @@ func TestFR_AC_3_ListLedgerPaging(t *testing.T) {
 		require.Equal(t, "VALIDATION_FAILED", errCode(t, w))
 	}
 }
+
+// config_params are read before the idempotency transaction opens: with a pool of 2 connections, 12 concurrent
+// top-ups (8 users, one of them 5 times) all finish. A params cache miss inside the transaction would take a second
+// pool connection while the request already holds one, exhaust the pool and hang.
+func TestFR_AC_3_CreateTopupPoolBound_Integration(t *testing.T) {
+	h := newHarnessMaxConns(t, 2)
+	users := make([]string, 0, 12)
+	busy := h.user()
+	for i := 0; i < 7; i++ {
+		users = append(users, h.user())
+	}
+	for i := 0; i < 5; i++ {
+		users = append(users, busy)
+	}
+
+	// Every request gets a 30 s deadline: a request starved of a connection fails with an error status instead of
+	// blocking forever (and pool.Close in the cleanup would wait for it).
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	start := time.Now()
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	codes := map[int]int{}
+	for _, u := range users {
+		wg.Add(1)
+		go func(u string) {
+			defer wg.Done()
+			w := h.doCtx(ctx, http.MethodPost, "/api/v1/topup", u, newKey(), map[string]any{"amount_cny": 100})
+			mu.Lock()
+			codes[w.Code]++
+			mu.Unlock()
+		}(u)
+	}
+	wg.Wait()
+	t.Logf("12 top-ups on a 2-connection pool took %s", time.Since(start).Round(10*time.Millisecond))
+	require.Equal(t, map[int]int{http.StatusCreated: 12}, codes, "pool exhausted: requests starved for 30 s")
+	require.EqualValues(t, 12, h.count(`SELECT count(*) FROM topup_orders WHERE user_id = ANY($1)`, users))
+}
