@@ -1,0 +1,147 @@
+package bounty
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/AryaII/yourtrust/server/internal/bounty/bountydb"
+	"github.com/AryaII/yourtrust/server/internal/ledger"
+	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
+	"github.com/AryaII/yourtrust/server/internal/platform/ids"
+	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
+	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
+)
+
+// EventStatusChanged is the domain event of every transition after B1 (B1 writes bounty.published, CI-042).
+const EventStatusChanged = "bounty.status_changed"
+
+// Hold states (bounties.hold_state).
+const (
+	HoldNone     = "none"
+	HoldHeld     = "held"
+	HoldReleased = "released"
+	HoldConsumed = "consumed"
+)
+
+// errVersionConflict: the conditional UPDATE matched no row. Callers lock the row first (LockBounty), so this only
+// fires when a caller forgot to; wording is a draft (docs/contract-issues.md CI-038 lists the drafts).
+var errVersionConflict = yterr.New(http.StatusConflict, oapi.VERSIONCONFLICT, "数据已被更新，请刷新后重试")
+
+// statusChangedPayload is the bounty.status_changed payload (additionalProperties: false).
+type statusChangedPayload struct {
+	BountyID   string `json:"bounty_id"`
+	FromStatus string `json:"from_status"`
+	ToStatus   string `json:"to_status"`
+	Reason     string `json:"reason"`
+	ActorType  string `json:"actor_type"`
+}
+
+// lockForTransition loads bounty id FOR UPDATE in tx. Unknown or malformed id → 404.
+func lockForTransition(ctx context.Context, tx pgx.Tx, id string) (bountydb.Bounty, error) {
+	if !ids.ValidULID(id) {
+		return bountydb.Bounty{}, yterr.ErrNotFound
+	}
+	b, err := bountydb.New(tx).LockBounty(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return bountydb.Bounty{}, yterr.ErrNotFound
+	}
+	if err != nil {
+		return bountydb.Bounty{}, fmt.Errorf("lock bounty: %w", err)
+	}
+	return b, nil
+}
+
+// Apply performs trigger t on bounty b in tx: docs/state-machines.md §0 rule 2 in one place, shared by human
+// actions and the timeout scans (rule 3). b must have been read in tx with LockBounty, so the row is locked and
+// the status check below is final. In order:
+//
+//  1. look the rule up; a pair not in the table → 409 ILLEGAL_STATE_TRANSITION, nothing written;
+//  2. conditional UPDATE on (status, version), version+1, hold_state released/consumed when the rule ends the hold;
+//  3. bounty_events row (who, when, from, to, reason);
+//  4. the rule's ledger postings with their deterministic keys (P-RELEASE skipped when hold_state is 'none');
+//  5. bounty.status_changed outbox row.
+//
+// actorID is nil for system triggers. Any error leaves the caller's transaction to roll back.
+func (s *Service) Apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Trigger, actorID *string, now time.Time) (bountydb.Bounty, error) {
+	from := Status(b.Status)
+	rule, ok := Lookup(from, t)
+	if !ok {
+		return bountydb.Bounty{}, yterr.ErrIllegalState
+	}
+
+	postings, holdState, err := rulePostings(b, rule)
+	if err != nil {
+		return bountydb.Bounty{}, err
+	}
+
+	q := bountydb.New(tx)
+	nb, err := q.TransitionBounty(ctx, bountydb.TransitionBountyParams{
+		ID: b.ID, FromStatus: string(from), Version: b.Version, ToStatus: string(rule.To), HoldState: holdState,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return bountydb.Bounty{}, errVersionConflict
+	}
+	if err != nil {
+		return bountydb.Bounty{}, fmt.Errorf("transition %s %s: %w", rule.ID, b.ID, err)
+	}
+
+	fromStr := string(from)
+	if _, err := q.InsertBountyEvent(ctx, bountydb.InsertBountyEventParams{
+		ID: ids.NewULID(), BountyID: b.ID, FromStatus: &fromStr, ToStatus: string(rule.To), ActorType: string(rule.Actor),
+		ActorID: actorID, Reason: rule.Reason, CreatedAt: now,
+	}); err != nil {
+		return bountydb.Bounty{}, fmt.Errorf("insert bounty event: %w", err)
+	}
+
+	for _, p := range postings {
+		if _, err := s.Poster.Post(ctx, tx, p); err != nil {
+			return bountydb.Bounty{}, fmt.Errorf("transition %s %s: %w", rule.ID, b.ID, err)
+		}
+	}
+
+	if _, err := s.Out.Write(ctx, tx, outbox.Event{
+		Topic: outbox.TopicBounty, EventType: EventStatusChanged, AggregateType: AggregateType, AggregateID: b.ID,
+		PartitionKey: b.ID, Payload: statusChangedPayload{
+			BountyID: b.ID, FromStatus: fromStr, ToStatus: string(rule.To), Reason: rule.Reason, ActorType: string(rule.Actor),
+		},
+	}); err != nil {
+		return bountydb.Bounty{}, fmt.Errorf("outbox %s: %w", EventStatusChanged, err)
+	}
+	return nb, nil
+}
+
+// rulePostings builds the ledger postings of rule for bounty b (docs/state-machines.md §7) and the hold_state after
+// the transition. The publish fee is never part of any of them (FR-BT-2): P-REFUND returns the reward only.
+func rulePostings(b bountydb.Bounty, rule Rule) ([]ledger.Posting, string, error) {
+	hold := b.HoldState
+	var out []ledger.Posting
+	for _, p := range rule.Postings {
+		switch p {
+		case PRefund:
+			out = append(out, ledger.RefundPosting(b.ID, b.PosterID, b.Reward))
+		case PSettle:
+			if b.TakerID == nil {
+				return nil, "", fmt.Errorf("transition %s %s: settle without a taker", rule.ID, b.ID)
+			}
+			out = append(out, ledger.SettlePosting(b.ID, b.PosterID, *b.TakerID, b.Reward))
+		case PRelease:
+			if b.HoldState != HoldHeld {
+				continue // mode=ai: nothing was held
+			}
+			rp, ok := ledger.ReleasePosting(b.ID, b.PosterID, b.CompensationHold)
+			if !ok {
+				return nil, "", fmt.Errorf("transition %s %s: hold_state held with hold %d", rule.ID, b.ID, b.CompensationHold)
+			}
+			out = append(out, rp)
+			hold = HoldReleased
+		default: // P-MEDIATE, P-COMPENSATE ship with arbitration (M7)
+			return nil, "", fmt.Errorf("transition %s %s: posting %s not implemented before M7", rule.ID, b.ID, p)
+		}
+	}
+	return out, hold, nil
+}

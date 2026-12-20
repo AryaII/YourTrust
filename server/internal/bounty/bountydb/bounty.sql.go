@@ -141,6 +141,43 @@ func (q *Queries) InsertBountyEvent(ctx context.Context, arg InsertBountyEventPa
 	return i, err
 }
 
+const lockBounty = `-- name: LockBounty :one
+SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at FROM bounties WHERE id = $1 FOR UPDATE
+`
+
+// Row lock for a transition: a concurrent transition of the same bounty waits here and then sees the new status, so
+// the loser gets ILLEGAL_STATE_TRANSITION instead of a bare version conflict. Taken before any ledger account lock.
+func (q *Queries) LockBounty(ctx context.Context, id string) (Bounty, error) {
+	row := q.db.QueryRow(ctx, lockBounty, id)
+	var i Bounty
+	err := row.Scan(
+		&i.ID,
+		&i.ClaimID,
+		&i.PosterID,
+		&i.TakerID,
+		&i.Mode,
+		&i.Reward,
+		&i.Fee,
+		&i.CompensationHold,
+		&i.HoldState,
+		&i.AcceptanceCriteria,
+		&i.MinReputation,
+		&i.Status,
+		&i.Deadline,
+		&i.DueAt,
+		&i.PreCheckCount,
+		&i.SubmissionCount,
+		&i.RejectReason,
+		&i.ExcludedTakerIds,
+		&i.AiPrecheckSkipped,
+		&i.ResultPublicAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const lockPosterPublish = `-- name: LockPosterPublish :exec
 SELECT pg_advisory_xact_lock(hashtextextended('bounty:publish:' || $1::text, 0))
 `
@@ -150,4 +187,58 @@ SELECT pg_advisory_xact_lock(hashtextextended('bounty:publish:' || $1::text, 0))
 func (q *Queries) LockPosterPublish(ctx context.Context, posterID string) error {
 	_, err := q.db.Exec(ctx, lockPosterPublish, posterID)
 	return err
+}
+
+const transitionBounty = `-- name: TransitionBounty :one
+UPDATE bounties
+SET status = $1, hold_state = $2, version = version + 1
+WHERE id = $3 AND status = $4 AND version = $5
+RETURNING id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at
+`
+
+type TransitionBountyParams struct {
+	ToStatus   string
+	HoldState  string
+	ID         string
+	FromStatus string
+	Version    int32
+}
+
+// docs/state-machines.md §0 rule 2: conditional on the status and version that were read; 0 rows → 409.
+// updated_at is set by the trg_bounties_touch trigger.
+func (q *Queries) TransitionBounty(ctx context.Context, arg TransitionBountyParams) (Bounty, error) {
+	row := q.db.QueryRow(ctx, transitionBounty,
+		arg.ToStatus,
+		arg.HoldState,
+		arg.ID,
+		arg.FromStatus,
+		arg.Version,
+	)
+	var i Bounty
+	err := row.Scan(
+		&i.ID,
+		&i.ClaimID,
+		&i.PosterID,
+		&i.TakerID,
+		&i.Mode,
+		&i.Reward,
+		&i.Fee,
+		&i.CompensationHold,
+		&i.HoldState,
+		&i.AcceptanceCriteria,
+		&i.MinReputation,
+		&i.Status,
+		&i.Deadline,
+		&i.DueAt,
+		&i.PreCheckCount,
+		&i.SubmissionCount,
+		&i.RejectReason,
+		&i.ExcludedTakerIds,
+		&i.AiPrecheckSkipped,
+		&i.ResultPublicAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }

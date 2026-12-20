@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -56,14 +57,27 @@ type harness struct {
 	pool *pgxpool.Pool
 	clk  *clock.Fake
 	dir  *fakeDir
+	svc  *Service // same deps as the mounted module: drives system transitions directly
 	e    *gin.Engine
 }
 
 func newHarness(t *testing.T) *harness { return buildHarness(t, true) }
 
-func buildHarness(t *testing.T, withRedis bool) *harness {
+func buildHarness(t *testing.T, withRedis bool) *harness { return buildHarnessPool(t, withRedis, 0) }
+
+// buildHarnessPool uses the shared test pool, or its own pool of maxConns connections when maxConns > 0 (pool
+// exhaustion tests, AGENTS.md §8).
+func buildHarnessPool(t *testing.T, withRedis bool, maxConns int32) *harness {
 	t.Helper()
 	pool := testenv.PG(t)
+	if maxConns > 0 {
+		cfg, err := pgxpool.ParseConfig(os.Getenv("YT_TEST_PG_DSN"))
+		require.NoError(t, err)
+		cfg.MaxConns = maxConns
+		pool, err = pgxpool.NewWithConfig(context.Background(), cfg)
+		require.NoError(t, err)
+		t.Cleanup(pool.Close)
+	}
 	rdb, n := testenv.Redis(t)
 	if !withRedis {
 		rdb = nil
@@ -74,7 +88,7 @@ func buildHarness(t *testing.T, withRedis bool) *harness {
 	d := Deps{Pool: pool, Redis: rdb, NS: n, Clock: clk, Verifier: authtest.Verifier{}, Log: log, Directory: dir}
 	e := httpx.NewEngine(log)
 	httpx.Mount(e, []httpx.Module{Module(d)})
-	return &harness{t: t, pool: pool, clk: clk, dir: dir, e: e}
+	return &harness{t: t, pool: pool, clk: clk, dir: dir, e: e, svc: NewService(d)}
 }
 
 func (h *harness) user() string { return testenv.NewUser(h.t, h.pool, "human") }
@@ -98,8 +112,13 @@ func (h *harness) fund(user string, points int64) {
 	require.NoError(h.t, err)
 }
 
-// do sends a request; user "" means no Authorization header, key "" means no Idempotency-Key.
+// do sends a publish request; user "" means no Authorization header, key "" means no Idempotency-Key.
 func (h *harness) do(user, key string, body any) *httptest.ResponseRecorder {
+	return h.call(context.Background(), http.MethodPost, "/api/v1/bounties", user, key, body)
+}
+
+// call sends any request to the module; ctx bounds how long the handler may wait (pool tests).
+func (h *harness) call(ctx context.Context, method, path, user, key string, body any) *httptest.ResponseRecorder {
 	var rd io.Reader
 	switch b := body.(type) {
 	case nil:
@@ -110,7 +129,7 @@ func (h *harness) do(user, key string, body any) *httptest.ResponseRecorder {
 		require.NoError(h.t, err)
 		rd = bytes.NewReader(raw)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/bounties", rd)
+	req := httptest.NewRequestWithContext(ctx, method, path, rd)
 	req.Header.Set("Content-Type", "application/json")
 	if user != "" {
 		req.Header.Set("Authorization", "Bearer "+user)

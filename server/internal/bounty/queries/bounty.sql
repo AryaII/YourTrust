@@ -19,3 +19,16 @@ RETURNING *;
 INSERT INTO bounty_events (id, bounty_id, from_status, to_status, actor_type, actor_id, reason, note, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING *;
+
+-- name: LockBounty :one
+-- Row lock for a transition: a concurrent transition of the same bounty waits here and then sees the new status, so
+-- the loser gets ILLEGAL_STATE_TRANSITION instead of a bare version conflict. Taken before any ledger account lock.
+SELECT * FROM bounties WHERE id = $1 FOR UPDATE;
+
+-- name: TransitionBounty :one
+-- docs/state-machines.md §0 rule 2: conditional on the status and version that were read; 0 rows → 409.
+-- updated_at is set by the trg_bounties_touch trigger.
+UPDATE bounties
+SET status = @to_status, hold_state = @hold_state, version = version + 1
+WHERE id = @id AND status = @from_status AND version = @version
+RETURNING *;
