@@ -1,0 +1,8 @@
+# 接单（B2）的“最多 3 单进行中”要按接单人加锁，行锁管不到 / Take (B2): the "at most 3 in progress" limit needs a per-taker lock; the row lock does not cover it
+- agent: a-ledger (a1) · feature: FR-BT-3 (E49, E51) · type: trade-off + bug found by a test
+- context: 悬赏行锁让同一悬赏的 100 个接单请求只有 1 个成功（E49）；但 E51 是跨悬赏的计数，同一接单人同时接不同悬赏时各自锁的是不同的行 / the bounty row lock gives E49 (1 of 100 racers wins), but E51 counts across bounties: one taker taking different bounties at once locks different rows
+- decision: 在悬赏行锁之后、计数之前加事务级 advisory lock `bounty:take:{taker}`；未选：锁 `users` 行（B 的表）、`SERIALIZABLE` 重试、Redis 计数（钱和状态不依赖 Redis）/ a transaction-scoped advisory lock `bounty:take:{taker}` after the row lock and before the count; rejected: locking the `users` row (B's table), `SERIALIZABLE` with retries, a Redis counter
+- how found: 第一版并发测试（已有 2 单，同时接 6 单）去掉锁后照样通过：事务太短，彼此不重叠；改成 0 单起同时接 20 单后，无锁时每次运行都失败，进行中的单数达到 14、16（上限 3）/ the first concurrent test (2 taken, 6 at once) still passed with the lock removed, because the transactions were too short to overlap; with 20 simultaneous takes from 0, every run without the lock failed, with 14 and 16 in progress (limit 3)
+- result: 加锁后 `-count=5` 每次都是 3 × 200 + 17 × `TAKER_LIMIT_REACHED`；2 连接池 12 并发接单 80 ms 完成 / with the lock, `-count=5` gives 3 × 200 + 17 × `TAKER_LIMIT_REACHED` every time; 12 takes on a 2-connection pool in 80 ms
+- lesson: 并发测试要先在去掉保护的代码上跑红，才能证明它测到了东西 / run a concurrency test red against the unprotected code first, or it proves nothing
+- follow-up: CI-A-001（无错误码的拒绝、E51 计哪些状态、截止后仍能接单、提示措辞）/ CI-A-001 (refusals without a code, which statuses count for E51, take after the deadline, wording)
