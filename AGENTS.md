@@ -133,11 +133,14 @@ When running `git commit`, never include `Co-Authored-By:` lines or any AI co-au
 - **Do not log** passwords, tokens, page `snippet`, evidence bodies, vote values, certification material.
 - **The compensation hold is taken at publish time** (CI-022): publishing a `mode=human` bounty freezes reward + fee + `floor(reward×20/100)`; every end state releases it (`P-RELEASE`) except B14, which consumes it (`P-COMPENSATE`). Nothing checks the poster's balance at arbitration request. There is no `P-HOLD`, no `POSTER_BALANCE_INSUFFICIENT`, no E62.
 - **Do not skip hooks, do not disable tests, do not weaken a constraint to make a test pass.**
+- **Never take a second pool connection while a transaction is open** (from the FR-BT-1 review). Inside `db.InTx`, do not call anything that checks out another connection from the pool: a params read on a cache miss, a directory or reader that uses the pool, another module's pool-backed query. Read every parameter before you open the transaction, or pass the same `tx` down. With the default pool size this deadlocks under load. Every write path gets a test with a pool of 2 connections and 12 concurrent requests.
 
 ## 9. Reports to the owner are bilingual (CI-026)
 
 Everything you write **for the owner to read** is **Chinese first, then English**, same structure, same facts, no extra or missing point on either side: the pull-request description (the seven-point report, template `.github/pull_request_template.md`), the final message of a session, review-agent findings, questions to the owner, new entries in `docs/contract-issues.md`, journal entries. Code, identifiers, commands, file paths and error codes are never translated. If you must choose between brevity and a complete bilingual report, keep it complete and cut detail instead.
 When a task needs the owner to run something on the host (Docker, make infra-*, make ns-*), the final message ends with a numbered procedure in the order to run it: prerequisites first (for example cp .env.example .env and which variables to fill), then each exact command with the result to expect and what to do if it fails.
+
+**Opening the pull request (owner decision, 2026-12-20).** When the final report is written, you open the pull request yourself with `gh pr create` (base `main`, head your agent branch). The title is the English title on the first line of the report; the body is the full bilingual report, following `.github/pull_request_template.md`. You never merge, close or reopen a pull request. After you open it, stop and wait: do not start another feature until the owner says the pull request is merged; then rebase your branch on the new `origin/main` and continue.
 
 ## 10. Safety boundaries (CI-025)
 
