@@ -20,6 +20,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+	goredis "github.com/redis/go-redis/v9"
+
 	"github.com/AryaII/yourtrust/server/internal/account"
 	"github.com/AryaII/yourtrust/server/internal/admin"
 	"github.com/AryaII/yourtrust/server/internal/ai"
@@ -50,6 +53,20 @@ func modules(ad account.Deps, ld ledger.Deps, bd bounty.Deps) []httpx.Module {
 		bounty.Module(bd), ledger.Module(ld), arbitration.Module(),
 		review.Module(), moderation.Module(), admin.Module(), notification.Module(), ai.Module(),
 	}
+}
+
+// wire builds every module with its dependencies and the one access-token verifier. serve and the FR-AC-8 guest
+// matrix test both call it, so the test checks the routes exactly as production mounts them.
+func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS, clk clock.Clock, log *slog.Logger) []httpx.Module {
+	verifier := &auth.JWT{Secret: []byte(cfg.JWTSecret), Redis: rdb, NS: nsp, Now: clk.Now, Log: log}
+	return modules(account.Deps{
+		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log, JWTSecret: []byte(cfg.JWTSecret),
+	}, ledger.Deps{
+		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log,
+		GatewaySecret: []byte(cfg.GatewaySecret), PayURL: cfg.MockGatewayURL,
+	}, bounty.Deps{
+		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log, Directory: sqlDirectory{},
+	})
 }
 
 func main() {
@@ -145,16 +162,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		"redis":    func(ctx context.Context) error { return ytredis.Ping(ctx, rdb) },
 		"kafka":    func(ctx context.Context) error { return kafka.Ping(ctx, cfg.KafkaBrokers) },
 	})
-	nsp, clk := ns.NS(cfg.NS), clock.Real{}
-	verifier := &auth.JWT{Secret: []byte(cfg.JWTSecret), Redis: rdb, NS: nsp, Log: log}
-	httpx.Mount(e, modules(account.Deps{
-		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log, JWTSecret: []byte(cfg.JWTSecret),
-	}, ledger.Deps{
-		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log,
-		GatewaySecret: []byte(cfg.GatewaySecret), PayURL: cfg.MockGatewayURL,
-	}, bounty.Deps{
-		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log, Directory: sqlDirectory{},
-	}))
+	httpx.Mount(e, wire(cfg, pool, rdb, ns.NS(cfg.NS), clock.Real{}, log))
 
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: e, ReadHeaderTimeout: cfg.ReadyTimeout * 5}
 	errc := make(chan error, 1)

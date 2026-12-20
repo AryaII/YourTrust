@@ -4,7 +4,7 @@ Go 1.23 · Gin · pgx v5 + sqlc · golang-migrate · go-redis v9 · slog JSON lo
 
 | Path | What |
 |---|---|
-| `cmd/api` | HTTP API. `api serve` (default), `api migrate up\|down\|version`, `api healthcheck URL` |
+| `cmd/api` | HTTP API. `api serve` (default), `api migrate up\|down\|version`, `api healthcheck URL`. `wire()` builds every module; the FR-AC-8 guest matrix (`guest_*_test.go`) walks every mounted route against `api/openapi.yaml` (kin-openapi): guest-callable → never `LOGIN_REQUIRED`; every other route → 401 `LOGIN_REQUIRED` without a token, with no database or Redis work. A new route is covered automatically; a route missing from the contract fails the test |
 | `cmd/worker` | background jobs; each job file calls `register(Job{...})` from `init` (A: outbox relay, timeout scans, reconcile; B: cache/ES consumers) |
 | `internal/platform/config` | process config from `YT_*` variables (`.env.example`) |
 | `internal/platform/logging` | JSON slog: `ts level service msg request_id user_id` |
