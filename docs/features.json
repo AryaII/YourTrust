@@ -1003,8 +1003,39 @@
         "python": "test_fr_ac_1",
         "ts": "describe('FR-AC-1'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "a74f966c50de5e5fe183bf549a7799a423f0a7bd",
+        "tests": [
+          "TestFR_AC_1_RegisterLoginMe_Integration",
+          "TestFR_AC_1_LoginEmailCaseInsensitive_Integration",
+          "TestFR_AC_1_E37_EmailOrPhoneTaken_Integration",
+          "TestFR_AC_1_E37_ConcurrentRegisterOneWinner_Integration",
+          "TestFR_AC_1_E38_NicknameTaken_Integration",
+          "TestFR_AC_1_E39_RegisterInvalid_Integration",
+          "TestFR_AC_1_E39_RegisterValidation",
+          "TestFR_AC_1_E40_LoginLock_Integration",
+          "TestFR_AC_1_E40_EmailAndPhoneShareOneCounter_Integration",
+          "TestFR_AC_1_E40_ConcurrentWrongPasswords_Integration",
+          "TestFR_AC_1_E40_LoginLockRedisDown_Integration",
+          "TestFR_AC_1_E40_LoginGuardInProcess",
+          "TestFR_AC_1_E40_LoginGuardInProcessConcurrent",
+          "TestFR_AC_1_E40_LoginGuardInProcessBounded",
+          "TestFR_AC_1_E40_LoginGuardSubjectHMAC",
+          "TestFR_AC_1_E41_BannedAccount_Integration",
+          "TestFR_AC_1_RefreshRotates_Integration",
+          "TestFR_AC_1_ConcurrentRefreshOneWinner_Integration",
+          "TestFR_AC_1_RefreshFailsClosedWithoutRedis_Integration",
+          "TestFR_AC_1_Logout_Integration",
+          "TestFR_AC_1_NoSecretsInLogsOrResponses_Integration",
+          "TestFR_AC_1_PoolOfTwo_Integration",
+          "TestFR_AC_1_PasswordArgon2id",
+          "TestFR_AC_1_TokensMatchPlatformVerifier",
+          "TestFR_AC_1_MaskContact"
+        ],
+        "output": "go test -tags integration -race -count=3 -run 'TestFR_AC_1_' ./internal/account/ -> 25 PASS, 0 FAIL, 0 SKIP; ok github.com/AryaII/yourtrust/server/internal/account 3.897s",
+        "journal": "docs/journal/entries/20261220-1650-b-content-review-lock-per-account.md"
+      }
     },
     {
       "id": "FR-AC-2",

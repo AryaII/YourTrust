@@ -67,3 +67,11 @@ sql:
         <<: *gogen
         package: bountydb
         out: internal/bounty/bountydb
+  - engine: postgresql
+    schema: ../db/migrations
+    queries: internal/account/queries
+    gen:
+      go:
+        <<: *gogen
+        package: accountdb
+        out: internal/account/accountdb

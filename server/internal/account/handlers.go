@@ -1,0 +1,132 @@
+package account
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/AryaII/yourtrust/server/internal/platform/auth"
+	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
+	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
+	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
+)
+
+// maxBody bounds request bodies of this module.
+const maxBody = 8 << 10
+
+type handlers struct{ svc *Service }
+
+func (h *handlers) routes(r *httpx.Routes, v auth.Verifier) {
+	r.API.POST("/auth/register", h.register) // security: []
+	r.API.POST("/auth/login", h.login)       // security: []
+	r.API.POST("/auth/refresh", h.refresh)   // security: [] — the refresh token is the credential
+	r.API.POST("/auth/logout", auth.Required(v), h.logout)
+	r.API.GET("/me", auth.Required(v), h.getMe)
+}
+
+func badJSON() *yterr.Error {
+	return yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON 对象"})
+}
+
+// decode reads a JSON object into v. Wrong types or a non-object body are 400 VALIDATION_FAILED.
+func decode(c *gin.Context, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, maxBody))
+	if err := dec.Decode(v); err != nil {
+		httpx.WriteError(c, badJSON())
+		return false
+	}
+	return true
+}
+
+type registerBody struct {
+	Nickname string  `json:"nickname"`
+	Email    *string `json:"email"`
+	Phone    *string `json:"phone"`
+	Password string  `json:"password"`
+	Channel  string  `json:"channel"`
+}
+
+// register: POST /auth/register → 201 TokenPair. E37/E38 → 409, E39 → 400.
+func (h *handlers) register(c *gin.Context) {
+	var b registerBody
+	if !decode(c, &b) {
+		return
+	}
+	tp, err := h.svc.Register(c.Request.Context(), RegisterInput{
+		Nickname: b.Nickname, Email: b.Email, Phone: b.Phone, Password: b.Password, Channel: b.Channel,
+	})
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, tp)
+}
+
+// login: POST /auth/login → 200 TokenPair. E40 → 429 LOGIN_LOCKED, E41 → 403 ACCOUNT_BANNED.
+func (h *handlers) login(c *gin.Context) {
+	var b oapi.LoginRequest
+	if !decode(c, &b) {
+		return
+	}
+	tp, err := h.svc.Login(c.Request.Context(), b.Account, b.Password)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, tp)
+}
+
+func refreshField(c *gin.Context) (string, bool) {
+	var b oapi.RefreshRequest
+	if !decode(c, &b) {
+		return "", false
+	}
+	if b.RefreshToken == "" {
+		httpx.WriteError(c, yterr.Validation("缺少刷新令牌",
+			yterr.FieldError{Field: "refresh_token", Rule: "required", Message: "缺少刷新令牌"}))
+		return "", false
+	}
+	return b.RefreshToken, true
+}
+
+// refresh: POST /auth/refresh → 200 TokenPair (rotation).
+func (h *handlers) refresh(c *gin.Context) {
+	tok, ok := refreshField(c)
+	if !ok {
+		return
+	}
+	tp, err := h.svc.Refresh(c.Request.Context(), tok)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, tp)
+}
+
+// logout: POST /auth/logout → 200 Ok. Revokes the caller's access token and the refresh token in the body.
+func (h *handlers) logout(c *gin.Context) {
+	tok, ok := refreshField(c)
+	if !ok {
+		return
+	}
+	p, _ := auth.FromContext(c.Request.Context())
+	access := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ") // auth.Required has checked the shape
+	if err := h.svc.Logout(c.Request.Context(), p.UserID, access, tok); err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, oapi.Ok{Ok: true})
+}
+
+// getMe: GET /me → 200 UserMe.
+func (h *handlers) getMe(c *gin.Context) {
+	p, _ := auth.FromContext(c.Request.Context())
+	me, err := h.svc.Me(c.Request.Context(), p.UserID)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, me)
+}
