@@ -41,6 +41,10 @@ concurrent transition of the same bounty waits and then sees the new status. The
 rule lookup (not in the table → 409 `ILLEGAL_STATE_TRANSITION`, nothing written) → `UPDATE … WHERE id, status,
 version` (`version+1`; 0 rows → 409 `VERSION_CONFLICT`) → `bounty_events` row → the rule's postings → outbox
 `bounty.status_changed` (5 schema keys). Lock order is always bounty row → ledger accounts (ascending id).
+The postings of one rule go through `ledger.Poster.PostAll`, which locks the accounts of **all** of them in one
+ascending pass (P-SETTLE + P-RELEASE touch three accounts; locking posting by posting deadlocked two users who are
+each other's poster and taker, `TestFR_BT_2_SettleRoleSwapNoDeadlock_Integration`). `Apply` runs in a savepoint:
+on any error nothing is left behind even if the caller (a batch scan) commits.
 
 Postings (`rulePostings`): `P-REFUND` (reward only, **the fee is never returned**, FR-BT-2), `P-SETTLE` (needs a
 taker; B17 `force_complete` from `open` is refused, CI-044), `P-RELEASE` (skipped when `hold_state='none'`, i.e.

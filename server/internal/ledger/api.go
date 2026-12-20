@@ -71,6 +71,10 @@ type Result struct {
 // Poster writes postings inside the caller's transaction (the same one as the state change, AGENTS.md §8).
 type Poster interface {
 	Post(ctx context.Context, tx pgx.Tx, p Posting) (Result, error)
+	// PostAll writes the postings of one business step (for example P-SETTLE + P-RELEASE). It locks every account
+	// any of them touches in ascending id order before the first one is written, so a step with several postings
+	// never locks a lower id after a higher one (AGENTS.md §8). All or nothing: on error nothing is written.
+	PostAll(ctx context.Context, tx pgx.Tx, ps []Posting) ([]Result, error)
 }
 
 // NewPoster returns the PostgreSQL Poster. Every new posting also writes a ledger.posted outbox row in the same

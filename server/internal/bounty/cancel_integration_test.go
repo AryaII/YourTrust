@@ -18,6 +18,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/bounty/bountydb"
 	"github.com/AryaII/yourtrust/server/internal/ledger"
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
+	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/idempotency"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
@@ -409,7 +410,7 @@ func TestFR_BT_2_FeeNeverRefundedAnyTerminal_Integration(t *testing.T) {
 				require.NoError(t, err)
 			}
 			var actor *string
-			if r.Actor != ActorSystem {
+			if r.Actor == ActorUser { // system and admin (B17, no admin module yet) carry no user id
 				actor = &poster
 			}
 			var got bountydb.Bounty
@@ -462,7 +463,7 @@ func TestFR_BT_2_FeeNeverRefundedAnyTerminal_Integration(t *testing.T) {
 					_, err = h.svc.Apply(context.Background(), tx, b, trig, actor, h.clk.Now())
 					return err
 				})
-				require.Error(t, err, trig)
+				require.ErrorIs(t, err, yterr.ErrIllegalState, trig)
 			}
 			assert.Equal(t, before, h.snap(id, poster))
 		})

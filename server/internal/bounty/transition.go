@@ -66,8 +66,25 @@ func lockForTransition(ctx context.Context, tx pgx.Tx, id string) (bountydb.Boun
 //  4. the rule's ledger postings with their deterministic keys (P-RELEASE skipped when hold_state is 'none');
 //  5. bounty.status_changed outbox row.
 //
-// actorID is nil for system triggers. Any error leaves the caller's transaction to roll back.
+// actorID is nil for system and admin triggers without a user. Everything runs inside a savepoint that is rolled
+// back on any error, so an error means nothing was written even if the caller (a batch scan) goes on and commits.
 func (s *Service) Apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Trigger, actorID *string, now time.Time) (bountydb.Bounty, error) {
+	sp, err := tx.Begin(ctx) // pgx: a nested Begin is a SAVEPOINT
+	if err != nil {
+		return bountydb.Bounty{}, fmt.Errorf("transition savepoint: %w", err)
+	}
+	nb, err := s.apply(ctx, sp, b, t, actorID, now)
+	if err != nil {
+		_ = sp.Rollback(ctx)
+		return bountydb.Bounty{}, err
+	}
+	if err := sp.Commit(ctx); err != nil { // RELEASE SAVEPOINT
+		return bountydb.Bounty{}, fmt.Errorf("transition release savepoint: %w", err)
+	}
+	return nb, nil
+}
+
+func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Trigger, actorID *string, now time.Time) (bountydb.Bounty, error) {
 	from := Status(b.Status)
 	rule, ok := Lookup(from, t)
 	if !ok {
@@ -98,10 +115,9 @@ func (s *Service) Apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Tri
 		return bountydb.Bounty{}, fmt.Errorf("insert bounty event: %w", err)
 	}
 
-	for _, p := range postings {
-		if _, err := s.Poster.Post(ctx, tx, p); err != nil {
-			return bountydb.Bounty{}, fmt.Errorf("transition %s %s: %w", rule.ID, b.ID, err)
-		}
+	// PostAll locks the accounts of all postings (e.g. P-SETTLE + P-RELEASE) in one ascending pass.
+	if _, err := s.Poster.PostAll(ctx, tx, postings); err != nil {
+		return bountydb.Bounty{}, fmt.Errorf("transition %s %s: %w", rule.ID, b.ID, err)
 	}
 
 	if _, err := s.Out.Write(ctx, tx, outbox.Event{
