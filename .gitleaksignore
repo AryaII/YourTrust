@@ -1,0 +1,3 @@
+# False positive: placeholder JWT/gateway secret in a test (server/cmd/api/guest_matrix_test.go).
+# One fingerprint only. Do not add broad allowlists here.
+1840b3cc93b35aec8e29920bd37c750e2ac6b246:server/cmd/api/guest_matrix_test.go:generic-api-key:121
