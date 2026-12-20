@@ -375,7 +375,7 @@ func TestFR_BT_2_CancelPoolBound_Integration(t *testing.T) {
 // transition function the API and the scans use. In every case the platform keeps exactly the 1-point fee, the
 // poster's frozen balance returns to 0 and the hold is released; replaying the postings changes nothing.
 // B14 (P-COMPENSATE) and B16 (P-MEDIATE) ship with arbitration (M7). B17 force_complete from open has no taker to
-// settle to (docs/contract-issues.md CI-044); Apply refuses it and the test checks that nothing is written.
+// settle to (docs/contract-issues.md CI-045); Apply refuses it and the test checks that nothing is written.
 func TestFR_BT_2_FeeNeverRefundedAnyTerminal_Integration(t *testing.T) {
 	h := newHarness(t)
 	for _, r := range Rules {

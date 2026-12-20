@@ -47,7 +47,7 @@ each other's poster and taker, `TestFR_BT_2_SettleRoleSwapNoDeadlock_Integration
 on any error nothing is left behind even if the caller (a batch scan) commits.
 
 Postings (`rulePostings`): `P-REFUND` (reward only, **the fee is never returned**, FR-BT-2), `P-SETTLE` (needs a
-taker; B17 `force_complete` from `open` is refused, CI-044), `P-RELEASE` (skipped when `hold_state='none'`, i.e.
+taker; B17 `force_complete` from `open` is refused, CI-045), `P-RELEASE` (skipped when `hold_state='none'`, i.e.
 `mode=ai`; sets `hold_state='released'`, which `ck_bounties_hold_terminal` requires for a terminal row). `P-MEDIATE`
 and `P-COMPENSATE` return an error until M7.
 
@@ -57,7 +57,7 @@ Under `platform/idempotency` (replay → stored 200 + `Idempotent-Replayed: true
 `FORBIDDEN`; `Apply(TrigCancel)`: only from `open` → `cancelled`, `P-REFUND` + `P-RELEASE`, the 1-point fee stays in
 `platform_income`. Any other status → 409 `ILLEGAL_STATE_TRANSITION`. Response `BountyStatusResult {bounty_id,
 status, version}`. No `config_params` are read, so the transaction never needs a second pool connection. A bounty
-past its deadline that the B3 scan has not reached is still `open` and may be cancelled (CI-044).
+past its deadline that the B3 scan has not reached is still `open` and may be cancelled (CI-045).
 
 ## Cross-module data
 
