@@ -1,9 +1,46 @@
 package claim
 
-import "github.com/AryaII/yourtrust/server/internal/platform/httpx"
+import (
+	"log/slog"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	goredis "github.com/redis/go-redis/v9"
+
+	"github.com/AryaII/yourtrust/server/internal/platform/auth"
+	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
+	"github.com/AryaII/yourtrust/server/internal/platform/idempotency"
+	"github.com/AryaII/yourtrust/server/internal/platform/ns"
+	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
+	"github.com/AryaII/yourtrust/server/internal/platform/params"
+)
+
+// Deps are the handles the claim module needs; cmd/api builds them.
+type Deps struct {
+	Pool     *pgxpool.Pool
+	Redis    *goredis.Client // optional: in-flight idempotency marks
+	NS       ns.NS
+	Clock    clock.Clock
+	Verifier auth.Verifier
+	Log      *slog.Logger
+	Users    UserDirectory // account.Directory in production
+	Search   Searcher      // optional primary searcher (Elasticsearch, P1); PostgreSQL is always the fallback (E36)
+}
+
+// NewService builds the claim service from deps.
+func NewService(d Deps) *Service {
+	return &Service{
+		Params: params.New(d.Pool, d.Clock), Clock: d.Clock, Log: d.Log, Users: d.Users,
+		Out:    outbox.Writer{Producer: outbox.ProducerServer, Clock: d.Clock},
+		Search: FallbackSearcher{Primary: d.Search, Fallback: PGSearcher{Pool: d.Pool}, Log: d.Log},
+	}
+}
 
 // Module returns the registration of this module; cmd/api mounts it.
-func Module() httpx.Module { return httpx.Module{Name: "claim", Register: register} }
-
-// register adds this module's routes. Phase 0: none.
-func register(_ *httpx.Routes) {}
+func Module(d Deps) httpx.Module {
+	h := &handlers{
+		svc:  NewService(d),
+		idem: &idempotency.Service{Pool: d.Pool, Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
+	}
+	return httpx.Module{Name: "claim", Register: func(r *httpx.Routes) { h.routes(r, d.Verifier) }}
+}
