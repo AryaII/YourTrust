@@ -20,6 +20,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
+	"github.com/AryaII/yourtrust/server/internal/platform/jsonx"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
 	"github.com/AryaII/yourtrust/server/internal/platform/params"
@@ -95,26 +96,7 @@ func (s *Service) CreateTopup(ctx context.Context, tx pgx.Tx, userID, raw string
 }
 
 // parseIntLiteral accepts a bare JSON integer literal only (no fraction, no exponent, no quotes).
-func parseIntLiteral(raw string) (int64, bool) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || len(raw) > 18 {
-		return 0, false
-	}
-	var n int64
-	for i, c := range raw {
-		if c == '-' && i == 0 && len(raw) > 1 {
-			continue
-		}
-		if c < '0' || c > '9' {
-			return 0, false
-		}
-		n = n*10 + int64(c-'0')
-	}
-	if raw[0] == '-' {
-		n = -n
-	}
-	return n, true
-}
+var parseIntLiteral = jsonx.IntLiteral
 
 // GetTopup returns the caller's order. Another user's order is 404 (not visible to the caller).
 func (s *Service) GetTopup(ctx context.Context, userID, orderID string) (oapi.TopupOrder, error) {

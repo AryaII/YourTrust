@@ -1,0 +1,8 @@
+# 评审发现：事务内再取第二个连接会耗尽连接池 / Review found: a second pool connection inside the transaction can exhaust the pool
+- agent: a-ledger (a1) · feature: FR-BT-1 (E34, E48) · type: bug
+- context: 发布悬赏在幂等事务里调用 `Directory.Claim/Nickname` 和 `params.Reader` / publish called `Directory.Claim/Nickname` and `params.Reader` inside the idempotency transaction
+- problem: 两者都用 `pool.QueryRow`：每个请求已占一个事务连接，再等第二个；pgxpool 默认 max(4, CPU) 个连接，4 个并发发布即可全部卡死。折叠检查在事务外读，还有 TOCTOU（E34）/ both used `pool.QueryRow`: each request holds its tx connection and waits for a second; pgxpool's default is max(4, CPU), so 4 concurrent publishes can hang them all. The fold check also read outside the tx (TOCTOU, E34)
+- how found: 干净上下文评审（rule 10）只指出了 Directory；我加的 `TestFR_BT_1_SQLDirectoryPoolBound_Integration`（2 个连接、12 个并发发布）修完 Directory 后仍然卡住，才发现 `params.Reader` 缓存未命中时也取连接 / the clean-context review (rule 10) flagged only Directory; my new test (2 connections, 12 concurrent publishes) still hung after that fix, which exposed `params.Reader` taking a connection on a cache miss
+- fix: `Directory` 方法接收 `pgx.Tx`，说法行 `FOR SHARE`；`PublishConfig` 在开事务前读取全部参数。未选：调大连接池（只推迟问题）/ `Directory` methods take `pgx.Tx`, claim row `FOR SHARE`; `PublishConfig` reads all parameters before the tx. Rejected: a bigger pool (only moves the limit)
+- result: 12 个并发发布在 2 连接池上 0.36 s 内全部 201；`-race -count=3` 通过 / 12 concurrent publishes on a 2-connection pool all return 201 in 0.36 s; `-race -count=3` passes
+- follow-up: 已有的 `ledger.CreateTopup`（FR-AC-3）同样在事务内读 `params`，需要单独修 / the existing `ledger.CreateTopup` (FR-AC-3) reads `params` inside the tx the same way and needs its own fix

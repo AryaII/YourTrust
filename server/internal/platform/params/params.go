@@ -44,6 +44,18 @@ func (r *Reader) Int(ctx context.Context, key string) (int64, error) {
 	return parseInt(raw)
 }
 
+// JSON decodes the value of key into v (for structured parameters such as bounty.min_reputation_tiers).
+func (r *Reader) JSON(ctx context.Context, key string, v any) error {
+	raw, err := r.raw(ctx, key)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		return fmt.Errorf("config_params %q: %w", key, err)
+	}
+	return nil
+}
+
 func parseInt(raw []byte) (int64, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()

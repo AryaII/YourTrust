@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -43,10 +44,10 @@ import (
 )
 
 // modules is the one list of everything mounted on the API.
-func modules(ld ledger.Deps) []httpx.Module {
+func modules(ld ledger.Deps, bd bounty.Deps) []httpx.Module {
 	return []httpx.Module{
 		account.Module(), claim.Module(), vote.Module(), lookup.Module(),
-		bounty.Module(), ledger.Module(ld), arbitration.Module(),
+		bounty.Module(bd), ledger.Module(ld), arbitration.Module(),
 		review.Module(), moderation.Module(), admin.Module(), notification.Module(), ai.Module(),
 	}
 }
@@ -105,10 +106,30 @@ func healthcheck(url string) error {
 	return nil
 }
 
+// MinSecretBytes is the shortest accepted HMAC key: HS256 and HMAC-SHA256 keys shorter than the 32-byte hash output
+// weaken the MAC (RFC 7518 §3.2 requires a key of at least the hash size for HS256).
+const MinSecretBytes = 32
+
+// checkSecrets refuses to start with a missing or short secret. Without them every login-only endpoint would answer
+// 401 and every top-up callback 500; a short key is guessable. Only names and lengths are reported, never values.
+func checkSecrets(cfg config.Config) error {
+	var bad []string
+	for _, s := range []struct{ name, val string }{
+		{"YT_JWT_SECRET", cfg.JWTSecret}, {"YT_GATEWAY_SECRET", cfg.GatewaySecret},
+	} {
+		if len(s.val) < MinSecretBytes {
+			bad = append(bad, fmt.Sprintf("%s (%d bytes)", s.name, len(s.val)))
+		}
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("secrets must be at least %d bytes: %s", MinSecretBytes, strings.Join(bad, ", "))
+	}
+	return nil
+}
+
 func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
-	// fail fast: without these every login-only endpoint would answer 401 and every top-up callback 500
-	if cfg.JWTSecret == "" || cfg.GatewaySecret == "" {
-		return errors.New("YT_JWT_SECRET and YT_GATEWAY_SECRET must be set")
+	if err := checkSecrets(cfg); err != nil {
+		return err
 	}
 	pool, err := db.Open(ctx, cfg.PGDSN)
 	if err != nil {
@@ -129,6 +150,8 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	httpx.Mount(e, modules(ledger.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log,
 		GatewaySecret: []byte(cfg.GatewaySecret), PayURL: cfg.MockGatewayURL,
+	}, bounty.Deps{
+		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log, Directory: sqlDirectory{},
 	}))
 
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: e, ReadHeaderTimeout: cfg.ReadyTimeout * 5}

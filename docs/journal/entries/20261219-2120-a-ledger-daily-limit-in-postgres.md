@@ -1,0 +1,8 @@
+# 每日发布上限在 PostgreSQL 里计数，不用 Redis / Daily publish limit counted in PostgreSQL, not Redis
+- agent: a-ledger (a1) · feature: FR-BT-1 (E47, E48, E1, E45, E46) · type: deviation + trade-off
+- context: 发布悬赏 B1：校验、冻结赏金和 20% 补偿金、扣发布费、`bounty_events`、outbox 同一事务 / publish B1: validation, freeze reward and 20 % hold, charge fee, `bounty_events`, outbox in one transaction
+- problem / decision: PRD 13.4 建议用 Redis 计数“每天 20 单”；但 Redis 计数与 PG 事务不同步（回滚后计数已 +1，或 Redis 宕机时放行），而且“一天”的时区没有写 / PRD 13.4 suggests a Redis counter for "20 per day", but a Redis counter is not in the PG transaction (a rollback leaves it +1, a Redis outage lets everything through), and the day's time zone is unspecified
+- choice: 事务内 `pg_advisory_xact_lock(hashtextextended('bounty:publish:'||poster,0))` 后数 `created_at ∈ [北京当天 0 点, 次日 0 点)`，第 21 单返回 429 + `Retry-After`（到北京午夜的秒数）。顾问锁先于账户行锁获取，不会和记账成环。未选：Redis INCR（与事务不一致）、`SELECT … FOR UPDATE` 锁用户行（users 表属于 B）/ inside the tx, advisory lock then count `created_at ∈ [Beijing midnight, next midnight)`; the 21st gets 429 + `Retry-After` (seconds to Beijing midnight). The advisory lock is taken before account row locks, so no cycle with postings. Rejected: Redis INCR (not transactional), `FOR UPDATE` on the user row (users belongs to B)
+- how found: 变异测试：去掉顾问锁后 `TestFR_BT_1_E47_DailyLimitConcurrent_Integration` 30 个并发发布成功 30 个（应为 20）/ mutation test: without the advisory lock, 30 concurrent publishes all succeeded (expected 20)
+- result: 有锁时 20 成功 + 10 个 429；E48 8 个并发抢 121 积分 5 轮均为 1 成功 7 个 409；`-race -count=3` 通过 / with the lock 20 × 201 + 10 × 429; E48 8 racers for 121 points: 1 × 201 + 7 × 409 in all 5 rounds; `-race -count=3` passes
+- follow-up: CI-041（时区与 Redis 偏离、措辞）/ CI-041 (time zone, Redis deviation, wording)

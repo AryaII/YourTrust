@@ -16,8 +16,10 @@ Go 1.23 · Gin · pgx v5 + sqlc · golang-migrate · go-redis v9 · slog JSON lo
 | `internal/platform/idempotency` | `Idempotency-Key` flow (conventions §6): Redis in-flight mark + `idempotency_keys` row in the business transaction; replay, 422 on reuse |
 | `internal/platform/outbox` | write side of the transactional outbox: full envelope in `outbox_events.payload` (relay: M5) |
 | `internal/platform/auth` | `Required` middleware (guest → 401 `LOGIN_REQUIRED`, bad token → 401 `UNAUTHENTICATED`), HS256 JWT verifier (`aud=user`, revocation list in Redis); `authtest` for tests |
-| `internal/platform/params` | `config_params` reader, integers only, 30 s cache |
+| `internal/platform/params` | `config_params` reader (`Int` strict integers, `JSON` structured values), 30 s cache |
+| `internal/platform/jsonx` | strict JSON field helpers (`IntLiteral` rejects 10.5, "10", 1e1; `Object`, `String`) |
 | `internal/platform/testenv` | integration-test infrastructure from `YT_TEST_*` (build tag `integration`) |
+| `internal/bounty` | bounty state machine table B1–B17 (`state.go`), publish B1 (FR-BT-1); `api.go`: `Directory` (claims and nicknames from B, temporary adapter `cmd/api/directory.go`, CI-040); see its README |
 | `internal/ledger` | points ledger core (`api.go`: `Poster`, postings `P-TOPUP/PUBLISH/SETTLE/REFUND/RELEASE`), top-up, wallet, ledger list (FR-AC-3); see its README |
 | `internal/platform/oapi` | **generated** types from `api/openapi.yaml` (`make gen`; oapi-codegen reads a 3.0 copy made by `tools/openapi30`) |
 | `internal/<module>/` | `doc.go` + `module.go` (`Module()` registers routes). Other modules may use only what `api.go` declares |

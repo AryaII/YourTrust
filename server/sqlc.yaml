@@ -59,3 +59,11 @@ sql:
         <<: *gogen
         package: ledgerdb
         out: internal/ledger/ledgerdb
+  - engine: postgresql
+    schema: ../db/migrations
+    queries: internal/bounty/queries
+    gen:
+      go:
+        <<: *gogen
+        package: bountydb
+        out: internal/bounty/bountydb
