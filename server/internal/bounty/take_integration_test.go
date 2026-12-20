@@ -295,6 +295,8 @@ func TestFR_BT_3_E60_AIOnly_Integration(t *testing.T) {
 	h.requireRefused(h.take(human, newKey(), id), http.StatusForbidden, oapi.AIONLYBOUNTY, id, poster, before)
 
 	ai := h.aiUser()
+	// Set on purpose: E50 applies to the AI user too (reward 100 → threshold 20), and the AI account has no
+	// reputation rows of its own. Whether kind=ai should skip E50 is open (CI-A-001 point 7).
 	h.setRep(ai, "health", 20)
 	w := h.take(ai, newKey(), id)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -306,8 +308,8 @@ func TestFR_BT_3_E60_AIOnly_Integration(t *testing.T) {
 	h.requireRefused(h.take(ai, newKey(), hid), http.StatusForbidden, oapi.FORBIDDEN, hid, hp, before)
 }
 
-// docs/state-machines.md B2: a taker in excluded_taker_ids (the bounty was reopened by B9b without them, E61) gets
-// 403 FORBIDDEN; anyone else may take it. The list is written directly: B9b ships with FR-BT-5 (M3).
+// docs/state-machines.md B2: a taker in excluded_taker_ids (the bounty was reopened by B8 without them, E61) gets
+// 403 FORBIDDEN; anyone else may take it. The list is written directly: B8 ships with FR-BT-5 (M3).
 func TestFR_BT_3_ExcludedTaker_Integration(t *testing.T) {
 	h := newHarness(t)
 	poster, id := h.openBounty(10)

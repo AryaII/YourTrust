@@ -99,7 +99,7 @@ func (s *Service) Take(ctx context.Context, tx pgx.Tx, cfg TakeConfig, callerID,
 	case b.Mode != ModeAI && taker.Kind == KindAI: // B2: mode=ai ⇔ taker.kind=ai; no code of its own (CI-A-001)
 		return oapi.BountyStatusResult{}, yterr.ErrForbidden
 	}
-	if slices.Contains(b.ExcludedTakerIds, callerID) { // B9b reopened it without this taker (E61); CI-A-001
+	if slices.Contains(b.ExcludedTakerIds, callerID) { // B8 reopened it without this taker (E61); CI-A-001
 		return oapi.BountyStatusResult{}, yterr.ErrForbidden
 	}
 	if required := int64(b.MinReputation); taker.Reputation < required {

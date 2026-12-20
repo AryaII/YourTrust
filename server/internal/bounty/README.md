@@ -71,6 +71,9 @@ backstop) → `mode=ai` and caller not `kind=ai` → 403 `AI_ONLY_BOUNTY` (E60);
 lock (`bounty:take:{taker}`), then the taker's `in_progress` count ≥ limit → 409 `TAKER_LIMIT_REACHED` (E51) →
 `Apply(TrigTake)`: `open → in_progress`, `taker_id` set, no posting. Codes without a contract entry and the wording are
 in CI-A-001. Without the per-taker lock, 20 simultaneous takes by one taker ended with 14–16 in progress (limit 3).
+The lock makes the check exact for takes only: B7 (`ai_precheck → in_progress`) does not check the limit, so a taker
+who took a 4th bounty while one was in `ai_precheck` can be back at 4 `in_progress` after a failed precheck (the
+contract counts `in_progress` only; CI-A-001 point 3).
 
 ## Cross-module data
 

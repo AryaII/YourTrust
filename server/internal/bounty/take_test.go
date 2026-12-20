@@ -23,6 +23,18 @@ func TestFR_BT_3_ApplyTakeNeedsTaker(t *testing.T) {
 	assert.Contains(t, err.Error(), "take without a taker")
 }
 
+// B8 (reopen) must clear taker_id and extend excluded_taker_ids (FR-BT-5, M3). Until then Apply refuses it instead of
+// reopening with the old taker still set; nothing touches the transaction (tx is nil).
+func TestFR_BT_3_ApplyRefusesReopenUntilFRBT5(t *testing.T) {
+	s := &Service{}
+	taker := ids.NewULID()
+	b := bountydb.Bounty{ID: ids.NewULID(), PosterID: ids.NewULID(), TakerID: &taker, Status: string(StatusAIPrecheck),
+		Mode: ModeHuman, Reward: 10, CompensationHold: 2, HoldState: HoldHeld, Version: 3}
+	_, err := s.apply(context.Background(), nil, b, TrigPrecheckFailedFinal, nil, time.Now())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not implemented before FR-BT-5")
+}
+
 // B2 posts nothing and is a user action from open only (docs/state-machines.md B2).
 func TestFR_BT_3_TakeRule(t *testing.T) {
 	r, ok := Lookup(StatusOpen, TrigTake)

@@ -42,4 +42,4 @@ SELECT pg_advisory_xact_lock(hashtextextended('bounty:take:' || @taker_id::text,
 
 -- name: CountTakerInProgress :one
 -- Bounties of one taker in status in_progress (docs/state-machines.md B2, E51; idx_bounties_taker_active).
-SELECT count(*) FROM bounties WHERE taker_id = @taker_id::text AND status = 'in_progress';
+SELECT count(*) FROM bounties WHERE taker_id = @taker_id::bpchar AND status = 'in_progress';

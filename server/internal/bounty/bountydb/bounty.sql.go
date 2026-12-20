@@ -30,7 +30,7 @@ func (q *Queries) CountPublishedSince(ctx context.Context, arg CountPublishedSin
 }
 
 const countTakerInProgress = `-- name: CountTakerInProgress :one
-SELECT count(*) FROM bounties WHERE taker_id = $1::text AND status = 'in_progress'
+SELECT count(*) FROM bounties WHERE taker_id = $1::bpchar AND status = 'in_progress'
 `
 
 // Bounties of one taker in status in_progress (docs/state-machines.md B2, E51; idx_bounties_taker_active).
