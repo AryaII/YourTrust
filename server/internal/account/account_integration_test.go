@@ -307,13 +307,15 @@ func TestFR_AC_1_E37_ConcurrentRegisterOneWinner_Integration(t *testing.T) {
 func TestFR_AC_1_E40_LoginLock_Integration(t *testing.T) {
 	h := newHarness(t, opts{})
 	email, _, nick := uniq()
-	require.Equal(t, http.StatusCreated, h.register(email, "", nick, "secret123").Code)
+	w := h.register(email, "", nick, "secret123")
+	require.Equal(t, http.StatusCreated, w.Code)
+	lockKey := h.ns.RedisKey("rl", "login_lock", (&LoginGuard{Key: guardKey(testSecret)}).hash("user:"+decodeTo[tokenPair](t, w).User.ID))
 
 	for i := 1; i <= 4; i++ {
 		w := h.login(email, "wrong1234")
 		require.Equal(t, http.StatusUnauthorized, w.Code, "failure %d", i)
 	}
-	w := h.login(email, "wrong1234")
+	w = h.login(email, "wrong1234")
 	require.Equal(t, http.StatusTooManyRequests, w.Code, "5th failure locks")
 	assert.Equal(t, "LOGIN_LOCKED", errCode(t, w))
 	assert.Equal(t, "900", w.Header().Get("Retry-After"))
@@ -323,13 +325,27 @@ func TestFR_AC_1_E40_LoginLock_Integration(t *testing.T) {
 	ra, _ := strconv.Atoi(w.Header().Get("Retry-After"))
 	assert.InDelta(t, 900, ra, 5)
 
-	pttl, err := h.rdb.PTTL(context.Background(), h.ns.RedisKey("rl", "login_lock", subject(email))).Result()
+	pttl, err := h.rdb.PTTL(context.Background(), lockKey).Result()
 	require.NoError(t, err)
 	assert.InDelta(t, (15 * time.Minute).Seconds(), pttl.Seconds(), 5, "lock lives 15 minutes in Redis")
 
 	// the lock ends by itself; simulate it by removing the key (Redis time cannot be advanced)
-	require.NoError(t, h.rdb.Del(context.Background(), h.ns.RedisKey("rl", "login_lock", subject(email))).Err())
+	require.NoError(t, h.rdb.Del(context.Background(), lockKey).Err())
 	assert.Equal(t, http.StatusOK, h.login(email, "secret123").Code)
+}
+
+// E40 counts per account: failures by email and by phone add up, and the lock covers both.
+func TestFR_AC_1_E40_EmailAndPhoneShareOneCounter_Integration(t *testing.T) {
+	h := newHarness(t, opts{})
+	email, phone, nick := uniq()
+	require.Equal(t, http.StatusCreated, h.register(email, phone, nick, "secret123").Code)
+	for i := 0; i < 3; i++ {
+		require.Equal(t, http.StatusUnauthorized, h.login(email, "wrong1234").Code)
+	}
+	require.Equal(t, http.StatusUnauthorized, h.login(phone, "wrong1234").Code)
+	assert.Equal(t, http.StatusTooManyRequests, h.login(phone, "wrong1234").Code, "5th failure on the account, by any identifier")
+	assert.Equal(t, http.StatusTooManyRequests, h.login(email, "secret123").Code, "locked by email too")
+	assert.Equal(t, http.StatusTooManyRequests, h.login(phone, "secret123").Code, "and by phone")
 }
 
 // E40 under concurrency: 50 parallel wrong passwords → 4 × 401 and 46 × 429; only 5 reach the password check.
@@ -558,24 +574,29 @@ func TestFR_AC_1_PoolOfTwo_Integration(t *testing.T) {
 			assert.Equal(t, want, c, "%s #%d", name, i)
 		}
 	}
+	// decode without require: FailNow must not run in a worker goroutine; a bad body leaves a zero pair and the
+	// next step's status assertion fails instead
+	pair := func(w *httptest.ResponseRecorder) tokenPair {
+		var p tokenPair
+		_ = json.Unmarshal(w.Body.Bytes(), &p)
+		return p
+	}
 	emails := make([]string, n)
 	pairs := make([]tokenPair, n)
 	run("register", func(i int) int {
 		e, p, nk := uniq()
 		emails[i] = e
 		w := h.register(e, p, nk, "secret123")
-		if w.Code == http.StatusCreated {
-			pairs[i] = decodeTo[tokenPair](t, w)
-		}
+		pairs[i] = pair(w)
 		return w.Code
 	}, http.StatusCreated)
+	run("register conflict (E37)", func(i int) int { return h.register(emails[i], "", uniqNick(), "secret123").Code }, http.StatusConflict)
 	run("login", func(i int) int { return h.login(emails[i], "secret123").Code }, http.StatusOK)
+	run("login wrong password", func(i int) int { return h.login(emails[i], "wrong1234").Code }, http.StatusUnauthorized)
 	run("me", func(i int) int { return h.do(http.MethodGet, "/api/v1/me", pairs[i].AccessToken, nil).Code }, http.StatusOK)
 	run("refresh", func(i int) int {
 		w := h.refresh(pairs[i].RefreshToken)
-		if w.Code == http.StatusOK {
-			pairs[i] = decodeTo[tokenPair](t, w)
-		}
+		pairs[i] = pair(w)
 		return w.Code
 	}, http.StatusOK)
 	run("logout", func(i int) int {

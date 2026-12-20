@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -84,10 +83,16 @@ var (
 	phoneRe    = regexp.MustCompile(`^1[0-9]{10}$`)
 )
 
-// validEmail: one address, no display name, a dot in the domain, at most 254 characters.
+// validEmail: printable ASCII only, one address, no display name, a dot in the domain, at most 254 characters.
+// ASCII only also keeps Go's strings.ToLower and PostgreSQL's lower() in agreement (CHECK email = lower(email)).
 func validEmail(e string) bool {
-	if e == "" || utf8.RuneCountInString(e) > 254 {
+	if e == "" || len(e) > 254 {
 		return false
+	}
+	for i := 0; i < len(e); i++ {
+		if e[i] <= ' ' || e[i] > '~' {
+			return false
+		}
 	}
 	a, err := mail.ParseAddress(e)
 	if err != nil || a.Address != e || a.Name != "" {
@@ -97,7 +102,8 @@ func validEmail(e string) bool {
 	return at > 0 && strings.Contains(e[at+1:], ".") && !strings.HasSuffix(e, ".")
 }
 
-// validPassword: 8–64 characters with at least one letter and one digit (E39).
+// validPassword: 8–64 characters with at least one ASCII letter and one ASCII digit (E39; "字母和数字" read as
+// A–Z/a–z and 0–9, CI-043). Other characters are allowed in the rest of the password.
 func validPassword(p string) bool {
 	n := utf8.RuneCountInString(p)
 	if n < 8 || n > 64 {
@@ -105,8 +111,8 @@ func validPassword(p string) bool {
 	}
 	var letter, digit bool
 	for _, r := range p {
-		letter = letter || unicode.IsLetter(r)
-		digit = digit || unicode.IsDigit(r)
+		letter = letter || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		digit = digit || (r >= '0' && r <= '9')
 	}
 	return letter && digit
 }
@@ -209,21 +215,27 @@ func (s *Service) Login(ctx context.Context, account, password string) (oapi.Tok
 	if err != nil {
 		return oapi.TokenPair{}, err
 	}
-	n, retry, locked := s.Guard.Begin(ctx, account, cfg.failLimit, cfg.lock)
-	if locked {
-		return oapi.TokenPair{}, lockedErr(retry)
-	}
 	var u accountdb.User
 	if strings.Contains(account, "@") {
 		u, err = s.Q.GetUserByEmail(ctx, &account)
 	} else {
 		u, err = s.Q.GetUserByPhone(ctx, &account)
 	}
+	found := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return oapi.TokenPair{}, err
 	}
+	// one counter per account, whether it is reached by email or phone; unknown identifiers are counted by name
+	subject := "acct:" + account
+	if found {
+		subject = "user:" + u.ID
+	}
+	n, retry, locked := s.Guard.Begin(ctx, subject, cfg.failLimit, cfg.lock)
+	if locked {
+		return oapi.TokenPair{}, lockedErr(retry)
+	}
 	stored := ""
-	if err == nil && u.PasswordHash != nil {
+	if found && u.PasswordHash != nil {
 		stored = *u.PasswordHash
 	}
 	ok, err := s.Hasher.Verify(ctx, password, stored)
@@ -231,12 +243,12 @@ func (s *Service) Login(ctx context.Context, account, password string) (oapi.Tok
 		return oapi.TokenPair{}, err
 	}
 	if !ok {
-		if retry, locked := s.Guard.Failed(ctx, account, n, cfg.failLimit, cfg.lock); locked {
+		if retry, locked := s.Guard.Failed(ctx, subject, n, cfg.failLimit, cfg.lock); locked {
 			return oapi.TokenPair{}, lockedErr(retry) // E40: the limit-th failure locks and answers 429
 		}
 		return oapi.TokenPair{}, errBadCreds
 	}
-	s.Guard.Succeeded(ctx, account)
+	s.Guard.Succeeded(ctx, subject)
 	if u.Status == "banned" {
 		return oapi.TokenPair{}, errBanned
 	}

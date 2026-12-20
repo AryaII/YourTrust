@@ -93,8 +93,8 @@ var errBadHash = errors.New("stored password hash is not argon2id")
 // against a dummy hash and always fails, so the response time does not reveal whether the account exists.
 func (h *Hasher) Verify(ctx context.Context, password, encoded string) (bool, error) {
 	if encoded == "" {
-		_, _ = h.verify(ctx, password, h.dummy)
-		return false, nil
+		_, err := h.verify(ctx, password, h.dummy) // err only when ctx ended: not a failed login
+		return false, err
 	}
 	return h.verify(ctx, password, encoded)
 }

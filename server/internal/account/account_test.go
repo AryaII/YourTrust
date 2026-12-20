@@ -2,6 +2,7 @@ package account
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -33,23 +34,27 @@ func TestFR_AC_1_E39_RegisterValidation(t *testing.T) {
 		mut   func(*RegisterInput)
 		field string
 	}{
-		"nickname too short":      {func(i *RegisterInput) { i.Nickname = "a" }, "nickname"},
-		"nickname too long":       {func(i *RegisterInput) { i.Nickname = strings.Repeat("名", 21) }, "nickname"},
-		"nickname with space":     {func(i *RegisterInput) { i.Nickname = "a b c" }, "nickname"},
-		"nickname with symbol":    {func(i *RegisterInput) { i.Nickname = "abc!" }, "nickname"},
-		"bad email":               {func(i *RegisterInput) { i.Email = ptr("not-an-email") }, "email"},
-		"email display name":      {func(i *RegisterInput) { i.Email = ptr("Bob <b@x.com>") }, "email"},
-		"email without dot":       {func(i *RegisterInput) { i.Email = ptr("b@localhost") }, "email"},
-		"email too long":          {func(i *RegisterInput) { i.Email = ptr(strings.Repeat("a", 250) + "@x.cn") }, "email"},
-		"bad phone":               {func(i *RegisterInput) { i.Email, i.Phone = nil, ptr("23800000000") }, "phone"},
-		"short phone":             {func(i *RegisterInput) { i.Email, i.Phone = nil, ptr("1380000") }, "phone"},
-		"no email and no phone":   {func(i *RegisterInput) { i.Email = nil }, "email"},
-		"blank email no phone":    {func(i *RegisterInput) { i.Email = ptr("  ") }, "email"},
-		"password too short":      {func(i *RegisterInput) { i.Password = "ab12" }, "password"},
-		"password too long":       {func(i *RegisterInput) { i.Password = strings.Repeat("a1", 33) }, "password"},
-		"password without digit":  {func(i *RegisterInput) { i.Password = "abcdefgh" }, "password"},
-		"password without letter": {func(i *RegisterInput) { i.Password = "12345678" }, "password"},
-		"bad channel":             {func(i *RegisterInput) { i.Channel = "app" }, "channel"},
+		"nickname too short":       {func(i *RegisterInput) { i.Nickname = "a" }, "nickname"},
+		"nickname too long":        {func(i *RegisterInput) { i.Nickname = strings.Repeat("名", 21) }, "nickname"},
+		"nickname with space":      {func(i *RegisterInput) { i.Nickname = "a b c" }, "nickname"},
+		"nickname with symbol":     {func(i *RegisterInput) { i.Nickname = "abc!" }, "nickname"},
+		"bad email":                {func(i *RegisterInput) { i.Email = ptr("not-an-email") }, "email"},
+		"email display name":       {func(i *RegisterInput) { i.Email = ptr("Bob <b@x.com>") }, "email"},
+		"email without dot":        {func(i *RegisterInput) { i.Email = ptr("b@localhost") }, "email"},
+		"email too long":           {func(i *RegisterInput) { i.Email = ptr(strings.Repeat("a", 250) + "@x.cn") }, "email"},
+		"bad phone":                {func(i *RegisterInput) { i.Email, i.Phone = nil, ptr("23800000000") }, "phone"},
+		"short phone":              {func(i *RegisterInput) { i.Email, i.Phone = nil, ptr("1380000") }, "phone"},
+		"no email and no phone":    {func(i *RegisterInput) { i.Email = nil }, "email"},
+		"blank email no phone":     {func(i *RegisterInput) { i.Email = ptr("  ") }, "email"},
+		"password too short":       {func(i *RegisterInput) { i.Password = "ab12" }, "password"},
+		"password too long":        {func(i *RegisterInput) { i.Password = strings.Repeat("a1", 33) }, "password"},
+		"password without digit":   {func(i *RegisterInput) { i.Password = "abcdefgh" }, "password"},
+		"password without letter":  {func(i *RegisterInput) { i.Password = "12345678" }, "password"},
+		"bad channel":              {func(i *RegisterInput) { i.Channel = "app" }, "channel"},
+		"password CJK as letters":  {func(i *RegisterInput) { i.Password = "密码密码密码密码1" }, "password"},
+		"password non-ASCII digit": {func(i *RegisterInput) { i.Password = "abcdefgh١" }, "password"},
+		"email non-ASCII":          {func(i *RegisterInput) { i.Email = ptr("张三@例子.cn") }, "email"},
+		"email with space":         {func(i *RegisterInput) { i.Email = ptr("a b@x.cn") }, "email"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -116,6 +121,8 @@ func TestFR_AC_1_PasswordArgon2id(t *testing.T) {
 	full.slots <- struct{}{} // the only slot is taken
 	_, err = full.Hash(cctx, "abcd1234")
 	assert.ErrorIs(t, err, context.Canceled, "a waiting hash gives up with its context")
+	_, err = full.Verify(cctx, "abcd1234", "")
+	assert.ErrorIs(t, err, context.Canceled, "a cancelled unknown-account check is an error, not a failed login")
 }
 
 // The issuer and the platform verifier must agree (token contract, brief 2026-12-20).
@@ -184,7 +191,7 @@ func TestFR_AC_1_E40_LoginGuardInProcess(t *testing.T) {
 		_, locked = g.Failed(ctx, "u@x.cn", n, limit, lock)
 		require.False(t, locked, "failure %d does not lock", i)
 	}
-	n, _, locked := g.Begin(ctx, "U@X.CN", limit, lock) // same account, other case
+	n, _, locked := g.Begin(ctx, "u@x.cn", limit, lock)
 	require.False(t, locked)
 	retry, locked := g.Failed(ctx, "u@x.cn", n, limit, lock)
 	require.True(t, locked, "5th failure locks")
@@ -205,6 +212,41 @@ func TestFR_AC_1_E40_LoginGuardInProcess(t *testing.T) {
 	g.Succeeded(ctx, "u@x.cn")
 	n, _, _ = g.Begin(ctx, "u@x.cn", limit, lock)
 	assert.Equal(t, int64(1), n, "a success clears the count")
+}
+
+// The in-process store is bounded: when full, new subjects are refused (locked) instead of growing the map, and
+// expired entries are swept at most once a minute.
+func TestFR_AC_1_E40_LoginGuardInProcessBounded(t *testing.T) {
+	ctx := context.Background()
+	clk := clock.NewFake(time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC))
+	g := &LoginGuard{Clock: clk}
+	const lock = 15 * time.Minute
+	_, _, locked := g.Begin(ctx, "first", 5, lock) // also sets the sweep time
+	require.False(t, locked)
+	m := g.memory()
+	for i := len(m.m); i < memMax; i++ {
+		m.m[strconv.Itoa(i)] = &memEntry{n: 1, windowUntil: clk.Now().Add(lock)}
+	}
+	_, retry, locked := g.Begin(ctx, "newcomer", 5, lock)
+	assert.True(t, locked, "full map: unknown subject refused")
+	assert.Equal(t, memSweepEvery, retry)
+	n, _, locked := g.Begin(ctx, "first", 5, lock)
+	assert.False(t, locked, "known subjects still work")
+	assert.Equal(t, int64(2), n)
+
+	clk.Advance(lock)
+	_, _, locked = g.Begin(ctx, "newcomer", 5, lock)
+	assert.False(t, locked, "after the window the sweep frees the map")
+	assert.Less(t, len(m.m), 10)
+}
+
+// Subjects are keyed with HMAC: the same subject under another key gives another Redis key.
+func TestFR_AC_1_E40_LoginGuardSubjectHMAC(t *testing.T) {
+	a := (&LoginGuard{Key: []byte("k1")}).hash("acct:13800000000")
+	b := (&LoginGuard{Key: []byte("k2")}).hash("acct:13800000000")
+	assert.Len(t, a, 32)
+	assert.NotEqual(t, a, b)
+	assert.NotContains(t, a, "13800000000")
 }
 
 // 50 parallel attempts on one account: exactly `limit` reach the password check.

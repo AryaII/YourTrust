@@ -1,6 +1,8 @@
 package account
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"log/slog"
 	"runtime"
 
@@ -36,9 +38,17 @@ func NewService(d Deps) *Service {
 	return &Service{
 		Q: accountdb.New(d.Pool), Hasher: h, Tokens: &Tokens{Secret: d.JWTSecret, Clock: d.Clock},
 		Revoked: &Revocations{Redis: d.Redis, NS: d.NS},
-		Guard:   &LoginGuard{Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
+		Guard:   &LoginGuard{Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log, Key: guardKey(d.JWTSecret)},
 		Params:  params.New(d.Pool, d.Clock), Clock: d.Clock, Log: d.Log,
 	}
+}
+
+// guardKey derives the login-guard HMAC key from the JWT secret (one secret to manage; a derived key, so the JWT
+// key itself is never used for a second purpose).
+func guardKey(secret []byte) []byte {
+	m := hmac.New(sha256.New, secret)
+	m.Write([]byte("yourtrust login-guard subject v1"))
+	return m.Sum(nil)
 }
 
 // Module returns the registration of this module; cmd/api mounts it.
