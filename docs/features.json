@@ -531,8 +531,26 @@
         "python": "test_fr_bt_2",
         "ts": "describe('FR-BT-2'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "5858b75ea5096a83e28f5dfd05bfa0f1e29eaced",
+        "tests": [
+          "TestFR_BT_2_E2_CancelOpenHuman_Integration",
+          "TestFR_BT_2_E2_CancelOpenAI_NoHold_Integration",
+          "TestFR_BT_2_E2_CancelReplay_Integration",
+          "TestFR_BT_2_E2_CancelIllegalStates_Integration",
+          "TestFR_BT_2_E2_CancelConcurrent_Integration",
+          "TestFR_BT_2_CancelAccess_Integration",
+          "TestFR_BT_2_CancelPoolBound_Integration",
+          "TestFR_BT_2_FeeNeverRefundedAnyTerminal_Integration",
+          "TestFR_BT_2_SettleRoleSwapNoDeadlock_Integration",
+          "TestFR_BT_2_ApplyFailureWritesNothing_Integration",
+          "TestFR_BT_2_TerminalRulesNeverRefundFee",
+          "TestFR_BT_2_E2_CancelOnlyFromOpen"
+        ],
+        "output": "go test -tags integration -count=1 -v -run 'FR_BT_2' ./internal/bounty/ -> 12 PASS, 0 FAIL, ok github.com/AryaII/yourtrust/server/internal/bounty; -race ok; role-swap test -count=5 ok; make test-fr FR=FR-BT-2 ok",
+        "journal": "docs/journal/entries/20261220-2151-a-ledger-cancel-row-lock.md"
+      }
     },
     {
       "id": "FR-BT-3",
