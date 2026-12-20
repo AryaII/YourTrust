@@ -28,7 +28,18 @@ SELECT * FROM bounties WHERE id = $1 FOR UPDATE;
 -- name: TransitionBounty :one
 -- docs/state-machines.md §0 rule 2: conditional on the status and version that were read; 0 rows → 409.
 -- updated_at is set by the trg_bounties_touch trigger.
+-- taker_id is passed through unchanged except by B2 (take), which sets it.
 UPDATE bounties
-SET status = @to_status, hold_state = @hold_state, version = version + 1
+SET status = @to_status, hold_state = @hold_state, taker_id = @taker_id, version = version + 1
 WHERE id = @id AND status = @from_status AND version = @version
 RETURNING *;
+
+-- name: LockTakerTake :exec
+-- Serialises the takes of one taker for the in-progress count (E51), so two takes racing on different bounties
+-- cannot both see 2. Transaction-scoped. Taken after the bounty row lock and before nothing else: a take holds one
+-- bounty row, so the two locks cannot form a cycle.
+SELECT pg_advisory_xact_lock(hashtextextended('bounty:take:' || @taker_id::text, 0));
+
+-- name: CountTakerInProgress :one
+-- Bounties of one taker in status in_progress (docs/state-machines.md B2, E51; idx_bounties_taker_active).
+SELECT count(*) FROM bounties WHERE taker_id = @taker_id::text AND status = 'in_progress';

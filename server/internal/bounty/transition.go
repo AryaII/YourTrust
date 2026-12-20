@@ -61,7 +61,8 @@ func lockForTransition(ctx context.Context, tx pgx.Tx, id string) (bountydb.Boun
 // the status check below is final. In order:
 //
 //  1. look the rule up; a pair not in the table → 409 ILLEGAL_STATE_TRANSITION, nothing written;
-//  2. conditional UPDATE on (status, version), version+1, hold_state released/consumed when the rule ends the hold;
+//  2. conditional UPDATE on (status, version), version+1, hold_state released/consumed when the rule ends the hold,
+//     taker_id set to actorID by B2 (take) and kept otherwise;
 //  3. bounty_events row (who, when, from, to, reason);
 //  4. the rule's ledger postings with their deterministic keys (P-RELEASE skipped when hold_state is 'none');
 //  5. bounty.status_changed outbox row.
@@ -96,9 +97,18 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Tri
 		return bountydb.Bounty{}, err
 	}
 
+	taker := b.TakerID
+	if t == TrigTake { // B2 is the only rule that sets taker_id: the taker is the actor
+		if actorID == nil {
+			return bountydb.Bounty{}, fmt.Errorf("transition %s %s: take without a taker", rule.ID, b.ID)
+		}
+		taker = actorID
+	}
+
 	q := bountydb.New(tx)
 	nb, err := q.TransitionBounty(ctx, bountydb.TransitionBountyParams{
 		ID: b.ID, FromStatus: string(from), Version: b.Version, ToStatus: string(rule.To), HoldState: holdState,
+		TakerID: taker,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return bountydb.Bounty{}, errVersionConflict

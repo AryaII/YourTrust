@@ -29,6 +29,18 @@ func (q *Queries) CountPublishedSince(ctx context.Context, arg CountPublishedSin
 	return count, err
 }
 
+const countTakerInProgress = `-- name: CountTakerInProgress :one
+SELECT count(*) FROM bounties WHERE taker_id = $1::text AND status = 'in_progress'
+`
+
+// Bounties of one taker in status in_progress (docs/state-machines.md B2, E51; idx_bounties_taker_active).
+func (q *Queries) CountTakerInProgress(ctx context.Context, takerID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countTakerInProgress, takerID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const insertBounty = `-- name: InsertBounty :one
 INSERT INTO bounties (id, claim_id, poster_id, mode, reward, fee, compensation_hold, hold_state,
                       acceptance_criteria, min_reputation, status, deadline, created_at, updated_at)
@@ -189,16 +201,29 @@ func (q *Queries) LockPosterPublish(ctx context.Context, posterID string) error 
 	return err
 }
 
+const lockTakerTake = `-- name: LockTakerTake :exec
+SELECT pg_advisory_xact_lock(hashtextextended('bounty:take:' || $1::text, 0))
+`
+
+// Serialises the takes of one taker for the in-progress count (E51), so two takes racing on different bounties
+// cannot both see 2. Transaction-scoped. Taken after the bounty row lock and before nothing else: a take holds one
+// bounty row, so the two locks cannot form a cycle.
+func (q *Queries) LockTakerTake(ctx context.Context, takerID string) error {
+	_, err := q.db.Exec(ctx, lockTakerTake, takerID)
+	return err
+}
+
 const transitionBounty = `-- name: TransitionBounty :one
 UPDATE bounties
-SET status = $1, hold_state = $2, version = version + 1
-WHERE id = $3 AND status = $4 AND version = $5
+SET status = $1, hold_state = $2, taker_id = $3, version = version + 1
+WHERE id = $4 AND status = $5 AND version = $6
 RETURNING id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at
 `
 
 type TransitionBountyParams struct {
 	ToStatus   string
 	HoldState  string
+	TakerID    *string
 	ID         string
 	FromStatus string
 	Version    int32
@@ -206,10 +231,12 @@ type TransitionBountyParams struct {
 
 // docs/state-machines.md §0 rule 2: conditional on the status and version that were read; 0 rows → 409.
 // updated_at is set by the trg_bounties_touch trigger.
+// taker_id is passed through unchanged except by B2 (take), which sets it.
 func (q *Queries) TransitionBounty(ctx context.Context, arg TransitionBountyParams) (Bounty, error) {
 	row := q.db.QueryRow(ctx, transitionBounty,
 		arg.ToStatus,
 		arg.HoldState,
+		arg.TakerID,
 		arg.ID,
 		arg.FromStatus,
 		arg.Version,

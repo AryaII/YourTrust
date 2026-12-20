@@ -22,13 +22,22 @@ type ClaimInfo struct {
 // ErrClaimNotFound is returned by Directory.Claim when the claim does not exist.
 var ErrClaimNotFound = errors.New("claim not found")
 
-// Directory reads data owned by module B (claims, users). Until B exposes it in claim/api.go and account/api.go,
-// cmd/api provides a read-only adapter (docs/contract-issues.md CI-040).
+// TakerInfo is what B2 (take) needs to know about the would-be taker.
+type TakerInfo struct {
+	Kind       string // users.kind: "human" or "ai"
+	Reputation int64  // user_domain_reputation.score in the requested domain; 0 when the user has no row there
+}
+
+// Directory reads data owned by module B (claims, users, reputation). Until B exposes it in claim/api.go and
+// account/api.go, cmd/api provides a read-only adapter (docs/contract-issues.md CI-040).
 //
-// Both methods run on the caller's transaction tx, never on a second pool connection: a request that already holds
+// All methods run on the caller's transaction tx, never on a second pool connection: a request that already holds
 // a transaction connection and waits for another one can exhaust the pool. Claim must lock the claim row against
 // concurrent changes (FOR SHARE), so a claim cannot be folded between the check and the commit (E34).
 type Directory interface {
 	Claim(ctx context.Context, tx pgx.Tx, id string) (ClaimInfo, error) // ErrClaimNotFound when absent
 	Nickname(ctx context.Context, tx pgx.Tx, userID string) (string, error)
+	// Taker returns the kind of userID and its reputation in domain (a yt_domain code). The user exists: the caller
+	// is authenticated.
+	Taker(ctx context.Context, tx pgx.Tx, userID, domain string) (TakerInfo, error)
 }
