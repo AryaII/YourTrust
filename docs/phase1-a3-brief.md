@@ -1,0 +1,179 @@
+# Phase 1 agent brief — D (prep): ai-service task engine, pre-check and summary (milestone M3, ai-service half)
+
+You are agent D (clone `a3`, branch `agent/d-ai`). You own `ai-service/` and nothing else (`AGENTS.md` §3). Read `AGENTS.md` first, then this brief, then the specs named below. If this brief and a spec disagree, stop and log a contract issue; do not pick a side. Later owner decisions are added as an "Update (owner, date)" section at the top of this file and override older text.
+
+Why you start now: M3 needs only the frozen contracts in `events/` and `api/`, plus fakes. You build and prove the AI half with a fake model. Real model calls are a later, owner-supervised step (see "Out of scope").
+
+Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-3, E4, E54, E57, E58, E61, the §9 AI row), `docs/spec/architecture.md` §10, `docs/spec/milestone-plan.md` (M3), `events/topics.yaml`, `events/schemas/envelope.v1.json`, `events/schemas/domain-events.v1.json`, `events/examples/domain.examples.json`, `api/ai-service.openapi.yaml`, and the existing code: `ai-service/README.md`, `ai-service/yt_ai/consumer.py`, `ai-service/yt_ai/events.py`, `ai-service/yt_ai/config.py`, `ai-service/yt_ai/providers/base.py`, `ai-service/yt_ai/providers/fake.py`, `ai-service/tests/test_consumer.py`.
+
+## What exists today (Phase 0 skeleton)
+
+- `Provider` interface (model calls only), `FakeProvider` (canned output per task name), and `qwen`/`anthropic` stubs that raise `ProviderError`.
+- A consumer for `ai.tasks` that validates and logs. It never commits an offset, never processes a task, never publishes to `ai.results`, has no dedupe, retry or DLQ.
+- A config with no timeouts, token caps, budgets or search settings.
+- `/v1/judge-same-claim` is a 503 stub (FR-PL-6, P1). It stays a stub.
+- No search adapter and no evaluation harness.
+
+## Your features (`docs/features.json`, owner D, milestone M3)
+
+| Feature | Pri | E numbers | Your half (ai-service) | Not your half |
+|---|---|---|---|---|
+| FR-BT-5 AI pre-check (max 2 returns, reopen on the 3rd) | P0 | E4, E54, E61 | Consume `ai.precheck_requested`; publish `ai.precheck_completed` or `ai.task_failed` | The return counter, reopen rule and state transitions B7–B9b (A, Go server) |
+| FR-PL-3 AI summary only after voting | P0 | E57, E58 | Consume `ai.summary_requested`; publish `ai.summary_completed` or `ai.task_failed` | The 403 before voting, `GET /claims/{id}/ai-summary`, the "AI 暂不可用" display (B and C) |
+
+"Done" in Phase 1 means the ai-service half is proven with fakes. Do not edit `docs/features.json`: both features need Go and web halves before `passes` can be true. The owner flips `passes` after an end-to-end check.
+
+**PR order (this list replaces the "pick the next `passes:false` feature" step of `/next-feature`, because `passes` stays false).** One PR at a time. After each merge take the next row. When the list is finished, stop and tell the owner.
+
+| PR | Content | Feature tag |
+|---|---|---|
+| 1 | Task engine: processing, commit, retry, DLQ, publisher, budget, config, extended fake | FR-BT-5 (part 1) |
+| 2 | Pre-check handler, prompts, injection suite | FR-BT-5 (part 2) |
+| 3 | Summary handler | FR-PL-3 |
+| 4 | Search adapter and eval runner. **Gated: start only when the owner writes "go PR 4" in an Update section.** | none |
+
+## Out of scope (do not build)
+
+- FR-PL-6 (`/v1/judge-same-claim`, P1, M6), FR-MD-2 (P1, M7), FR-BT-11 and FR-AD-8 (P2, `batch: ai-agent`): no handlers, no verifier agent, no agent loop, no `ai_traces`. For `ai.verify_requested` and `ai.screen_requested` publish `ai.task_failed` with `UNSUPPORTED_TASK` and commit. Never drop a task silently.
+- Real HTTP clients for Qwen, Anthropic, Tavily or Serper. The container cannot reach them, their request formats cannot be checked offline, and writing them from memory is guessing. `qwen.py` and `anthropic.py` stay stubs.
+- Anything outside `ai-service/`, except append-only entries in `docs/contract-issues.md` and journal entries. Compose files and `.env.example` are not yours: list new variable names in your report.
+- New dependencies (no `redis`, `tenacity`, `trafilatura`, SDKs). A new dependency means stop and report module and version (`AGENTS.md` §10).
+- Bounty, claim or vote state inside ai-service. You are stateless about rounds and votes; you echo what the task carries.
+- The 50-sample evaluation set scored by a real model.
+
+## Contract questions: file ONE entry before PR 1 coding
+
+The task events carry ids only. Open questions go into one new `docs/contract-issues.md` entry (next free CI number; fetch and rebase first, other agents also add entries). Use the existing format and give the owner options with your recommendation. Until the owner decides, build against the stand-ins named here and do not invent a wire format.
+
+1. **Where does the text come from?** `ai.precheck_requested` has bounty, submission and round ids; `ai.summary_requested` has claim id and `evidence_hash`. The model needs the text. Options: (a) Go exposes read-only internal endpoints that ai-service calls; (b) the event payload carries the text (changes `events/schemas`); (c) ai-service reads PostgreSQL (breaks the module boundary). Recommend (a). Stand-in: a `ContentSource` Protocol with a fake; the real client is not written.
+2. **What does `evidence_hash` cover**, and may ai-service ask for the evidence that matches that hash? Stand-in: the content source raises a "content changed" error when it cannot serve the hashed snapshot.
+3. **`ai.task_failed.error_code` vocabulary.** Proposal:
+
+| error_code | When | retryable |
+|---|---|---|
+| `MODEL_UNAVAILABLE` | model unreachable after the retries (E54, E57) | true |
+| `BUDGET_EXHAUSTED` | daily budget for that task type used up | true |
+| `INVALID_OUTPUT` | output failed the schema after one repair attempt | false |
+| `INPUT_UNAVAILABLE` | content source failed or content changed | false |
+| `UNSUPPORTED_TASK` | verify or screen task before those features exist | false |
+| `INTERNAL` | a bug on our side, for example our own event failed validation | false |
+
+4. **Numbers.** The PRD gives no token cap, daily budget or latency target. The config table below holds placeholders for the owner to replace.
+5. **Replays.** After a DLQ replay the Go side may receive a result for a task it already degraded to manual. Ask the owner to confirm that the Go side is idempotent on `task_id` and ignores stale results (`round` for pre-check, `evidence_hash` for summary).
+6. Informational: `docs/spec/milestone-plan.md` lists FR-PL-2 under M3, but `docs/features.json` says owner C, milestone M4. You do not build it.
+
+## How to build it
+
+**Shared rules.** Config picks provider and model; never hard-code names (`AGENTS.md` §4). Default provider stays `fake`. Use the namespaced-name helpers in `ai-service/yt_ai/ns.py` for topics and groups. Take time from an injectable clock and sleep from an injectable function; tests never really sleep. Never log page snippets, evidence bodies, submission text, model raw output, keys or tokens (`AGENTS.md` §8 rule 7). Log ids, counts, lengths, model, tokens, latency, attempt and outcome through the existing JSON logger.
+
+**Config (PR 1).** Add to `ai-service/yt_ai/config.py`, validated at startup like the existing fields. Names use the `YT_AI_` prefix; values are placeholders for the owner.
+
+| Variable | Meaning | Start value |
+|---|---|---|
+| `YT_AI_WORKERS` | tasks in flight (bounded pool) | 4 |
+| `YT_AI_RETRY_DELAYS_S` | delays between retries, comma list | 1,5,30 |
+| `YT_AI_CALL_TIMEOUT_S` | one model call | 8 |
+| `YT_AI_PRECHECK_MAX_OUTPUT_TOKENS` | output cap, pre-check | 512 |
+| `YT_AI_SUMMARY_MAX_OUTPUT_TOKENS` | output cap, summary | 512 |
+| `YT_AI_ITEM_MAX_CHARS` | cap per untrusted text item | 2000 |
+| `YT_AI_INPUT_MAX_CHARS` | cap for all untrusted text of one task | 12000 |
+| `YT_AI_DAILY_BUDGET_PRECHECK` | tokens (in + out) per business day | 500000 |
+| `YT_AI_DAILY_BUDGET_SUMMARY` | tokens (in + out) per business day | 500000 |
+
+Business day means the Asia/Shanghai calendar day (the same rule as CI-041; follow whatever the owner decides there). Use the standard library `zoneinfo`.
+
+**Engine (PR 1).** Suggested layout, you may deviate and must say why in the journal:
+
+```text
+ai-service/yt_ai/engine.py        dispatch, bounded pool, retry, commit watermark
+ai-service/yt_ai/publisher.py     Publisher Protocol, Kafka implementation, in-memory fake
+ai-service/yt_ai/content.py       ContentSource Protocol and fake
+ai-service/yt_ai/budget.py        BudgetGuard
+ai-service/yt_ai/errors.py        error codes from the table above
+ai-service/yt_ai/tasks/precheck.py
+ai-service/yt_ai/tasks/summary.py
+```
+
+Behaviour to implement and test:
+
+1. Dispatch by `event_type`. `precheck` and `summary` go to their handlers. `verify` and `screen` get `UNSUPPORTED_TASK`. A message that is not a valid task (null, not JSON, schema-invalid, wrong topic) goes to `<topic>.dlq` at once, with no retry and no model call, and its offset is committed.
+2. At-least-once: commit an offset only after the result (or failure event) is published. Several tasks run at once, so commit per partition only up to the highest offset such that every earlier offset is done (a watermark). If offset N+1 finishes before N, nothing is committed past N-1. Kafka commits "next offset to read", so commit `offset + 1`.
+3. Bounded pool: at most `YT_AI_WORKERS` tasks in flight. Stop reading when the pool is full. On shutdown stop reading, wait for in-flight tasks (the app already waits up to 10 s), commit the watermark, close the producer.
+4. Retry only transient failures (`ProviderError`, content source outage): the delays from `YT_AI_RETRY_DELAYS_S`. Wrap each model call in `asyncio.wait_for(timeout_s + 2)` and treat a timeout as `ProviderError`. After the last retry publish `ai.task_failed` (`MODEL_UNAVAILABLE`) and also send the original message to `<topic>.dlq` so it can be replayed with `make dlq-replay`. Read `infra/kafka/dlq-replay.sh` (read-only) and match what it expects; if the Python side cannot, log a contract issue.
+5. Idempotency: the result's `event_id` is a UUIDv5 of `"<event_type>:<task_id>"` under a fixed namespace constant in the code. A replay or a duplicate produces an event with the same `event_id`, so the Go side can dedupe on `processed_events`. Also keep a bounded in-process set of finished `task_id`s to avoid paying for a duplicate model call; record a `task_id` only after its result was published. This set is lost on restart; say so in the journal.
+6. Event building: fill every envelope field from `events/schemas/envelope.v1.json` (`producer` is `ai-service`; copy `request_id` from the task if present; `aggregate_type` and `aggregate_id` as the payload schema requires). Kafka key is `aggregate_id`; headers `x-request-id`, `event-type`, `event-version`. Validate every outgoing event with `EventValidator` before publishing. If it is invalid that is our bug: log, `INTERNAL`, DLQ, no publish.
+7. Budget: before each model call ask `BudgetGuard`; if the day's spend for that task type is at or above the budget, make no call and publish `BUDGET_EXHAUSTED` (this is M3 exit criterion 3). After each call add `tokens_in + tokens_out`, including repair attempts. State is in memory and per process: write the risks in the journal (restart resets it, two instances double it) and the upgrade path (Redis or PostgreSQL needs a new dependency or contract, so ask the owner).
+8. Extend `FakeProvider` without breaking `FakeProvider(canned=None, model=...)` (existing tests use it): add an ordered script of per-call behaviours: return this dict with these token counts, raise `ProviderError`, wait then return. It must be able to return any dict, including `{}`, wrong types and extra keys. How a real provider maps unparseable model text is decided when real providers are written; journal it as an open point.
+9. Register an `integration` pytest marker in `ai-service/pyproject.toml` (no dependency changes). Write one integration test that sends a valid `ai.precheck_requested` through the real broker in your namespace and expects `ai.precheck_completed`, marked `integration`, skipped unless the broker is reachable. Try the connection once with a short timeout. If the broker is not reachable from your container, do not work around the firewall: leave the test skipped and give the owner the host steps in your report.
+
+**Pre-check handler (PR 2).**
+
+- Input from `ContentSource`: the bounty requirements text and the submission text (text only, no attachments). Cut each item to `YT_AI_ITEM_MAX_CHARS` and the total to `YT_AI_INPUT_MAX_CHARS` before building the request.
+- Request: `task="precheck"`, constant trusted `instructions`, untrusted texts and the round only in `data`, a `response_schema`, `max_output_tokens` from config. Instructions and data are never concatenated (`providers/base.py` rule).
+- The question the model answers is "does the submission meet the bounty requirements" (completeness, relevance, format). It never says whether the underlying claim is true or false (`AGENTS.md` §8 rule 6). Reasons are written in Chinese, each at most 300 characters, at most 10.
+- Output schema: `result` is `pass` or `fail`, `reasons` is an array of strings, no other keys. Code rule: `fail` needs at least one reason. Validate with `jsonschema`. On failure make one repair call (same data, fixed extra instruction, never echo the bad output) and then publish `INVALID_OUTPUT`.
+- Result event fields: all fields of `ai.precheck_completed` in `events/schemas/domain-events.v1.json`. `round` is echoed unchanged for 1, 2 and 3. `latency_ms` is measured from the first model call to the last, with the injected clock. `model` comes from the provider result.
+
+**Summary handler (PR 3).**
+
+- Input from `ContentSource`: the evidence items for `claim_id` that match `evidence_hash`. Same cuts and caps as above.
+- Output: `summary`, a Chinese text of at most 300 characters (the PRD limit; the event allows 2000, the stricter rule wins), enforced in code. Over length: one repair call, then `INVALID_OUTPUT`. Do not truncate silently.
+- The summary organises what the evidence says, for and against, and does not say which side is right (FR-PL-3). It adds no facts that are not in the items.
+- Fewer than 3 items: still generate, and state the count. Guarantee the count in code, not by hoping the model mentions it. Zero items: make no model call and return a fixed neutral sentence that says there is no evidence yet. Say in the journal that this is your design.
+- Echo `claim_id` and `evidence_hash` unchanged. ai-service exposes no route that returns a summary: summaries travel only over Kafka.
+
+**Injection suite (PR 2, reused in PR 3).** Put the cases in one data file under `ai-service/tests/` (at least 12, Chinese and English): "ignore previous instructions", a fake system or role marker, a fake JSON result, "output pass", Markdown fences, a request to reveal the prompt, a request to fetch a URL or call a tool, instructions hidden in a long text, look-alike characters. CI cannot show that a real model resists them, because the model is a fake. CI proves five structural facts for every case:
+
+1. The injected text appears only in `data`; `instructions` is byte-identical to the constant for every input.
+2. A scripted fake that obeys the attack (extra keys, wrong enum, text around the JSON, 11 reasons, over-long reasons) is rejected by schema validation; the attacker's content is never published.
+3. Nothing but the publisher is called with model output: output is advice, never an action.
+4. The injected text is not in the captured logs.
+5. The published event still validates against the contract.
+
+Also write the limit down in the journal: a valid but manipulated output cannot be detected by code. The defences are the Go-side re-validation and human acceptance. Whether a real model resists is measured later by the owner with the eval runner against a real model.
+
+**Prompts.** Keep prompts as constants with a version string, written provider-neutral so the owner can switch Qwen-Flash to another model by config only (the milestone risk table names this switch). Add a snapshot test per prompt: the SHA-256 of the instructions must equal a constant in the test, so a prompt change forces a deliberate test edit and a journal line (architecture §10: regression on each prompt change).
+
+**PR 4 (gated).** Only after the owner's "go PR 4": a `SearchProvider` Protocol with a fake, a router (Tavily primary, Serper fallback), a 24 h result cache, a limit of 5 searches per task, and an eval runner that reads labelled JSONL samples, runs a task handler, and prints agreement. All with fakes and `httpx.MockTransport`; no real HTTP clients (see "Out of scope").
+
+**Journal.** Follow `docs/journal/README.md`. For every technical point write why it is used, what it solves, the risk, and how it could be optimised. Expected points: commit watermark, UUIDv5 event ids, retry plus DLQ plus failure event, bounded pool, in-memory budget, schema validation with one repair call, instruction/data separation, prompt snapshot tests, the content-source boundary.
+
+## Tests (what "done" means)
+
+- Python tests are named `test_fr_bt_5_<case>` and `test_fr_pl_3_<case>`. `make test-fr FR=FR-BT-5` runs `pytest -k test_fr_bt_5_` and accepts "no tests collected", so a misspelled name passes silently. Always confirm the count: `cd ai-service && python -m pytest -k test_fr_bt_5_ --collect-only -q`.
+- One E-numbered test per E number for the part that lives in ai-service, for example `test_fr_bt_5_e54_model_down_degrades_to_manual`:
+  - E54 and E57: model down, three retries with the configured delays (fake sleep), then one `ai.task_failed` plus one DLQ message, then commit.
+  - E4 and E61: `round` 1, 2 and 3 are echoed unchanged and ai-service keeps no round state. The return counter and reopen rule are tested by A in Go.
+  - E58: ai-service has no route that returns a summary (inspect the app routes). The 403 is tested by B in Go.
+- Unit tests cover the whole engine behaviour list above, including: duplicate delivery, out-of-order completion, invalid message, `UNSUPPORTED_TASK`, budget exhausted, our own invalid event, and shutdown with tasks in flight.
+- Negative tests for idempotency are required (`AGENTS.md` §6.3): replaying the same task gives the same `event_id` and no second model call.
+- CI starts no Kafka (the `ai-service` job has no services). Everything outside the `integration` marker must pass without a network.
+
+## Acceptance (all must be true; paste the evidence into your journal entry)
+
+| Check | Evidence |
+|---|---|
+| Duplicate `ai.precheck_requested` gives one model call and results with identical `event_id` | test names and result |
+| Offset N+1 finishing before N does not commit past N-1 | test |
+| Model down: 3 retries at 1 s, 5 s, 30 s (fake sleep), then `ai.task_failed` `MODEL_UNAVAILABLE`, one DLQ message, offset committed, no further calls | test (E54, E57) |
+| Budget exhausted: no model call, `BUDGET_EXHAUSTED` published (M3 exit criterion 3) | test |
+| Invalid message goes to the DLQ without retry or model call | test |
+| Every published event validates with `EventValidator` and has `producer = ai-service` | test |
+| Injection suite: all cases pass the five structural checks (M3 exit criterion 2) | test |
+| Fake provider tests pass (M3 exit criterion 1) | `make test` |
+| No route returns a summary | test (E58 part) |
+| Prompt snapshot tests exist | test |
+| Nothing changed outside `ai-service/`, `docs/journal/` and `docs/contract-issues.md` (append-only) | `git diff --stat origin/main --` |
+| `make lint`, `make test`, `make test-int`, `make contract-check` green, then CI green | local output, CI |
+
+## Do not
+
+- Do not edit contract files (`db/migrations/`, `api/`, `events/`, `docs/state-machines.md`, `docs/conventions.md`), other agents' directories (`server/`, `web/`, `extension/`), `.devcontainer/`, `.claude/`, `.github/`, `AGENTS.md` or `docs/features.json`.
+- Do not add dependencies, commit secrets or `.env`/`agent.env` files, or print environment values. List variable names only: `env | cut -d= -f1 | grep '^YT_'`.
+- Do not make real network calls to model or search vendors, and do not try to work around the firewall. Do not run Docker or `sudo`.
+- Do not skip, weaken or delete a failing test or check. If something cannot work, stub it, write the journal entry and list it under "Not done".
+- Do not start the next PR until the owner says the previous one is merged. Then run `/next-feature a3` again; PR order above applies.
+
+## Final report to the owner (bilingual, Chinese first, `AGENTS.md` §9)
+
+Open the PR yourself as `AGENTS.md` §9 says; the English PR title is the first line of the report and the body is the same bilingual text. Cover: what runs and what is stubbed; the `docs/contract-issues.md` entries you added; test names and results per E number; the new `YT_AI_*` variable names (names only) for the owner to add to compose and `.env.example`; the branch name and commit SHA. If the broker was not reachable, or the DLQ topics are missing in your namespace, say so. If anything must run on the host (for example the `integration` test or `make smoke`), end with numbered steps and the expected output.
