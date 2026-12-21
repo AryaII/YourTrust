@@ -39,7 +39,8 @@ func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 }
 
 // acceptBountyResult: POST /bounties/{bounty_id}/accept (x-idempotent), B10 by the poster. Timing is read before the
-// transaction opens (AGENTS.md §8). A body is not required; one that is present must be JSON.
+// transaction opens (AGENTS.md §8). The operation has no request body; whatever is sent is only part of the
+// idempotency fingerprint.
 func (h *handlers) acceptBountyResult(c *gin.Context) {
 	body, err := idempotency.ReadBody(c, maxBody)
 	if err != nil {

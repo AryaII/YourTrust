@@ -576,14 +576,22 @@ func TestFR_BT_6_AutoAcceptConcurrentScans_Integration(t *testing.T) {
 	for _, n := range totals {
 		sum += n
 	}
-	assert.GreaterOrEqual(t, sum, len(ps))
+	assert.Equal(t, len(ps), sum, "each bounty is completed by exactly one scan")
 	requireLedgerInvariants(t, h.pool)
 }
 
 // No second pool connection inside the transaction (AGENTS.md §8): with a pool of 2 connections, 12 concurrent
-// requests (6 accepts, 6 rejects) and a scan all finish.
+// requests (6 accepts, 6 rejects) and a scan that auto-accepts 6 due bounties at the same time all finish. The clock
+// runs 60 days back (as the other scan tests) so the scan only reaches bounties of such a clock.
 func TestFR_BT_6_PoolBound_Integration(t *testing.T) {
 	h := buildHarnessPool(t, true, 2)
+	h.clk.Set(pastBase())
+	var due []string
+	for i := 0; i < 6; i++ {
+		_, _, id := h.awaitingAcceptance(10)
+		due = append(due, id)
+	}
+	h.clk.Set(*h.dueOf(due[len(due)-1])) // the 6 are due now; the 12 below are not
 	type job struct{ poster, id string }
 	var jobs []job
 	for i := 0; i < 12; i++ {
@@ -611,13 +619,20 @@ func TestFR_BT_6_PoolBound_Integration(t *testing.T) {
 		}(i, j)
 	}
 	wg.Add(1)
+	var scanned int
 	go func() {
 		defer wg.Done()
-		_, err := h.workerSvc().AutoAccept(ctx, h.pool, 50)
+		var err error
+		scanned, err = h.workerSvc().AutoAccept(ctx, h.pool, 2) // 3 pages of 2: the cursor runs under pool pressure too
 		assert.NoError(t, err)
 	}()
 	wg.Wait()
-	t.Logf("12 accept/reject calls and a scan on a 2-connection pool took %s", time.Since(start).Round(10*time.Millisecond))
+	t.Logf("12 accept/reject calls and a scan of 6 due bounties on a 2-connection pool took %s", time.Since(start).Round(10*time.Millisecond))
 	require.Equal(t, map[int]int{http.StatusOK: 12}, codes, "pool exhausted: requests starved for 30 s")
+	assert.GreaterOrEqual(t, scanned, len(due))
+	for _, id := range due {
+		assert.Equal(t, "completed", h.count2status(id))
+		assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounty_events WHERE bounty_id=$1 AND reason='auto_accepted'`, id))
+	}
 	requireLedgerInvariants(t, h.pool)
 }

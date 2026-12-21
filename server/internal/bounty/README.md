@@ -112,14 +112,16 @@ is read before the transaction opens and passed to `ApplyWith`, which sets the c
 start the 48 h acceptance timer (`due_at`, B9b also `ai_precheck_skipped`), B10 sets `result_public_at = now + 30 d`,
 B11 stores `reject_reason` and starts the 48 h response timer of FR-BT-7. `due_at` is NULL in every state except
 `pending_acceptance` and `rejected`, so leaving them clears it. A rule that needs timing (or B11 without a reason)
-refuses to run. `Apply` is `ApplyWith` without effects.
+refuses to run. `Apply` is `ApplyWith` without effects. `TimingConfig` requires all three parameters to be positive:
+one bad value in `config_params` stops B9, B9b, B10 and B11 together (a 500 and a failing scan, not a wrong timer).
 
 - **Accept** (poster only): lock the row (404) → not the poster (the taker included) → 403 `FORBIDDEN` → `ApplyWith(TrigAccept)`:
   only from `pending_acceptance` (else 409 `ILLEGAL_STATE_TRANSITION`), `completed`, `P-SETTLE` (reward to the
   taker) + `P-RELEASE` (hold back; skipped for `mode=ai`), fee kept. Allowed after `due_at` until the scan has moved
   the bounty: the money is the same as the auto-accept.
 - **Reject** (poster only): `ParseReject` (reason 10–500 characters after trimming, no control characters except line
-  breaks and tabs; 400 `reason`) → lock → 403 → status not `pending_acceptance` → 409 → `now >= due_at` → 409
+  breaks and tabs; 400 `reason`) → lock → 403 → status not `pending_acceptance` → 409 → `due_at` NULL (cannot
+  happen after B9 or B9b) → 500, never a silent pass → `now >= due_at` → 409
   `ILLEGAL_STATE_TRANSITION` "验收期已过，系统已视为验收通过" (deemed accepted; CI-A-005) → `ApplyWith(TrigReject)`: `rejected`, no posting.
 - **Auto-accept scan** `AutoAccept(ctx, pool, limit)`, job `bounty-acceptance-scan` every 30 s in `cmd/worker/bounty_jobs.go`:
   the same shape as the deadline scan (both now use `scanEach`): unlocked candidate list paged on `(due_at, id)`
