@@ -20,6 +20,8 @@ func TestFR_CL_3_ParseComment(t *testing.T) {
 
 	_, err = ParseComment([]byte(`{"body":"好"}`))
 	require.NoError(t, err, "1 character is the minimum")
+	_, err = ParseComment([]byte(`{"body":"👍🏻\u200d"}`))
+	require.NoError(t, err, "a visible character with a joiner is fine")
 
 	for name, c := range map[string]struct{ body, want string }{
 		"empty":             {`{"body":""}`, "body:length"},
@@ -31,6 +33,9 @@ func TestFR_CL_3_ParseComment(t *testing.T) {
 		"bell character":    {`{"body":"a\u0007b"}`, "body:charset"},
 		"NUL":               {`{"body":"a\u0000b"}`, "body:charset"},
 		"lone CR":           {`{"body":"a\rb"}`, "body:charset"},
+		"zero width only":   {`{"body":"\u200b\u200b"}`, "body:length"},
+		"bidi override":     {`{"body":"abc\u202edef"}`, "body:charset"},
+		"bidi isolate":      {`{"body":"abc\u2067def"}`, "body:charset"},
 		"not JSON":          {`{`, "body:json"},
 		"array, not object": {`["x"]`, "body:json"},
 	} {

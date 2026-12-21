@@ -38,7 +38,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (time.Ti
 }
 
 const getNicknames = `-- name: GetNicknames :many
-SELECT id, nickname FROM users WHERE id = ANY($1::text[])
+SELECT id, nickname FROM users WHERE id = ANY($1::bpchar[])
 `
 
 type GetNicknamesRow struct {
@@ -46,7 +46,8 @@ type GetNicknamesRow struct {
 	Nickname string
 }
 
-// Directory.Nicknames: public nicknames of a page of authors in one read (listComments).
+// Directory.Nicknames: public nicknames of a page of authors in one read (listComments). bpchar[] matches the
+// char(26) primary key, so the index is used (text[] would cast the column).
 func (q *Queries) GetNicknames(ctx context.Context, ids []string) ([]GetNicknamesRow, error) {
 	rows, err := q.db.Query(ctx, getNicknames, ids)
 	if err != nil {

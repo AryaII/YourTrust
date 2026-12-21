@@ -143,12 +143,13 @@ func (h *handlers) listComments(c *gin.Context) {
 }
 
 // createComment: POST /claims/{claim_id}/comments (x-idempotent) → 201 Comment. Active: a banned account gets 403
-// ACCOUNT_BANNED. The id and the body are checked before the idempotency run; the claim is checked inside it.
+// ACCOUNT_BANNED. The id and the body are checked before the idempotency run; the claim is checked inside it. A
+// malformed id is 404 like an unknown one (conventions §1).
 func (h *handlers) createComment(c *gin.Context) {
 	p, _ := auth.FromContext(c.Request.Context())
 	claimID := c.Param("claim_id")
 	if !ids.ValidULID(claimID) {
-		httpx.WriteError(c, yterr.Validation("说法编号不正确", yterr.FieldError{Field: "claim_id", Rule: "ulid", Message: "说法编号不正确"}))
+		httpx.WriteError(c, errNotFound)
 		return
 	}
 	body, err := idempotency.ReadBody(c, maxCommentBody+1)

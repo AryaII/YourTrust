@@ -38,15 +38,32 @@ func ParseComment(body []byte) (string, error) {
 		return "", bad("length", lenMsg)
 	}
 	v = strings.TrimSpace(strings.ReplaceAll(v, "\r\n", "\n"))
-	if n := utf8.RuneCountInString(v); n < 1 || n > CommentMax {
+	if n := utf8.RuneCountInString(v); n < 1 || n > CommentMax || !hasVisible(v) {
 		return "", bad("length", lenMsg)
 	}
 	for _, r := range v {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+		if (unicode.IsControl(r) && r != '\n' && r != '\t') || isBidiControl(r) {
 			return "", bad("charset", "评论不能包含控制字符")
 		}
 	}
 	return v, nil
+}
+
+// isBidiControl reports the bidirectional embedding, override and isolate characters (U+202A–U+202E,
+// U+2066–U+2069): they can flip how the rest of a comment is displayed.
+func isBidiControl(r rune) bool {
+	return (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069)
+}
+
+// hasVisible reports whether s has a character that is neither white space nor an invisible format character (Cf,
+// for example U+200B zero width space): a comment made only of those would show as empty.
+func hasVisible(s string) bool {
+	for _, r := range s {
+		if !unicode.IsSpace(r) && !unicode.Is(unicode.Cf, r) {
+			return true
+		}
+	}
+	return false
 }
 
 // commentCreated is the payload of comment.created (events/schemas/domain-events.v1.json). It never carries the
@@ -65,7 +82,8 @@ func comment(id, claimID, userID, nick, body string, at time.Time) oapi.Comment 
 
 // CreateComment stores userID's comment on claimID in tx with its comment.created outbox row. The claims row is read
 // FOR SHARE (Directory.Claim), so a fold that runs at the same time waits for this commit, and a comment after the
-// fold is refused with 409 CLAIM_FOLDED (E34). The claims row is not updated: comment_count and last_activity_at on
+// fold is refused: 409 CLAIM_FOLDED (E34) for the author, 404 for anyone else, so a non-author cannot learn which
+// claims are folded (the same rule as getClaim). The claims row is not updated: comment_count and last_activity_at on
 // it are the hot-list job's copies (CI-B-003 (5)); getClaim counts the rows.
 func (s *Service) CreateComment(ctx context.Context, tx pgx.Tx, claimID, userID, body string, now time.Time) (oapi.Comment, error) {
 	c, err := Directory{}.Claim(ctx, tx, claimID)
@@ -76,6 +94,9 @@ func (s *Service) CreateComment(ctx context.Context, tx pgx.Tx, claimID, userID,
 		return oapi.Comment{}, err
 	}
 	if c.Folded {
+		if c.CreatorID != userID {
+			return oapi.Comment{}, errNotFound // a folded claim exists only for its author (visible, CI-B-004 (3))
+		}
 		return oapi.Comment{}, errClaimFolded
 	}
 	row, err := claimdb.New(tx).InsertComment(ctx, claimdb.InsertCommentParams{

@@ -246,7 +246,7 @@ func TestFR_CL_3_CreateCommentRefused_Integration(t *testing.T) {
 		{"bad token", "nope", c, "", ok, 401, "UNAUTHENTICATED"},
 		{"banned", banned, c, "", ok, 403, "ACCOUNT_BANNED"},
 		{"no idempotency key", u, c, "-", ok, 400, "IDEMPOTENCY_KEY_REQUIRED"},
-		{"malformed claim id", u, "not-a-ulid", "", ok, 400, "VALIDATION_FAILED"},
+		{"malformed claim id (conventions §1)", u, "not-a-ulid", "", ok, 404, "NOT_FOUND"},
 		{"unknown claim", u, ids.NewULID(), "", ok, 404, "NOT_FOUND"},
 		{"empty", u, c, "", commentBody("   "), 400, "VALIDATION_FAILED"},
 		{"501 characters", u, c, "", commentBody(strings.Repeat("字", CommentMax+1)), 400, "VALIDATION_FAILED"},
@@ -267,29 +267,40 @@ func TestFR_CL_3_CreateCommentRefused_Integration(t *testing.T) {
 	require.Equal(t, http.StatusCreated, w.Code, "500 characters is the maximum")
 }
 
-// TestFR_CL_3_E34_CommentOnFoldedClaim_Integration: a comment on a folded claim answers 409 CLAIM_FOLDED
-// "该说法已折叠" and writes nothing (E34, the comment row of the table in vote's TestFR_CL_4_E34_FoldedClaim).
+// TestFR_CL_3_E34_CommentOnFoldedClaim_Integration: a comment on a folded claim writes nothing. Its author gets 409
+// CLAIM_FOLDED "该说法已折叠" (E34, the comment row of the table in vote's TestFR_CL_4_E34_FoldedClaim); anyone else
+// gets 404 as from getClaim, so a non-author cannot tell a folded claim from a missing one (CI-B-004 (3)).
 func TestFR_CL_3_E34_CommentOnFoldedClaim_Integration(t *testing.T) {
 	h := newHarness(t, 0, nil)
-	author := h.user()
+	author, other := h.user(), h.user()
 	f := testenv.NewClaim(t, h.pool, author, true).ID
-	for _, u := range []string{author, h.user()} {
-		w := h.comment(u, f, "", commentBody("折叠后不能评论"))
-		require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	for _, tc := range []struct {
+		user, code, msg string
+		status          int
+	}{
+		{author, "CLAIM_FOLDED", "该说法已折叠", http.StatusConflict},
+		{other, "NOT_FOUND", "说法不存在或已被删除", http.StatusNotFound},
+	} {
+		w := h.comment(tc.user, f, "", commentBody("折叠后不能评论"))
+		require.Equal(t, tc.status, w.Code, w.Body.String())
 		e := errorOf(t, w)
-		require.Equal(t, "CLAIM_FOLDED", e.Code)
-		require.Equal(t, "该说法已折叠", e.Message)
-		require.Equal(t, 0, h.count(`SELECT count(*) FROM idempotency_keys WHERE user_id = $1`, u))
+		require.Equal(t, tc.code, e.Code)
+		require.Equal(t, tc.msg, e.Message)
+		require.Equal(t, 0, h.count(`SELECT count(*) FROM idempotency_keys WHERE user_id = $1`, tc.user))
 	}
+	unknown := h.comment(other, ids.NewULID(), "", commentBody("不存在的说法"))
+	require.Equal(t, http.StatusNotFound, unknown.Code)
+	require.Equal(t, apiErr{Code: "NOT_FOUND", Message: "说法不存在或已被删除"}, errorOf(t, unknown), "same answer as a folded claim")
 	require.Equal(t, 0, h.count(`SELECT count(*) FROM comments WHERE claim_id = $1`, f))
 	require.Empty(t, h.outbox(f))
 }
 
 // TestFR_CL_3_E34_FoldDuringComment_Integration: the claim row is read FOR SHARE, so a fold that holds the row makes
-// the comment wait; once the fold commits the comment sees status folded and answers 409.
+// the comment wait; once the fold commits the comment sees status folded and answers 409 (the author comments).
 func TestFR_CL_3_E34_FoldDuringComment_Integration(t *testing.T) {
 	h := newHarness(t, 0, nil)
-	c, u := testenv.NewClaim(t, h.pool, h.user(), false).ID, h.user()
+	u := h.user()
+	c := testenv.NewClaim(t, h.pool, u, false).ID
 	ctx := context.Background()
 	fold, err := h.pool.Begin(ctx)
 	require.NoError(t, err)

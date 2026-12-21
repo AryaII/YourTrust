@@ -13,7 +13,7 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
 | `createClaim` | `POST /api/v1/claims` | `gates.Active()` (banned → 403 `ACCOUNT_BANNED`), `Idempotency-Key`. Title trimmed, 5–120 characters, no control characters; `domain` from the 9 codes; `source_url` optional (normalised with `lookup.NormalizeURL`); `via` optional, default `web` (CI-B-001). 201 `ClaimDetail` |
 | `getClaim` | `GET /api/v1/claims/{claim_id}` | `gates.Optional()`: guests allowed, a token that is sent but bad → 401. Malformed or unknown id → 404. A folded claim is shown to its author only (PRD 13 "仅作者和后台"); others get 404. 200 `ClaimDetail` |
 | `listComments` | `GET /api/v1/claims/{claim_id}/comments` | `gates.Optional()`. Visible comments, newest first (`created_at DESC, id DESC`); `page`, `page_size` (≤ 50), depth ≤ 10 000; folded comments hidden; same 404 rules as `getClaim` |
-| `createComment` | `POST /api/v1/claims/{claim_id}/comments` | `gates.Active()`, `Idempotency-Key`. Body trimmed, 1–500 characters, `\r\n` → `\n`, line break and tab allowed, other control characters refused. Unknown claim 404, folded claim 409 `CLAIM_FOLDED` (E34). AI accounts may comment. 201 `Comment` |
+| `createComment` | `POST /api/v1/claims/{claim_id}/comments` | `gates.Active()`, `Idempotency-Key`. Body trimmed, 1–500 characters, `\r\n` → `\n`, line break and tab allowed, other control characters and bidi overrides/isolates refused, a body of only white space or invisible format characters (U+200B…) counts as empty. Malformed or unknown claim 404 (conventions §1); folded claim: 409 `CLAIM_FOLDED` (E34) for its author, 404 for anyone else (same as `getClaim`). AI accounts may comment. 201 `Comment` |
 
 ## How it works
 
@@ -61,4 +61,4 @@ integration: guest view, two independent bars, visibility and 404s, actions by v
 its outbox row, refusals (E14, bad token, banned, no key, bad id, unknown claim, invalid bodies), E34 on a folded claim
 and a fold racing a comment, idempotent replay and 12-way race, pool of 2 with 36 concurrent requests, list paging and
 folded comments). `cmd/api`: `TestFR_CL_3_ClaimPageProductionWiring_Integration` (castVote → getClaim on the real
-wiring) and `createComment` in `TestCI_B_001_BannedWritesRefused_Integration`.
+wiring), `TestFR_CL_3_ClaimPagePoolOfTwo_Integration` (pool of 2 with the pool-backed ban reads of production) and `createComment` in `TestCI_B_001_BannedWritesRefused_Integration`.

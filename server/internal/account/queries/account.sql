@@ -20,5 +20,6 @@ SELECT type, COALESCE(domain::text, '')::text AS domain FROM certifications -- '
 WHERE user_id = @user_id AND status = 'approved' ORDER BY created_at, id;
 
 -- name: GetNicknames :many
--- Directory.Nicknames: public nicknames of a page of authors in one read (listComments).
-SELECT id, nickname FROM users WHERE id = ANY(@ids::text[]);
+-- Directory.Nicknames: public nicknames of a page of authors in one read (listComments). bpchar[] matches the
+-- char(26) primary key, so the index is used (text[] would cast the column).
+SELECT id, nickname FROM users WHERE id = ANY(@ids::bpchar[]);
