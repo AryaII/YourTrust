@@ -42,6 +42,9 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "ASYNC", "RUF"]
 ignore = ["S101"]  # assert is fine in tests
+# Full-width CJK punctuation in Chinese product strings and prompts (AGENTS.md: product text is Chinese). Only these
+# marks are allowed; RUF001-003 still flag every other look-alike character.
+allowed-confusables = ["，", "：", "；", "（", "）", "？", "！"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S105", "S106"]  # fake tokens in tests

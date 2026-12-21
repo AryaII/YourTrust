@@ -1,7 +1,10 @@
 """Model provider interface. Every model call goes through a Provider; the concrete one is chosen by config.
 
 Rules (AGENTS.md §8): instructions and untrusted data are separate fields and are never concatenated by callers;
-the output is validated against `response_schema` by the caller before use; the output is advice, never an action;
+the output is validated against `response_schema` by the caller before use (and repaired once by the task handler);
+a provider that gets model text it cannot parse as one JSON object must return `output={}` with the real token counts
+and not raise ProviderError, so the text takes the repair path, not the transient retry path (ProviderError means
+only "the model could not be called"); the output is advice, never an action;
 providers must not give true/false judgements on claims (that is enforced by the task prompts, not here).
 """
 

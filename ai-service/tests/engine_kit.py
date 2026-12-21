@@ -188,6 +188,14 @@ def precheck_task(n: int = 1, round_: int = 1, request_id: str | None = "req-000
     }
 
 
+def distinct_precheck_task(n: int = 1, round_: int = 1) -> dict[str, Any]:
+    """Like precheck_task, but task, bounty and submission ids differ, so a swapped id is caught (review finding)."""
+    ev = precheck_task(n, round_)
+    ev["aggregate_id"] = ulid(1000 + n)
+    ev["payload"].update(task_id=ulid(n), bounty_id=ulid(1000 + n), submission_id=ulid(2000 + n))
+    return ev
+
+
 def raw(event: Mapping[str, Any]) -> bytes:
     return json.dumps(event).encode()
 
