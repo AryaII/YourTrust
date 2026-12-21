@@ -61,14 +61,14 @@ jobs:
           for f in $(ls db/migrations/*.down.sql | sort -r); do psql "$DATABASE_URL" -q -v ON_ERROR_STOP=1 -f "$f"; done
       - uses: actions/setup-go@v5
         with: { go-version: "1.23", cache-dependency-path: server/go.sum }
-      - name: make migrate / migrate-down twice / migrate (Go runner, golang-migrate)
+      - name: make migrate / roll back every migration / migrate (Go runner, golang-migrate)
         run: |
           count() { psql "$DATABASE_URL" -At -c "$1"; }
           tables="select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind in ('r','p') and not c.relispartition"
           make migrate
           echo "tables=$(count "$tables") config=$(count 'select count(*) from config_params') accounts=$(count 'select count(*) from ledger_accounts') default_partition=$(count "select count(*) from pg_class where relname='telemetry_events_default'")"
           test "$(count "$tables")" = 44 && test "$(count 'select count(*) from config_params')" = 85 && test "$(count 'select count(*) from ledger_accounts')" = 3
-          make migrate-down && make migrate-down
+          for f in db/migrations/*.up.sql; do make migrate-down; done   # one step down per migration
           test "$(count "$tables")" = 0
           make migrate
           test "$(count "$tables")" = 44
@@ -77,6 +77,18 @@ jobs:
   server:
     runs-on: ubuntu-24.04
     defaults: { run: { working-directory: server } }
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: yt, POSTGRES_PASSWORD: ci-only-password, POSTGRES_DB: yt_ci }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U yt" --health-interval 5s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -87,6 +99,12 @@ jobs:
       - uses: golangci/golangci-lint-action@v6
         with: { version: v1.62.2, working-directory: server }
       - run: go test -race ./...
+      - name: integration tests (PostgreSQL and Redis from the job services)
+        env:
+          YT_NS: ci
+          YT_TEST_PG_DSN: postgres://yt:ci-only-password@localhost:5432/yt_ci?sslmode=disable
+          YT_TEST_REDIS_ADDR: localhost:6379
+        run: go test -tags integration -count=1 -p 1 ./...
       - run: go run ./tools/lintdeps .
       - name: generated API types are up to date
         working-directory: .
