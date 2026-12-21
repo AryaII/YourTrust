@@ -1,0 +1,9 @@
+# 证据：材料校验放在幂等检查之后、行锁之前 / Evidence: material checks after the idempotency check, before row locks
+- agent: b-content
+- feature: FR-CL-5 (E31, E32, E34, E52)
+- type: trade-off, bug (found in review)
+- context（中）：做 `createEvidence`、`listEvidences`；材料需要 MinIO。负责人决定先上 `MaterialVerifier` 接口，生产用 `NoMaterials`，MinIO 下一个 PR 做，FR-CL-5 先不标通过。/ (EN) Building `createEvidence` and `listEvidences`; materials need MinIO. Owner: ship the `MaterialVerifier` interface now, `NoMaterials` in production, MinIO next PR, FR-CL-5 not passed yet.
+- problem（中）：初版在幂等检查之前校验材料。评审指出：已提交的请求响应丢了，客户端重试时若 MinIO 已宕，会得到 400 而不是保存的 201，于是换新 key 重发，产生重复证据。/ (EN) The first version verified materials before the idempotency check. Review: if a committed request's answer is lost and MinIO is down on retry, the client gets 400 instead of the stored 201, posts again with a new key, and creates a duplicate.
+- fix（中）：处理器直接调用 `idempotency.Run`，校验放在回调的第一步、锁说法行之前：缺 key、key 复用（422）、重放都不再访问对象存储。代价：校验期间占着一个连接（只锁本请求自己的 key 行），由校验器的短超时兜住。重放时重新签发下载链接，避免返回过期链接。/ (EN) The handler calls `idempotency.Run` itself and verifies first inside the callback, before the claim row is locked: a missing key, a reused key (422) and a replay never reach the object store. Cost: one connection is held during the check (only this request's own key row is locked), bounded by the verifier's short timeout. A replay re-signs download links so it never returns an expired one.
+- result（中）：`TestFR_CL_5_ReplayWithoutObjectStore_Integration` 证明存储宕机时重放仍得到 201；共 19 个 `TestFR_CL_5_*` 测试全绿；E32 用计数服务器证明从不抓取链接。/ (EN) `TestFR_CL_5_ReplayWithoutObjectStore_Integration` shows a replay still gets 201 with the store down; all 19 `TestFR_CL_5_*` tests are green; E32 proves with a counting server that the link is never fetched.
+- follow-up（中）：CI-B-006（MinIO、presign、键名、`tips_total` 读取接口、同一对象能否用于多条证据）。/ (EN) CI-B-006 (MinIO, presign, key format, a `tips_total` reader, whether one object may back several evidence items).

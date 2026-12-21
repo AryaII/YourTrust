@@ -280,6 +280,86 @@ func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (I
 	return i, err
 }
 
+const insertEvidence = `-- name: InsertEvidence :one
+INSERT INTO evidences (id, claim_id, author_id, stance, body, source_url, has_material, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
+RETURNING id, claim_id, author_id, stance, body, source_url, status, created_at
+`
+
+type InsertEvidenceParams struct {
+	ID          string
+	ClaimID     string
+	AuthorID    string
+	Stance      string
+	Body        string
+	SourceUrl   *string
+	HasMaterial bool
+	Now         time.Time
+}
+
+type InsertEvidenceRow struct {
+	ID        string
+	ClaimID   string
+	AuthorID  string
+	Stance    string
+	Body      string
+	SourceUrl *string
+	Status    string
+	CreatedAt time.Time
+}
+
+// createEvidence (FR-CL-5): ck_evidences_source refuses a row with neither a source nor a material (E31, E52).
+func (q *Queries) InsertEvidence(ctx context.Context, arg InsertEvidenceParams) (InsertEvidenceRow, error) {
+	row := q.db.QueryRow(ctx, insertEvidence,
+		arg.ID,
+		arg.ClaimID,
+		arg.AuthorID,
+		arg.Stance,
+		arg.Body,
+		arg.SourceUrl,
+		arg.HasMaterial,
+		arg.Now,
+	)
+	var i InsertEvidenceRow
+	err := row.Scan(
+		&i.ID,
+		&i.ClaimID,
+		&i.AuthorID,
+		&i.Stance,
+		&i.Body,
+		&i.SourceUrl,
+		&i.Status,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const insertEvidenceMaterial = `-- name: InsertEvidenceMaterial :exec
+INSERT INTO evidence_materials (id, evidence_id, object_key, mime, size_bytes, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $6)
+`
+
+type InsertEvidenceMaterialParams struct {
+	ID         string
+	EvidenceID string
+	ObjectKey  string
+	Mime       string
+	SizeBytes  int64
+	Now        time.Time
+}
+
+func (q *Queries) InsertEvidenceMaterial(ctx context.Context, arg InsertEvidenceMaterialParams) error {
+	_, err := q.db.Exec(ctx, insertEvidenceMaterial,
+		arg.ID,
+		arg.EvidenceID,
+		arg.ObjectKey,
+		arg.Mime,
+		arg.SizeBytes,
+		arg.Now,
+	)
+	return err
+}
+
 const latestClaims = `-- name: LatestClaims :many
 SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count, comment_count,
        hot_score, last_activity_at, created_at
@@ -334,6 +414,103 @@ func (q *Queries) LatestClaims(ctx context.Context, arg LatestClaimsParams) ([]L
 			&i.HotScore,
 			&i.LastActivityAt,
 			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listActiveEvidences = `-- name: ListActiveEvidences :many
+SELECT id, claim_id, author_id, stance, body, source_url, status, created_at
+FROM evidences
+WHERE claim_id = $1 AND status = 'active'
+ORDER BY created_at DESC, id DESC
+LIMIT $3 OFFSET $2
+`
+
+type ListActiveEvidencesParams struct {
+	ClaimID string
+	Off     int32
+	Lim     int32
+}
+
+type ListActiveEvidencesRow struct {
+	ID        string
+	ClaimID   string
+	AuthorID  string
+	Stance    string
+	Body      string
+	SourceUrl *string
+	Status    string
+	CreatedAt time.Time
+}
+
+// listEvidences: newest first (idx_evidences_claim), ties by id so pages never overlap. Folded evidence is hidden.
+func (q *Queries) ListActiveEvidences(ctx context.Context, arg ListActiveEvidencesParams) ([]ListActiveEvidencesRow, error) {
+	rows, err := q.db.Query(ctx, listActiveEvidences, arg.ClaimID, arg.Off, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActiveEvidencesRow
+	for rows.Next() {
+		var i ListActiveEvidencesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ClaimID,
+			&i.AuthorID,
+			&i.Stance,
+			&i.Body,
+			&i.SourceUrl,
+			&i.Status,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEvidenceMaterials = `-- name: ListEvidenceMaterials :many
+SELECT id, evidence_id, object_key, mime, size_bytes
+FROM evidence_materials
+WHERE evidence_id = ANY($1::text[])
+ORDER BY evidence_id, created_at, id
+`
+
+type ListEvidenceMaterialsRow struct {
+	ID         string
+	EvidenceID string
+	ObjectKey  string
+	Mime       string
+	SizeBytes  int64
+}
+
+// The materials of one page of evidence (idx_evidence_materials_evidence), in upload order.
+func (q *Queries) ListEvidenceMaterials(ctx context.Context, evidenceIds []string) ([]ListEvidenceMaterialsRow, error) {
+	rows, err := q.db.Query(ctx, listEvidenceMaterials, evidenceIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListEvidenceMaterialsRow
+	for rows.Next() {
+		var i ListEvidenceMaterialsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.EvidenceID,
+			&i.ObjectKey,
+			&i.Mime,
+			&i.SizeBytes,
 		); err != nil {
 			return nil, err
 		}
