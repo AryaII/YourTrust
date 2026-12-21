@@ -3,7 +3,7 @@ package lookup
 // URL normalisation, following the numbered rules of testdata/url_normalize.json. The extension and the web site
 // parse with the browser's WHATWG URL parser (`new URL`) and must compute the same url_hash, so this file follows the
 // WHATWG URL Standard for the parts it needs (http and https only, which are "special" schemes) instead of Go's
-// net/url, which re-encodes some characters WHATWG keeps (| ^) and rejects input WHATWG accepts (%zz, \, my_host).
+// net/url, which re-encodes some characters WHATWG keeps (|) and rejects input WHATWG accepts (%zz, \, my_host).
 
 import (
 	"fmt"
@@ -318,9 +318,10 @@ func ipv6String(ip net.IP) string {
 	return b.String()
 }
 
-// isPathSet is the WHATWG path percent-encode set (C0 controls, above U+007E, space " # < > ? ` { }).
+// isPathSet is the WHATWG path percent-encode set (C0 controls, above U+007E, space " # < > ? ^ ` { }). The ^ was
+// added in December 2024 (whatwg/url#846); browsers already wrote it as %5E.
 func isPathSet(r rune) bool {
-	return r < 0x20 || r > 0x7E || strings.ContainsRune(" \"#<>?`{}", r)
+	return r < 0x20 || r > 0x7E || strings.ContainsRune(" \"#<>?^`{}", r)
 }
 
 // isSpecialQuerySet is the WHATWG special-query percent-encode set (C0 controls, above U+007E, space " # < > ').

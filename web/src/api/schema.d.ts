@@ -1659,7 +1659,7 @@ export interface components {
         /** @description 积分，整数，无小数 */
         Points: number;
         /** @enum {string} */
-        ErrorCode: "VALIDATION_FAILED" | "IDEMPOTENCY_KEY_REQUIRED" | "UNAUTHENTICATED" | "LOGIN_REQUIRED" | "INVALID_CREDENTIALS" | "TWO_FACTOR_REQUIRED" | "FORBIDDEN" | "ACCOUNT_BANNED" | "UNTRUSTED_DEVICE" | "REPUTATION_TOO_LOW" | "CANNOT_TAKE_OWN_BOUNTY" | "AI_ONLY_BOUNTY" | "VOTE_REQUIRED_FOR_SUMMARY" | "SELF_APPROVAL_FORBIDDEN" | "NOT_FOUND" | "ILLEGAL_STATE_TRANSITION" | "VERSION_CONFLICT" | "BOUNTY_ALREADY_TAKEN" | "TAKER_LIMIT_REACHED" | "BOUNTY_DEADLINE_PASSED" | "ARBITRATION_ALREADY_REQUESTED" | "DISSENT_WINDOW_CLOSED" | "CLAIM_FOLDED" | "INSUFFICIENT_BALANCE" | "EMAIL_TAKEN" | "PHONE_TAKEN" | "NICKNAME_TAKEN" | "APPEAL_NOT_ALLOWED" | "REQUEST_IN_PROGRESS" | "TARGET_STATE_CHANGED" | "IDEMPOTENCY_KEY_REUSED" | "RATE_LIMITED" | "LOGIN_LOCKED" | "BIND_RATE_LIMITED" | "DAILY_PUBLISH_LIMIT" | "INTERNAL" | "AI_UNAVAILABLE" | "SERVICE_UNAVAILABLE";
+        ErrorCode: "VALIDATION_FAILED" | "IDEMPOTENCY_KEY_REQUIRED" | "UNAUTHENTICATED" | "LOGIN_REQUIRED" | "INVALID_CREDENTIALS" | "TWO_FACTOR_REQUIRED" | "FORBIDDEN" | "ACCOUNT_BANNED" | "UNTRUSTED_DEVICE" | "REPUTATION_TOO_LOW" | "CANNOT_TAKE_OWN_BOUNTY" | "AI_ONLY_BOUNTY" | "TAKER_EXCLUDED" | "VOTE_REQUIRED_FOR_SUMMARY" | "SELF_APPROVAL_FORBIDDEN" | "NOT_FOUND" | "ILLEGAL_STATE_TRANSITION" | "VERSION_CONFLICT" | "BOUNTY_ALREADY_TAKEN" | "TAKER_LIMIT_REACHED" | "BOUNTY_DEADLINE_PASSED" | "ARBITRATION_ALREADY_REQUESTED" | "DISSENT_WINDOW_CLOSED" | "CLAIM_FOLDED" | "INSUFFICIENT_BALANCE" | "EMAIL_TAKEN" | "PHONE_TAKEN" | "NICKNAME_TAKEN" | "APPEAL_NOT_ALLOWED" | "REQUEST_IN_PROGRESS" | "TARGET_STATE_CHANGED" | "IDEMPOTENCY_KEY_REUSED" | "RATE_LIMITED" | "LOGIN_LOCKED" | "BIND_RATE_LIMITED" | "DAILY_PUBLISH_LIMIT" | "INTERNAL" | "AI_UNAVAILABLE" | "SERVICE_UNAVAILABLE";
         Error: {
             code: components["schemas"]["ErrorCode"];
             /** @description 中文，可直接展示 */
@@ -2880,7 +2880,9 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             429: components["responses"]["TooMany"];
+            503: components["responses"]["Unavailable"];
         };
     };
     logout: {
@@ -2890,7 +2892,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["RefreshRequest"];
             };
@@ -2907,6 +2909,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["Unavailable"];
         };
     };
     getMe: {
@@ -2928,6 +2931,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
         };
     };
     getUserProfile: {
@@ -2950,6 +2954,7 @@ export interface operations {
                     "application/json": components["schemas"]["PublicProfile"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooMany"];
         };
@@ -2979,6 +2984,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             429: components["responses"]["TooMany"];
         };
     };
@@ -3009,6 +3015,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Unprocessable"];
         };
@@ -3036,6 +3043,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             429: components["responses"]["TooMany"];
             503: components["responses"]["Unavailable"];
         };
@@ -3066,6 +3074,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             429: components["responses"]["TooMany"];
@@ -3095,6 +3104,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             503: components["responses"]["Unavailable"];
         };
     };
@@ -3145,6 +3155,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             429: components["responses"]["TooMany"];
         };
     };
@@ -3168,6 +3179,7 @@ export interface operations {
                     "application/json": components["schemas"]["ClaimDetail"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooMany"];
         };
@@ -3196,6 +3208,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooMany"];
         };
@@ -3229,6 +3242,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Unprocessable"];
@@ -3258,6 +3272,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooMany"];
         };
@@ -3291,6 +3306,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Unprocessable"];
@@ -3325,6 +3341,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Unprocessable"];
@@ -3351,6 +3368,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -3378,6 +3396,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
         };
     };
     tipEvidence: {
@@ -3493,6 +3512,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Unprocessable"];
         };
@@ -3518,6 +3538,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -3545,6 +3566,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             429: components["responses"]["TooMany"];
         };
     };
@@ -3575,6 +3597,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Unprocessable"];
             429: components["responses"]["TooMany"];
@@ -4150,6 +4173,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Unprocessable"];
         };
@@ -4268,6 +4292,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Unprocessable"];
         };
@@ -4420,6 +4445,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Unprocessable"];
         };
@@ -4473,6 +4499,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
         };
     };
     getSettings: {
@@ -4520,6 +4547,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
         };
     };
     switchReviewer: {
@@ -4603,6 +4631,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Unprocessable"];
         };
