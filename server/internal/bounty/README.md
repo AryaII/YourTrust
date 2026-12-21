@@ -203,7 +203,23 @@ go test -tags integration -race -run FR_BT_4 ./internal/bounty/                 
 make test-fr FR=FR-BT-4
 go test -tags integration -race -run FR_BT_6 ./internal/bounty/                    # accept, reject, auto-accept scan, E55
 make test-fr FR=FR-BT-6
+go test -tags integration -race -run TestNfrConc ./internal/bounty/                # NFR-CONC suite (not reachable by make test-fr, CI-A-007)
 ```
+
+NFR-CONC tests (`nfr_conc_integration_test.go`, PRD 9 并发): `TestNfrConc_100Takes_Integration` is the acceptance
+check (100 users take one bounty at once on a 10-connection pool, with and without Redis: 1 × 200, 99 × 409
+`BOUNTY_ALREADY_TAKEN`, the winner is `taker_id`, one event, one outbox row, no money moved).
+`TestNfrConc_ContestedStates_Integration` races every state that has more than one trigger in M1, 10 rounds each, many
+contenders at once: open (10 takes vs 10 cancels), open at its deadline (10 cancels vs 3 expiry scans), in_progress
+(10 submits), in_progress at its deadline (5 submits vs 3 scans), pending_acceptance before `due_at` (5 accepts vs 5
+rejects) and at `due_at` (5 accepts vs 3 auto-accept scans), rejected at `due_at` (5 accept-results vs 3 scans). Every
+round: exactly one transition leaves the state (one event, one outbox row, version +1), only the winner's postings
+exist and each once, every loser has the 409 the contract names. `TestNfrConc_SameKeyBurst_Integration`: 20 identical
+requests with one key (take, cancel, accept): one execution, one non-replayed 200, every 200 the same body; with Redis
+the others are 409 `REQUEST_IN_PROGRESS`, without Redis all 20 are 200 (the `idempotency_keys` row makes them wait and
+replay). `TestNfrConc_RingLifecycles_Integration`: 16 users in a ring (each the poster of one bounty and the taker of
+the next) run publish → take → submit → B9 → accept at the same time on a 4-connection pool; all complete and each
+user ends at funding − fee with nothing frozen.
 
 FR-BT-4 tests: a submit (exact submission row, event, both outbox payloads, no money moves), E52 in the parser (27
 cases) and through the API (nothing written), E53 (at the deadline accepted, a second later 409, then refunded by the

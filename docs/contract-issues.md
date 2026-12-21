@@ -367,6 +367,14 @@ To add an entry, put it **directly above your own marker line** (`<!-- new entri
 **What I did (English).** (1) Literal reading: status `open` only, plus bounties that reached `completed`, `refunded` or `cancelled` within the last 30 days (inclusive); the end time is the `created_at` of the `bounty_events` row that entered the terminal status. (2) No cap: all ids, newest first by `created_at`, then `id`. Either change is one SQL condition plus tests.
 **Proposal (English).** (1) Confirm what "open" means; if it means "not yet ended", I change the condition to "not terminal, or ended within 30 days" and add tests. Please also state it in the description of `ClaimDetail.bounty_ids`. (2) Decide whether to cap the list (for example 50, newest first) and put it in `maxItems`.
 
+### CI-A-007 | open | agent a1 (NFR-CONC) | `Makefile` `test-fr`; `docs/features.json` `test_pattern` of the ten `NFR-*` entries; AGENTS.md §6 (`make test-fr FR=…`)
+**问题（中文）。** `make test-fr FR=NFR-CONC` 运行的是 `-run 'TestNFR_CONC_'`（把 `-` 换成 `_` 再加前缀 `Test`），而 `docs/features.json` 给 NFR 规定的 Go 测试名是 `TestNfrConc`（驼峰、没有下划线），两者永远匹配不上；`make test-int` 的 `-run 'Integration|FR_'` 也不包括 `TestNfrConc…`，除非名字里带 `Integration`。所以按 `features.json` 命名的 NFR 测试在 `make test-fr` 下是“0 个测试、通过”。
+**我的做法（中文）。** 测试按 `features.json` 命名为 `TestNfrConc_<case>_Integration`（同时满足 `test_pattern` 和 `make test-int`）。没有改 `Makefile`。证据用 `go test -tags integration -run TestNfrConc ./internal/bounty/` 的输出。
+**建议（中文）。** 二选一：(a) `test-fr` 从 `docs/features.json` 读该条目的 `test_pattern.go`（以及 python、ts）再运行；(b) 把十个 NFR 的 `test_pattern.go` 改成 `TestNFR_CONC_` 这种形式，我再改测试名。我建议 (a)，FR 和 NFR 走同一条路径。
+**Problem (English).** `make test-fr FR=NFR-CONC` runs `-run 'TestNFR_CONC_'` (`-` replaced by `_`, prefixed with `Test`), while `docs/features.json` names the Go tests of an NFR `TestNfrConc` (camel case, no underscore), so the two never match; `make test-int` (`-run 'Integration|FR_'`) does not include `TestNfrConc…` either unless the name contains `Integration`. An NFR test named as `features.json` says therefore shows "0 tests, ok" under `make test-fr`.
+**What I did (English).** Named the tests `TestNfrConc_<case>_Integration` as `features.json` says (this matches both `test_pattern` and `make test-int`). Did not touch the `Makefile`. The evidence is the output of `go test -tags integration -run TestNfrConc ./internal/bounty/`.
+**Proposal (English).** Either (a) `test-fr` reads the entry's `test_pattern.go` (and python, ts) from `docs/features.json` and runs that, or (b) change the ten NFR `test_pattern.go` values to the `TestNFR_CONC_` form and I rename the tests. I suggest (a), so FR and NFR take the same path.
+
 <!-- new entries of agent A go above this line -->
 
 ## Entries - agent B, a2 (CI-B-nnn)
