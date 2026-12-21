@@ -173,6 +173,18 @@ due, a second later not, a due `pending_acceptance` bounty untouched, second run
 
 ## Cross-module data
 
+**Offered to other modules** (`api.go`): `ClaimBountyIDs(ctx, tx, claimID, now)` for `ClaimDetail.bounty_ids`
+(CI-B-004 (2), owner decision 2026-12-22). It lists a claim's `open` bounties plus those that reached `completed`,
+`refunded` or `cancelled` at or after `now − RecentBountyWindow` (30 days, inclusive), newest first by `created_at`,
+then `id`, no cap. In-flight bounties are not listed (CI-A-006 asks the owner whether they should be, and whether
+to cap the list). An `open` bounty past its deadline stays listed until the B3 scan refunds it (CI-045). `claimID`
+must be the canonical uppercase ULID. The end time is the `created_at` of the terminal `bounty_events` row,
+written with the domain clock, not `updated_at` (set by a trigger from the database clock). Read-only, on the caller's
+transaction (never a second pool connection); unknown or malformed ids give `[]`. Tests: `TestCI_B_004_*` (states,
+the 30-day edge, ordering, other claims, empty results, a 1-connection pool).
+
+**Needed from other modules:**
+
 `api.go` declares `Directory` (claim title/domain/folded, user nickname, taker kind and domain reputation). Until module B exposes them,
 `cmd/api/directory.go` implements it with read-only SQL on the caller's transaction, never a second pool connection (CI-040). Bounty tests use a fake plus `testenv.NewClaim` rows; `cmd/api/directory_integration_test.go` tests the real adapter, including 12 concurrent publishes on a 2-connection pool.
 
