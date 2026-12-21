@@ -69,12 +69,22 @@ func lockForTransition(ctx context.Context, tx pgx.Tx, id string) (bountydb.Boun
 //
 // actorID is nil for system and admin triggers without a user. Everything runs inside a savepoint that is rolled
 // back on any error, so an error means nothing was written even if the caller (a batch scan) goes on and commits.
+//
+// Apply is ApplyWith without effects: it serves the rules that set no timer and no text (B2–B8, B12, B13, B15, B17).
 func (s *Service) Apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Trigger, actorID *string, now time.Time) (bountydb.Bounty, error) {
+	return s.ApplyWith(ctx, tx, b, t, actorID, now, Effects{})
+}
+
+// ApplyWith is Apply for the rules that also set columns from config_params or from the request: B9 and B9b
+// (due_at = now + acceptance timeout), B10 (result_public_at = now + result_public_days), B11 (due_at = now + taker
+// response timeout, reject_reason). Such a rule without eff.Timing (or B11 without a reason) is a programming error
+// and writes nothing.
+func (s *Service) ApplyWith(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Trigger, actorID *string, now time.Time, eff Effects) (bountydb.Bounty, error) {
 	sp, err := tx.Begin(ctx) // pgx: a nested Begin is a SAVEPOINT
 	if err != nil {
 		return bountydb.Bounty{}, fmt.Errorf("transition savepoint: %w", err)
 	}
-	nb, err := s.apply(ctx, sp, b, t, actorID, now)
+	nb, err := s.apply(ctx, sp, b, t, actorID, now, eff)
 	if err != nil {
 		_ = sp.Rollback(ctx)
 		return bountydb.Bounty{}, err
@@ -85,7 +95,7 @@ func (s *Service) Apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Tri
 	return nb, nil
 }
 
-func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Trigger, actorID *string, now time.Time) (bountydb.Bounty, error) {
+func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Trigger, actorID *string, now time.Time, eff Effects) (bountydb.Bounty, error) {
 	from := Status(b.Status)
 	rule, ok := Lookup(from, t)
 	if !ok {
@@ -111,10 +121,16 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Tri
 		return bountydb.Bounty{}, fmt.Errorf("transition %s %s: reopen (taker reset) not implemented before FR-BT-5", rule.ID, b.ID)
 	}
 
+	cols, err := ruleColumns(b, rule, now, eff)
+	if err != nil {
+		return bountydb.Bounty{}, err
+	}
+
 	q := bountydb.New(tx)
 	nb, err := q.TransitionBounty(ctx, bountydb.TransitionBountyParams{
 		ID: b.ID, FromStatus: string(from), Version: b.Version, ToStatus: string(rule.To), HoldState: holdState,
-		TakerID: taker,
+		TakerID: taker, DueAt: cols.dueAt, RejectReason: cols.rejectReason, ResultPublicAt: cols.resultPublicAt,
+		AiPrecheckSkipped: cols.precheckSkipped,
 	})
 	if errors.Is(err, pgx.ErrNoRows) { // §0 rule 2: the take loser gets BOUNTY_ALREADY_TAKEN
 		if t == TrigTake {

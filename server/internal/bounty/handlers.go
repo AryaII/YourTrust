@@ -34,6 +34,61 @@ func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.POST("/bounties/:bounty_id/cancel", active, h.cancelBounty)
 	r.API.POST("/bounties/:bounty_id/take", active, h.takeBounty)
 	r.API.POST("/bounties/:bounty_id/submit", active, h.submitBountyEvidence)
+	r.API.POST("/bounties/:bounty_id/accept", active, h.acceptBountyResult)
+	r.API.POST("/bounties/:bounty_id/reject", active, h.rejectBountyResult)
+}
+
+// acceptBountyResult: POST /bounties/{bounty_id}/accept (x-idempotent), B10 by the poster. Timing is read before the
+// transaction opens (AGENTS.md §8). The operation has no request body; whatever is sent is only part of the
+// idempotency fingerprint.
+func (h *handlers) acceptBountyResult(c *gin.Context) {
+	body, err := idempotency.ReadBody(c, maxBody)
+	if err != nil {
+		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON"}))
+		return
+	}
+	p, _ := auth.FromContext(c.Request.Context())
+	tm, err := h.svc.TimingConfig(c.Request.Context())
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	id := c.Param("bounty_id")
+	h.idem.Handle(c, p.UserID, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+		r, err := h.svc.Accept(ctx, tx, tm, p.UserID, id, h.svc.Clock.Now())
+		if err != nil {
+			return 0, nil, err
+		}
+		return http.StatusOK, r, nil
+	})
+}
+
+// rejectBountyResult: POST /bounties/{bounty_id}/reject (x-idempotent), B11 by the poster. The reason is validated
+// inside the idempotency run, so a replay returns the stored result.
+func (h *handlers) rejectBountyResult(c *gin.Context) {
+	body, err := idempotency.ReadBody(c, maxBody)
+	if err != nil {
+		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON"}))
+		return
+	}
+	p, _ := auth.FromContext(c.Request.Context())
+	tm, err := h.svc.TimingConfig(c.Request.Context())
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	id := c.Param("bounty_id")
+	h.idem.Handle(c, p.UserID, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+		reason, err := ParseReject(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		r, err := h.svc.Reject(ctx, tx, tm, p.UserID, id, reason, h.svc.Clock.Now())
+		if err != nil {
+			return 0, nil, err
+		}
+		return http.StatusOK, r, nil
+	})
 }
 
 // submitBountyEvidence: POST /bounties/{bounty_id}/submit (x-idempotent), B5. The submission limit is read before the
