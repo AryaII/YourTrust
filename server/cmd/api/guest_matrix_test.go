@@ -204,10 +204,12 @@ func TestFR_AC_8_E14_GuestWritesNeedLogin(t *testing.T) {
 		require.Equal(t, http.StatusUnauthorized, w.Code, "%s without a token", r)
 		checkErrorBody(t, c, r, w)
 		if r.Admin() {
-			// The admin API (aud=admin, M7) has its own login; its no-token code is open (CI-044). A user token is
-			// never enough.
-			w, _ = call(e, r.Method, path, "Bearer "+pair.Access)
-			require.Equal(t, http.StatusUnauthorized, w.Code, "%s: a user-audience token passed the admin gate", r)
+			// The admin API (aud=admin, M7) has its own login (auth.Admin, CI-044): no token → 401 UNAUTHENTICATED,
+			// a valid user-audience token (a logged-in non-admin) → 403 FORBIDDEN.
+			require.Equal(t, "UNAUTHENTICATED", eb.Code, "%s without a token", r)
+			w, eb = call(e, r.Method, path, "Bearer "+pair.Access)
+			require.Equal(t, http.StatusForbidden, w.Code, "%s: a user-audience token on the admin gate", r)
+			require.Equal(t, "FORBIDDEN", eb.Code, "%s: a user-audience token on the admin gate", r)
 			continue
 		}
 		require.Equal(t, "LOGIN_REQUIRED", eb.Code, "%s without a token", r)

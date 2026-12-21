@@ -98,7 +98,9 @@ func TestFR_AC_8_E14_GuestGateTouchesNothing_Integration(t *testing.T) {
 		rc.cmds.Store(0)
 		w, eb := call(e, r.Method, path, "")
 		require.Equal(t, http.StatusUnauthorized, w.Code, "%s", r)
-		if !r.Admin() { // admin no-token code: CI-044
+		if r.Admin() { // the admin client goes to its own login page (auth.Admin, CI-044)
+			require.Equal(t, "UNAUTHENTICATED", eb.Code, "%s", r)
+		} else {
 			require.Equal(t, "LOGIN_REQUIRED", eb.Code, "%s", r)
 		}
 		checkErrorBody(t, c, r, w)
@@ -110,8 +112,9 @@ func TestFR_AC_8_E14_GuestGateTouchesNothing_Integration(t *testing.T) {
 		pair, err := tok.Issue(user, "human", 0, time.Hour)
 		require.NoError(t, err)
 		w, eb = call(e, r.Method, path, "Bearer "+pair.Access)
-		if r.Admin() { // a user-audience token never passes the admin gate; admin tokens come with M7
-			require.Equal(t, http.StatusUnauthorized, w.Code, "%s: a user token passed the admin gate", r)
+		if r.Admin() { // a logged-in non-admin on the admin API → 403; admin tokens come with M7
+			require.Equal(t, http.StatusForbidden, w.Code, "%s: a user token on the admin gate", r)
+			require.Equal(t, "FORBIDDEN", eb.Code, "%s: a user token on the admin gate", r)
 			continue
 		}
 		require.NotEqual(t, http.StatusUnauthorized, w.Code, "%s: a valid token was refused (%s)", r, eb.Code)
