@@ -154,6 +154,29 @@ func TestFR_CL_3_TwoIndependentBars_Integration(t *testing.T) {
 	require.Nil(t, h.detail("", c).Stats, "guests still see none")
 }
 
+// TestFR_CL_3_CreatorSeesStats_Integration (CI-B-004 (7)): the creator may not cast a credibility vote on their own
+// claim (CI-B-003 (1)), so the spec 8.1 rule would hide the stats from them for ever; the owner decided that the
+// creator sees them without voting. Nobody else gains anything: an unvoted non-creator still sees none.
+func TestFR_CL_3_CreatorSeesStats_Integration(t *testing.T) {
+	h := newHarness(t, 0, nil)
+	creator, voter, unvoted := h.user(), h.user(), h.user()
+	c := testenv.NewClaim(t, h.pool, creator, false).ID
+
+	d := h.detail(creator, c)
+	require.Equal(t, &oapi.ClaimStats{}, d.Stats, "no votes yet: zero bars, not null")
+	require.Equal(t, &oapi.MyVotes{Like: false, Credibility: nil}, d.MyVotes)
+
+	h.vote(c, voter, "like", "like")
+	h.vote(c, voter, "credibility", "not_credible")
+	want := &oapi.ClaimStats{LikeCount: 1, NotCredibleCount: 1}
+	require.Equal(t, want, h.detail(creator, c).Stats)
+	require.Nil(t, h.detail(unvoted, c).Stats, "an unvoted user who is not the creator still sees no stats")
+	require.Nil(t, h.detail("", c).Stats, "guests still see none")
+
+	folded := testenv.NewClaim(t, h.pool, creator, true).ID
+	require.Equal(t, &oapi.ClaimStats{}, h.detail(creator, folded).Stats, "the author of a folded claim sees its stats too")
+}
+
 // TestFR_CL_3_GetClaimVisibility_Integration: unknown and malformed ids are 404 (the contract has no 400 here); a
 // folded claim is shown only to its author (PRD 13 "已折叠：仅作者和后台"), with no actions; others get 404.
 func TestFR_CL_3_GetClaimVisibility_Integration(t *testing.T) {

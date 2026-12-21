@@ -53,22 +53,30 @@ type harness struct {
 }
 
 type opts struct {
-	maxConns int32           // 0 = testenv default pool
+	maxConns int32           // 0 = sharedServerConns
 	redis    *goredis.Client // nil = testenv Redis (if any); see redisDown
 	log      io.Writer       // nil = discard
 }
 
+// sharedServerConns caps the harness pool. The dev PostgreSQL is shared by every namespace and agent (97 slots), and
+// testenv.PG allows 40 connections per pool: 100 parallel castVote calls opened up to 40, and when other packages or
+// agents were using the server at the same time it refused them (SQLSTATE 53300 "too many clients") and castVote
+// answered 500 (the E33 flake, 2026-12-22). Requests above the cap wait for a connection, as on a production pool;
+// 10 transactions still race on uq_votes at once.
+const sharedServerConns = 10
+
 func newHarness(t *testing.T, o opts) *harness {
 	t.Helper()
-	pool := testenv.PG(t) // skips without YT_TEST_PG_DSN
-	if o.maxConns > 0 {
-		cfg, err := pgxpool.ParseConfig(os.Getenv("YT_TEST_PG_DSN"))
-		require.NoError(t, err)
-		cfg.MaxConns = o.maxConns
-		pool, err = pgxpool.NewWithConfig(context.Background(), cfg)
-		require.NoError(t, err)
-		t.Cleanup(pool.Close)
+	_ = testenv.PG(t) // only for the skip without YT_TEST_PG_DSN and the one-time migration; its pool is not used
+	if o.maxConns == 0 {
+		o.maxConns = sharedServerConns
 	}
+	cfg, err := pgxpool.ParseConfig(os.Getenv("YT_TEST_PG_DSN"))
+	require.NoError(t, err)
+	cfg.MaxConns = o.maxConns
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
 	rdb, n := testenv.Redis(t)
 	if o.redis != nil {
 		rdb = o.redis
@@ -271,6 +279,8 @@ func TestFR_CL_4_RemoveLike_Integration(t *testing.T) {
 // TestFR_CL_4_E33_ConcurrentDuplicateVotes_Integration: 100 parallel identical castVote calls by one user (each with
 // its own Idempotency-Key, as a double-clicking client would send) all answer 200 and leave exactly one row, a
 // correct count and one event. 100 parallel calls that flip between credible and not_credible also leave one row.
+// The harness pool (sharedServerConns = 10) keeps 10 transactions racing on uq_votes at once; do not lower it to 1-2,
+// or the race this test exists for no longer happens.
 func TestFR_CL_4_E33_ConcurrentDuplicateVotes_Integration(t *testing.T) {
 	h := newHarness(t, opts{})
 	c, u := h.claim(false), h.user()

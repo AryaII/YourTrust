@@ -70,7 +70,8 @@ func (s *Service) readTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
 
 // Detail reads the claim page for v (FR-CL-3). The two bars are independent counts of two kinds of vote (like,
 // credibility): one kind's rows never change the other's. stats are returned only to a caller who has cast a
-// credibility vote (spec 8.1: an unvoted user first sees the vote buttons); guests get stats and my_votes null.
+// credibility vote (spec 8.1: an unvoted user first sees the vote buttons) and to the claim's creator, who may not
+// cast one but sees the stats of their own claim (CI-B-004 (7)); guests get stats and my_votes null.
 // The vote, evidence and comment counts of the summary are counted from the rows in the same snapshot, so the page
 // agrees with itself; the columns on claims are the hot-list job's copies for lists (CI-B-003 (5)).
 func (s *Service) Detail(ctx context.Context, v Viewer, claimID string) (oapi.ClaimDetail, error) {
@@ -132,7 +133,7 @@ func (s *Service) Detail(ctx context.Context, v Viewer, claimID string) (oapi.Cl
 			return err
 		}
 		d.MyVotes = &mine
-		if mine.Credibility != nil {
+		if mine.Credibility != nil || v.UserID == row.CreatorID {
 			d.Stats = &stats
 		}
 		return nil

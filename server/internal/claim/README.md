@@ -34,7 +34,9 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   never inside a transaction); then one read-only REPEATABLE READ transaction reads the claim, the vote stats and the
   caller's votes (`Votes`), the comment, evidence and source counts and the creator's nickname, so the page agrees with
   itself. The two bars are independent counts (`like`; `credible` / `not_credible`): changing one never moves the other.
-  `stats` only for a caller with a credibility vote (spec 8.1); guests get `stats` and `my_votes` null.
+  `stats` only for a caller with a credibility vote (spec 8.1) or for the claim's creator, who may not cast one
+  (CI-B-003 (1)) but sees the stats of their own claim (CI-B-004 (7); `createClaim` returns zero stats); guests get
+  `stats` and `my_votes` null.
   `vote_count`, `comment_count` and `evidence_count` on the page are counted from the rows; the columns on `claims`
   are the copies the hot-list job (FR-CL-1) will rebuild for lists (CI-B-003 (5)). `ai_summary_available` is false
   until D's summary exists (M3); `bounty_ids` is not filled yet (CI-B-004).
