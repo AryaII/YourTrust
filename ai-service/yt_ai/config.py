@@ -44,8 +44,10 @@ class Settings(BaseModel):
     serper_api_key: str = Field(default="", repr=False)  # YT_AI_SERPER_API_KEY
     search_max_per_task: int = Field(default=5, ge=1, le=50)  # YT_AI_SEARCH_MAX_PER_TASK
     search_max_results: int = Field(default=5, ge=1, le=20)  # YT_AI_SEARCH_MAX_RESULTS: hits per search
-    search_timeout_s: float = Field(default=8.0, gt=0)  # YT_AI_SEARCH_TIMEOUT_S: one search call
-    search_cache_ttl_s: float = Field(default=86_400.0, ge=0)  # YT_AI_SEARCH_CACHE_TTL_S: 24 h; 0 = no cache
+    search_timeout_s: float = Field(default=8.0, gt=0, le=60)  # YT_AI_SEARCH_TIMEOUT_S: one search call
+    search_cache_ttl_s: float = Field(
+        default=86_400.0, ge=0, le=604_800
+    )  # YT_AI_SEARCH_CACHE_TTL_S: 24 h; 0 = no cache
     search_cache_size: int = Field(default=1000, ge=0)  # YT_AI_SEARCH_CACHE_SIZE: entries; 0 = no cache
 
     @field_validator("ns")
@@ -142,8 +144,10 @@ def load(env: Mapping[str, str] | None = None) -> Settings:
         daily_budget_summary=_int(e, "YT_AI_DAILY_BUDGET_SUMMARY", 500_000),
         search_primary=e.get("YT_AI_SEARCH_PRIMARY", "fake").strip(),
         search_fallback=e.get("YT_AI_SEARCH_FALLBACK", "").strip(),
-        tavily_api_key=e.get("YT_AI_TAVILY_API_KEY", ""),
-        serper_api_key=e.get("YT_AI_SERPER_API_KEY", ""),
+        # Stripped: a blank key must read as "not configured" (straight to the fallback), and a trailing newline
+        # from a secret file would make an invalid header.
+        tavily_api_key=e.get("YT_AI_TAVILY_API_KEY", "").strip(),
+        serper_api_key=e.get("YT_AI_SERPER_API_KEY", "").strip(),
         search_max_per_task=_int(e, "YT_AI_SEARCH_MAX_PER_TASK", 5),
         search_max_results=_int(e, "YT_AI_SEARCH_MAX_RESULTS", 5),
         search_timeout_s=_float(e, "YT_AI_SEARCH_TIMEOUT_S", 8.0),

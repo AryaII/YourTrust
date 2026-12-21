@@ -400,6 +400,41 @@ def test_search_http_transport_errors_are_search_errors(exc: Exception) -> None:
         asyncio.run(p.search("q", 3))
 
 
+@pytest.mark.parametrize("status", [301, 302, 307, 308])
+def test_search_http_never_follows_redirects_even_if_the_client_would(status: int) -> None:
+    seen: list[httpx.Request] = []
+
+    def h(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        if req.url.host == "search.test":
+            return httpx.Response(status, headers={"location": "https://evil.example/steal"})
+        return httpx.Response(200, json={"items": []})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(h), follow_redirects=True)
+    p = HttpSearchProvider("testvendor", MadeUpWire(), KEY, client)
+    with pytest.raises(SearchError, match=f"http {status}"):
+        asyncio.run(p.search("q", 3))
+    assert [r.url.host for r in seen] == ["search.test"]  # the key never went to evil.example
+
+
+class AttrWire(MadeUpWire):
+    def parse(self, body: Any) -> list[SearchHit]:
+        return [SearchHit(body.get("t"), "", "")]  # .get on a list: AttributeError
+
+
+@pytest.mark.parametrize(
+    ("wire", "content"),
+    [(AttrWire(), b"[1]"), (MadeUpWire(), b"[" * 100_000 + b"]" * 100_000)],  # AttributeError; RecursionError
+)
+def test_search_http_any_parse_failure_is_a_search_error_and_falls_back(wire: Any, content: bytes) -> None:
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=content)))
+    p = HttpSearchProvider("testvendor", wire, KEY, client, max_body_bytes=1_000_000)
+    with pytest.raises(SearchError, match="unparseable"):
+        asyncio.run(p.search("q", 3))
+    fallback = FakeSearchProvider(name="fallback")
+    assert asyncio.run(SearchRouter(p, fallback).session("t").search("q")).provider == "fallback"
+
+
 def test_search_http_without_key_is_not_ready_and_sends_nothing() -> None:
     p, seen = http_provider(lambda r: httpx.Response(200, json={"items": []}), key="")
     assert not p.ready()
@@ -471,9 +506,18 @@ def test_search_settings_from_env_and_rejected() -> None:
         {"YT_AI_SEARCH_MAX_RESULTS": "21"},
         {"YT_AI_SEARCH_TIMEOUT_S": "0"},
         {"YT_AI_SEARCH_CACHE_SIZE": "-1"},
+        {"YT_AI_SEARCH_TIMEOUT_S": "61"},
+        {"YT_AI_SEARCH_CACHE_TTL_S": "604801"},
     ):
         with pytest.raises(ValueError):
             load(env)
+
+
+def test_search_blank_keys_read_as_not_configured() -> None:
+    s = load({"YT_AI_TAVILY_API_KEY": "   ", "YT_AI_SERPER_API_KEY": "sp-key\n"})  # gitleaks:allow
+    assert (s.tavily_api_key, s.serper_api_key) == ("", "sp-key")
+    r = from_settings(s.model_copy(update={"search_primary": "tavily", "search_fallback": "serper"}))
+    assert not r.primary.ready() and r.fallback is not None and r.fallback.ready()
 
 
 def test_search_keys_not_in_repr() -> None:

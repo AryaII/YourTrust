@@ -60,7 +60,9 @@ class HttpSearchProvider(SearchProvider):
         req = self._wire.build(query, max_results, self._key)
         req.extensions["timeout"] = httpx.Timeout(self._timeout).as_dict()
         try:
-            resp = await self._client.send(req, stream=True)
+            # Never follow redirects, whatever the injected client says: a 307/308 would resend the key (header or
+            # body) to another host. A 3xx is a SearchError like any other non-2xx.
+            resp = await self._client.send(req, stream=True, follow_redirects=False)
         except httpx.TimeoutException:
             raise SearchError(f"{self.name}: timeout") from None
         except httpx.HTTPError as e:
@@ -82,6 +84,7 @@ class HttpSearchProvider(SearchProvider):
             await resp.aclose()
         try:
             return self._wire.parse(json.loads(body))
-        except (ValueError, KeyError, TypeError, IndexError):
-            # json.JSONDecodeError is a ValueError. Never include the body: it is untrusted page text.
+        except Exception:
+            # Any decoder or wire failure (ValueError, KeyError, AttributeError, RecursionError on deep nesting...)
+            # is "this provider could not answer", so the router falls back. Never include the body: untrusted text.
             raise SearchError(f"{self.name}: unparseable response") from None
