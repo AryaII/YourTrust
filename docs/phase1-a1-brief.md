@@ -4,6 +4,9 @@ You are **agent a1** (role **A** in `AGENTS.md`). The contracts (OpenAPI, SQL mi
 
 Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §6 definition of done, §8, §9, §10), `docs/conventions.md`, `docs/journal/README.md`, `db/schema-overview.md`, `events/README.md`, `docs/state-machines.md` (bounty machine B1–B17, postings `P-*`, invariants), and in `docs/spec/prd-v1.4.md`: 3.4, FR-AC-3 in 3.7, 5.1, 6, 8.1, 9, 13.3, 13.4. Also `docs/spec/milestone-plan.md` §3 (row M1) and §4 items 3 and 5; its header lists two rules that are stale. Where documents disagree, follow `AGENTS.md` §0; the contract files and CI-022 rank above PRD and plan text. One known case: the PRD E1 row in 11.1 says "balance below reward + 1", which is only the `mode=ai` case; B1 says `mode=human` needs `available ≥ reward + 1 + floor(reward×20/100)`.
 
+## Update (owner, 2026-12-22): CI-A-004 is decided
+See `docs/contract-issues.md`. Nothing changes in your current feature.
+
 ## Update (owner, 2026-12-21, after PR #29): CI-A-002 and CI-A-003 are decided; next is FR-BT-4
 
 This section overrides the older text below. Items 1 and 2 of the previous update (shared auth middleware, FR-BT-3 follow-up) are done and merged (#27, #29).
