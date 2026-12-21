@@ -1,0 +1,57 @@
+# Phase 1 agent brief: C (website and browser extension, milestone M4)
+
+You are agent C (clone `a4`, branch `agent/c-frontend`). You own `web/` and `extension/` and nothing else
+(`AGENTS.md` §3). Read `AGENTS.md` first, then this brief, then the specs named below. If this brief and a spec
+disagree, the spec wins; report it.
+
+Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-AC-8 and the FR of the current PR),
+`docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
+The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
+
+## What exists today
+- `web/`: every route in `src/routes.tsx` with an empty placeholder page, a typed `openapi-fetch` client generated
+  from the contract, the Ant Design theme, `anonId`.
+- `extension/`: MV3 side panel skeleton, `readPage`, and a real `normalizeUrl` with its tests.
+- The backend is only partly built. Build against the contract, not against the server code.
+
+## PR order (this list replaces step 3 of `/next-feature`)
+Take the first row that is not merged yet. One row = one PR, then stop.
+
+| PR | Content | Features (web/extension half) |
+|---|---|---|
+| 1 | App shell, register, login, token refresh, logout, error display by `ErrorCode`, guest gate | FR-AC-1, FR-AC-8 |
+| 2 | Hot list, keyword search, claim page (read) | FR-CL-1, FR-CL-2, FR-CL-3 |
+| 3 | Claim page writes: likes, credibility vote, evidence, comments; AI summary only after voting | FR-CL-4, FR-CL-5, FR-PL-3 |
+| 4 | Wallet, top-up, bounty hall, publish a bounty | FR-AC-3, FR-BT-1 |
+| 5 | Bounty page: take, submit evidence, accept or reject | FR-BT-3, FR-BT-4, FR-BT-6, FR-BT-7 |
+| 6 | Extension side panel: lookup result states, three evidence items and no vote numbers before voting, confirm the claim | FR-PL-1, FR-PL-2, FR-PL-5 |
+| 7 | Extension privacy settings | FR-PL-4 |
+
+P1 and P2 pages (reviews, tickets, arbitration, admin console, shop, notifications) come in a later Update section.
+
+## Rules for this layer
+- API calls go through the generated client. Never edit `src/api/schema.d.ts`; a wrong contract goes into
+  `docs/contract-issues.md`.
+- All user text and AI text (including pre-check `reasons`) is rendered as plain text. No `dangerouslySetInnerHTML`.
+- A claim's creator sees `stats` without voting (CI-B-004 (7)). The `getClaim` description in the contract is out of
+  date (CI-B-005): do not hide the creator's stats on the client.
+- Never invent an endpoint or a field. If the page needs one that the contract lacks, file an entry.
+- The extension reads the page only when the user asks, sends at most URL, title and a 500-character snippet, and
+  keeps its current permissions. If it needs `host_permissions` or server CORS to reach the API, file an entry.
+- `normalizeUrl` must keep passing every case in `testdata/url_normalize.json`.
+
+## Tests and definition of done
+- Tests are Vitest + Testing Library, named as `test_pattern` in `docs/features.json` says (`describe('FR-XX-N'`).
+  Mock the API at the fetch boundary.
+- Before a PR, in each folder you touched: `npm run lint && npm run typecheck && npm test && npm run build`.
+  In `web/` also `npm run gen:api` and check that `schema.d.ts` did not change.
+- Flip `passes` only for features you own (FR-PL-2, FR-PL-4), and only when `AGENTS.md` §6 is met.
+- Playwright browsers cannot be downloaded in the sandbox. Do not report e2e tests as run.
+- Your report lists how the owner can look at the new pages (command and URL), and what was not checked by eye.
+
+## Dependencies
+The owner installed `node_modules` from the two lock files. Do not run `npm install` or `npm ci`. If you need a new
+package, stop that row and name the package and version in your report.
+
+## Contract questions
+Write them in your own section of `docs/contract-issues.md` (IDs `CI-C-001`, ...).

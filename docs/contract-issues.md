@@ -292,7 +292,7 @@ UTrust AI verification model is decided by an evaluation (~50 samples; candidate
 
 ## New entries from 2026-12-20 on (one section per author)
 
-IDs of new entries are `CI-<letter>-nnn`, numbered per author from 001: `CI-O-nnn` owner, `CI-A-nnn` agent A (a1), `CI-B-nnn` agent B (a2), `CI-D-nnn` agent D (a3). The numbers `CI-001` to `CI-045` above are history and keep their numbers; nobody adds a new `CI-nnn`.
+IDs of new entries are `CI-<letter>-nnn`, numbered per author from 001: `CI-O-nnn` owner, `CI-A-nnn` agent A (a1), `CI-B-nnn` agent B (a2), `CI-D-nnn` agent D (a3), `CI-C-nnn` agent C (a4). The numbers `CI-001` to `CI-045` above are history and keep their numbers; nobody adds a new `CI-nnn`.
 To add an entry, put it **directly above your own marker line** (`<!-- new entries of agent X go above this line -->`) in your own section: never in another author's section, never at the end of the file. Do not renumber or edit another author's entry. If a merge of `origin/main` conflicts in this file, keep both sides' text.
 `tools/contract_check.py` fails when an ID is used twice, when an entry sits in the wrong section, when a marker or section is missing, or when an old-style `CI-nnn` appears below this line.
 
@@ -426,3 +426,7 @@ To add an entry, put it **directly above your own marker line** (`<!-- new entri
 **Owner decision (English).** 2026-12-22: (1) Go exposes a read-only internal API with `X-Internal-Token`. (2) The `evidence_hash` algorithm goes into the contract before the summary feature. (3) The error-code table is accepted. (4) Keep the current defaults. (5) Go dedupes by `event_id`, takes only the first final result per `task_id` and ignores stale ones. (6) Noted. (7) A later provides a replay tool that keeps headers.
 
 <!-- new entries of agent D go above this line -->
+
+## Entries - agent C, a4 (CI-C-nnn)
+
+<!-- new entries of agent C go above this line -->
