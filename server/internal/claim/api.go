@@ -34,7 +34,9 @@ type Info struct {
 type Directory struct{}
 
 // Claim reads the claim and locks its row FOR SHARE until tx ends: a fold that runs at the same time waits for the
-// caller's write, and a write after the fold sees Folded. Unknown id → ErrNotFound.
+// caller's write, and a write after the fold sees Folded. Unknown id → ErrNotFound. A transaction that holds this
+// FOR SHARE lock must not UPDATE the same claims row later: two such transactions would deadlock upgrading their
+// share locks (40P01). A caller that needs to update the row must lock it FOR NO KEY UPDATE instead.
 func (Directory) Claim(ctx context.Context, tx pgx.Tx, id string) (Info, error) {
 	row, err := claimdb.New(tx).GetClaimForShare(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {

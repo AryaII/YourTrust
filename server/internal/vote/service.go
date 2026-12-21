@@ -114,7 +114,7 @@ func (s *Service) event(ctx context.Context, tx pgx.Tx, claimID, userID, kind st
 // A vote that changes nothing (same value again) writes no event. A folded claim refuses (409 CLAIM_FOLDED, E34).
 // The claims row is not updated here: counters on one row would make a hot claim's row a lock hot spot under
 // concurrent votes (architecture 13 S3); the counts come from the rows (Reader.Stats) and claims.vote_count is
-// rebuilt by the hot-list job (FR-CL-1).
+// to be rebuilt by the hot-list job (FR-CL-1; until it ships, claims.vote_count stays 0).
 func (s *Service) Cast(ctx context.Context, tx pgx.Tx, claimID, userID string, r Request, now time.Time) (oapi.MyVotes, error) {
 	if err := s.claim(ctx, tx, claimID, true); err != nil {
 		return oapi.MyVotes{}, err
