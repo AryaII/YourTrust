@@ -1,16 +1,14 @@
-"""Kafka worker for the `ai.tasks` topic (consumer group `ai-service`, events/topics.yaml).
+"""Kafka input side for the `ai.tasks` topic (consumer group `ai-service`, events/topics.yaml).
 
-Phase 0 skeleton: messages are parsed and validated against the contract schemas, then logged. Nothing is processed
-and **no offset is committed** (enable_auto_commit=False and no commit call), so nothing is lost before agent D adds
-the task handlers, the processed-task dedupe (at-least-once, idempotent on task_id) and the retry/DLQ path.
+`parse` classifies one message without I/O; `default_consumer_factory` builds the aiokafka consumer. Processing,
+commits, retry and DLQ live in `engine.py`. Reasons are fixed categories, never message content: a schema error
+message can quote the offending value, and the value is untrusted.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
-import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 from enum import StrEnum
 from typing import Any, Protocol
 
@@ -18,96 +16,80 @@ from .config import Settings
 from .events import AI_TASK_EVENTS, EventValidator
 from .ns import NS
 
-log = logging.getLogger(__name__)
-
 TOPIC = "ai.tasks"
 GROUP = "ai-service"
+DLQ_SUFFIX = ".dlq"  # events/topics.yaml defaults.dlq_suffix
 
 
 class Outcome(StrEnum):
-    ACCEPTED = "accepted"  # valid ai.tasks event; would be processed
-    INVALID = "invalid"  # not JSON, schema violation, or an event type that does not belong on ai.tasks
+    ACCEPTED = "accepted"  # valid ai.tasks event
+    INVALID = "invalid"  # empty, not JSON, schema violation, or an event type that does not belong on ai.tasks
 
 
-class _Message(Protocol):
-    value: bytes | None
-    offset: int
+class Message(Protocol):
+    """The fields of aiokafka's ConsumerRecord that the engine uses."""
+
+    topic: str
     partition: int
+    offset: int
+    key: bytes | None
+    value: bytes | None
+    headers: Sequence[tuple[str, bytes]]
 
 
-class _Consumer(Protocol):
+class Consumer(Protocol):
     async def start(self) -> None: ...
     async def stop(self) -> None: ...
-    async def getmany(self, *partitions: Any, timeout_ms: int = 0) -> dict[Any, list[Any]]: ...
+    async def getmany(
+        self, *partitions: Any, timeout_ms: int = 0, max_records: int | None = None
+    ) -> dict[Any, list[Any]]: ...
+    async def commit(self, offsets: dict[Any, int]) -> None: ...
 
 
-def handle(raw: bytes | None, validator: EventValidator) -> tuple[Outcome, str]:
-    """Classify one message. Pure: no I/O, so it is unit-tested without Kafka. Returns (outcome, reason)."""
-    if raw is None:
-        return Outcome.INVALID, "empty message"
+OnRevoked = Callable[[set[Any]], Awaitable[None]]
+ConsumerFactory = Callable[[Settings, OnRevoked], Consumer]
+
+
+def parse(raw: bytes | None, validator: EventValidator) -> tuple[dict[str, Any] | None, str]:
+    """Return (event, event_type) for a valid task, or (None, reason category) for anything else. Pure."""
+    if not raw:
+        return None, "empty"
     try:
         event = json.loads(raw)
     except (UnicodeDecodeError, json.JSONDecodeError):
-        return Outcome.INVALID, "not JSON"
+        return None, "not_json"
     if not isinstance(event, dict):
-        return Outcome.INVALID, "not an object"
-    errs = validator.errors(event)
-    if errs:
-        return Outcome.INVALID, "schema: " + errs[0]
+        return None, "not_object"
+    if validator.errors(event):
+        return None, "schema"
     if event.get("event_type") not in AI_TASK_EVENTS:
-        return Outcome.INVALID, f"event type {event.get('event_type')} does not belong on {TOPIC}"
-    return Outcome.ACCEPTED, str(event["event_type"])
+        return None, "wrong_topic"
+    return event, str(event["event_type"])
 
 
-def _default_factory(s: Settings) -> _Consumer:
+def handle(raw: bytes | None, validator: EventValidator) -> tuple[Outcome, str]:
+    """Classify one message: (ACCEPTED, event_type) or (INVALID, reason category)."""
+    event, reason = parse(raw, validator)
+    return (Outcome.ACCEPTED if event is not None else Outcome.INVALID), reason
+
+
+def default_consumer_factory(s: Settings, on_revoked: OnRevoked) -> Consumer:
     from aiokafka import AIOKafkaConsumer  # imported lazily so unit tests never touch Kafka
+    from aiokafka.abc import ConsumerRebalanceListener
+
+    class _Listener(ConsumerRebalanceListener):  # type: ignore[misc]  # aiokafka ships no type hints
+        async def on_partitions_revoked(self, revoked: Any) -> None:
+            await on_revoked(set(revoked))
+
+        async def on_partitions_assigned(self, assigned: Any) -> None:
+            return None
 
     ns = NS(s.ns)
-    consumer: _Consumer = AIOKafkaConsumer(
-        ns.topic(TOPIC),
+    consumer: Consumer = AIOKafkaConsumer(
         bootstrap_servers=",".join(s.kafka_brokers),
         group_id=ns.group(GROUP),
-        enable_auto_commit=False,
+        enable_auto_commit=False,  # the engine commits a watermark after each result is published
         auto_offset_reset="earliest",
     )
+    consumer.subscribe([ns.topic(TOPIC)], listener=_Listener())  # type: ignore[attr-defined]
     return consumer
-
-
-class TaskConsumer:
-    def __init__(
-        self,
-        settings: Settings,
-        validator: EventValidator,
-        factory: Callable[[Settings], _Consumer] = _default_factory,
-    ) -> None:
-        self._s = settings
-        self._validator = validator
-        self._factory = factory
-        self.running = False
-        self.counts: dict[Outcome, int] = {o: 0 for o in Outcome}
-
-    async def run(self, stop: asyncio.Event) -> None:
-        consumer = self._factory(self._s)
-        await consumer.start()
-        self.running = True
-        log.info("consumer started", extra={"topic": NS(self._s.ns).topic(TOPIC)})
-        try:
-            while not stop.is_set():
-                batches = await consumer.getmany(timeout_ms=500)
-                for msgs in batches.values():
-                    for m in msgs:
-                        outcome, reason = handle(m.value, self._validator)
-                        self.counts[outcome] += 1
-                        log.info(
-                            "ai.tasks message",
-                            extra={
-                                "outcome": str(outcome),
-                                "reason": reason,
-                                "partition": m.partition,
-                                "offset": m.offset,
-                            },
-                        )
-                # Phase 0: no commit (the brief: "acks nothing yet").
-        finally:
-            self.running = False
-            await consumer.stop()

@@ -7,7 +7,7 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 NS_RE = re.compile(r"^[a-z][a-z0-9]{1,15}$")
 _DEFAULT_SCHEMAS = Path(__file__).resolve().parent.parent.parent / "events" / "schemas"
@@ -27,6 +27,16 @@ class Settings(BaseModel):
     consumer_enabled: bool = True  # YT_AI_CONSUMER_ENABLED
     schema_dir: Path = _DEFAULT_SCHEMAS  # YT_EVENTS_SCHEMA_DIR
     log_level: str = "info"  # YT_LOG_LEVEL
+    # Task engine (docs/phase1-a3-brief.md; values are placeholders for the owner, docs/contract-issues.md CI-D-001).
+    workers: int = Field(default=4, ge=1, le=64)  # YT_AI_WORKERS: tasks in flight
+    retry_delays_s: list[float] = Field(default_factory=lambda: [1.0, 5.0, 30.0])  # YT_AI_RETRY_DELAYS_S
+    call_timeout_s: float = Field(default=8.0, gt=0)  # YT_AI_CALL_TIMEOUT_S: one model call
+    precheck_max_output_tokens: int = Field(default=512, ge=1)  # YT_AI_PRECHECK_MAX_OUTPUT_TOKENS
+    summary_max_output_tokens: int = Field(default=512, ge=1)  # YT_AI_SUMMARY_MAX_OUTPUT_TOKENS
+    item_max_chars: int = Field(default=2000, ge=1)  # YT_AI_ITEM_MAX_CHARS: cap per untrusted text item
+    input_max_chars: int = Field(default=12000, ge=1)  # YT_AI_INPUT_MAX_CHARS: cap for all untrusted text of a task
+    daily_budget_precheck: int = Field(default=500_000, ge=0)  # YT_AI_DAILY_BUDGET_PRECHECK: tokens in+out per day
+    daily_budget_summary: int = Field(default=500_000, ge=0)  # YT_AI_DAILY_BUDGET_SUMMARY: tokens in+out per day
 
     @field_validator("ns")
     @classmethod
@@ -41,6 +51,49 @@ class Settings(BaseModel):
         if v not in ("fake", "qwen", "anthropic"):
             raise ValueError("YT_AI_PROVIDER must be fake, qwen or anthropic")
         return v
+
+    @field_validator("retry_delays_s")
+    @classmethod
+    def _delays(cls, v: list[float]) -> list[float]:
+        if not v or len(v) > 10 or any(d < 0 or d > 600 for d in v):
+            raise ValueError("YT_AI_RETRY_DELAYS_S must be 1 to 10 delays between 0 and 600 seconds")
+        return v
+
+    @model_validator(mode="after")
+    def _caps(self) -> Settings:
+        if self.input_max_chars < self.item_max_chars:
+            raise ValueError("YT_AI_INPUT_MAX_CHARS must be at least YT_AI_ITEM_MAX_CHARS")
+        return self
+
+
+def _int(e: Mapping[str, str], name: str, default: int) -> int:
+    raw = e.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be an integer") from None
+
+
+def _float(e: Mapping[str, str], name: str, default: float) -> float:
+    raw = e.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number") from None
+
+
+def _floats(e: Mapping[str, str], name: str, default: list[float]) -> list[float]:
+    raw = e.get(name, "").strip()
+    if not raw:
+        return list(default)
+    try:
+        return [float(x) for x in raw.split(",")]
+    except ValueError:
+        raise ValueError(f"{name} must be a comma-separated list of numbers") from None
 
 
 def load(env: Mapping[str, str] | None = None) -> Settings:
@@ -58,4 +111,13 @@ def load(env: Mapping[str, str] | None = None) -> Settings:
         consumer_enabled=e.get("YT_AI_CONSUMER_ENABLED", "true").lower() in ("1", "true", "yes"),
         schema_dir=Path(e.get("YT_EVENTS_SCHEMA_DIR", str(_DEFAULT_SCHEMAS))),
         log_level=e.get("YT_LOG_LEVEL", "info"),
+        workers=_int(e, "YT_AI_WORKERS", 4),
+        retry_delays_s=_floats(e, "YT_AI_RETRY_DELAYS_S", [1.0, 5.0, 30.0]),
+        call_timeout_s=_float(e, "YT_AI_CALL_TIMEOUT_S", 8.0),
+        precheck_max_output_tokens=_int(e, "YT_AI_PRECHECK_MAX_OUTPUT_TOKENS", 512),
+        summary_max_output_tokens=_int(e, "YT_AI_SUMMARY_MAX_OUTPUT_TOKENS", 512),
+        item_max_chars=_int(e, "YT_AI_ITEM_MAX_CHARS", 2000),
+        input_max_chars=_int(e, "YT_AI_INPUT_MAX_CHARS", 12000),
+        daily_budget_precheck=_int(e, "YT_AI_DAILY_BUDGET_PRECHECK", 500_000),
+        daily_budget_summary=_int(e, "YT_AI_DAILY_BUDGET_SUMMARY", 500_000),
     )

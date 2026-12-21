@@ -31,7 +31,9 @@ include = ["yt_ai*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+# `make test` and CI run unit tests only; `make test-int` passes `-m integration`, which overrides this one.
+addopts = "-q -m 'not integration'"
+markers = ["integration: needs a real broker (YT_TEST_KAFKA_BROKERS); run by make test-int, skipped when unreachable"]
 
 [tool.ruff]
 line-length = 120

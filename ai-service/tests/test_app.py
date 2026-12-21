@@ -56,3 +56,16 @@ def test_judge_validates_body(client: TestClient) -> None:
     bad = {"title": "t", "candidates": []}
     r = client.post("/v1/judge-same-claim", json=bad, headers={"X-Internal-Token": TOKEN})
     assert r.status_code == 422
+
+
+def test_fr_bt_5_app_wires_engine_without_fake_content(client: TestClient) -> None:
+    """No real content client exists yet (CI-D-001): the app must not feed fake text into real tasks."""
+    from yt_ai.content import UnconfiguredContentSource
+    from yt_ai.engine import TaskEngine
+    from yt_ai.publisher import KafkaPublisher
+
+    engine = client.app.state.engine  # type: ignore[attr-defined]
+    assert isinstance(engine, TaskEngine)
+    assert isinstance(engine._content, UnconfiguredContentSource)
+    assert isinstance(engine._publisher, KafkaPublisher)
+    assert engine._handlers == {}  # PR 2 and PR 3 register the pre-check and summary handlers

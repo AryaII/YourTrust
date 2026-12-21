@@ -1,26 +1,81 @@
-"""Deterministic provider for tests and local development: no network, same input -> same output."""
+"""Deterministic provider for tests and local development: no network, same input -> same output.
+
+Besides `canned` outputs it takes an ordered `script`, one step per call: `Reply` (any dict, including `{}`, wrong
+types and extra keys, with chosen token counts), `Fail` (raises ProviderError) and `Wait` (blocks on an event, then
+runs its next step). When the script is used up, calls fall back to the canned/digest behaviour.
+How a real provider maps model text that is not JSON to `output` is decided when real providers are written.
+"""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
-from collections.abc import Mapping
+from collections import deque
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
-from .base import CompletionRequest, CompletionResult, Provider
+from .base import CompletionRequest, CompletionResult, Provider, ProviderError
+
+
+@dataclass(frozen=True)
+class Reply:
+    output: dict[str, Any]
+    tokens_in: int = 10
+    tokens_out: int = 5
+    model: str | None = None  # None = the provider's model
+
+
+@dataclass(frozen=True)
+class Fail:
+    message: str = "fake provider failure"
+
+
+@dataclass(frozen=True)
+class Wait:
+    gate: asyncio.Event
+    then: Reply | Fail = field(default_factory=lambda: Fail("fake provider timed out"))
+
+
+Step = Reply | Fail | Wait
 
 
 class FakeProvider(Provider):
     name = "fake"
 
-    def __init__(self, canned: Mapping[str, dict[str, Any]] | None = None, model: str = "fake-1") -> None:
+    def __init__(
+        self,
+        canned: Mapping[str, dict[str, Any]] | None = None,
+        model: str = "fake-1",
+        script: Iterable[Step] | None = None,
+    ) -> None:
         """`canned` maps a task name to the output returned for it; other tasks get a digest of the input."""
         self._canned = dict(canned or {})
         self._model = model
+        self._script: deque[Step] = deque(script or ())
         self.calls: list[CompletionRequest] = []
+
+    def push(self, *steps: Step) -> None:
+        self._script.extend(steps)
 
     async def complete(self, req: CompletionRequest) -> CompletionResult:
         self.calls.append(req)
+        step: Step | None = self._script.popleft() if self._script else None
+        if isinstance(step, Wait):
+            await step.gate.wait()
+            step = step.then
+        if isinstance(step, Fail):
+            raise ProviderError(step.message)
+        if isinstance(step, Reply):
+            raw = json.dumps(step.output, sort_keys=True, ensure_ascii=False)
+            return CompletionResult(
+                output=step.output,
+                model=step.model or self._model,
+                tokens_in=step.tokens_in,
+                tokens_out=step.tokens_out,
+                raw=raw,
+            )
         payload = json.dumps({"i": req.instructions, "d": req.data}, sort_keys=True, ensure_ascii=False)
         if req.task in self._canned:
             output = dict(self._canned[req.task])
