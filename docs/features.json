@@ -622,8 +622,36 @@
         "python": "test_fr_bt_4",
         "ts": "describe('FR-BT-4'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "b8eba40ac9b4ddc872fb32a3c0a9def90d1e7695",
+        "tests": [
+          "TestFR_BT_4_Submit_Integration",
+          "TestFR_BT_4_E52_EvidenceInvalid_Integration",
+          "TestFR_BT_4_E52_ParseSubmit",
+          "TestFR_BT_4_E53_SubmitAfterDeadline_Integration",
+          "TestFR_BT_4_E53_SubmitRacesExpiry_Integration",
+          "TestFR_BT_4_E2_NoTakerRefund_Integration",
+          "TestFR_BT_4_E2_NoTakerRefundAI_Integration",
+          "TestFR_BT_4_E3_DeadlineMissedRefund_Integration",
+          "TestFR_BT_4_SubmitAccess_Integration",
+          "TestFR_BT_4_SubmitReplay_Integration",
+          "TestFR_BT_4_SubmitIllegalStates_Integration",
+          "TestFR_BT_4_ResubmitAfterReturn_Integration",
+          "TestFR_BT_4_SubmitConcurrent_Integration",
+          "TestFR_BT_4_SubmitPoolBound_Integration",
+          "TestFR_BT_4_ExpireOnlyOpenAndInProgress_Integration",
+          "TestFR_BT_4_ExpireTwiceNoop_Integration",
+          "TestFR_BT_4_ExpireSkipsLockedRow_Integration",
+          "TestFR_BT_4_ExpireConcurrentScans_Integration",
+          "TestFR_BT_4_ExpireContinuesAfterFailure_Integration",
+          "TestFR_BT_4_ExpireNotStarvedByBusyHead_Integration",
+          "TestFR_BT_4_ParseSubmitBoundaries",
+          "TestFR_BT_4_SubmitAndDeadlineRules"
+        ],
+        "output": "go test -tags integration -count=1 -v -run 'TestFR_BT_4_' ./internal/bounty/ -> 22 PASS, 0 FAIL, ok internal/bounty; -race -count=3 ok; go test -tags integration -run 'Integration|FR_' ./... ok (cmd/api incl. submitBountyEvidence in TestCI_A_002_BannedWritesRefused_Integration); make test-fr FR=FR-BT-4 ok",
+        "journal": "docs/journal/entries/20261221-1700-a-ledger-deadline-scan.md"
+      }
     },
     {
       "id": "FR-BT-5",
