@@ -416,6 +416,13 @@ func TestFR_BT_3_TakeCheckOrder_Integration(t *testing.T) {
 	require.NoError(t, err)
 	h.requireRefused(h.take(human, newKey(), aid), http.StatusForbidden, oapi.AIONLYBOUNTY, aid, p2, h.snap(aid, p2))
 
+	// E60's reverse before excluded: the excluded AI on a human bounty gets FORBIDDEN, not TAKER_EXCLUDED
+	ai := h.aiUser()
+	hp, hid := h.openBounty(10)
+	_, err = h.pool.Exec(context.Background(), `UPDATE bounties SET excluded_taker_ids=ARRAY[$2]::char(26)[] WHERE id=$1`, hid, ai)
+	require.NoError(t, err)
+	h.requireRefused(h.take(ai, newKey(), hid), http.StatusForbidden, oapi.FORBIDDEN, hid, hp, h.snap(hid, hp))
+
 	// E50 before E51: a taker at the limit with too little reputation
 	taker := h.user()
 	for i := 0; i < 3; i++ {
