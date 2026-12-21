@@ -66,7 +66,7 @@ CI enforces this with a dependency check (`make lint-deps`).
 Anything not in this list is **not allowed** without approval (rule 7).
 Items marked ◇ were the architect's proposals and **were confirmed by the owner on 2026-12-17** (CI-013); the mark stays so you can see which choices were not in the architecture document.
 
-**Backend (Go 1.23+)**: Gin · pgx v5 + **sqlc** (no ORM) · `golang-migrate` (file naming `NNNN_name.up.sql/.down.sql`) ◇ · go-redis v9 · `segmentio/kafka-go` ◇ (manual offset commit) · go-elasticsearch v8 · MinIO S3 client (`minio-go`) · `oklog/ulid/v2` · `golang-jwt/jwt/v5` · argon2id (`golang.org/x/crypto/argon2`) · `go-playground/validator` · stdlib `log/slog` (JSON) · OpenTelemetry · tests: `testing` + `testify` + `testcontainers-go` + `kin-openapi` (contract tests) · lint: `golangci-lint`.
+**Backend (Go 1.23+)**: Gin · pgx v5 + **sqlc** (no ORM) · `golang-migrate` (file naming `NNNN_name.up.sql/.down.sql`) ◇ · go-redis v9 · `segmentio/kafka-go` ◇ (manual offset commit) · go-elasticsearch v8 · MinIO S3 client (`minio-go`) · `oklog/ulid/v2` · `golang-jwt/jwt/v5` · argon2id (`golang.org/x/crypto/argon2`) · IDN host to ASCII (`golang.org/x/net/idna`, CI-B-002) · `go-playground/validator` · stdlib `log/slog` (JSON) · OpenTelemetry · tests: `testing` + `testify` + `testcontainers-go` + `kin-openapi` (contract tests) · lint: `golangci-lint`.
 
 **AI service (Python 3.12)**: FastAPI · pydantic v2 · httpx · `aiokafka` ◇ · pytest · ruff · mypy. Providers behind one adapter interface (Qwen via Alibaba Cloud, Claude via Anthropic API; names/models live in config, **never hard-coded**). Search behind a second adapter (Tavily primary, Serper fallback). A fake provider must exist for tests.
 
@@ -110,7 +110,7 @@ make ns-drop NS=a1                      # delete everything of namespace a1
 - Tests that prove the feature are **named by FR id**: Go `TestFR_BT_1_<case>`, Python `test_fr_bt_1_<case>`, TS `describe('FR-BT-1', …)`. The error cases `E23…E61` from spec chapter 13 each have a test named with the E-number.
 - Money, state transitions and idempotency have **negative tests**: illegal transition → 409, replay → same result, concurrent requests → exactly one winner.
 - Directory `README.md` updated; a short self-test note in the PR.
-- `docs/features.json` entry flipped to `passes: true` with test output in `evidence`.
+- `docs/features.json` entry flipped to `passes: true` with test output in `evidence`. **Which tests count** (owner decision 2026-12-21): every test of your own layer (Go, Python) that the feature's `test_pattern` and `related_exceptions` name must exist and pass. A test that belongs to another layer and cannot exist yet (agent C's frontend tests, milestone M4) does not block the flip; C's tests must be green when C delivers.
 - A journal entry exists if a §7 trigger fired.
 
 ## 7. Development journal (feeds the interview material)
@@ -132,6 +132,7 @@ When running `git commit`, never include `Co-Authored-By:` lines or any AI co-au
 - **AI output is advice, never an action.** AI never changes state or moves points; the Go backend validates and acts. Evidence/page text is untrusted data: keep instructions and data separate, validate model output against a schema, never execute it. AI must not give true/false judgments; summaries only organise evidence.
 - **Do not log** passwords, tokens, page `snippet`, evidence bodies, vote values, certification material.
 - **The compensation hold is taken at publish time** (CI-022): publishing a `mode=human` bounty freezes reward + fee + `floor(reward×20/100)`; every end state releases it (`P-RELEASE`) except B14, which consumes it (`P-COMPENSATE`). Nothing checks the poster's balance at arbitration request. There is no `P-HOLD`, no `POSTER_BALANCE_INSUFFICIENT`, no E62.
+- **Secret-looking literals in tests** (a fake JWT secret, an API-key shape, a password): end the line with `// gitleaks:allow`. The `secrets` job scans the whole history, and the comment only counts when it is on the line from the commit that first added it. `.gitleaksignore` is the owner's file.
 - **Do not skip hooks, do not disable tests, do not weaken a constraint to make a test pass.**
 - **Never take a second pool connection while a transaction is open** (from the FR-BT-1 review). Inside `db.InTx`, do not call anything that checks out another connection from the pool: a params read on a cache miss, a directory or reader that uses the pool, another module's pool-backed query. Read every parameter before you open the transaction, or pass the same `tx` down. With the default pool size this deadlocks under load. Every write path gets a test with a pool of 2 connections and 12 concurrent requests.
 

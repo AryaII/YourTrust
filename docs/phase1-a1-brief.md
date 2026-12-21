@@ -4,6 +4,21 @@ You are **agent a1** (role **A** in `AGENTS.md`). The contracts (OpenAPI, SQL mi
 
 Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §6 definition of done, §8, §9, §10), `docs/conventions.md`, `docs/journal/README.md`, `db/schema-overview.md`, `events/README.md`, `docs/state-machines.md` (bounty machine B1–B17, postings `P-*`, invariants), and in `docs/spec/prd-v1.4.md`: 3.4, FR-AC-3 in 3.7, 5.1, 6, 8.1, 9, 13.3, 13.4. Also `docs/spec/milestone-plan.md` §3 (row M1) and §4 items 3 and 5; its header lists two rules that are stale. Where documents disagree, follow `AGENTS.md` §0; the contract files and CI-022 rank above PRD and plan text. One known case: the PRD E1 row in 11.1 says "balance below reward + 1", which is only the `mode=ai` case; B1 says `mode=human` needs `available ≥ reward + 1 + floor(reward×20/100)`.
 
+## Update (owner, 2026-12-21): decisions on your contract issues, and the shared auth middleware comes first
+
+`main` has your FR-AC-3, FR-BT-1, FR-BT-2 and FR-BT-3 PRs. The owner decisions on CI-040, CI-041, CI-042, CI-045 and CI-A-001 are in `docs/contract-issues.md` (status `decided`) and in the contract files. Where this section and the text below disagree, this section wins.
+
+**Your next PRs, one after the other (`AGENTS.md` §1), then FR-BT-4, FR-BT-6 and FR-BT-7 as before:**
+
+1. **Shared auth middleware** in `server/internal/platform/auth` (agent b waits for it; CI-044, CI-B-001, `docs/conventions.md` §7).
+   - `Optional(v)`: no `Authorization` header means guest (no principal in the context); a valid access token puts the principal in the context; a header that is present but invalid, expired, revoked or of the wrong kind (a refresh token as an access token) answers 401 `UNAUTHENTICATED`, never a silent guest. Your own `listBounties` (guest-callable) uses it later.
+   - `RequireActive`: for write operations. A banned user (`users.status='banned'`, read from the database on every call) gets 403 `ACCOUNT_BANNED`. It reads the status through a small interface declared in `platform/auth`, with a temporary read-only SQL adapter in `cmd/api` (modules never read each other's tables; same pattern as your `Directory`). Not on `logout`, `createAppeal`, `contactModerators`.
+   - Wire it on every write route that exists today (top-up, `createBounty`, `takeBounty`, `cancelBounty`, ...) and make it easy for agent b to use without touching `platform/`. Without a token a user route answers 401 `LOGIN_REQUIRED`, an admin route 401 `UNAUTHENTICATED`, a logged-in non-admin on an admin route 403.
+   - Tests: guest, valid, expired, forged, revoked, refresh token used as an access token, banned, no token on an admin route, and one banned-user case per write route.
+2. **FR-BT-3 follow-up** (CI-A-001). Start it after the owner says the contract PR of 2026-12-21 is merged (you need the new `TAKER_EXCLUDED` code and the regenerated types): E51 counts every unfinished bounty of the taker (`in_progress`, `ai_precheck`, `pending_acceptance`, `rejected`, `arbitrating`); a second take by an excluded taker returns 403 `TAKER_EXCLUDED`; `now < deadline` guard and 409 `BOUNTY_DEADLINE_PASSED`; `kind=ai` skips E50 only; the AI taking a human bounty keeps 403 `FORBIDDEN`. Check order: status → deadline → E59 → E60 → excluded → E50 → E51. Update the tests, including the E51 test that today shows a take after `ai_precheck`.
+
+Other decisions that touch your work: CI-041 (PostgreSQL counting, business day Asia/Shanghai: nothing to change if it works as you described), CI-042 (nothing to build now; `telemetry-bridge` is yours later, P1), CI-045 (B17 `force_complete` only with a taker, which your `Apply` already enforces; a cancel after the deadline stays B4), CI-040 (`sqlDirectory` stays until the owner tells you that B's read functions exist). Your new entries are `CI-A-002` onwards.
+
 ## Your features (`docs/features.json`, owner A, milestone M1)
 
 | FR / NFR | What | E numbers listed in `features.json` |

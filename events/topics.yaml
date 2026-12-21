@@ -27,8 +27,8 @@ topics:
         events: [evidence.submitted]
       - group: notifier-claims       # P2: notify reviewers/authors/dissenter
         events: [review.panel_opened, claim.status_changed, review.panel_closed, review.arbitration_opened, review.arbitration_closed]
-      - group: telemetry-bridge-claims   # P1: turn review arbitration domain events into telemetry arbitration_opened/closed (kind=review)
-        events: [review.arbitration_opened, review.arbitration_closed]
+      - group: telemetry-bridge-claims   # P1: turn claim.created into telemetry claim_created and review arbitration domain events into arbitration_opened/closed (kind=review); owner B (CI-B-001)
+        events: [claim.created, review.arbitration_opened, review.arbitration_closed]
   - name: bounty.events
     partition_key: bounty_id
     producers: [server]
@@ -41,8 +41,8 @@ topics:
         events: [bounty.published, bounty.status_changed]
       - group: notifier-bounties     # P2
         events: [bounty.taken, bounty.status_changed, arbitration.opened, arbitration.status_changed, arbitration.closed]
-      - group: telemetry-bridge      # turns state changes into server telemetry events (bounty_status_changed, arbitration_*)
-        events: [bounty.status_changed, arbitration.opened, arbitration.closed]
+      - group: telemetry-bridge      # turns bounty.published and state changes into server telemetry events (bounty_published, bounty_status_changed, arbitration_*); owner A (CI-042)
+        events: [bounty.published, bounty.status_changed, arbitration.opened, arbitration.closed]
   - name: ledger.events
     partition_key: ref_id          # the business object (bounty id, order id) so postings for one bounty stay ordered
     producers: [server, worker]

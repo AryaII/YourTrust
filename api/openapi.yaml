@@ -168,14 +168,20 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/TooMany'
+        '503':
+          $ref: '#/components/responses/Unavailable'
       x-fr:
       - FR-AC-1
       x-priority: P0
       x-owner: B
       x-idempotent: false
       x-errors:
+      - ACCOUNT_BANNED
+      - SERVICE_UNAVAILABLE
       - UNAUTHENTICATED
       x-added-by-contract: true
   /api/v1/auth/logout:
@@ -187,7 +193,7 @@ paths:
       security:
       - bearerAuth: []
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -203,11 +209,15 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
       x-fr:
       - FR-AC-1
       x-priority: P0
       x-owner: B
       x-idempotent: false
+      x-errors:
+      - SERVICE_UNAVAILABLE
       x-added-by-contract: true
   /api/v1/me:
     get:
@@ -226,12 +236,16 @@ paths:
                 $ref: '#/components/schemas/UserMe'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
       x-fr:
       - FR-AC-1
       - FR-AC-7
       x-priority: P0
       x-owner: B
       x-idempotent: false
+      x-errors:
+      - ACCOUNT_BANNED
       x-added-by-contract: true
   /api/v1/users/{user_id}:
     get:
@@ -255,6 +269,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PublicProfile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '429':
@@ -265,6 +281,8 @@ paths:
       x-priority: P2
       x-owner: B
       x-idempotent: false
+      x-errors:
+      - UNAUTHENTICATED
       x-added-by-contract: true
   /api/v1/claims:
     get:
@@ -299,6 +317,8 @@ paths:
                 $ref: '#/components/schemas/ClaimPage'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/TooMany'
       x-fr:
@@ -307,6 +327,8 @@ paths:
       x-priority: P0
       x-owner: B
       x-idempotent: false
+      x-errors:
+      - UNAUTHENTICATED
       x-spec-e:
       - E36
     post:
@@ -335,6 +357,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -344,6 +368,8 @@ paths:
       x-priority: P0
       x-owner: B
       x-idempotent: true
+      x-errors:
+      - ACCOUNT_BANNED
       x-spec-e:
       - E30
   /api/v1/claims/lookup:
@@ -372,6 +398,8 @@ paths:
                 $ref: '#/components/schemas/LookupResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '503':
           $ref: '#/components/responses/Unavailable'
         '429':
@@ -384,6 +412,7 @@ paths:
       x-idempotent: false
       x-errors:
       - SERVICE_UNAVAILABLE
+      - UNAUTHENTICATED
       x-spec-e:
       - E12
       - E13
@@ -425,6 +454,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -437,6 +468,7 @@ paths:
       x-owner: B
       x-idempotent: false
       x-errors:
+      - ACCOUNT_BANNED
       - BIND_RATE_LIMITED
       - CLAIM_FOLDED
       - LOGIN_REQUIRED
@@ -470,6 +502,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '503':
           $ref: '#/components/responses/Unavailable'
       x-fr:
@@ -478,6 +512,7 @@ paths:
       x-owner: D
       x-idempotent: false
       x-errors:
+      - ACCOUNT_BANNED
       - AI_UNAVAILABLE
       x-spec-e:
       - E15
@@ -535,6 +570,8 @@ paths:
                 $ref: '#/components/schemas/ClaimPage'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/TooMany'
       x-fr:
@@ -542,6 +579,8 @@ paths:
       x-priority: P0
       x-owner: B
       x-idempotent: false
+      x-errors:
+      - UNAUTHENTICATED
       x-spec-e:
       - E35
   /api/v1/claims/{claim_id}:
@@ -567,6 +606,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ClaimDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '429':
@@ -577,6 +618,8 @@ paths:
       x-priority: P0
       x-owner: B
       x-idempotent: false
+      x-errors:
+      - UNAUTHENTICATED
   /api/v1/claims/{claim_id}/evidences:
     get:
       operationId: listEvidences
@@ -603,6 +646,8 @@ paths:
                 $ref: '#/components/schemas/EvidencePage'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '429':
@@ -612,6 +657,8 @@ paths:
       x-priority: P0
       x-owner: B
       x-idempotent: false
+      x-errors:
+      - UNAUTHENTICATED
       x-added-by-contract: true
     post:
       operationId: createEvidence
@@ -644,6 +691,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -656,6 +705,7 @@ paths:
       x-owner: B
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - CLAIM_FOLDED
       x-spec-e:
       - E31
@@ -687,6 +737,8 @@ paths:
                 $ref: '#/components/schemas/CommentPage'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '429':
@@ -696,6 +748,8 @@ paths:
       x-priority: P0
       x-owner: B
       x-idempotent: false
+      x-errors:
+      - UNAUTHENTICATED
       x-added-by-contract: true
     post:
       operationId: createComment
@@ -728,6 +782,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -740,6 +796,7 @@ paths:
       x-owner: B
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - CLAIM_FOLDED
       x-spec-e:
       - E34
@@ -776,6 +833,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -788,6 +847,7 @@ paths:
       x-owner: B
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - CLAIM_FOLDED
       - LOGIN_REQUIRED
       x-spec-e:
@@ -816,6 +876,8 @@ paths:
                 $ref: '#/components/schemas/MyVotes'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
       x-fr:
@@ -823,6 +885,8 @@ paths:
       x-priority: P0
       x-owner: B
       x-idempotent: false
+      x-errors:
+      - ACCOUNT_BANNED
       x-added-by-contract: true
   /api/v1/uploads/presign:
     post:
@@ -851,11 +915,15 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
       x-fr:
       - FR-CL-5
       x-priority: P0
       x-owner: B
       x-idempotent: false
+      x-errors:
+      - ACCOUNT_BANNED
       x-added-by-contract: true
   /api/v1/evidences/{evidence_id}/tips:
     post:
@@ -904,6 +972,7 @@ paths:
       x-owner: A
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - FORBIDDEN
       - INSUFFICIENT_BALANCE
   /api/v1/claims/{claim_id}/ai-summary:
@@ -1001,6 +1070,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -1010,6 +1081,8 @@ paths:
       x-priority: P2
       x-owner: B
       x-idempotent: true
+      x-errors:
+      - ACCOUNT_BANNED
   /api/v1/favourites/{favourite_id}:
     delete:
       operationId: removeFavourite
@@ -1033,6 +1106,8 @@ paths:
                 $ref: '#/components/schemas/Ok'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
       x-fr:
@@ -1040,6 +1115,8 @@ paths:
       x-priority: P2
       x-owner: B
       x-idempotent: false
+      x-errors:
+      - ACCOUNT_BANNED
   /api/v1/bounties:
     post:
       operationId: createBounty
@@ -1069,6 +1146,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -1083,6 +1162,7 @@ paths:
       x-owner: A
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - AI_UNAVAILABLE
       - CLAIM_FOLDED
       - DAILY_PUBLISH_LIMIT
@@ -1132,6 +1212,8 @@ paths:
                 $ref: '#/components/schemas/BountyPage'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/TooMany'
       x-fr:
@@ -1140,6 +1222,8 @@ paths:
       x-priority: P0
       x-owner: A
       x-idempotent: false
+      x-errors:
+      - UNAUTHENTICATED
   /api/v1/bounties/{bounty_id}:
     get:
       operationId: getBounty
@@ -1216,11 +1300,15 @@ paths:
       x-owner: A
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - AI_ONLY_BOUNTY
       - BOUNTY_ALREADY_TAKEN
+      - BOUNTY_DEADLINE_PASSED
       - CANNOT_TAKE_OWN_BOUNTY
+      - FORBIDDEN
       - ILLEGAL_STATE_TRANSITION
       - REPUTATION_TOO_LOW
+      - TAKER_EXCLUDED
       - TAKER_LIMIT_REACHED
       x-spec-e:
       - E49
@@ -1275,6 +1363,7 @@ paths:
       x-owner: A
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - BOUNTY_DEADLINE_PASSED
       - FORBIDDEN
       - ILLEGAL_STATE_TRANSITION
@@ -1322,6 +1411,7 @@ paths:
       x-owner: A
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - FORBIDDEN
       - ILLEGAL_STATE_TRANSITION
       - VERSION_CONFLICT
@@ -1373,6 +1463,7 @@ paths:
       x-owner: A
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - FORBIDDEN
       - ILLEGAL_STATE_TRANSITION
       - VERSION_CONFLICT
@@ -1419,6 +1510,7 @@ paths:
       x-owner: A
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - FORBIDDEN
       - ILLEGAL_STATE_TRANSITION
   /api/v1/bounties/{bounty_id}/arbitration:
@@ -1464,6 +1556,7 @@ paths:
       x-owner: A
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - ARBITRATION_ALREADY_REQUESTED
       - FORBIDDEN
       - ILLEGAL_STATE_TRANSITION
@@ -1509,6 +1602,7 @@ paths:
       x-owner: A
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - FORBIDDEN
       - ILLEGAL_STATE_TRANSITION
       x-spec-e:
@@ -1560,6 +1654,7 @@ paths:
       x-owner: A
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - FORBIDDEN
       - ILLEGAL_STATE_TRANSITION
   /api/v1/arbitrations/{arbitration_id}:
@@ -1644,6 +1739,7 @@ paths:
       x-owner: A
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - FORBIDDEN
       - ILLEGAL_STATE_TRANSITION
       x-spec-e:
@@ -1694,6 +1790,7 @@ paths:
       x-owner: A
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - FORBIDDEN
       - ILLEGAL_STATE_TRANSITION
       x-spec-e:
@@ -1744,6 +1841,7 @@ paths:
       x-owner: A
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - FORBIDDEN
       - ILLEGAL_STATE_TRANSITION
       x-spec-e:
@@ -1797,6 +1895,7 @@ paths:
       x-owner: A
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - FORBIDDEN
       - ILLEGAL_STATE_TRANSITION
       x-spec-e:
@@ -1885,6 +1984,7 @@ paths:
       x-owner: A
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - ARBITRATION_ALREADY_REQUESTED
       - DISSENT_WINDOW_CLOSED
       - FORBIDDEN
@@ -1938,6 +2038,7 @@ paths:
       x-owner: B
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - FORBIDDEN
       - ILLEGAL_STATE_TRANSITION
   /api/v1/reports:
@@ -1967,6 +2068,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -1976,6 +2079,8 @@ paths:
       x-priority: P1
       x-owner: B
       x-idempotent: true
+      x-errors:
+      - ACCOUNT_BANNED
       x-spec-e:
       - E16
   /api/v1/tickets/mine:
@@ -2109,6 +2214,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -2118,6 +2225,8 @@ paths:
       x-priority: P0
       x-owner: A
       x-idempotent: true
+      x-errors:
+      - ACCOUNT_BANNED
       x-spec-e:
       - E42
       - E44
@@ -2298,6 +2407,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -2308,6 +2419,7 @@ paths:
       x-owner: A
       x-idempotent: true
       x-errors:
+      - ACCOUNT_BANNED
       - INSUFFICIENT_BALANCE
   /api/v1/notifications:
     get:
@@ -2361,11 +2473,15 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
       x-fr:
       - FR-AC-5
       x-priority: P2
       x-owner: B
       x-idempotent: false
+      x-errors:
+      - ACCOUNT_BANNED
   /api/v1/settings:
     get:
       operationId: getSettings
@@ -2414,12 +2530,16 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
       x-fr:
       - FR-AC-6
       - FR-PL-4
       x-priority: P0
       x-owner: B
       x-idempotent: false
+      x-errors:
+      - ACCOUNT_BANNED
   /api/v1/settings/reviewer:
     post:
       operationId: switchReviewer
@@ -2454,6 +2574,7 @@ paths:
       x-owner: B
       x-idempotent: false
       x-errors:
+      - ACCOUNT_BANNED
       - FORBIDDEN
   /api/v1/settings/arbitrator:
     post:
@@ -2489,6 +2610,7 @@ paths:
       x-owner: B
       x-idempotent: false
       x-errors:
+      - ACCOUNT_BANNED
       - FORBIDDEN
   /api/v1/certifications:
     post:
@@ -2517,6 +2639,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -2526,6 +2650,8 @@ paths:
       x-priority: P2
       x-owner: B
       x-idempotent: true
+      x-errors:
+      - ACCOUNT_BANNED
   /admin/api/v1/auth/login:
     post:
       operationId: adminLogin
@@ -4120,6 +4246,7 @@ components:
       - REPUTATION_TOO_LOW
       - CANNOT_TAKE_OWN_BOUNTY
       - AI_ONLY_BOUNTY
+      - TAKER_EXCLUDED
       - VOTE_REQUIRED_FOR_SUMMARY
       - SELF_APPROVAL_FORBIDDEN
       - NOT_FOUND
@@ -7397,6 +7524,10 @@ x-error-catalog:
   http: 403
   spec_e: E60
   meaning: human tried to take a bounty whose executor is UTrust AI
+- code: TAKER_EXCLUDED
+  http: 403
+  spec_e: null
+  meaning: the taker already took this bounty and was excluded from it (excluded_taker_ids); CI-A-001
 - code: VOTE_REQUIRED_FOR_SUMMARY
   http: 403
   spec_e: E58
@@ -7424,11 +7555,11 @@ x-error-catalog:
 - code: TAKER_LIMIT_REACHED
   http: 409
   spec_e: E51
-  meaning: taker already has 3 bounties in progress
+  meaning: taker already has 3 unfinished bounties (in_progress, ai_precheck, pending_acceptance, rejected, arbitrating)
 - code: BOUNTY_DEADLINE_PASSED
   http: 409
   spec_e: E53
-  meaning: submission after the deadline (server time)
+  meaning: submission, or taking an open bounty, after the deadline (server time)
 - code: ARBITRATION_ALREADY_REQUESTED
   http: 409
   spec_e: E6

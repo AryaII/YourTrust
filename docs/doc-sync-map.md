@@ -11,7 +11,7 @@ When you change a fact in the left column, change every place in the right colum
 | Kafka topics, keys, consumer groups | `events/topics.yaml` | `events/README.md` (table of 7 topics), architecture document 8.4 | `contract_check.py` (topic names in README); architecture by hand |
 | Domain event payloads | `events/schemas/domain-events.v1.json` | `events/examples/`, `docs/state-machines.md` events column | `contract_check.py` (examples validate) |
 | Telemetry events (27) | `events/schemas/telemetry.v1.json` | PRD ch.12, `events/README.md` | `contract_check.py` |
-| Error codes (38) | `api/openapi.yaml` `ErrorCode` | PRD 11.2, `docs/conventions.md` §5, `README.md` count | `contract_check.py` (E62 retired and absent) |
+| Error codes (39) | `api/openapi.yaml` `ErrorCode` | PRD 11.2, `docs/conventions.md` §5, `README.md` count | `contract_check.py` (E62 retired and absent) |
 | Guest-callable operations | OpenAPI `security` including `{}` | `docs/conventions.md` §9 (guest sentence), PRD FR-AC-8 and ch.13, prototype | `contract_check.py` (fixed allow-list) |
 | Compensation hold (20 % frozen at publish) | `docs/conventions.md` §3 and `docs/state-machines.md` rule 6 | `0001_init.up.sql` (`ck_bounties_hold_*`), PRD 5.1 / 5.2 / 6, OpenAPI `createBounty` | `db/tests/schema_invariants.sql`; `contract_check.py` (no `P-HOLD`, no `POSTER_BALANCE_INSUFFICIENT`) |
 | Config parameters (85) | `db/migrations/0002_seed_config.up.sql` | PRD 13 table, `docs/conventions.md` §8 | `contract_check.py` (count) |

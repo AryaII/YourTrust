@@ -3,14 +3,15 @@
     "Source: docs/conventions.md §9 and §1 (spec 13.1). Shared by extension (TypeScript), web and server (Go); both run every case.",
     "1. Trim surrounding whitespace. Only http and https are accepted, otherwise error unsupported_scheme; unparsable input -> invalid_url.",
     "2. Scheme and host are lower-cased; an internationalised host is converted to ASCII (punycode, WHATWG URL rules).",
-    "3. Every leading 'www.' label is removed from the host (www.www.example.com -> example.com), so normalising twice gives the same result.",
+    "3. Every leading 'www.' label is removed from the host (www.www.example.com -> example.com), so normalising twice gives the same result. If no host is left (https://www./a), the error is invalid_url.",
     "4. User info (user:password@) is removed.",
     "5. Default ports are removed (80 for http, 443 for https); other ports are kept.",
     "6. The fragment (#...) is removed.",
     "7. Query: split the raw query on '&', drop empty parts; the key is the raw text before the first '='. A part is removed when its lower-cased key starts with 'utm_' or equals one of spm, fbclid, gclid, from, share_token (config_params lookup.strip_params). Kept parts are NOT decoded or re-encoded, and are sorted by plain string comparison of (key, whole part). No parts left -> no '?'.",
     "8. Path: percent-encoded as by the WHATWG URL parser (non-ASCII -> UTF-8 %XX, upper-case hex); case is kept; all trailing '/' are removed, so the root path becomes empty (https://example.com).",
     "9. The result must be at most 2048 characters, otherwise error too_long.",
-    "url_hash = lowercase hex SHA-256 of the normalised URL (UTF-8). domain_hash = first 16 hex chars of SHA-256 of the normalised host (no port)."
+    "10. For everything the rules above do not spell out, the browser URL parser (WHATWG, `new URL`) is the reference: backslash is a path separator, dot segments are resolved, path and query use the WHATWG percent-encode sets, numeric hosts are IPv4 numbers, IPv6 is written lower-case and compressed, tab and newline are removed anywhere, leading and trailing C0 controls and spaces are stripped (CI-B-002).",
+    "url_hash = lowercase hex SHA-256 of the normalised URL (UTF-8). domain_hash = first 16 hex chars of SHA-256 of the normalised host (no port). An IPv6 host is hashed without its square brackets, although the normalised URL keeps them."
   ],
   "cases": [
     {
@@ -252,6 +253,220 @@
       "normalized": "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "url_hash": "994af9f3be7c97f6f96ffc5ad9ee750bd059bdf07a1da95b2e17b4640bbe9d1b",
       "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://my_host.example.com/x",
+      "note": "underscore in the host is kept (no STD3 rules)",
+      "normalized": "https://my_host.example.com/x",
+      "url_hash": "05c6d24b9c90966aabb8c1d7b880c35859ba69491a781bc56b49958566a120ef",
+      "domain_hash": "ca0422879e5946a8"
+    },
+    {
+      "input": "https://ab--cd.example.com/",
+      "note": "'--' in the host is kept (CheckHyphens off)",
+      "normalized": "https://ab--cd.example.com",
+      "url_hash": "05ce237d573307c8a234acdebd5bafab73b2b0af5f5791fb70832a2d59337179",
+      "domain_hash": "c0a0529742da297a"
+    },
+    {
+      "input": "https://example.com/a|b^c",
+      "note": "| and ^ are not in the WHATWG path percent-encode set",
+      "normalized": "https://example.com/a|b^c",
+      "url_hash": "5e07315c77510b78bd3e5db99ef9731779a25e9ea1eb02bb6dd931e20540abbf",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a%zz",
+      "note": "a stray % is kept as it is",
+      "normalized": "https://example.com/a%zz",
+      "url_hash": "afe5618ccffc67d15d824c5085a84aded18c0c3e826f149d0956b4c7d0f6519b",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com\\a\\b",
+      "note": "backslash is a path separator in http(s) URLs",
+      "normalized": "https://example.com/a/b",
+      "url_hash": "ed1d4137647b6cd085dda5d4a5b637b5e59f138e23ee1f99565e18872685c866",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a/./b/../c",
+      "note": "dot segments are resolved",
+      "normalized": "https://example.com/a/c",
+      "url_hash": "a054f4825f715249d71685db22d53bc23b4d7244b098329da406015cc270215e",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a/%2e%2E/b",
+      "note": "%2e and %2E are dot segments",
+      "normalized": "https://example.com/b",
+      "url_hash": "d7fe568b31ae0fb9ee8a1311409b521aeb6a1b50f459bdf15c6f4a3f29dde53b",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a/..",
+      "note": "'..' can leave an empty path",
+      "normalized": "https://example.com",
+      "url_hash": "100680ad546ce6a577f42f52df33b4cfdca756859e664b8d7de329b150d09ce9",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a b/\"x\"/{y}",
+      "note": "space, double quote and braces are percent-encoded in the path",
+      "normalized": "https://example.com/a%20b/%22x%22/%7By%7D",
+      "url_hash": "5777a77ac4dff122bc81a34d2c352e70f5591cb5a6643dc3630dab91e9e1a06a",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com/a?q=中 文&k='v'",
+      "note": "query: space, non-ASCII and ' are percent-encoded, then sorted",
+      "normalized": "https://example.com/a?k=%27v%27&q=%E4%B8%AD%20%E6%96%87",
+      "url_hash": "2d27c426899038865a236586bcd89a61b54709fb09c8338d3497659915e9b312",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https:example.com/a",
+      "note": "missing slashes after the scheme are ignored",
+      "normalized": "https://example.com/a",
+      "url_hash": "2dce0a4c50441bfccfa9caf4b58c3cba6e06c420505dd829f0436de1aa44baac",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https:///example.com/a",
+      "note": "extra slashes after the scheme are ignored",
+      "normalized": "https://example.com/a",
+      "url_hash": "2dce0a4c50441bfccfa9caf4b58c3cba6e06c420505dd829f0436de1aa44baac",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://EX%41MPLE.com/",
+      "note": "host is percent-decoded, then lower-cased",
+      "normalized": "https://example.com",
+      "url_hash": "100680ad546ce6a577f42f52df33b4cfdca756859e664b8d7de329b150d09ce9",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://exa\tmple.com/a\n",
+      "note": "tab and newline are removed anywhere in the input",
+      "normalized": "https://example.com/a",
+      "url_hash": "2dce0a4c50441bfccfa9caf4b58c3cba6e06c420505dd829f0436de1aa44baac",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "http://0x7f.1/",
+      "note": "numeric host is parsed as IPv4 (hex part, short form)",
+      "normalized": "http://127.0.0.1",
+      "url_hash": "9deeb77a1ebfc7b923b68a5d20b9f86483188dc9630bdf57c2c828f0ebcecf65",
+      "domain_hash": "12ca17b49af22894"
+    },
+    {
+      "input": "http://3232235777/",
+      "note": "a single decimal number is an IPv4 address",
+      "normalized": "http://192.168.1.1",
+      "url_hash": "8cca37a573ef94ec7a4649a853b1fe193a59e338cb1d2e5f319f6db4d4c73dbe",
+      "domain_hash": "c5eb5a4cc76a5cdb"
+    },
+    {
+      "input": "https://[0:0:0:0:0:ffff:1.2.3.4]:443/",
+      "note": "IPv6 is compressed; the default port is removed",
+      "normalized": "https://[::ffff:102:304]",
+      "url_hash": "354cb3f25b6397101193ced7919959486dc6aa9da3f95d97ea7656d476cb17f3",
+      "domain_hash": "9c6994b1ad48778e"
+    },
+    {
+      "input": "https://[2001:DB8:0:0:1:0:0:1]/",
+      "note": "IPv6 is lower-cased; the first longest run of zeros becomes ::",
+      "normalized": "https://[2001:db8::1:0:0:1]",
+      "url_hash": "4bcdca224db300238ef1c46b0ee932752c72935853270f566e945f4d4eb53898",
+      "domain_hash": "681a95333309b0ad"
+    },
+    {
+      "input": "https://example.com:0443/a",
+      "note": "a port with leading zeros equals the default port",
+      "normalized": "https://example.com/a",
+      "url_hash": "2dce0a4c50441bfccfa9caf4b58c3cba6e06c420505dd829f0436de1aa44baac",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://example.com:/a",
+      "note": "an empty port is dropped",
+      "normalized": "https://example.com/a",
+      "url_hash": "2dce0a4c50441bfccfa9caf4b58c3cba6e06c420505dd829f0436de1aa44baac",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://a@b@example.com/",
+      "note": "user info ends at the last @",
+      "normalized": "https://example.com",
+      "url_hash": "100680ad546ce6a577f42f52df33b4cfdca756859e664b8d7de329b150d09ce9",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "\u0000 https://example.com/a \u001f",
+      "note": "leading and trailing C0 controls and spaces are stripped",
+      "normalized": "https://example.com/a",
+      "url_hash": "2dce0a4c50441bfccfa9caf4b58c3cba6e06c420505dd829f0436de1aa44baac",
+      "domain_hash": "a379a6f6eeafb9a5"
+    },
+    {
+      "input": "https://",
+      "note": "no host",
+      "error": "invalid_url"
+    },
+    {
+      "input": "https://www./a",
+      "note": "rule 3 leaves no host",
+      "error": "invalid_url"
+    },
+    {
+      "input": "https://exa mple.com",
+      "note": "space in the host",
+      "error": "invalid_url"
+    },
+    {
+      "input": "https://exa<mple.com",
+      "note": "forbidden host code point",
+      "error": "invalid_url"
+    },
+    {
+      "input": "https://example.com:99999/",
+      "note": "port above 65535",
+      "error": "invalid_url"
+    },
+    {
+      "input": "https://example.com:8a/",
+      "note": "port is not a number",
+      "error": "invalid_url"
+    },
+    {
+      "input": "https://[::1",
+      "note": "unclosed IPv6 bracket",
+      "error": "invalid_url"
+    },
+    {
+      "input": "https://1.2.3.4.5/",
+      "note": "numeric host with five parts",
+      "error": "invalid_url"
+    },
+    {
+      "input": "https://999.1.1.1/",
+      "note": "IPv4 part out of range",
+      "error": "invalid_url"
+    },
+    {
+      "input": "1https://example.com",
+      "note": "scheme must start with a letter",
+      "error": "invalid_url"
+    },
+    {
+      "input": "mailto:a@b.c",
+      "note": "only http(s)",
+      "error": "unsupported_scheme"
+    },
+    {
+      "input": "HTTP2://example.com",
+      "note": "only http(s)",
+      "error": "unsupported_scheme"
     }
   ]
 }

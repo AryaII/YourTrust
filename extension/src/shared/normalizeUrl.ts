@@ -41,6 +41,7 @@ export function normalizeUrl(
 
   // WHATWG URL already lower-cases scheme and host and converts an IDN host to punycode.
   const host = u.hostname.replace(/^(www\.)+/, '');
+  if (!host) return { ok: false, error: 'invalid_url' }; // rule 3 can leave no host (https://www./a)
   const port = u.port && u.port !== DEFAULT_PORT[u.protocol] ? `:${u.port}` : '';
   const path = u.pathname.replace(/\/+$/, '');
 
@@ -56,7 +57,8 @@ export function normalizeUrl(
 
   const url = `${u.protocol}//${host}${port}${path}${parts.length ? `?${parts.join('&')}` : ''}`;
   if (url.length > MAX_URL_LENGTH) return { ok: false, error: 'too_long' };
-  return { ok: true, url, host };
+  // domain_hash is taken over the host without the brackets of an IPv6 address; the URL keeps them (url_normalize.json).
+  return { ok: true, url, host: host.replace(/^\[|\]$/g, '') };
 }
 
 async function sha256Hex(s: string): Promise<string> {
