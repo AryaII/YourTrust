@@ -192,8 +192,28 @@
         "python": "test_fr_cl_2",
         "ts": "describe('FR-CL-2'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "22df20c3106ff3d5056a18dacfa1b2c4f9bfdcc8",
+        "tests": [
+          "TestFR_CL_2_ParseSearch",
+          "TestFR_CL_2_ParseCreate",
+          "TestFR_CL_2_LikeEscape",
+          "TestFR_CL_2_HasMore",
+          "TestFR_CL_2_E36_FallbackSearcher",
+          "TestFR_CL_2_CreateClaim_Integration",
+          "TestFR_CL_2_CreateClaimWithSource_Integration",
+          "TestFR_CL_2_CreateClaimInvalid_Integration",
+          "TestFR_CL_2_CreateClaimIdempotent_Integration",
+          "TestFR_CL_2_CreateClaimPoolOfTwo_Integration",
+          "TestFR_CL_2_E30_SimilarTitle_Integration",
+          "TestFR_CL_2_SearchKeyword_Integration",
+          "TestFR_CL_2_SearchLatest_Integration",
+          "TestFR_CL_2_E36_SearchFallsBackToPostgres_Integration"
+        ],
+        "output": "go test -tags integration -count=1 -v -run 'TestFR_CL_2_' ./internal/claim/ -> 14 PASS, 0 FAIL, 0 SKIP; ok github.com/AryaII/yourtrust/server/internal/claim 0.861s (frontend tests are agent C's, M4)",
+        "journal": "docs/journal/entries/20261220-2330-b-content-search-trgm-chinese.md"
+      }
     },
     {
       "id": "FR-CL-3",
@@ -235,8 +255,26 @@
         "python": "test_fr_cl_4",
         "ts": "describe('FR-CL-4'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "7d77f7545717bf509d41877b85170d1c3dc44f80",
+        "tests": [
+          "TestFR_CL_4_ParseRequest",
+          "TestFR_CL_4_CastAndChange_Integration",
+          "TestFR_CL_4_RemoveLike_Integration",
+          "TestFR_CL_4_E33_ConcurrentDuplicateVotes_Integration",
+          "TestFR_CL_4_E33_SameKeyRace_Integration",
+          "TestFR_CL_4_E34_FoldedClaim_Integration",
+          "TestFR_CL_4_E34_FoldDuringVote_Integration",
+          "TestFR_CL_4_Refusals_Integration",
+          "TestFR_CL_4_PoolOfTwo_Integration",
+          "TestFR_CL_4_RedisDown_Integration",
+          "TestFR_CL_4_NoVoteValueInLogs_Integration",
+          "TestFR_CL_4_VoteClaimsAdapter_Integration"
+        ],
+        "output": "go test -tags integration -race -count=3 -v -run 'TestFR_CL_4_' ./internal/vote/ ./cmd/api/ -> 12 tests x 3 = 36 PASS, 0 FAIL, 0 SKIP; ok internal/vote 7.066s, ok cmd/api 1.124s (frontend tests are agent C's, M4)",
+        "journal": "docs/journal/entries/20261221-1900-b-content-vote-uniqueness-no-hot-row.md"
+      }
     },
     {
       "id": "FR-CL-5",

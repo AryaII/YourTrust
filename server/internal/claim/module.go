@@ -17,14 +17,14 @@ import (
 
 // Deps are the handles the claim module needs; cmd/api builds them.
 type Deps struct {
-	Pool     *pgxpool.Pool
-	Redis    *goredis.Client // optional: in-flight idempotency marks
-	NS       ns.NS
-	Clock    clock.Clock
-	Verifier auth.Verifier
-	Log      *slog.Logger
-	Users    UserDirectory // account.Directory in production
-	Search   Searcher      // optional primary searcher (Elasticsearch, P1); PostgreSQL is always the fallback (E36)
+	Pool   *pgxpool.Pool
+	Redis  *goredis.Client // optional: in-flight idempotency marks
+	NS     ns.NS
+	Clock  clock.Clock
+	Gates  auth.Gates // createClaim: Active (a banned account gets 403 ACCOUNT_BANNED, CI-B-001)
+	Log    *slog.Logger
+	Users  UserDirectory // account.Directory in production
+	Search Searcher      // optional primary searcher (Elasticsearch, P1); PostgreSQL is always the fallback (E36)
 }
 
 // NewService builds the claim service from deps.
@@ -42,5 +42,5 @@ func Module(d Deps) httpx.Module {
 		svc:  NewService(d),
 		idem: &idempotency.Service{Pool: d.Pool, Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
 	}
-	return httpx.Module{Name: "claim", Register: func(r *httpx.Routes) { h.routes(r, d.Verifier) }}
+	return httpx.Module{Name: "claim", Register: func(r *httpx.Routes) { h.routes(r, d.Gates) }}
 }

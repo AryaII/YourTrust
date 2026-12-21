@@ -1,7 +1,7 @@
 # internal/lookup — URL lookup and page binding (agent B)
 
 Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), `docs/conventions.md` §9 (URL normalisation),
-`testdata/url_normalize.json` (CI-035: the rules and 36 cases shared with the extension and the web site).
+`testdata/url_normalize.json` (CI-035: the rules and 70 cases shared with the extension and the web site).
 
 ## What exists
 
@@ -19,5 +19,5 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), `docs/conventions.md` §9 (URL n
 ## Tests
 
 `TestFR_PL_1_URLNormalizeSharedCases` runs every case of `testdata/url_normalize.json` and checks that normalising
-twice changes nothing; `TestFR_PL_1_URLNormalizeWHATWG` has 35 inputs the shared file lacks, with the browser's
-result (proposed for the shared file in CI-B-002); `TestFR_PL_1_URLNormalizeStripList` a custom strip list.
+twice changes nothing; `TestFR_PL_1_URLNormalizeWHATWG` has 35 inputs with the browser's result; 34 of them are now
+in the shared file too (CI-B-002), the 35th (`https://\xff.com`, invalid UTF-8) cannot be written in JSON; `TestFR_PL_1_URLNormalizeStripList` a custom strip list.

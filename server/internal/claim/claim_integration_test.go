@@ -59,7 +59,7 @@ func newHarness(t *testing.T, maxConns int32, search Searcher) *harness {
 	log := logging.NewTo(io.Discard, "api-server", "error")
 	e := httpx.NewEngine(log)
 	httpx.Mount(e, []httpx.Module{Module(Deps{
-		Pool: pool, Redis: rdb, NS: n, Clock: clk, Verifier: authtest.Verifier{}, Log: log, Users: account.Directory{}, Search: search,
+		Pool: pool, Redis: rdb, NS: n, Clock: clk, Gates: authtest.Gates(&authtest.Accounts{}), Log: log, Users: account.Directory{}, Search: search,
 	})})
 	return &harness{t: t, pool: pool, clk: clk, e: e}
 }
