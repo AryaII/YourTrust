@@ -1,7 +1,9 @@
 package account
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 
@@ -105,9 +107,29 @@ func (h *handlers) refresh(c *gin.Context) {
 	c.JSON(http.StatusOK, tp)
 }
 
-// logout: POST /auth/logout → 200 Ok. Revokes the caller's access token and the refresh token in the body.
+// logoutRefresh reads the optional logout body (CI-043): no body, or a body without refresh_token, gives "" (only
+// the access token is revoked). A body that is not a JSON object is still 400 VALIDATION_FAILED.
+func logoutRefresh(c *gin.Context) (string, bool) {
+	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxBody))
+	if err != nil {
+		httpx.WriteError(c, badJSON())
+		return "", false
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return "", true
+	}
+	var b oapi.RefreshRequest
+	if err := json.Unmarshal(raw, &b); err != nil {
+		httpx.WriteError(c, badJSON())
+		return "", false
+	}
+	return b.RefreshToken, true
+}
+
+// logout: POST /auth/logout → 200 Ok. Revokes the caller's access token and, when the body has one, the refresh
+// token (an invalid or foreign refresh token is ignored).
 func (h *handlers) logout(c *gin.Context) {
-	tok, ok := refreshField(c)
+	tok, ok := logoutRefresh(c)
 	if !ok {
 		return
 	}

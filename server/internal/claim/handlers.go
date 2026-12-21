@@ -25,9 +25,9 @@ type handlers struct {
 	idem *idempotency.Service
 }
 
-func (h *handlers) routes(r *httpx.Routes, v auth.Verifier) {
+func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.GET("/claims", h.searchClaims) // security: [{}, bearerAuth] — guests may search (FR-AC-8)
-	r.API.POST("/claims", auth.Required(v), h.createClaim)
+	r.API.POST("/claims", g.Active(), h.createClaim)
 }
 
 const depthMsg = "最多只能翻到第 10000 条结果，请换个关键词或加筛选"

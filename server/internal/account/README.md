@@ -13,7 +13,7 @@ Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module
 | `register` | `POST /api/v1/auth/register` | 201 `TokenPair` (registration logs in). E39 → 400 with `details.fields`; E37 → 409 `EMAIL_TAKEN` / `PHONE_TAKEN`; E38 → 409 `NICKNAME_TAKEN` (case-insensitive) |
 | `login` | `POST /api/v1/auth/login` | `account` = email (case-insensitive) or phone. Wrong or unknown → 401 `INVALID_CREDENTIALS`; E40 → 429 `LOGIN_LOCKED` + `Retry-After`; E41 → 403 `ACCOUNT_BANNED` (only after a correct password) |
 | `refreshToken` | `POST /api/v1/auth/refresh` | rotation: the presented token is revoked, a new pair issued. Reused/revoked → 401; banned → 403; Redis down → 503 (fail closed) |
-| `logout` | `POST /api/v1/auth/logout` | `auth.Required`; revokes the access token's `jti` and the body's refresh token if it is the caller's. Redis down → 503 |
+| `logout` | `POST /api/v1/auth/logout` | `auth.Required`; revokes the access token's `jti`; the body is optional (CI-043): with a `refresh_token` that is the caller's, that token is revoked too (an invalid or foreign one is ignored); no body or no `refresh_token` → 200, access token only; a body that is not a JSON object → 400. Redis down → 503 |
 | `getMe` | `GET /api/v1/me` | status and roles read from the DB; banned → 403. Contact data masked; reputation for all 9 domains (missing row = 0) |
 
 ## How it works

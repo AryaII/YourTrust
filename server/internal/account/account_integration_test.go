@@ -515,9 +515,22 @@ func TestFR_AC_1_Logout_Integration(t *testing.T) {
 
 	w = h.do(http.MethodPost, "/api/v1/auth/logout", "", map[string]any{"refresh_token": "x"})
 	assert.Equal(t, "LOGIN_REQUIRED", errCode(t, w))
-	tp4 := decodeTo[tokenPair](t, h.login(email, "secret123"))
-	w = h.do(http.MethodPost, "/api/v1/auth/logout", tp4.AccessToken, `{}`)
-	assert.Equal(t, http.StatusBadRequest, w.Code, "body with refresh_token is required (RefreshRequest)")
+
+	// CI-043: the body is optional. Without a body, or without refresh_token, only the access token is revoked.
+	for name, body := range map[string]any{"no body": nil, "empty object": `{}`, "empty token": map[string]any{"refresh_token": ""}} {
+		tp4 := decodeTo[tokenPair](t, h.login(email, "secret123"))
+		w = h.do(http.MethodPost, "/api/v1/auth/logout", tp4.AccessToken, body)
+		require.Equal(t, http.StatusOK, w.Code, "%s: %s", name, w.Body.String())
+		assert.JSONEq(t, `{"ok":true}`, w.Body.String(), name)
+		assert.Equal(t, http.StatusUnauthorized, h.do(http.MethodGet, "/api/v1/me", tp4.AccessToken, nil).Code, "%s: access revoked", name)
+		assert.Equal(t, http.StatusOK, h.refresh(tp4.RefreshToken).Code, "%s: the refresh token stays valid", name)
+	}
+	// a body that is not a JSON object is still refused, and nothing is revoked
+	tp5 := decodeTo[tokenPair](t, h.login(email, "secret123"))
+	w = h.do(http.MethodPost, "/api/v1/auth/logout", tp5.AccessToken, `[1]`)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Equal(t, "VALIDATION_FAILED", errCode(t, w))
+	assert.Equal(t, http.StatusOK, h.do(http.MethodGet, "/api/v1/me", tp5.AccessToken, nil).Code, "not revoked")
 }
 
 func uniqEmail() string { e, _, _ := uniq(); return e }

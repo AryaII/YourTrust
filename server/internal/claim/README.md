@@ -9,7 +9,7 @@ Tables owned here: `claims`, `claim_sources`. Queries: `queries/claim.sql` → `
 | Operation | Route | Notes |
 |---|---|---|
 | `searchClaims` | `GET /api/v1/claims` | guests allowed. `q` trimmed, ≤ 100 characters; empty → newest. `domain`, `page`, `page_size` (≤ 50), depth `page × page_size` ≤ 10 000. Folded claims never appear |
-| `createClaim` | `POST /api/v1/claims` | `auth.Required`, `Idempotency-Key`. Title trimmed, 5–120 characters, no control characters; `domain` from the 9 codes; `source_url` optional (normalised with `lookup.NormalizeURL`); `via` optional, default `web` (CI-B-001). 201 `ClaimDetail` |
+| `createClaim` | `POST /api/v1/claims` | `gates.Active()` (banned → 403 `ACCOUNT_BANNED`), `Idempotency-Key`. Title trimmed, 5–120 characters, no control characters; `domain` from the 9 codes; `source_url` optional (normalised with `lookup.NormalizeURL`); `via` optional, default `web` (CI-B-001). 201 `ClaimDetail` |
 
 ## How it works
 

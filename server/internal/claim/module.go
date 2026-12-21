@@ -21,7 +21,7 @@ type Deps struct {
 	Redis    *goredis.Client // optional: in-flight idempotency marks
 	NS       ns.NS
 	Clock    clock.Clock
-	Verifier auth.Verifier
+	Gates    auth.Gates // createClaim: Active (a banned account gets 403 ACCOUNT_BANNED, CI-B-001)
 	Log      *slog.Logger
 	Users    UserDirectory // account.Directory in production
 	Search   Searcher      // optional primary searcher (Elasticsearch, P1); PostgreSQL is always the fallback (E36)
@@ -42,5 +42,5 @@ func Module(d Deps) httpx.Module {
 		svc:  NewService(d),
 		idem: &idempotency.Service{Pool: d.Pool, Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
 	}
-	return httpx.Module{Name: "claim", Register: func(r *httpx.Routes) { h.routes(r, d.Verifier) }}
+	return httpx.Module{Name: "claim", Register: func(r *httpx.Routes) { h.routes(r, d.Gates) }}
 }
