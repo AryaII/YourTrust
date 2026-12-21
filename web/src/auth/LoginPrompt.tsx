@@ -24,10 +24,19 @@ export function LoginPromptProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const back = useBack();
 
+  // One prompt on screen = one login_prompted: several 401s from one action (parallel queries) do not inflate
+  // the guest funnel (review finding 3).
+  const openRef = useRef(false);
   const prompt = useCallback((trigger: LoginTrigger) => {
+    if (openRef.current) return;
+    openRef.current = true;
     trackLoginPrompted(trigger);
     setOpen(true);
   }, []);
+  const close = () => {
+    openRef.current = false;
+    setOpen(false);
+  };
 
   useEffect(
     () =>
@@ -38,7 +47,7 @@ export function LoginPromptProvider({ children }: { children: ReactNode }) {
   );
 
   const go = (page: 'login' | 'register') => {
-    setOpen(false);
+    close();
     navigate(authHref(page, back));
   };
 
@@ -48,7 +57,7 @@ export function LoginPromptProvider({ children }: { children: ReactNode }) {
       <Modal
         open={open}
         title={LOGIN_PROMPT_TEXT}
-        onCancel={() => setOpen(false)}
+        onCancel={close}
         footer={
           <Space>
             <Button onClick={() => go('register')}>注册</Button>

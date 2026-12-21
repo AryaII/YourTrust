@@ -199,6 +199,42 @@ describe('FR-AC-1 session: tokens, refresh, logout', () => {
     expect(storage.getItem(REFRESH_TOKEN_KEY)).toBeNull();
   });
 
+  it('logout after the access token expired revokes the rotated refresh token, not the old one', async () => {
+    const m = mockFetch({
+      'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
+      'POST /api/v1/auth/logout': () => json(200, { ok: true }),
+    });
+    const { s, storage } = setup({ now: () => t });
+    s.signIn(tokenPair(1));
+    t += 16 * 60_000; // idle for 16 min
+    await s.logout();
+    const call = m.to('POST', '/api/v1/auth/logout')[0]!;
+    expect(call.auth).toBe('Bearer access-2');
+    expect(call.body).toEqual({ refresh_token: 'refresh-2' });
+    expect(storage.getItem(REFRESH_TOKEN_KEY)).toBeNull();
+  });
+
+  it('logout whose refresh is refused says logout, not 登录已过期', async () => {
+    mockFetch({ 'POST /api/v1/auth/refresh': () => apiError(401, 'UNAUTHENTICATED', 'x') });
+    const { s, events } = setup({ now: () => t });
+    s.signIn(tokenPair(1));
+    t += 16 * 60_000;
+    await s.logout();
+    expect(s.getState().status).toBe('guest');
+    expect(events).toEqual([{ type: 'signed-out', reason: 'logout' }]);
+  });
+
+  it('a guest tab follows a sign-in in another tab', async () => {
+    mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(3)) });
+    const { s, storage } = setup({ now: () => t });
+    await s.init();
+    expect(s.getState().status).toBe('guest');
+    storage.setItem(REFRESH_TOKEN_KEY, 'refresh-2');
+    s.syncFromStorage(REFRESH_TOKEN_KEY);
+    await s.refresh();
+    expect(s.getState()).toMatchObject({ status: 'user', user: { id: USER.id } });
+  });
+
   it('follows a logout in another tab', () => {
     const { s, storage, events } = setup({ now: () => t });
     s.signIn(tokenPair(1));

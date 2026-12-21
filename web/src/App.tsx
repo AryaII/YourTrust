@@ -12,9 +12,22 @@ import { AuthBridge } from './auth/AuthBridge';
 import { LoginPromptProvider } from './auth/LoginPrompt';
 import { RequireLogin } from './auth/RequireLogin';
 
+/**
+ * Queries retry once, but never a 4xx: a 401 LOGIN_REQUIRED or 404 will not change on retry, and a retried 401
+ * would record a second login_prompted. Query functions throw the `UiError` from `toUiError` (has `status`).
+ */
+function retryOnce(failures: number, error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  if (typeof status === 'number' && status >= 400 && status < 500) return false;
+  return failures < 1;
+}
+
 export function Providers({ children }: { children: ReactNode }) {
   const [queryClient] = useState(
-    () => new QueryClient({ defaultOptions: { queries: { retry: 1, staleTime: 30_000 } } }),
+    () =>
+      new QueryClient({
+        defaultOptions: { queries: { retry: retryOnce, staleTime: 30_000 } },
+      }),
   );
   return (
     <ConfigProvider theme={theme} locale={zhCN}>

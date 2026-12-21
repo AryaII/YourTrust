@@ -1,4 +1,4 @@
-import { api, session } from '../api/client';
+import { api, makeClient, session } from '../api/client';
 import { getAnonId, newUuidV4 } from './anonId';
 import { sessionStore } from './storage';
 
@@ -31,9 +31,14 @@ function sessionId(): string {
   return id;
 }
 
+/** Guest events go through a client without the session, so no token is ever sent next to an `anon_id`. */
+const tokenless = makeClient();
+
 export function track(eventName: string, props: Record<string, unknown>): void {
+  // A stored refresh token while `loading` (or after a failed restore) would make `api` attach a token, so
+  // anything that is not a confirmed user is sent tokenless with `anon_id` (review finding 2).
   const guest = session.getState().status !== 'user';
-  void api
+  void (guest ? tokenless : api)
     .POST('/api/v1/events', {
       body: {
         events: [

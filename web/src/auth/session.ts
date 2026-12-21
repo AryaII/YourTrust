@@ -139,10 +139,13 @@ export class Session {
 
   /** Logout revokes the refresh token on the server (best effort) and always clears the local session. */
   async logout(): Promise<void> {
-    const rt = this.storage.getItem(REFRESH_TOKEN_KEY);
+    this.loggingOut = true;
     try {
-      if (this.accessToken || rt) {
+      if (this.accessToken || this.storage.getItem(REFRESH_TOKEN_KEY)) {
+        // Get a valid access token first: that may rotate the refresh token, and the one to revoke is the
+        // rotated one (review finding 1), so read it only afterwards.
         const token = await this.validAccessToken();
+        const rt = this.storage.getItem(REFRESH_TOKEN_KEY);
         if (token) {
           await this.raw.POST('/api/v1/auth/logout', {
             headers: { Authorization: `Bearer ${token}` },
@@ -153,19 +156,29 @@ export class Session {
     } catch {
       // network down: the local session is cleared anyway; the server token expires on its own
     } finally {
+      this.loggingOut = false;
       this.clear('logout');
     }
   }
 
-  /** Another tab removed or replaced the refresh token (`storage` event). */
+  /**
+   * Another tab changed the refresh token (`storage` event). Removed: sign out here too. Added or replaced (the
+   * other tab signed in, maybe as another account): refresh now, so this tab shows the same user.
+   */
   syncFromStorage(key: string | null): void {
     if (key !== null && key !== REFRESH_TOKEN_KEY) return;
-    if (!this.storage.getItem(REFRESH_TOKEN_KEY) && this.state.status === 'user') {
-      this.clear('other-tab');
+    if (!this.storage.getItem(REFRESH_TOKEN_KEY)) {
+      if (this.state.status === 'user') this.clear('other-tab');
+      return;
     }
+    void this.refresh();
   }
 
+  private loggingOut = false;
+
   private clear(reason: Extract<SessionEvent, { type: 'signed-out' }>['reason'] | null) {
+    // A refresh that fails during logout must not show 「登录已过期」 (review finding 6).
+    if (this.loggingOut && reason === 'expired') reason = 'logout';
     const wasUser = this.state.status === 'user';
     this.accessToken = null;
     this.accessExpiresAt = 0;
@@ -210,7 +223,10 @@ export class Session {
       }
       const status = res.response.status;
       if (status === 401) {
-        if (this.storage.getItem(REFRESH_TOKEN_KEY) !== rt) continue; // another tab won the rotation
+        // Another tab won the rotation. Without Web Locks there is a small window where the winner has not
+        // stored its new token yet and this tab signs out; with Web Locks (all current browsers) refreshes
+        // across tabs are serialised and the window does not exist.
+        if (this.storage.getItem(REFRESH_TOKEN_KEY) !== rt) continue;
         this.clear(this.state.status === 'user' ? 'expired' : null);
         return false;
       }

@@ -141,6 +141,38 @@ describe('FR-AC-8 guest mode', () => {
     expect((call.body as { events: Record<string, unknown>[] }).events[0]).not.toHaveProperty('anon_id');
   });
 
+  it('anon_id never travels with a token, even while a stored session could not be restored', async () => {
+    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
+    const m = mockFetch({
+      'POST /api/v1/auth/refresh': [
+        () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用'),
+        () => json(200, tokenPair(2)),
+      ],
+      'POST /api/v1/events': () => json(202, { accepted: 1 }),
+    });
+    renderApp('/');
+    fireEvent.click(await screen.findByTestId('guest-entry'));
+    await waitFor(() => expect(m.to('POST', '/api/v1/events')).toHaveLength(1));
+    const call = m.to('POST', '/api/v1/events')[0]!;
+    expect(call.auth).toBeNull();
+    expect((call.body as { events: Record<string, unknown>[] }).events[0]).toMatchObject({ anon_id: ANON });
+    expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(1); // the event did not trigger a refresh
+  });
+
+  it('E14 several LOGIN_REQUIRED answers from one action record one login_prompted', async () => {
+    const m = mockFetch({
+      'GET /api/v1/wallet': () => apiError(401, 'LOGIN_REQUIRED', '完整功能请登录'),
+      'POST /api/v1/events': () => json(202, { accepted: 1 }),
+    });
+    renderApp('/');
+    await screen.findByTestId('guest-entry');
+    await act(async () => {
+      await Promise.all([api.GET('/api/v1/wallet'), api.GET('/api/v1/wallet'), api.GET('/api/v1/wallet')]);
+    });
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    await waitFor(() => expect(loginPrompts(m.calls)).toHaveLength(1));
+  });
+
   it('a telemetry failure never reaches the user', async () => {
     mockFetch({ 'POST /api/v1/events': () => apiError(429, 'RATE_LIMITED', '请求过于频繁') });
     renderApp('/');
