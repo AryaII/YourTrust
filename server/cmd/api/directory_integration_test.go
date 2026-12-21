@@ -147,3 +147,111 @@ func TestFR_BT_1_SQLDirectoryPoolBound_Integration(t *testing.T) {
 	}
 	assert.Equal(t, map[int]int{http.StatusCreated: 12}, codes)
 }
+
+func (h *dirHarness) take(user, id string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/bounties/"+id+"/take", nil)
+	req.Header.Set("Authorization", "Bearer "+user)
+	req.Header.Set("Idempotency-Key", "k-"+ids.NewULID())
+	w := httptest.NewRecorder()
+	h.e.ServeHTTP(w, req)
+	return w
+}
+
+// openBounty publishes a reward-100 bounty (default threshold 20) on a new claim in domain "health".
+func (h *dirHarness) openBounty() string {
+	poster := h.fundedUser(1000)
+	raw, err := json.Marshal(map[string]any{
+		"claim_id": testenv.NewClaim(h.t, h.pool, poster, false).ID, "reward": 100, "mode": "human",
+		"acceptance_criteria": "需要提供原始出处链接和截图", "deadline": h.clk.Now().Add(48 * time.Hour).Format(time.RFC3339),
+	})
+	require.NoError(h.t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/bounties", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+poster)
+	req.Header.Set("Idempotency-Key", "k-"+ids.NewULID())
+	w := httptest.NewRecorder()
+	h.e.ServeHTTP(w, req)
+	require.Equal(h.t, http.StatusCreated, w.Code, w.Body.String())
+	var d oapi.BountyDetail
+	require.NoError(h.t, json.Unmarshal(w.Body.Bytes(), &d))
+	return d.Bounty.Id
+}
+
+// setRep writes a user_domain_reputation row (module B's table; the test only needs the row).
+func (h *dirHarness) setRep(user, domain string, score int) {
+	_, err := h.pool.Exec(context.Background(), `INSERT INTO user_domain_reputation (id, user_id, domain, score)
+		VALUES ($1, $2, $3::yt_domain, $4) ON CONFLICT (user_id, domain) DO UPDATE SET score = EXCLUDED.score`,
+		ids.NewULID(), user, domain, score)
+	require.NoError(h.t, err)
+}
+
+// The production adapter's Taker against the real users and user_domain_reputation tables: no row → 0, only the
+// claim's domain counts, kind=ai is read from users.
+func TestFR_BT_3_SQLDirectoryTaker_Integration(t *testing.T) {
+	h := newDirHarness(t, 4)
+	id := h.openBounty()
+
+	taker := testenv.NewUser(t, h.pool, "human")
+	w := h.take(taker, id)
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), `"current":0`)
+
+	h.setRep(taker, "technology", 90)
+	h.setRep(taker, "health", 19)
+	w = h.take(taker, id)
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), string(oapi.REPUTATIONTOOLOW))
+	assert.Contains(t, w.Body.String(), `"current":19`)
+
+	ai := testenv.NewUser(t, h.pool, "ai")
+	h.setRep(ai, "health", 50)
+	w = h.take(ai, id)
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), string(oapi.FORBIDDEN), "kind=ai cannot take a mode=human bounty")
+
+	h.setRep(taker, "health", 20)
+	w = h.take(taker, id)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	var tx pgx.Tx
+	tx, err := h.pool.Begin(context.Background())
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	ti, err := sqlDirectory{}.Taker(context.Background(), tx, ai, "health")
+	require.NoError(t, err)
+	assert.Equal(t, bounty.TakerInfo{Kind: "ai", Reputation: 50}, ti)
+}
+
+// The Taker read runs on the take transaction: with a pool of 2 connections, 12 concurrent takes on 12 bounties all
+// finish (AGENTS.md §8).
+func TestFR_BT_3_SQLDirectoryTakePoolBound_Integration(t *testing.T) {
+	h := newDirHarness(t, 2)
+	type job struct{ taker, id string }
+	var jobs []job
+	for i := 0; i < 12; i++ {
+		u := testenv.NewUser(t, h.pool, "human")
+		h.setRep(u, "health", 20)
+		jobs = append(jobs, job{u, h.openBounty()})
+	}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	codes := map[int]int{}
+	for _, j := range jobs {
+		wg.Add(1)
+		go func(j job) {
+			defer wg.Done()
+			w := h.take(j.taker, j.id)
+			mu.Lock()
+			codes[w.Code]++
+			mu.Unlock()
+		}(j)
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("takes did not finish within 30 s: pool exhausted")
+	}
+	assert.Equal(t, map[int]int{http.StatusOK: 12}, codes)
+}

@@ -59,9 +59,25 @@ Under `platform/idempotency` (replay → stored 200 + `Idempotent-Replayed: true
 status, version}`. No `config_params` are read, so the transaction never needs a second pool connection. A bounty
 past its deadline that the B3 scan has not reached is still `open` and may be cancelled (CI-045).
 
+## Take, B2 (FR-BT-3, E49 E50 E51 E59 E60) — `POST /api/v1/bounties/{bounty_id}/take`
+
+`take.go`. `bounty.max_in_progress_per_taker` is read before the transaction opens. Under `platform/idempotency`:
+lock the row (404 for unknown/malformed ids) → not `open`: a running bounty that has a taker → 409
+`BOUNTY_ALREADY_TAKEN` (E49; the row lock turns 100 racers into 1 winner + 99 of these), anything else → 409
+`ILLEGAL_STATE_TRANSITION` → caller is the poster → 403 `CANNOT_TAKE_OWN_BOUNTY` (E59; `ck_bounties_parties` is the
+backstop) → `mode=ai` and caller not `kind=ai` → 403 `AI_ONLY_BOUNTY` (E60); `kind=ai` on a human bounty → 403
+`FORBIDDEN` → caller in `excluded_taker_ids` → 403 `FORBIDDEN` → reputation in the claim's domain below
+`min_reputation` → 403 `REPUTATION_TOO_LOW` with `details {required, current, missing}` (E50) → per-taker advisory
+lock (`bounty:take:{taker}`), then the taker's `in_progress` count ≥ limit → 409 `TAKER_LIMIT_REACHED` (E51) →
+`Apply(TrigTake)`: `open → in_progress`, `taker_id` set, no posting. Codes without a contract entry and the wording are
+in CI-A-001. Without the per-taker lock, 20 simultaneous takes by one taker ended with 14–16 in progress (limit 3).
+The lock makes the check exact for takes only: B7 (`ai_precheck → in_progress`) does not check the limit, so a taker
+who took a 4th bounty while one was in `ai_precheck` can be back at 4 `in_progress` after a failed precheck (the
+contract counts `in_progress` only; CI-A-001 point 3).
+
 ## Cross-module data
 
-`api.go` declares `Directory` (claim title/domain/folded, user nickname). Until module B exposes them,
+`api.go` declares `Directory` (claim title/domain/folded, user nickname, taker kind and domain reputation). Until module B exposes them,
 `cmd/api/directory.go` implements it with read-only SQL on the caller's transaction, never a second pool connection (CI-040). Bounty tests use a fake plus `testenv.NewClaim` rows; `cmd/api/directory_integration_test.go` tests the real adapter, including 12 concurrent publishes on a 2-connection pool.
 
 ## Tests
@@ -73,7 +89,16 @@ go test -tags integration -race -count=3 -run FR_BT_1 ./internal/bounty/    # ne
 make test-fr FR=FR-BT-1
 go test -tags integration -race -run FR_BT_2 ./internal/bounty/                    # cancel, fee never refunded
 make test-fr FR=FR-BT-2
+go test -tags integration -race -run FR_BT_3 ./internal/bounty/ ./cmd/api/        # take, E49 E50 E51 E59 E60
+make test-fr FR=FR-BT-3
 ```
+
+FR-BT-3 tests: a take (exact row, event, outbox payload, no money moves), E49 with 100 racers (1 × 200, 99 ×
+`BOUNTY_ALREADY_TAKEN`), E50 (19 vs 20, no row → 0, another domain does not count, poster-set 85), E51 (4th take
+refused; `ai_precheck` does not count; 20 simultaneous takes by one taker → exactly 3), E59 (plus the DB check), E60
+(and `kind=ai` on a human bounty), `excluded_taker_ids`, replay with and without Redis, every other status, 20 rounds
+of take racing cancel (one winner each), 401/400/404, 12 takes on a 2-connection pool; `cmd/api` checks the real
+`Taker` adapter and 12 takes on a 2-connection pool. Every refusal asserts that nothing was written.
 
 FR-BT-2 tests: cancel of a human bounty (999/0 after 1000 → publish 100 → cancel; exact `bounty_events` row and
 outbox payload), of an `ai` bounty (no `P-RELEASE`, `hold_state` stays `none`), replay with and without Redis, 409

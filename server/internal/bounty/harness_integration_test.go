@@ -34,6 +34,8 @@ import (
 type fakeDir struct {
 	mu     sync.Mutex
 	claims map[string]ClaimInfo
+	kinds  map[string]string
+	reps   map[string]int64
 }
 
 func (d *fakeDir) Claim(_ context.Context, _ pgx.Tx, id string) (ClaimInfo, error) {
@@ -48,6 +50,17 @@ func (d *fakeDir) Claim(_ context.Context, _ pgx.Tx, id string) (ClaimInfo, erro
 
 func (d *fakeDir) Nickname(_ context.Context, _ pgx.Tx, userID string) (string, error) {
 	return nickOf(userID), nil
+}
+
+// Taker: kind from kinds (default human), reputation from reps keyed "user/domain" (default 0).
+func (d *fakeDir) Taker(_ context.Context, _ pgx.Tx, userID, domain string) (TakerInfo, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	ti := TakerInfo{Kind: KindHuman, Reputation: d.reps[userID+"/"+domain]}
+	if k, ok := d.kinds[userID]; ok {
+		ti.Kind = k
+	}
+	return ti, nil
 }
 
 func nickOf(userID string) string { return "nick-" + userID[len(userID)-6:] }
@@ -84,7 +97,7 @@ func buildHarnessPool(t *testing.T, withRedis bool, maxConns int32) *harness {
 	}
 	clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
 	log := logging.NewTo(io.Discard, "api-server", "error")
-	dir := &fakeDir{claims: map[string]ClaimInfo{}}
+	dir := &fakeDir{claims: map[string]ClaimInfo{}, kinds: map[string]string{}, reps: map[string]int64{}}
 	d := Deps{Pool: pool, Redis: rdb, NS: n, Clock: clk, Verifier: authtest.Verifier{}, Log: log, Directory: dir}
 	e := httpx.NewEngine(log)
 	httpx.Mount(e, []httpx.Module{Module(d)})

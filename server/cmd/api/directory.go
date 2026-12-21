@@ -42,3 +42,17 @@ func (sqlDirectory) Nickname(ctx context.Context, tx pgx.Tx, userID string) (str
 	}
 	return n, nil
 }
+
+// Taker reads users.kind and the user's score in domain (no row in user_domain_reputation → 0). No lock: a
+// reputation change that commits during a take does not make the take wrong (FR-BT-3 checks it at take time).
+func (sqlDirectory) Taker(ctx context.Context, tx pgx.Tx, userID, domain string) (bounty.TakerInfo, error) {
+	var ti bounty.TakerInfo
+	err := tx.QueryRow(ctx, `
+SELECT u.kind, COALESCE(r.score, 0)::bigint
+FROM users u LEFT JOIN user_domain_reputation r ON r.user_id = u.id AND r.domain = $2::yt_domain
+WHERE u.id = $1`, userID, domain).Scan(&ti.Kind, &ti.Reputation)
+	if err != nil {
+		return bounty.TakerInfo{}, fmt.Errorf("taker %s: %w", userID, err)
+	}
+	return ti, nil
+}

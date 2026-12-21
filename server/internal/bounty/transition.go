@@ -61,7 +61,8 @@ func lockForTransition(ctx context.Context, tx pgx.Tx, id string) (bountydb.Boun
 // the status check below is final. In order:
 //
 //  1. look the rule up; a pair not in the table → 409 ILLEGAL_STATE_TRANSITION, nothing written;
-//  2. conditional UPDATE on (status, version), version+1, hold_state released/consumed when the rule ends the hold;
+//  2. conditional UPDATE on (status, version), version+1, hold_state released/consumed when the rule ends the hold,
+//     taker_id set to actorID by B2 (take) and kept otherwise (B8 is refused until FR-BT-5);
 //  3. bounty_events row (who, when, from, to, reason);
 //  4. the rule's ledger postings with their deterministic keys (P-RELEASE skipped when hold_state is 'none');
 //  5. bounty.status_changed outbox row.
@@ -96,11 +97,29 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Tri
 		return bountydb.Bounty{}, err
 	}
 
+	// taker_id: B2 sets it to the actor; B8 (reopen) must clear it and append the old taker to excluded_taker_ids,
+	// which ships with FR-BT-5 (M3), so it is refused here rather than reopening with the old taker still set (the
+	// database allows an open row with a taker). Every other rule keeps it.
+	taker := b.TakerID
+	switch t {
+	case TrigTake:
+		if actorID == nil {
+			return bountydb.Bounty{}, fmt.Errorf("transition %s %s: take without a taker", rule.ID, b.ID)
+		}
+		taker = actorID
+	case TrigPrecheckFailedFinal:
+		return bountydb.Bounty{}, fmt.Errorf("transition %s %s: reopen (taker reset) not implemented before FR-BT-5", rule.ID, b.ID)
+	}
+
 	q := bountydb.New(tx)
 	nb, err := q.TransitionBounty(ctx, bountydb.TransitionBountyParams{
 		ID: b.ID, FromStatus: string(from), Version: b.Version, ToStatus: string(rule.To), HoldState: holdState,
+		TakerID: taker,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) { // §0 rule 2: the take loser gets BOUNTY_ALREADY_TAKEN
+		if t == TrigTake {
+			return bountydb.Bounty{}, errAlreadyTaken
+		}
 		return bountydb.Bounty{}, errVersionConflict
 	}
 	if err != nil {
