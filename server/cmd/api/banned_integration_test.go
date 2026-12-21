@@ -20,7 +20,7 @@ import (
 
 // aWrites are the user writes of module A (bounty, ledger). Each is mounted behind auth.RequireActive (CI-B-001,
 // CI-A-002). The topup callback is not here: it is authenticated by the gateway signature, not by a user.
-var aWrites = []string{"createBounty", "cancelBounty", "takeBounty", "createTopup"}
+var aWrites = []string{"createBounty", "cancelBounty", "takeBounty", "submitBountyEvidence", "createTopup"}
 
 // TestCI_A_002_BannedWritesRefused_Integration: on the production wiring, a banned account (users.status, read from
 // PostgreSQL) gets 403 ACCOUNT_BANNED "账号已被封禁" on every write of module A while its access token is still valid.
