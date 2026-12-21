@@ -40,6 +40,9 @@ RETURNING *;
 -- bounty row, so the two locks cannot form a cycle.
 SELECT pg_advisory_xact_lock(hashtextextended('bounty:take:' || @taker_id::text, 0));
 
--- name: CountTakerInProgress :one
--- Bounties of one taker in status in_progress (docs/state-machines.md B2, E51; idx_bounties_taker_active).
-SELECT count(*) FROM bounties WHERE taker_id = @taker_id::bpchar AND status = 'in_progress';
+-- name: CountTakerUnfinished :one
+-- Unfinished bounties of one taker (docs/state-machines.md B2, E51, CI-A-001): the statuses of the partial index
+-- idx_bounties_taker_active.
+SELECT count(*) FROM bounties
+WHERE taker_id = @taker_id::bpchar
+  AND status IN ('in_progress', 'ai_precheck', 'pending_acceptance', 'rejected', 'arbitrating');

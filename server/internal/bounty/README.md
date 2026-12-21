@@ -61,19 +61,20 @@ past its deadline that the B3 scan has not reached is still `open` and may be ca
 
 ## Take, B2 (FR-BT-3, E49 E50 E51 E59 E60) — `POST /api/v1/bounties/{bounty_id}/take`
 
-`take.go`. `bounty.max_in_progress_per_taker` is read before the transaction opens. Under `platform/idempotency`:
-lock the row (404 for unknown/malformed ids) → not `open`: a running bounty that has a taker → 409
-`BOUNTY_ALREADY_TAKEN` (E49; the row lock turns 100 racers into 1 winner + 99 of these), anything else → 409
-`ILLEGAL_STATE_TRANSITION` → caller is the poster → 403 `CANNOT_TAKE_OWN_BOUNTY` (E59; `ck_bounties_parties` is the
-backstop) → `mode=ai` and caller not `kind=ai` → 403 `AI_ONLY_BOUNTY` (E60); `kind=ai` on a human bounty → 403
-`FORBIDDEN` → caller in `excluded_taker_ids` → 403 `FORBIDDEN` → reputation in the claim's domain below
-`min_reputation` → 403 `REPUTATION_TOO_LOW` with `details {required, current, missing}` (E50) → per-taker advisory
-lock (`bounty:take:{taker}`), then the taker's `in_progress` count ≥ limit → 409 `TAKER_LIMIT_REACHED` (E51) →
-`Apply(TrigTake)`: `open → in_progress`, `taker_id` set, no posting. Codes without a contract entry and the wording are
-in CI-A-001. Without the per-taker lock, 20 simultaneous takes by one taker ended with 14–16 in progress (limit 3).
-The lock makes the check exact for takes only: B7 (`ai_precheck → in_progress`) does not check the limit, so a taker
-who took a 4th bounty while one was in `ai_precheck` can be back at 4 `in_progress` after a failed precheck (the
-contract counts `in_progress` only; CI-A-001 point 3).
+`take.go`. `bounty.max_in_progress_per_taker` is read before the transaction opens. Under `platform/idempotency`, in
+the order of `docs/state-machines.md` B2 (CI-A-001 decision): lock the row (404 for unknown/malformed ids) → not
+`open`: a running bounty that has a taker → 409 `BOUNTY_ALREADY_TAKEN` (E49; the row lock turns 100 racers into 1
+winner + 99 of these), anything else → 409 `ILLEGAL_STATE_TRANSITION` → `now >= deadline` (the B3 scan has not
+expired it yet) → 409 `BOUNTY_DEADLINE_PASSED` → caller is the poster → 403 `CANNOT_TAKE_OWN_BOUNTY` (E59;
+`ck_bounties_parties` is the backstop) → `mode=ai` and caller not `kind=ai` → 403 `AI_ONLY_BOUNTY` (E60); `kind=ai`
+on a human bounty → 403 `FORBIDDEN` → caller in `excluded_taker_ids` → 403 `TAKER_EXCLUDED` → a human caller's
+reputation in the claim's domain below `min_reputation` → 403 `REPUTATION_TOO_LOW` with `details {required, current,
+missing}` (E50; `kind=ai` skips it) → per-taker advisory lock (`bounty:take:{taker}`), then the taker's unfinished
+bounties (`in_progress`, `ai_precheck`, `pending_acceptance`, `rejected`, `arbitrating`, as `idx_bounties_taker_active`)
+≥ limit → 409 `TAKER_LIMIT_REACHED` (E51, the AI included) → `Apply(TrigTake)`: `open → in_progress`, `taker_id` set,
+no posting. Without the per-taker lock, 20 simultaneous takes by one taker ended with 14–16 in progress (limit 3).
+Counting every unfinished status closes the old gap where B7 (`ai_precheck → in_progress`) could bring a taker back to
+4 running bounties. The `BOUNTY_DEADLINE_PASSED` wording is a draft (CI-A-003).
 
 ## Auth
 

@@ -326,6 +326,14 @@ To add an entry, put it **directly above your own marker line** (`<!-- new entri
 **What I did (English).** (1) The middlewares are done and tested, but this PR mounts them on no existing route: A's own writes (`createBounty`, `takeBounty`, `cancelBounty`, `createTopup`) switch to `gates.Active()` once the owner's contract PR adds the 403. (2) "Non-admin" = a valid `aud=user` token → 403 `FORBIDDEN`; a valid `aud=admin` token passes (same `YT_JWT_SECRET`, same revocation list); role, action and data-scope checks are left to the M7 RBAC. (3) Only `banned` is refused; `restricted` and `muted` pass, and the operation checks them itself. (4) Account missing → 401 `UNAUTHENTICATED`; status read fails → 500 `INTERNAL`, not served (a ban must not be skipped; unlike the fail-open Redis revocation check, because the status lives in PostgreSQL and has no 15-minute cap). Each write costs one primary-key read before its transaction (a pool read, never inside `db.InTx`); no Redis cache, because a ban must take effect on the next request. (5) `Optional` and `Required` do not check bans. (6) Header edge cases (from the review): an `Authorization` header that is present but empty → 401 `UNAUTHENTICATED` (before, `Required` treated it as absent and answered `LOGIN_REQUIRED`); the `Bearer` prefix stays case-sensitive (RFC 7235 says the scheme is case-insensitive), so `bearer x` → 401, as before, which errs on the safe side.
 **Proposal (English).** (1) Add these responses in the contract PR; after it is merged I switch A's write routes to `gates.Active()`. (2) Confirm this reading; M7 needs an admin role table and an admin login. (3)(4)(5)(6) Confirm.
 
+### CI-A-003 | open | agent a1 (FR-BT-3 follow-up, CI-A-001) | `x-error-catalog` `BOUNTY_DEADLINE_PASSED` (wording); PRD 13.4 E53
+**问题（中文）。** CI-A-001 给 `takeBounty` 加了 409 `BOUNTY_DEADLINE_PASSED`，但规格没有它的中文提示：E53 只写了“以服务端时间为准，拒绝提交”，没有措辞。FR-BT-4（提交证据，E53）也会返回这个码。
+**我的做法（中文）。** 草稿“该悬赏已过截止时间”，写在 `internal/bounty/take.go`；FR-BT-4 沿用同一句。截止时间本身已算过期（`now < deadline` 才能接）。
+**建议（中文）。** 确认措辞，或在 UI 阶段与 E50、E51、E59、E60 的草稿一起评审。
+**Problem (English).** CI-A-001 added 409 `BOUNTY_DEADLINE_PASSED` to `takeBounty`, but the spec gives no Chinese text for it: E53 only says "server time decides, the submission is refused", with no wording. FR-BT-4 (submit evidence, E53) returns the same code.
+**What I did (English).** Draft "该悬赏已过截止时间" in `internal/bounty/take.go`; FR-BT-4 reuses the same text. The deadline instant itself is already too late (a take needs `now < deadline`).
+**Proposal (English).** Confirm the wording, or review it in the UI phase together with the E50, E51, E59 and E60 drafts.
+
 <!-- new entries of agent A go above this line -->
 
 ## Entries - agent B, a2 (CI-B-nnn)
