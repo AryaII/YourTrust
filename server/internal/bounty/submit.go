@@ -1,0 +1,287 @@
+package bounty
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/AryaII/yourtrust/server/internal/bounty/bountydb"
+	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
+	"github.com/AryaII/yourtrust/server/internal/platform/ids"
+	"github.com/AryaII/yourtrust/server/internal/platform/jsonx"
+	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
+	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
+)
+
+// ParamMaxSubmissions is the B5 limit on submissions per bounty (db/migrations/0002_seed_config.up.sql).
+const ParamMaxSubmissions = "bounty.max_submissions"
+
+// EventSubmitted is the domain event of B5; the ai-task-dispatcher turns it into ai.precheck_requested
+// (events/topics.yaml).
+const EventSubmitted = "bounty.submitted"
+
+// Limits of SubmitRequest (api/openapi.yaml SubmissionEvidence, PRD 13.2 and 13.4).
+const (
+	maxEvidenceItems = 10
+	maxEvidenceBody  = 1000
+	maxSourceURL     = 2048
+	maxMaterialKeys  = 5
+	maxMaterialKey   = 512
+	maxSubmitNote    = 1000
+)
+
+// SubmitConfig is the snapshot of config_params that one submission uses.
+type SubmitConfig struct {
+	maxSubmissions int64
+}
+
+// SubmitConfig reads the parameters of B5. Call it BEFORE opening the transaction (AGENTS.md §8).
+func (s *Service) SubmitConfig(ctx context.Context) (SubmitConfig, error) {
+	n, err := s.Params.Int(ctx, ParamMaxSubmissions)
+	if err != nil {
+		return SubmitConfig{}, err
+	}
+	return SubmitConfig{maxSubmissions: n}, nil
+}
+
+// SubmitInput is a validated submitBountyEvidence request. Evidence is what bounty_submissions.evidence_refs stores.
+type SubmitInput struct {
+	Evidence []oapi.SubmissionEvidence
+	Note     *string
+}
+
+// submittedPayload is the bounty.submitted payload (additionalProperties: false).
+type submittedPayload struct {
+	BountyID     string `json:"bounty_id"`
+	SubmissionID string `json:"submission_id"`
+	Seq          int16  `json:"seq"`
+}
+
+// ParseSubmit validates the raw submitBountyEvidence body (E52 and the schema rules of SubmitRequest). Every failing
+// field is reported in details.fields (field names as JSON paths, e.g. evidence[2].source_url); the message is the
+// first failure's.
+func ParseSubmit(body []byte) (SubmitInput, error) {
+	obj, ok := jsonx.Object(body)
+	if !ok {
+		return SubmitInput{}, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON 对象"})
+	}
+	var in SubmitInput
+	var fields []yterr.FieldError
+	bad := func(field, rule, msg string) {
+		fields = append(fields, yterr.FieldError{Field: field, Rule: rule, Message: msg})
+	}
+
+	var items []json.RawMessage
+	if raw, present := obj["evidence"]; !present || json.Unmarshal(raw, &items) != nil || items == nil {
+		bad("evidence", "required", "请至少提交 1 条证据")
+	} else if len(items) < 1 || len(items) > maxEvidenceItems { // E52: more than 10
+		bad("evidence", "count", fmt.Sprintf("每次提交 1 到 %d 条证据", maxEvidenceItems))
+	} else {
+		for i, raw := range items {
+			ev, fe := parseEvidenceItem(fmt.Sprintf("evidence[%d]", i), raw)
+			fields = append(fields, fe...)
+			in.Evidence = append(in.Evidence, ev)
+		}
+	}
+
+	if raw, present := obj["note"]; present && string(raw) != "null" {
+		if v, ok := jsonx.String(raw); !ok || utf8.RuneCountInString(strings.TrimSpace(v)) > maxSubmitNote {
+			bad("note", "length", fmt.Sprintf("补充说明最长 %d 字", maxSubmitNote))
+		} else if v = strings.TrimSpace(v); hasControl(v) {
+			bad("note", "charset", "补充说明不能包含控制字符")
+		} else if v != "" {
+			in.Note = &v
+		}
+	}
+
+	if len(fields) > 0 {
+		return SubmitInput{}, yterr.Validation(fields[0].Message, fields...)
+	}
+	return in, nil
+}
+
+// parseEvidenceItem validates one SubmissionEvidence (FR-CL-5 rules, PRD 13.2): stance support or refute; body 1 to
+// 1000 characters after trimming; source_url http(s) with a host, at most 2048; at most 5 material keys; and at
+// least one of source_url and material_keys (E52).
+func parseEvidenceItem(path string, raw json.RawMessage) (oapi.SubmissionEvidence, []yterr.FieldError) {
+	var fields []yterr.FieldError
+	bad := func(field, rule, msg string) {
+		fields = append(fields, yterr.FieldError{Field: path + field, Rule: rule, Message: msg})
+	}
+	obj, ok := jsonx.Object(raw)
+	if !ok {
+		bad("", "object", "每条证据须为一个对象")
+		return oapi.SubmissionEvidence{}, fields
+	}
+	var ev oapi.SubmissionEvidence
+
+	if v, ok := jsonx.String(obj["stance"]); !ok || (v != string(oapi.Support) && v != string(oapi.Refute)) {
+		bad(".stance", "enum", "请选择证据立场：支持或反驳")
+	} else {
+		ev.Stance = oapi.SubmissionEvidenceStance(v)
+	}
+
+	bodyMsg := fmt.Sprintf("证据说明须为 1 到 %d 个字", maxEvidenceBody)
+	if v, ok := jsonx.String(obj["body"]); !ok {
+		bad(".body", "length", bodyMsg)
+	} else if v = strings.TrimSpace(v); v == "" || utf8.RuneCountInString(v) > maxEvidenceBody {
+		bad(".body", "length", bodyMsg)
+	} else if hasControl(v) {
+		bad(".body", "charset", "证据说明不能包含控制字符")
+	} else {
+		ev.Body = v
+	}
+
+	hasSource := false
+	if r, present := obj["source_url"]; present && string(r) != "null" {
+		if v, ok := jsonx.String(r); !ok || !validSourceURL(v) {
+			bad(".source_url", "url", "来源链接须以 http:// 或 https:// 开头，最长 2048 个字符")
+		} else {
+			ev.SourceUrl = &v
+			hasSource = true
+		}
+	}
+
+	hasMaterial := false
+	if r, present := obj["material_keys"]; present && string(r) != "null" {
+		var keys []json.RawMessage
+		if json.Unmarshal(r, &keys) != nil || len(keys) > maxMaterialKeys {
+			bad(".material_keys", "count", fmt.Sprintf("每条证据最多 %d 个材料", maxMaterialKeys))
+		} else {
+			out := make([]string, 0, len(keys))
+			okAll := true
+			for _, k := range keys {
+				v, ok := jsonx.String(k)
+				if !ok || !validMaterialKey(v) {
+					okAll = false
+					break
+				}
+				out = append(out, v)
+			}
+			switch {
+			case !okAll:
+				bad(".material_keys", "material_key", "材料标识无效，请重新上传")
+			case len(out) > 0:
+				ev.MaterialKeys = &out
+				hasMaterial = true
+			}
+		}
+	}
+
+	// E52: neither a source nor a material. Reported only when the two fields themselves are well formed, so a bad
+	// URL is not reported twice.
+	if !hasSource && !hasMaterial && !hasField(fields, path+".source_url") && !hasField(fields, path+".material_keys") {
+		bad(".source_url", "source_required", "请附上来源链接或上传材料")
+	}
+	return ev, fields
+}
+
+func hasField(fields []yterr.FieldError, name string) bool {
+	for _, f := range fields {
+		if f.Field == name {
+			return true
+		}
+	}
+	return false
+}
+
+// validSourceURL: the schema pattern ^https?:// (case-sensitive, as the pattern is), at most 2048 characters, no
+// whitespace or control characters, and a host.
+func validSourceURL(v string) bool {
+	if len(v) > maxSourceURL || !(strings.HasPrefix(v, "http://") || strings.HasPrefix(v, "https://")) {
+		return false
+	}
+	if !utf8.ValidString(v) {
+		return false
+	}
+	for _, r := range v {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return false
+		}
+	}
+	u, err := url.Parse(v)
+	return err == nil && u.Host != ""
+}
+
+// validMaterialKey: an object key returned by presignUpload. The object itself is not verified here
+// (docs/contract-issues.md CI-A-004): the key must be non-empty printable ASCII without spaces or "..".
+func validMaterialKey(v string) bool {
+	if v == "" || len(v) > maxMaterialKey || strings.Contains(v, "..") {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] <= ' ' || v[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// Submit is B5 (FR-BT-4, E52, E53): the taker submits evidence. One transaction (the idempotency one), in this order:
+//
+//  1. lock the bounty row (unknown or malformed id → 404);
+//  2. caller is not the taker (the poster, any other user, or nobody has taken it) → 403 FORBIDDEN;
+//  3. status is not in_progress → 409 ILLEGAL_STATE_TRANSITION (a second submit waits on the row lock, then sees
+//     ai_precheck);
+//  4. now ≤ deadline by server time, else 409 BOUNTY_DEADLINE_PASSED (E53; the B6 scan refunds it);
+//  5. submission_count < bounty.max_submissions, else 409 ILLEGAL_STATE_TRANSITION;
+//  6. Apply: in_progress → ai_precheck, bounty_events row, bounty.status_changed outbox row (no posting);
+//  7. bounty_submissions row with seq = submission_count + 1, submission_count + 1, bounty.submitted outbox row.
+//
+// in has been validated by ParseSubmit (E52) before the transaction. Every refusal returns before anything is
+// written; an error after step 6 rolls back the whole transaction.
+func (s *Service) Submit(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, callerID, bountyID string, in SubmitInput, now time.Time) (oapi.BountyStatusResult, error) {
+	b, err := lockForTransition(ctx, tx, bountyID)
+	if err != nil {
+		return oapi.BountyStatusResult{}, err
+	}
+	if b.TakerID == nil || *b.TakerID != callerID {
+		return oapi.BountyStatusResult{}, yterr.ErrForbidden
+	}
+	if Status(b.Status) != StatusInProgress {
+		return oapi.BountyStatusResult{}, yterr.ErrIllegalState
+	}
+	if now.After(b.Deadline) { // B5: now ≤ deadline (both ends inclusive)
+		return oapi.BountyStatusResult{}, errDeadlinePassed
+	}
+	if int64(b.SubmissionCount) >= cfg.maxSubmissions {
+		return oapi.BountyStatusResult{}, yterr.ErrIllegalState
+	}
+	refs, err := json.Marshal(in.Evidence)
+	if err != nil {
+		return oapi.BountyStatusResult{}, fmt.Errorf("evidence refs: %w", err)
+	}
+
+	nb, err := s.Apply(ctx, tx, b, TrigSubmit, &callerID, now)
+	if err != nil {
+		return oapi.BountyStatusResult{}, err
+	}
+
+	q := bountydb.New(tx)
+	seq := b.SubmissionCount + 1
+	sub, err := q.InsertSubmission(ctx, bountydb.InsertSubmissionParams{
+		ID: ids.NewULID(), BountyID: b.ID, TakerID: callerID, Seq: seq, EvidenceRefs: refs, Note: in.Note, Now: now,
+	})
+	if err != nil {
+		return oapi.BountyStatusResult{}, fmt.Errorf("insert submission: %w", err)
+	}
+	if n, err := q.SetSubmissionCount(ctx, bountydb.SetSubmissionCountParams{ID: b.ID, SubmissionCount: seq}); err != nil {
+		return oapi.BountyStatusResult{}, fmt.Errorf("submission count: %w", err)
+	} else if n != 1 {
+		return oapi.BountyStatusResult{}, fmt.Errorf("submission count of %s: %d rows updated", b.ID, n)
+	}
+	if _, err := s.Out.Write(ctx, tx, outbox.Event{
+		Topic: outbox.TopicBounty, EventType: EventSubmitted, AggregateType: AggregateType, AggregateID: b.ID,
+		PartitionKey: b.ID, Payload: submittedPayload{BountyID: b.ID, SubmissionID: sub.ID, Seq: seq},
+	}); err != nil {
+		return oapi.BountyStatusResult{}, fmt.Errorf("outbox %s: %w", EventSubmitted, err)
+	}
+	return oapi.BountyStatusResult{BountyId: nb.ID, Status: oapi.BountyStatusResultStatus(nb.Status), Version: int(nb.Version)}, nil
+}

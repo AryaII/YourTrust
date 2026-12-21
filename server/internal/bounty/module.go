@@ -29,6 +29,8 @@ type Deps struct {
 
 // NewService builds the bounty service from deps.
 func NewService(d Deps) *Service {
+	// envelope.producer is "server" for the API and the worker's scans alike: events/topics.yaml lists only server
+	// as a producer of bounty.events (docs/contract-issues.md CI-A-004 (1)).
 	return &Service{
 		Poster: ledger.NewPoster(d.Clock, outbox.ProducerServer), Params: params.New(d.Pool, d.Clock), Clock: d.Clock,
 		Out: outbox.Writer{Producer: outbox.ProducerServer, Clock: d.Clock}, Dir: d.Directory,

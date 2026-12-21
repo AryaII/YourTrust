@@ -1,6 +1,6 @@
 // Command worker runs the background jobs: outbox relay, timeout scans, reconciliation (agent A) and the
 // cache/ES consumers (agent B). Each job lives in its own file in this directory and appends itself to `jobs`
-// from an init function via register (AGENTS.md §3). Jobs so far: topup-close-scan (ledger_jobs.go, agent A).
+// from an init function via register (AGENTS.md §3). Jobs so far: topup-close-scan (ledger_jobs.go), bounty-deadline-scan (bounty_jobs.go), agent A.
 // The worker serves /healthz for the container healthcheck and shuts down cleanly on SIGTERM.
 package main
 

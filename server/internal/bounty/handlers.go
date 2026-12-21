@@ -14,7 +14,12 @@ import (
 )
 
 // maxBody bounds request bodies of this module (acceptance_criteria is at most 500 characters).
-const maxBody = 16 << 10
+// A submission carries up to 10 evidence items (1000-character body, 2048-byte URL, 5 material keys each) and a
+// 1000-character note: about 120 KiB at worst with 4-byte UTF-8 and \u escapes, so it gets its own bound.
+const (
+	maxBody       = 16 << 10
+	maxSubmitBody = 256 << 10
+)
 
 type handlers struct {
 	svc  *Service
@@ -28,6 +33,36 @@ func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.POST("/bounties", active, h.createBounty)
 	r.API.POST("/bounties/:bounty_id/cancel", active, h.cancelBounty)
 	r.API.POST("/bounties/:bounty_id/take", active, h.takeBounty)
+	r.API.POST("/bounties/:bounty_id/submit", active, h.submitBountyEvidence)
+}
+
+// submitBountyEvidence: POST /bounties/{bounty_id}/submit (x-idempotent), B5. The submission limit is read before the
+// transaction opens (AGENTS.md §8); the body is validated inside the idempotency run, so a replay returns the stored
+// result.
+func (h *handlers) submitBountyEvidence(c *gin.Context) {
+	body, err := idempotency.ReadBody(c, maxSubmitBody)
+	if err != nil {
+		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON"}))
+		return
+	}
+	p, _ := auth.FromContext(c.Request.Context())
+	cfg, err := h.svc.SubmitConfig(c.Request.Context())
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	id := c.Param("bounty_id")
+	h.idem.Handle(c, p.UserID, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+		in, err := ParseSubmit(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		r, err := h.svc.Submit(ctx, tx, cfg, p.UserID, id, in, h.svc.Clock.Now())
+		if err != nil {
+			return 0, nil, err
+		}
+		return http.StatusOK, r, nil
+	})
 }
 
 // takeBounty: POST /bounties/{bounty_id}/take (x-idempotent), B2. The E51 limit is read before the transaction opens

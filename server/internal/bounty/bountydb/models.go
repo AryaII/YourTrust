@@ -47,3 +47,17 @@ type BountyEvent struct {
 	Note       *string
 	CreatedAt  time.Time
 }
+
+// 接单人每次提交（最多 3 次）和 AI 初审结果
+type BountySubmission struct {
+	ID               string
+	BountyID         string
+	TakerID          string
+	Seq              int16
+	EvidenceRefs     []byte
+	Note             *string
+	PrecheckStatus   string
+	AiPrecheckResult []byte
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
