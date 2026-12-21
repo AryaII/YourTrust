@@ -259,3 +259,93 @@ describe('FR-AC-8 session: guests', () => {
     expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(0);
   });
 });
+
+/**
+ * Two tabs: two Session instances on one storage. A write by one tab reaches the other as a `storage` event,
+ * delivered later as in a browser (never to the writing tab itself).
+ */
+function twoTabs() {
+  const data = memoryStore();
+  const tabs: Session[] = [];
+  const view = (me: number): KeyValueStore => ({
+    getItem: (k) => data.getItem(k),
+    setItem: (k, v) => {
+      data.setItem(k, v);
+      tabs.forEach((s, i) => i !== me && setTimeout(() => s.syncFromStorage(k), 0));
+    },
+    removeItem: (k) => {
+      data.removeItem(k);
+      tabs.forEach((s, i) => i !== me && setTimeout(() => s.syncFromStorage(k), 0));
+    },
+  });
+  tabs.push(new Session({ storage: view(0), baseUrl: BASE, locks: null }));
+  tabs.push(new Session({ storage: view(1), baseUrl: BASE, locks: null }));
+  return { a: tabs[0]!, b: tabs[1]! };
+}
+
+/** Refresh server: every call rotates and answers for `who.user`. */
+function rotatingServer(who: { user: typeof USER }) {
+  let n = 100;
+  return mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(n++, who.user)) });
+}
+
+/** Lets queued storage events and the refreshes they cause run for a while. */
+const settle = () => new Promise((r) => setTimeout(r, 100));
+
+const OTHER = { ...USER, id: '01HZ8K3M5Q7R9T1V3X5Z7B9D3G', nickname: '小红' };
+
+describe('FR-AC-1 session: two tabs do not refresh each other forever', () => {
+  it('a rotation in one signed-in tab does not make the other refresh', async () => {
+    const who = { user: USER };
+    const m = rotatingServer(who);
+    const { a, b } = twoTabs();
+    a.signIn(tokenPair(1));
+    b.signIn(tokenPair(1));
+    await settle();
+    m.calls.length = 0;
+    await a.refresh();
+    await settle();
+    expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(1);
+    expect(b.getState()).toMatchObject({ status: 'user', user: { id: USER.id } });
+  });
+
+  it('a sign-in in one tab: the guest tab follows with exactly one refresh, then both stay quiet', async () => {
+    const m = rotatingServer({ user: USER });
+    const { a, b } = twoTabs();
+    await a.init();
+    await b.init();
+    a.signIn(tokenPair(1));
+    await settle();
+    expect(b.getState()).toMatchObject({ status: 'user', user: { id: USER.id } });
+    expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(1);
+  });
+
+  it('an account switch in one tab makes the other refresh once and show the new account', async () => {
+    const who = { user: USER };
+    const m = rotatingServer(who);
+    const { a, b } = twoTabs();
+    a.signIn(tokenPair(1));
+    b.signIn(tokenPair(1));
+    await settle();
+    who.user = OTHER;
+    a.signIn(tokenPair(2, OTHER));
+    await settle();
+    expect(b.getState()).toMatchObject({ status: 'user', user: { id: OTHER.id } });
+    expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(1);
+  });
+
+  it('a logout in one tab signs the other out without any refresh', async () => {
+    const m = mockFetch({
+      'POST /api/v1/auth/refresh': () => json(200, tokenPair(9)),
+      'POST /api/v1/auth/logout': () => json(200, { ok: true }),
+    });
+    const { a, b } = twoTabs();
+    a.signIn(tokenPair(1));
+    b.signIn(tokenPair(1));
+    await a.logout();
+    await settle();
+    expect(b.getState().status).toBe('guest');
+    expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(0);
+    expect(m.to('POST', '/api/v1/auth/logout')).toHaveLength(1);
+  });
+});

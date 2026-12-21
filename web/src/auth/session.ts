@@ -18,6 +18,8 @@ export type UserMe = components['schemas']['UserMe'];
 export type TokenPair = components['schemas']['TokenPair'];
 
 export const REFRESH_TOKEN_KEY = 'yt.refresh_token';
+/** Id of the user the stored refresh token belongs to (not secret; lets other tabs detect an account switch). */
+export const SESSION_USER_KEY = 'yt.session_user';
 const REFRESH_LOCK = 'yt.auth.refresh';
 /** Refresh this long before the access token expires, so a request does not fly with a dying token. */
 const EXPIRY_SKEW_MS = 30_000;
@@ -133,6 +135,8 @@ export class Session {
   signIn(pair: TokenPair): void {
     this.accessToken = pair.access_token;
     this.accessExpiresAt = this.now() + pair.expires_in * 1000;
+    // The user id first: a tab that sees the new refresh token reads it to tell a rotation from an account switch.
+    this.storage.setItem(SESSION_USER_KEY, pair.user.id);
     this.storage.setItem(REFRESH_TOKEN_KEY, pair.refresh_token);
     this.set({ status: 'user', user: pair.user });
   }
@@ -162,15 +166,20 @@ export class Session {
   }
 
   /**
-   * Another tab changed the refresh token (`storage` event). Removed: sign out here too. Added or replaced (the
-   * other tab signed in, maybe as another account): refresh now, so this tab shows the same user.
+   * Another tab changed the session in storage (`storage` event).
+   * - Token removed: the other tab logged out; sign out here too.
+   * - This tab is a guest: the other tab signed in; refresh once to follow it.
+   * - This tab is signed in: refresh only if the stored user differs (account switch). A plain rotation by the
+   *   other tab needs nothing: this tab's access token is still valid and its next refresh reads the newest
+   *   refresh token. Refreshing on every rotation made two signed-in tabs rotate each other forever (PR #46).
    */
   syncFromStorage(key: string | null): void {
-    if (key !== null && key !== REFRESH_TOKEN_KEY) return;
+    if (key !== null && key !== REFRESH_TOKEN_KEY && key !== SESSION_USER_KEY) return;
     if (!this.storage.getItem(REFRESH_TOKEN_KEY)) {
       if (this.state.status === 'user') this.clear('other-tab');
       return;
     }
+    if (this.state.status === 'user' && this.storage.getItem(SESSION_USER_KEY) === this.state.user.id) return;
     void this.refresh();
   }
 
@@ -182,7 +191,10 @@ export class Session {
     const wasUser = this.state.status === 'user';
     this.accessToken = null;
     this.accessExpiresAt = 0;
-    if (reason !== 'other-tab') this.storage.removeItem(REFRESH_TOKEN_KEY);
+    if (reason !== 'other-tab') {
+      this.storage.removeItem(REFRESH_TOKEN_KEY);
+      this.storage.removeItem(SESSION_USER_KEY);
+    }
     this.set({ status: 'guest', user: null });
     if (reason && (wasUser || reason === 'banned')) this.emit({ type: 'signed-out', reason });
   }

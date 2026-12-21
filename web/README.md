@@ -29,7 +29,11 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
 - `session.fetch` adds `Authorization`, refreshes 30 s before expiry, and on 401 `UNAUTHENTICATED` refreshes once and
   retries once. Refresh is single-flight (plus Web Locks across tabs); a refused refresh signs the user out, a
   network error keeps the token. 401 `LOGIN_REQUIRED` opens the login prompt. 403 `ACCOUNT_BANNED` on refresh signs
-  out with 「账号已被封禁」. Logout in one tab signs out the others (`storage` event).
+  out with 「账号已被封禁」.
+- Other tabs (`storage` event): a logout signs them out; a guest tab follows a sign-in with one refresh; a
+  signed-in tab refreshes only when `yt.session_user` (the user id stored next to the token) changes, i.e. an
+  account switch. A plain token rotation by another tab triggers nothing, so two tabs never refresh each other in a
+  loop.
 - Login, register and refresh never carry a bearer token. `?redirect=` accepts same-site paths only.
 
 ## Guest gate (FR-AC-8)
@@ -43,6 +47,7 @@ points, reputation or a red dot.
 npm ci
 npm run lint && npm run typecheck && npm test && npm run build
 make mock   # Prism on :4010; `npm run dev` proxies /api and /admin/api to it
+VITE_PROXY_TARGET=http://localhost:8080 npm run dev   # proxy to another backend instead (or set it in web/.env.local)
 ```
 
 Tests are named by feature: `describe('FR-AC-1 …')`, `describe('FR-AC-8 …')`; error cases carry the E-number in the
