@@ -247,6 +247,45 @@ func (q *Queries) ListAcceptanceDue(ctx context.Context, arg ListAcceptanceDuePa
 	return items, nil
 }
 
+const listClaimBountyIDs = `-- name: ListClaimBountyIDs :many
+SELECT b.id FROM bounties b
+WHERE b.claim_id = $1
+  AND (b.status = 'open'
+       OR (b.status IN ('completed', 'refunded', 'cancelled') AND EXISTS (
+             SELECT 1 FROM bounty_events e
+             WHERE e.bounty_id = b.id AND e.to_status = b.status AND e.created_at >= $2::timestamptz)))
+ORDER BY b.created_at DESC, b.id DESC
+`
+
+type ListClaimBountyIDsParams struct {
+	ClaimID    string
+	EndedSince time.Time
+}
+
+// A claim's open bounties and those that ended at or after ended_since (CI-B-004 (2)): newest first. The end time is
+// the created_at of the bounty_events row that moved the bounty into its terminal status (written with the domain
+// clock), not updated_at (set by a trigger from the database clock). Uses idx_bounties_domain_list and
+// idx_bounty_events_bounty.
+func (q *Queries) ListClaimBountyIDs(ctx context.Context, arg ListClaimBountyIDsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listClaimBountyIDs, arg.ClaimID, arg.EndedSince)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDeadlineDue = `-- name: ListDeadlineDue :many
 SELECT id, deadline FROM bounties
 WHERE status IN ('open', 'in_progress') AND deadline <= $1::timestamptz
