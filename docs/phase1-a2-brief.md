@@ -4,6 +4,15 @@ You are **agent a2** (role **B** in `AGENTS.md`). The contracts (OpenAPI, SQL mi
 
 Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §4 dependencies, §6 definition of done, §8, §9, §10), `docs/conventions.md` (§4 errors, §5 pagination, §6 idempotency, §7 authentication, §11 testing, §13 dev namespaces), `docs/journal/README.md`, `db/schema-overview.md`, `events/README.md`, `events/topics.yaml`, `testdata/url_normalize.json` (the URL normalisation rules; CI-035 says B implements against this file), and in `docs/spec/prd-v1.4.md`: 3.1, 3.2, 3.7 (FR-AC-1, FR-AC-8), 8, 9, 11.3, 13.1, 13.2, 13.3. In `docs/spec/architecture.md`: 6 (Redis), 9.6 (page lookup), 11.1 (security), 11.3 (degradation). Also the M2 rows of `docs/spec/milestone-plan.md` (milestone table and interview-points table); its header lists two rules that are stale. Where documents disagree, follow `AGENTS.md` §0; the contract files rank above PRD and plan text.
 
+## Update (owner, 2026-12-21, after PR #29): the auth gates are merged, FR-CL-3 can start
+
+This section overrides the older text below.
+
+- **Gates (#27, on `main`).** Add `Gates auth.Gates` to your module's `Deps` and pass `Gates: gates` in `wire` (`server/cmd/api/main.go`). Writes use `d.Gates.Active()`, guest-readable reads `d.Gates.Optional()`, login-only reads `d.Gates.Required()`. `logout`, `createAppeal` and `contactModerators` do not use `Active`. Module tests use `authtest.Gates(&authtest.Accounts{})`.
+- **`createClaim` is still mounted with `auth.Required`.** Switch it to `Active` in your next PR and add a banned-user test.
+- **Order:** flip FR-CL-2 `passes` in the first commit, then FR-CL-4, then FR-CL-3, then as listed below. The `logout` body change (CI-043) and the lookup README (36 -> 70 cases) are still due. New entries are `CI-B-003` onwards.
+- **CI does not run integration tests.** The `server` job runs `go test ./...` without `-tags integration`, so green checks say nothing about them. Before you open a PR, after merging `main`, run `cd server && go vet -tags integration ./... && go test -tags integration -run 'Integration|FR_' ./...` and put the result in your report.
+
 ## Update (owner, 2026-12-21): decisions on CI-043, CI-044, CI-B-001, CI-B-002; the order of your next PRs changes
 
 `main` has your FR-AC-1, FR-AC-8 and FR-CL-2 PRs. The decisions on your contract issues are in `docs/contract-issues.md` (status `decided`) and in the contract files. Where this section and the text below disagree, this section wins.

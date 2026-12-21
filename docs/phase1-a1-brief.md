@@ -4,6 +4,15 @@ You are **agent a1** (role **A** in `AGENTS.md`). The contracts (OpenAPI, SQL mi
 
 Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §6 definition of done, §8, §9, §10), `docs/conventions.md`, `docs/journal/README.md`, `db/schema-overview.md`, `events/README.md`, `docs/state-machines.md` (bounty machine B1–B17, postings `P-*`, invariants), and in `docs/spec/prd-v1.4.md`: 3.4, FR-AC-3 in 3.7, 5.1, 6, 8.1, 9, 13.3, 13.4. Also `docs/spec/milestone-plan.md` §3 (row M1) and §4 items 3 and 5; its header lists two rules that are stale. Where documents disagree, follow `AGENTS.md` §0; the contract files and CI-022 rank above PRD and plan text. One known case: the PRD E1 row in 11.1 says "balance below reward + 1", which is only the `mode=ai` case; B1 says `mode=human` needs `available ≥ reward + 1 + floor(reward×20/100)`.
 
+## Update (owner, 2026-12-21, after PR #29): CI-A-002 and CI-A-003 are decided; next is FR-BT-4
+
+This section overrides the older text below. Items 1 and 2 of the previous update (shared auth middleware, FR-BT-3 follow-up) are done and merged (#27, #29).
+
+- **CI-A-002 (`decided`):** your implementation stands. `adminMe` gets its 403 at M7; do nothing now. No admin role table in Phase 1. Only `banned` is refused; login-only reads do not check bans.
+- **CI-A-003 (`decided`):** `BOUNTY_DEADLINE_PASSED` is "该悬赏已过截止时间"; FR-BT-4 uses the same text.
+- **Next:** FR-BT-4, then FR-BT-6, then FR-BT-7, one PR each. New entries are `CI-A-004` onwards.
+- **CI does not run integration tests.** The `server` job runs `go test ./...` without `-tags integration`, so green checks say nothing about them. Before you open a PR, after merging `main`, run `cd server && go vet -tags integration ./... && go test -tags integration -run 'Integration|FR_' ./...` and put the result in your report.
+
 ## Update (owner, 2026-12-21): decisions on your contract issues, and the shared auth middleware comes first
 
 `main` has your FR-AC-3, FR-BT-1, FR-BT-2 and FR-BT-3 PRs. The owner decisions on CI-040, CI-041, CI-042, CI-045 and CI-A-001 are in `docs/contract-issues.md` (status `decided`) and in the contract files. Where this section and the text below disagree, this section wins.
