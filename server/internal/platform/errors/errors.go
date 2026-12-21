@@ -67,6 +67,7 @@ var (
 	ErrLoginRequired   = New(http.StatusUnauthorized, oapi.LOGINREQUIRED, "完整功能请登录")
 	ErrUnauthenticated = New(http.StatusUnauthorized, oapi.UNAUTHENTICATED, "登录已过期，请重新登录")
 	ErrForbidden       = New(http.StatusForbidden, oapi.FORBIDDEN, "没有权限执行该操作")
+	ErrAccountBanned   = New(http.StatusForbidden, oapi.ACCOUNTBANNED, "账号已被封禁") // E41 wording (PRD 13)
 	ErrIllegalState    = New(http.StatusConflict, oapi.ILLEGALSTATETRANSITION, "当前状态不允许该操作，请刷新后重试")
 )
 

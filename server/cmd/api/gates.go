@@ -1,0 +1,50 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	goredis "github.com/redis/go-redis/v9"
+
+	"github.com/AryaII/yourtrust/server/internal/platform/auth"
+	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	"github.com/AryaII/yourtrust/server/internal/platform/config"
+	"github.com/AryaII/yourtrust/server/internal/platform/ns"
+)
+
+// newGates builds the one auth.Gates of the API: the user and admin access-token verifiers (same key, aud user or
+// admin, same revocation list) and the account-status reader for RequireActive. wire passes it to the modules.
+func newGates(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS, clk clock.Clock, log *slog.Logger) auth.Gates {
+	return auth.Gates{
+		User:     &auth.JWT{Secret: []byte(cfg.JWTSecret), Redis: rdb, NS: nsp, Now: clk.Now, Log: log},
+		Admin:    &auth.JWT{Secret: []byte(cfg.JWTSecret), Audience: "admin", Redis: rdb, NS: nsp, Now: clk.Now, Log: log},
+		Accounts: sqlAccountStatus{Pool: pool},
+		Log:      log,
+	}
+}
+
+// sqlAccountStatus is the temporary auth.AccountStatus: a read-only query on the users table, which belongs to module
+// B. It lives in cmd/ (the composition root) so platform/auth never reads B's tables; replace it with B's
+// account/api.go once that offers the status (CI-044, CI-B-001; same pattern as sqlDirectory).
+//
+// It reads on the pool. auth.RequireActive calls it in the middleware, before any handler transaction is open, so it
+// never takes a second connection while a transaction holds one.
+type sqlAccountStatus struct{ Pool *pgxpool.Pool }
+
+var _ auth.AccountStatus = sqlAccountStatus{}
+
+func (s sqlAccountStatus) Status(ctx context.Context, userID string) (string, error) {
+	var status string
+	err := s.Pool.QueryRow(ctx, `SELECT status FROM users WHERE id = $1`, userID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", auth.ErrUnknownAccount
+	}
+	if err != nil {
+		return "", fmt.Errorf("account status %s: %w", userID, err)
+	}
+	return status, nil
+}

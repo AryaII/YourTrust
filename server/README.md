@@ -15,7 +15,7 @@ Go 1.23 · Gin · pgx v5 + sqlc · golang-migrate · go-redis v9 · slog JSON lo
 | `internal/platform/{clock,ids,ns}` | clock interface + fake, ULID, the only place that builds namespaced names |
 | `internal/platform/idempotency` | `Idempotency-Key` flow (conventions §6): Redis in-flight mark + `idempotency_keys` row in the business transaction; replay, 422 on reuse |
 | `internal/platform/outbox` | write side of the transactional outbox: full envelope in `outbox_events.payload` (relay: M5) |
-| `internal/platform/auth` | `Required` middleware (guest → 401 `LOGIN_REQUIRED`, bad token → 401 `UNAUTHENTICATED`), HS256 JWT verifier (`aud=user`, revocation list in Redis); `authtest` for tests |
+| `internal/platform/auth` | Middlewares, bundled in `Gates` (built once by `cmd/api/gates.go`, passed to modules): `Optional` for guest-callable reads (no header → guest, bad token → 401 `UNAUTHENTICATED`, never a silent guest), `Required` for login-only reads (no header → 401 `LOGIN_REQUIRED`), `RequireActive` for every write (`Required` + ban state from PostgreSQL through `AccountStatus` → 403 `ACCOUNT_BANNED`), `Admin` for `/admin/api/v1` (no token → 401 `UNAUTHENTICATED`, user token → 403 `FORBIDDEN`); HS256 JWT verifier (`aud=user` or `admin`, revocation list in Redis); `authtest` for tests (CI-044, CI-B-001) |
 | `internal/platform/params` | `config_params` reader (`Int` strict integers, `JSON` structured values), 30 s cache |
 | `internal/platform/jsonx` | strict JSON field helpers (`IntLiteral` rejects 10.5, "10", 1e1; `Object`, `String`) |
 | `internal/platform/testenv` | integration-test infrastructure from `YT_TEST_*` (build tag `integration`) |

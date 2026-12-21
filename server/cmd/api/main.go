@@ -33,7 +33,6 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/lookup"
 	"github.com/AryaII/yourtrust/server/internal/moderation"
 	"github.com/AryaII/yourtrust/server/internal/notification"
-	"github.com/AryaII/yourtrust/server/internal/platform/auth"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 	"github.com/AryaII/yourtrust/server/internal/platform/config"
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
@@ -55,10 +54,13 @@ func modules(ad account.Deps, cd claim.Deps, ld ledger.Deps, bd bounty.Deps) []h
 	}
 }
 
-// wire builds every module with its dependencies and the one access-token verifier. serve and the FR-AC-8 guest
-// matrix test both call it, so the test checks the routes exactly as production mounts them.
+// wire builds every module with its dependencies and the one set of auth gates (newGates). serve and the FR-AC-8
+// guest matrix test both call it, so the test checks the routes exactly as production mounts them. A module that
+// needs auth.Optional, auth.RequireActive or auth.Admin takes the gates (a Deps field of type auth.Gates) and
+// mounts gates.Optional(), gates.Active() or gates.AdminOnly().
 func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS, clk clock.Clock, log *slog.Logger) []httpx.Module {
-	verifier := &auth.JWT{Secret: []byte(cfg.JWTSecret), Redis: rdb, NS: nsp, Now: clk.Now, Log: log}
+	gates := newGates(cfg, pool, rdb, nsp, clk, log)
+	verifier := gates.User
 	return modules(account.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log, JWTSecret: []byte(cfg.JWTSecret),
 	}, claim.Deps{
