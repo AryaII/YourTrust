@@ -68,4 +68,4 @@ def test_fr_bt_5_app_wires_engine_without_fake_content(client: TestClient) -> No
     assert isinstance(engine, TaskEngine)
     assert isinstance(engine._content, UnconfiguredContentSource)
     assert isinstance(engine._publisher, KafkaPublisher)
-    assert set(engine._handlers) == {"ai.precheck_requested"}  # PR 3 adds the summary handler
+    assert set(engine._handlers) == {"ai.precheck_requested", "ai.summary_requested"}

@@ -11,8 +11,9 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
 | `yt_ai/engine.py` | task engine: dispatch, bounded pool, retry, commit watermark, DLQ, UUIDv5 event ids, duplicate cache (below) |
 | `yt_ai/consumer.py` | `ai.tasks` input: `parse` (pure classifier, reasons are fixed categories) and the aiokafka consumer factory |
 | `yt_ai/publisher.py` | `Publisher` protocol, `KafkaPublisher` (acks=all, idempotent), `MemoryPublisher` (tests) |
-| `yt_ai/content.py` | `ContentSource` protocol (task text; CI-D-001 open), `UnconfiguredContentSource` (prod: always an outage), fake |
+| `yt_ai/content.py` | `ContentSource` protocol (task text; CI-D-001: Go internal API, not in the contract yet), `UnconfiguredContentSource` (prod: always an outage), fake |
 | `yt_ai/tasks/precheck.py` | FR-BT-5 pre-check handler: prompt constants (`PROMPT_VERSION`), output schema, request building (below) |
+| `yt_ai/tasks/summary.py` | FR-PL-3 summary handler: prompt constants (`PROMPT_VERSION`), 300-character limit, count note (below) |
 | `yt_ai/tasks/common.py` | input caps (`cap_texts`), `OutputCheck` (JSON Schema + code rules), `complete_checked` (one repair call) |
 | `yt_ai/budget.py` | `BudgetGuard`: tokens per task type per Asia/Shanghai day, in memory, per process |
 | `yt_ai/errors.py` | `ai.task_failed.error_code` vocabulary with `retryable` and the DLQ rule |
@@ -30,7 +31,7 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
 | content source down after the retries | `ai.task_failed` `INPUT_UNAVAILABLE`, retryable | yes | yes |
 | content changed (hashed snapshot gone) | `ai.task_failed` `INPUT_UNAVAILABLE`, not retryable | no | yes |
 | model output invalid after one repair call | `ai.task_failed` `INVALID_OUTPUT`, not retryable | no | yes |
-| no handler (today: summary, verify, screen) | `ai.task_failed` `UNSUPPORTED_TASK` | no | yes |
+| no handler (today: verify, screen) | `ai.task_failed` `UNSUPPORTED_TASK` | no | yes |
 | handler bug, or our own event fails the contract | `ai.task_failed` `INTERNAL` (the invalid event is never sent) | yes | yes |
 | message is not a valid task (empty, not JSON, schema, wrong type) | nothing | yes, at once, no retry | yes |
 | broker does not ack a publish, or the consumer cannot start | nothing more; the engine stops (`/readyz` 503) and `supervise` restarts it after 1, 5, then 30 s | no | no (redelivered) |
@@ -59,8 +60,24 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
   or a quoted English title is a legitimate reason). Reasons can quote submission text: show them as plain text. Tokens of both calls count in the event and the budget.
 - Prompt change: bump `PROMPT_VERSION`, update the hashes in `tests/test_precheck.py` and write a journal line.
 - Injection suite: `tests/injection_cases.json` (16 cases, zh/en) × `tests/test_injection.py` (five structural
-  checks per case). It proves structure, not that a real model resists: a schema-valid manipulated answer cannot be
+  checks per case, run against both pre-check and summary). It proves structure, not that a real model resists: a schema-valid manipulated answer cannot be
   detected by code; the Go side re-validates and the poster still accepts or rejects.
+
+## Summary (FR-PL-3, `ai.summary_requested` → `ai.summary_completed`)
+
+- Input: the evidence items of `claim_id` that match `evidence_hash`, from the content source (ai-service never
+  computes the hash; a snapshot it cannot serve → `INPUT_UNAVAILABLE`, not retryable). `claim_id` and
+  `evidence_hash` are echoed unchanged; aggregate and Kafka key are the claim.
+- Request: constant `INSTRUCTIONS`; `data` = `items` (`no`, `stance`, `text`; same caps as pre-check, an item cut to
+  nothing is left out), `item_count` (the real count), `truncated`. Output cap `YT_AI_SUMMARY_MAX_OUTPUT_TOKENS`.
+- Output: `{"summary": 1–280 chars}`, no other keys, not blank. Invalid or over length → one repair call →
+  `INVALID_OUTPUT`; never cut silently. The organising-only rule (no verdict, no new facts) is a prompt rule; code
+  cannot detect a verdict in prose (see the injection suite).
+- Count in code: 1–2 items → `count_note(n)` (for example `（目前共 2 条证据，不足 3 条）`) is put in front, so the
+  published summary is ≤ 300 chars (PRD) and always states the count. 0 items → no model call, the fixed
+  `NO_EVIDENCE_SUMMARY`, `model` = `""`, tokens 0.
+- No HTTP route returns a summary (E58 is Go's 403); E57 (model down) → `MODEL_UNAVAILABLE` + DLQ like E54.
+- Prompt change: bump `PROMPT_VERSION`, update the hashes in `tests/test_summary.py` and write a journal line.
 
 ## Run
 

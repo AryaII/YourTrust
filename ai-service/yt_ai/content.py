@@ -1,6 +1,7 @@
-"""Where task text comes from. The task events carry ids only (docs/contract-issues.md CI-D-001, open).
+"""Where task text comes from. The task events carry ids only (docs/contract-issues.md CI-D-001).
 
-Until the owner decides, the boundary is this Protocol. No real client is written: the running app is wired to
+The owner decided (2026-12-22) that Go exposes a read-only internal API; until it is in the contract, the boundary
+is this Protocol and no real client is written: the running app is wired to
 `UnconfiguredContentSource`, which always reports an outage, so fake text can never reach a real pre-check.
 Everything a source returns is untrusted data (AGENTS.md §8): handlers put it in `CompletionRequest.data` only.
 """

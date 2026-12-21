@@ -20,6 +20,7 @@ from .events import EventValidator
 from .providers import Provider, from_settings
 from .publisher import KafkaPublisher, Publisher
 from .tasks.precheck import handle_precheck
+from .tasks.summary import handle_summary
 
 log = logging.getLogger(__name__)
 ULID = r"^[0-9A-HJKMNP-TV-Z]{26}$"
@@ -39,8 +40,11 @@ class JudgeRequest(BaseModel):
 
 
 # Task handlers by event type. A type without a handler gets `ai.task_failed` UNSUPPORTED_TASK, never a silent drop.
-# PR 3 adds ai.summary_requested (FR-PL-3); verify and screen stay unsupported (P1/P2).
-HANDLERS: dict[str, Handler] = {"ai.precheck_requested": handle_precheck}
+# verify and screen stay unsupported (P1/P2). There is no HTTP route for summaries: they travel only over Kafka (E58).
+HANDLERS: dict[str, Handler] = {
+    "ai.precheck_requested": handle_precheck,
+    "ai.summary_requested": handle_summary,
+}
 
 
 def create_app(

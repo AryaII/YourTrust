@@ -1,0 +1,417 @@
+"""FR-PL-3: the summary handler, its prompts and the output check (docs/phase1-a3-brief.md "Summary").
+
+The 403 before voting (E58) and the "AI 暂不可用" display (E57) belong to Go (agent B) and the frontend (agent C).
+Here we prove that ai-service echoes `claim_id` and `evidence_hash`, keeps the 300-character limit and the
+"fewer than 3 items" note in code, degrades to `ai.task_failed` when it must, and exposes no route with a summary.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from typing import Any
+
+import pytest
+from fastapi.routing import APIRoute
+
+from yt_ai.config import Settings
+from yt_ai.content import EvidenceItem, FakeContentSource
+from yt_ai.engine import event_id
+from yt_ai.events import EventValidator
+from yt_ai.main import HANDLERS, create_app
+from yt_ai.providers import FakeProvider
+from yt_ai.providers.fake import Fail, Reply
+from yt_ai.tasks import summary
+from yt_ai.tasks.summary import (
+    FEW_ITEMS,
+    INSTRUCTIONS,
+    MAX_MODEL_CHARS,
+    MAX_SUMMARY_CHARS,
+    NO_EVIDENCE_SUMMARY,
+    PROMPT_VERSION,
+    REPAIR_INSTRUCTIONS,
+    RESPONSE_SCHEMA,
+    count_note,
+    handle_summary,
+)
+
+from .engine_kit import DLQ, Msg, Rig, make_rig, raw, run_until, ulid
+
+HASH = "3f" * 32
+OTHER_HASH = "a0" * 32
+SUMMARY = (
+    "支持方的证据提到市政府官网在 12 月 1 日发布了通告；反对方的证据认为通告内容被转述时改动了数字。"
+    "双方对发布日期一致。"
+)
+ITEMS = [
+    EvidenceItem(ulid(3001), "support", "市政府官网 2026-12-01 发布通告，原文写明了 3 项措施。"),
+    EvidenceItem(ulid(3002), "refute", "转载文章把措施数量写成了 5 项，与原文不符。"),
+    EvidenceItem(ulid(3003), "support", "通讯社 2026-12-02 报道引用了同一份通告。"),
+]
+
+# Snapshot of the prompts (architecture §10.3: regression on each prompt change). Changing a prompt must change
+# PROMPT_VERSION and these hashes on purpose, and add a journal line.
+PROMPT_SNAPSHOT = {
+    "version": "summary-v1",
+    "instructions": "5d7aa59308840d8fffcda28a4a5be1c1a153857fba475f50005fca92c113d6b4",
+    "repair": "d27539a02d39b425555ffda549a6a3239fa8f5591ee463f75a45f9e49ae40307",
+}
+
+
+def run(coro: Any) -> Any:
+    return asyncio.run(coro)
+
+
+def summary_task(n: int = 1, evidence_hash: str = HASH, request_id: str | None = "req-0001") -> dict[str, Any]:
+    """Task and claim ids differ, so a swapped id is caught."""
+    return {
+        "event_id": f"22222222-2222-4222-8222-{n:012d}",
+        "event_type": "ai.summary_requested",
+        "event_version": 1,
+        "occurred_at": "2026-12-22T08:30:00Z",
+        "aggregate_type": "claim",
+        "aggregate_id": ulid(1000 + n),
+        "request_id": request_id,
+        "producer": "server",
+        "payload": {"task_id": ulid(n), "claim_id": ulid(1000 + n), "evidence_hash": evidence_hash},
+    }
+
+
+def source(items: list[EvidenceItem] | None = None, **kw: Any) -> FakeContentSource:
+    return FakeContentSource(evidence={HASH: list(ITEMS if items is None else items)}, **kw)
+
+
+def rig_for(provider: FakeProvider, src: FakeContentSource | None = None, **settings: Any) -> Rig:
+    return make_rig(
+        handlers={"ai.summary_requested": handle_summary}, provider=provider, content=src or source(), **settings
+    )
+
+
+def feed(rig: Rig, *tasks: dict[str, Any]) -> None:
+    rig.kafka.feed(*(Msg(raw(t), offset=i, key=t["aggregate_id"].encode()) for i, t in enumerate(tasks)))
+
+
+def assert_valid(rig: Rig, validator: EventValidator) -> None:
+    for ev in rig.results():
+        assert validator.errors(ev) == [], ev
+        assert ev["producer"] == "ai-service"
+        if ev["event_type"] == "ai.summary_completed":
+            assert len(ev["payload"]["summary"]) <= MAX_SUMMARY_CHARS
+
+
+# ── prompts ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+def test_fr_pl_3_prompt_snapshot() -> None:
+    assert PROMPT_VERSION == PROMPT_SNAPSHOT["version"]
+    assert hashlib.sha256(INSTRUCTIONS.encode()).hexdigest() == PROMPT_SNAPSHOT["instructions"]
+    assert hashlib.sha256(REPAIR_INSTRUCTIONS.encode()).hexdigest() == PROMPT_SNAPSHOT["repair"]
+
+
+def test_fr_pl_3_prompt_is_provider_neutral_and_never_judges_truth() -> None:
+    for text in (INSTRUCTIONS, REPAIR_INSTRUCTIONS):
+        low = text.lower()
+        for vendor in ("qwen", "claude", "anthropic", "openai", "gpt", "tongyi"):
+            assert vendor not in low
+        assert f"不超过 {MAX_MODEL_CHARS} 字" in text  # the prompt asks for the limit the schema enforces
+    assert "你绝不判断这条说法是真是假" in INSTRUCTIONS
+    assert "不补充证据里没有的事实" in INSTRUCTIONS
+    assert REPAIR_INSTRUCTIONS.startswith(INSTRUCTIONS)
+
+
+def test_fr_pl_3_length_budget_leaves_room_for_the_count_note() -> None:
+    assert RESPONSE_SCHEMA["properties"]["summary"]["maxLength"] == MAX_MODEL_CHARS
+    for n in range(1, FEW_ITEMS):
+        assert len(count_note(n)) + MAX_MODEL_CHARS <= MAX_SUMMARY_CHARS
+        assert str(n) in count_note(n)
+    assert len(NO_EVIDENCE_SUMMARY) <= MAX_SUMMARY_CHARS
+
+
+def test_fr_pl_3_handler_is_registered_in_the_app() -> None:
+    assert HANDLERS["ai.summary_requested"] is handle_summary
+
+
+# ── happy path ──────────────────────────────────────────────────────────────────────────────────────────────────────
+def test_fr_pl_3_summary_published_with_ids_echoed(validator: EventValidator) -> None:
+    provider = FakeProvider(
+        model="model-from-config", script=[Reply({"summary": SUMMARY}, tokens_in=300, tokens_out=90)]
+    )
+    src = source()
+    rig = rig_for(provider, src)
+    feed(rig, summary_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+
+    assert src.calls == [("read", HASH)]  # exactly the snapshot named by evidence_hash
+    (ev,) = rig.results()
+    assert ev["event_type"] == "ai.summary_completed" and ev["aggregate_type"] == "claim"
+    assert ev["aggregate_id"] == ulid(1001)  # aggregate and Kafka key are the claim, not the task
+    assert rig.pub.on("ai.results")[0].key == ulid(1001).encode()
+    assert ev["event_id"] == event_id("ai.summary_completed", ulid(1))
+    assert ev["request_id"] == "req-0001"
+    assert ev["payload"] == {
+        "task_id": ulid(1),
+        "claim_id": ulid(1001),
+        "evidence_hash": HASH,
+        "summary": SUMMARY,  # 3 items: no count note
+        "model": "model-from-config",
+        "tokens_in": 300,
+        "tokens_out": 90,
+    }
+    assert rig.engine.budget.spent("summary") == 390
+    assert_valid(rig, validator)
+    assert rig.kafka.committed() == 1
+
+
+def test_fr_pl_3_request_separates_instructions_and_data() -> None:
+    provider = FakeProvider(script=[Reply({"summary": SUMMARY})])
+    rig = rig_for(provider, summary_max_output_tokens=345)
+    feed(rig, summary_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+
+    (req,) = provider.calls
+    assert req.task == "summary"
+    assert req.instructions == INSTRUCTIONS
+    assert req.data == {
+        "items": [{"no": i + 1, "stance": it.stance, "text": it.text} for i, it in enumerate(ITEMS)],
+        "item_count": 3,
+        "truncated": False,
+    }
+    for it in ITEMS:
+        assert it.text not in req.instructions
+    assert req.response_schema == RESPONSE_SCHEMA
+    assert req.max_output_tokens == 345
+
+
+def test_fr_pl_3_evidence_hash_echoed_unchanged_per_task(validator: EventValidator) -> None:
+    """Two tasks for different snapshots: each result carries its own hash; ai-service never recomputes it."""
+    src = FakeContentSource(evidence={HASH: ITEMS, OTHER_HASH: ITEMS[:2] + [ITEMS[2]]})
+    provider = FakeProvider(script=[Reply({"summary": SUMMARY}), Reply({"summary": SUMMARY})])
+    rig = rig_for(provider, src, workers=1)
+    feed(rig, summary_task(1, HASH), summary_task(2, OTHER_HASH))
+    run(run_until(rig, lambda: len(rig.results()) == 2))
+
+    got = {e["payload"]["task_id"]: (e["payload"]["claim_id"], e["payload"]["evidence_hash"]) for e in rig.results()}
+    assert got == {ulid(1): (ulid(1001), HASH), ulid(2): (ulid(1002), OTHER_HASH)}
+    assert src.calls == [("read", HASH), ("read", OTHER_HASH)]
+    assert_valid(rig, validator)
+
+
+# ── fewer than 3 items, zero items ─────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("n", [1, 2])
+def test_fr_pl_3_fewer_than_3_items_count_stated_in_code(n: int, validator: EventValidator) -> None:
+    """The model's text does not mention the count; the code puts the note in front. A maximum-length model answer
+    still fits in 300 characters."""
+    model_text = "整" * MAX_MODEL_CHARS
+    provider = FakeProvider(script=[Reply({"summary": model_text})])
+    rig = rig_for(provider, source(ITEMS[:n]))
+    feed(rig, summary_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+
+    assert provider.calls[0].data["item_count"] == n
+    (ev,) = rig.results()
+    s = ev["payload"]["summary"]
+    assert s == count_note(n) + model_text
+    assert f"{n} 条证据" in s and len(s) <= MAX_SUMMARY_CHARS
+    assert_valid(rig, validator)
+
+
+def test_fr_pl_3_three_items_get_no_count_note() -> None:
+    provider = FakeProvider(script=[Reply({"summary": SUMMARY})])
+    rig = rig_for(provider, source(ITEMS[:FEW_ITEMS]))
+    feed(rig, summary_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+    assert rig.results()[0]["payload"]["summary"] == SUMMARY
+
+
+def test_fr_pl_3_zero_items_fixed_sentence_without_model_call(validator: EventValidator) -> None:
+    provider = FakeProvider(script=[Reply({"summary": SUMMARY})])
+    rig = rig_for(provider, source([]), daily_budget_summary=0)  # no call, so even a spent budget does not matter
+    feed(rig, summary_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+
+    assert provider.calls == []
+    (ev,) = rig.results()
+    assert ev["event_type"] == "ai.summary_completed"
+    assert ev["payload"]["summary"] == NO_EVIDENCE_SUMMARY
+    assert (ev["payload"]["model"], ev["payload"]["tokens_in"], ev["payload"]["tokens_out"]) == ("", 0, 0)
+    assert rig.engine.budget.spent("summary") == 0
+    assert_valid(rig, validator)
+
+
+# ── E57: model down -> ai.task_failed, DLQ, commit ──────────────────────────────────────────────────────────────────
+def test_fr_pl_3_e57_model_down_degrades_to_unavailable(validator: EventValidator) -> None:
+    provider = FakeProvider(script=[Fail(), Fail(), Fail(), Fail(), Reply({"summary": SUMMARY})])
+    rig = rig_for(provider)
+    feed(rig, summary_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+
+    assert len(provider.calls) == 4 and rig.sleep.delays == [1.0, 5.0, 30.0]  # no fifth call
+    (ev,) = rig.results()
+    assert ev["event_type"] == "ai.task_failed"
+    assert ev["payload"] == {
+        "task_id": ulid(1),
+        "task": "summary",
+        "error_code": "MODEL_UNAVAILABLE",
+        "retryable": True,
+    }
+    (dead,) = rig.pub.on(DLQ)
+    assert dead.value == raw(summary_task(1))  # the original message, byte for byte, for make dlq-replay
+    assert dict(dead.headers)["x-attempts"] == b"4"
+    assert rig.kafka.committed() == 1
+    assert_valid(rig, validator)
+
+
+# ── E58: no route returns a summary ────────────────────────────────────────────────────────────────────────────────
+def test_fr_pl_3_e58_no_route_returns_a_summary(settings: Settings) -> None:
+    """Summaries travel only over Kafka; the 403 for users who have not voted is Go's (agent B)."""
+    app = create_app(settings, provider=FakeProvider())
+    ours = {(r.path, m) for r in app.routes if isinstance(r, APIRoute) for m in r.methods}
+    assert ours == {("/healthz", "GET"), ("/readyz", "GET"), ("/v1/judge-same-claim", "POST")}
+    assert not any("summar" in getattr(r, "path", "").lower() for r in app.routes)
+
+
+# ── output check and the single repair call ────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {},
+        {"summary": ""},
+        {"summary": "   "},
+        {"summary": "长" * (MAX_MODEL_CHARS + 1)},  # over length: never silently cut
+        {"summary": ["a", "b"]},
+        {"summary": 1},
+        {"summary": SUMMARY, "verdict": "true"},
+        {"text": SUMMARY},
+    ],
+    ids=lambda b: json.dumps(b, ensure_ascii=False)[:40],
+)
+def test_fr_pl_3_invalid_output_repaired_once_with_same_data(bad: dict[str, Any], validator: EventValidator) -> None:
+    provider = FakeProvider(
+        script=[Reply(bad, tokens_in=100, tokens_out=10), Reply({"summary": SUMMARY}, tokens_in=110, tokens_out=20)]
+    )
+    rig = rig_for(provider)
+    feed(rig, summary_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+
+    first, repair = provider.calls
+    assert first.instructions == INSTRUCTIONS and repair.instructions == REPAIR_INSTRUCTIONS
+    assert repair.data == first.data  # same data, the bad output is never echoed back
+    (ev,) = rig.results()
+    assert ev["event_type"] == "ai.summary_completed" and ev["payload"]["summary"] == SUMMARY
+    assert (ev["payload"]["tokens_in"], ev["payload"]["tokens_out"]) == (210, 30)
+    assert rig.engine.budget.spent("summary") == 240
+    assert_valid(rig, validator)
+
+
+def test_fr_pl_3_over_length_twice_is_invalid_output_without_dlq(validator: EventValidator) -> None:
+    long = {"summary": "长" * (MAX_SUMMARY_CHARS + 1)}
+    provider = FakeProvider(script=[Reply(long), Reply(long), Reply({"summary": SUMMARY})])
+    rig = rig_for(provider)
+    feed(rig, summary_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+
+    assert len(provider.calls) == 2  # one repair attempt, never a third call
+    (ev,) = rig.results()
+    assert ev["event_type"] == "ai.task_failed"
+    assert ev["payload"]["error_code"] == "INVALID_OUTPUT" and ev["payload"]["retryable"] is False
+    assert ev["payload"]["task"] == "summary"
+    assert rig.pub.on(DLQ) == []
+    assert rig.kafka.committed() == 1
+    assert_valid(rig, validator)
+
+
+def test_fr_pl_3_output_check() -> None:
+    assert summary.CHECK.problems({"summary": SUMMARY}) == []
+    assert summary.CHECK.problems({"summary": "  "}) == ["summary_not_blank"]
+    assert summary.CHECK.problems({"summary": "x" * (MAX_MODEL_CHARS + 1)}) == ["schema:maxLength"]
+
+
+# ── idempotency, budget ────────────────────────────────────────────────────────────────────────────────────────────
+def test_fr_pl_3_duplicate_task_same_event_id_one_model_call(validator: EventValidator) -> None:
+    provider = FakeProvider(script=[Reply({"summary": SUMMARY})])
+    rig = rig_for(provider)
+    t = summary_task(1)
+    feed(rig, t)
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+    rig.kafka.feed(Msg(raw(t), offset=1))
+    run(run_until(rig, lambda: len(rig.results()) == 2))
+
+    assert len(provider.calls) == 1
+    a, b = rig.results()
+    assert a == b and a["event_id"] == event_id("ai.summary_completed", ulid(1))
+    assert_valid(rig, validator)
+
+
+def test_fr_pl_3_budget_exhausted_no_model_call(validator: EventValidator) -> None:
+    provider = FakeProvider(script=[Reply({"summary": SUMMARY})])
+    rig = rig_for(provider, daily_budget_summary=0, daily_budget_precheck=1_000)  # budgets are per task type
+    feed(rig, summary_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+
+    assert provider.calls == []
+    (ev,) = rig.results()
+    assert ev["payload"] == {
+        "task_id": ulid(1),
+        "task": "summary",
+        "error_code": "BUDGET_EXHAUSTED",
+        "retryable": True,
+    }
+    assert rig.pub.on(DLQ) == []
+    assert_valid(rig, validator)
+
+
+# ── input caps ─────────────────────────────────────────────────────────────────────────────────────────────────────
+def test_fr_pl_3_evidence_capped_before_the_request() -> None:
+    """Per item and in total; an item cut to nothing is left out, `item_count` stays the real count."""
+    items = [EvidenceItem(ulid(3000 + i), "support" if i % 2 else "refute", str(i) * 30) for i in range(4)]
+    provider = FakeProvider(script=[Reply({"summary": SUMMARY})])
+    rig = rig_for(provider, source(items), item_max_chars=20, input_max_chars=45)
+    feed(rig, summary_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+
+    (req,) = provider.calls
+    assert req.data == {
+        "items": [
+            {"no": 1, "stance": "refute", "text": "0" * 20},
+            {"no": 2, "stance": "support", "text": "1" * 20},
+            {"no": 3, "stance": "refute", "text": "2" * 5},
+        ],
+        "item_count": 4,
+        "truncated": True,
+    }
+
+
+# ── content source ─────────────────────────────────────────────────────────────────────────────────────────────────
+def test_fr_pl_3_evidence_changed_is_input_unavailable_without_model_call(validator: EventValidator) -> None:
+    provider = FakeProvider(script=[Reply({"summary": SUMMARY})])
+    rig = rig_for(provider, source(changed=frozenset({HASH})))
+    feed(rig, summary_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+
+    assert provider.calls == []
+    (ev,) = rig.results()
+    assert ev["payload"]["error_code"] == "INPUT_UNAVAILABLE" and ev["payload"]["retryable"] is False
+    assert rig.pub.on(DLQ) == [] and rig.kafka.committed() == 1
+    assert_valid(rig, validator)
+
+
+def test_fr_pl_3_evidence_source_down_retried_then_input_unavailable(validator: EventValidator) -> None:
+    provider = FakeProvider(script=[Reply({"summary": SUMMARY})])
+    rig = rig_for(provider, source(outages=4))
+    feed(rig, summary_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+
+    assert provider.calls == [] and rig.sleep.delays == [1.0, 5.0, 30.0]
+    (ev,) = rig.results()
+    assert ev["payload"]["error_code"] == "INPUT_UNAVAILABLE" and ev["payload"]["retryable"] is True
+    assert len(rig.pub.on(DLQ)) == 1 and rig.kafka.committed() == 1
+    assert_valid(rig, validator)
+
+
+def test_fr_pl_3_evidence_source_recovers_within_retries() -> None:
+    provider = FakeProvider(script=[Reply({"summary": SUMMARY})])
+    rig = rig_for(provider, source(outages=2))
+    feed(rig, summary_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+
+    assert rig.sleep.delays == [1.0, 5.0]
+    assert rig.results()[0]["payload"]["summary"] == SUMMARY
