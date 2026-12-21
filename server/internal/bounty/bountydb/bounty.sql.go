@@ -156,6 +156,83 @@ func (q *Queries) InsertBountyEvent(ctx context.Context, arg InsertBountyEventPa
 	return i, err
 }
 
+const insertSubmission = `-- name: InsertSubmission :one
+INSERT INTO bounty_submissions (id, bounty_id, taker_id, seq, evidence_refs, note, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $7::timestamptz)
+RETURNING id, bounty_id, taker_id, seq, evidence_refs, note, precheck_status, ai_precheck_result, created_at, updated_at
+`
+
+type InsertSubmissionParams struct {
+	ID           string
+	BountyID     string
+	TakerID      string
+	Seq          int16
+	EvidenceRefs []byte
+	Note         *string
+	Now          time.Time
+}
+
+// B5 (FR-BT-4): one row per submission; seq = submission_count + 1 of the locked bounty (uq_bounty_submissions).
+func (q *Queries) InsertSubmission(ctx context.Context, arg InsertSubmissionParams) (BountySubmission, error) {
+	row := q.db.QueryRow(ctx, insertSubmission,
+		arg.ID,
+		arg.BountyID,
+		arg.TakerID,
+		arg.Seq,
+		arg.EvidenceRefs,
+		arg.Note,
+		arg.Now,
+	)
+	var i BountySubmission
+	err := row.Scan(
+		&i.ID,
+		&i.BountyID,
+		&i.TakerID,
+		&i.Seq,
+		&i.EvidenceRefs,
+		&i.Note,
+		&i.PrecheckStatus,
+		&i.AiPrecheckResult,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const listDeadlineDue = `-- name: ListDeadlineDue :many
+SELECT id FROM bounties
+WHERE status IN ('open', 'in_progress') AND deadline <= $1::timestamptz
+ORDER BY deadline, id
+LIMIT $2
+`
+
+type ListDeadlineDueParams struct {
+	Now time.Time
+	Lim int32
+}
+
+// Candidates of the B3 and B6 scan (FR-BT-4): open or in_progress with deadline <= now (idx_bounties_scan_deadline).
+// Read without a lock; each candidate is then locked in its own transaction with LockDeadlineDue.
+func (q *Queries) ListDeadlineDue(ctx context.Context, arg ListDeadlineDueParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listDeadlineDue, arg.Now, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockBounty = `-- name: LockBounty :one
 SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at FROM bounties WHERE id = $1 FOR UPDATE
 `
@@ -193,6 +270,63 @@ func (q *Queries) LockBounty(ctx context.Context, id string) (Bounty, error) {
 	return i, err
 }
 
+const lockDeadlineDue = `-- name: LockDeadlineDue :many
+SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at FROM bounties
+WHERE id = $1 AND status IN ('open', 'in_progress') AND deadline <= $2::timestamptz
+FOR UPDATE SKIP LOCKED
+`
+
+type LockDeadlineDueParams struct {
+	ID  string
+	Now time.Time
+}
+
+// Locks one scan candidate if it is still due and nobody else holds it (a request or another worker): SKIP LOCKED
+// leaves a busy row to the next tick, and the re-checked condition makes a second run a no-op.
+func (q *Queries) LockDeadlineDue(ctx context.Context, arg LockDeadlineDueParams) ([]Bounty, error) {
+	rows, err := q.db.Query(ctx, lockDeadlineDue, arg.ID, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Bounty
+	for rows.Next() {
+		var i Bounty
+		if err := rows.Scan(
+			&i.ID,
+			&i.ClaimID,
+			&i.PosterID,
+			&i.TakerID,
+			&i.Mode,
+			&i.Reward,
+			&i.Fee,
+			&i.CompensationHold,
+			&i.HoldState,
+			&i.AcceptanceCriteria,
+			&i.MinReputation,
+			&i.Status,
+			&i.Deadline,
+			&i.DueAt,
+			&i.PreCheckCount,
+			&i.SubmissionCount,
+			&i.RejectReason,
+			&i.ExcludedTakerIds,
+			&i.AiPrecheckSkipped,
+			&i.ResultPublicAt,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockPosterPublish = `-- name: LockPosterPublish :exec
 SELECT pg_advisory_xact_lock(hashtextextended('bounty:publish:' || $1::text, 0))
 `
@@ -213,6 +347,21 @@ SELECT pg_advisory_xact_lock(hashtextextended('bounty:take:' || $1::text, 0))
 // bounty row, so the two locks cannot form a cycle.
 func (q *Queries) LockTakerTake(ctx context.Context, takerID string) error {
 	_, err := q.db.Exec(ctx, lockTakerTake, takerID)
+	return err
+}
+
+const setSubmissionCount = `-- name: SetSubmissionCount :exec
+UPDATE bounties SET submission_count = $1 WHERE id = $2 AND status = 'ai_precheck'
+`
+
+type SetSubmissionCountParams struct {
+	SubmissionCount int16
+	ID              string
+}
+
+// B5: the bounty row is locked and was just moved by TransitionBounty in the same transaction.
+func (q *Queries) SetSubmissionCount(ctx context.Context, arg SetSubmissionCountParams) error {
+	_, err := q.db.Exec(ctx, setSubmissionCount, arg.SubmissionCount, arg.ID)
 	return err
 }
 

@@ -76,9 +76,36 @@ no posting. Without the per-taker lock, 20 simultaneous takes by one taker ended
 Counting every unfinished status closes the old gap where B7 (`ai_precheck → in_progress`) could bring a taker back to
 4 running bounties. The `BOUNTY_DEADLINE_PASSED` wording is a draft (CI-A-003).
 
+## Submit evidence, B5 (FR-BT-4, E52 E53) — `POST /api/v1/bounties/{bounty_id}/submit`
+
+`submit.go`. `bounty.max_submissions` is read before the transaction opens. Inside the idempotency run (a replay
+returns the stored 200): `ParseSubmit` validates the body (E52: 1–10 items, each with `stance`, a 1–1000-character
+`body` after trimming, and at least one of `source_url` (`^https?://` with a host, ≤ 2048) and `material_keys` (≤ 5);
+`note` ≤ 1000; all failing fields in `details.fields` as `evidence[i].field`) → lock the row (404) → caller is not the
+taker (poster, anyone else, nobody has taken it) → 403 `FORBIDDEN` → status not `in_progress` → 409
+`ILLEGAL_STATE_TRANSITION` (a second submit waits on the row lock and sees `ai_precheck`) → `now > deadline` by server
+time → 409 `BOUNTY_DEADLINE_PASSED` (E53; `now == deadline` is accepted, B5 says `now ≤ deadline`) →
+`submission_count ≥ max` → 409 → `Apply(TrigSubmit)` (`in_progress → ai_precheck`, event, `bounty.status_changed`) →
+`bounty_submissions` row (`seq = submission_count + 1`, evidence stored as given after trimming, `precheck_status
+pending`) → `submission_count + 1` → outbox `bounty.submitted {bounty_id, submission_id, seq}`; the
+`ai-task-dispatcher` turns it into `ai.precheck_requested` (`events/topics.yaml`; owner open, CI-A-004). Material keys
+are checked for shape only, not against MinIO (CI-A-004).
+
+## Deadline scan, B3 and B6 (FR-BT-4, E2 E3) — `cmd/worker/bounty_jobs.go`
+
+`ExpireDeadlines(ctx, pool, limit)` (`expire.go`), every 30 s in the worker. It lists `open` and `in_progress`
+bounties with `deadline <= now` (index `idx_bounties_scan_deadline`) without a lock, then gives each its own
+transaction: `SELECT … WHERE id AND status IN (open, in_progress) AND deadline <= now FOR UPDATE SKIP LOCKED`, then
+`Apply(TrigDeadlinePassed)`: `open → refunded` (`no_taker`) or `in_progress → refunded` (`deadline_missed`), both
+`P-REFUND` + `P-RELEASE`, fee kept, actor `system`, outbox producer `worker`. A row a request holds is skipped and seen
+on the next tick; a row no longer due is not matched, so a second run (or a second worker) changes nothing. One
+transaction per bounty keeps the request lock order (bounty row, then its accounts); a batch transaction holding
+several posters' accounts could deadlock with a settle. A bounty whose transition fails is reported in the returned
+error and the others go on. `ai_precheck`, `pending_acceptance` and `rejected` are not touched by this scan.
+
 ## Auth
 
-`Deps.Gates` (`auth.Gates`, built by `cmd/api/gates.go`). Every write (publish, cancel, take) is behind `Gates.Active()`: a banned account gets 403 `ACCOUNT_BANNED` before any idempotency, transaction or money work (CI-B-001, CI-A-002); `cmd/api/banned_integration_test.go` checks each route. Module tests use `authtest.Gates(&authtest.Accounts{})`.
+`Deps.Gates` (`auth.Gates`, built by `cmd/api/gates.go`). Every write (publish, cancel, take, submit) is behind `Gates.Active()`: a banned account gets 403 `ACCOUNT_BANNED` before any idempotency, transaction or money work (CI-B-001, CI-A-002); `cmd/api/banned_integration_test.go` checks each route. Module tests use `authtest.Gates(&authtest.Accounts{})`.
 
 ## Cross-module data
 
@@ -96,7 +123,19 @@ go test -tags integration -race -run FR_BT_2 ./internal/bounty/                 
 make test-fr FR=FR-BT-2
 go test -tags integration -race -run FR_BT_3 ./internal/bounty/ ./cmd/api/        # take, E49 E50 E51 E59 E60
 make test-fr FR=FR-BT-3
+go test -tags integration -race -run FR_BT_4 ./internal/bounty/                    # submit, deadline scan
+make test-fr FR=FR-BT-4
 ```
+
+FR-BT-4 tests: a submit (exact submission row, event, both outbox payloads, no money moves), E52 in the parser (27
+cases) and through the API (nothing written), E53 (at the deadline accepted, a second later 409, then refunded by the
+scan; 10 rounds of submit racing the scan at `now == deadline`: exactly one wins), 403 for the poster, another user and
+an untaken bounty, 401/400/404, replay with and without Redis, 409 from every other status and at the submission limit,
+resubmit after a B7 return (seq 2), 10 concurrent submits (1 × 200 + 9 × 409), 12 submits plus a scan on a
+2-connection pool. Scan: E2 (B3, `deadline == now` due, a later one not), E2 for `mode=ai` (no release), E3 (B6),
+only `open` and `in_progress` scanned, a second run is a no-op, a locked row is skipped and refunded on the next run,
+4 scans at once refund each bounty once, a failing bounty does not stop the others. Scan tests run the fake clock 60
+days in the past, so they never refund the live bounties other packages' tests create in the shared database.
 
 FR-BT-3 tests: a take (exact row, event, outbox payload, no money moves), E49 with 100 racers (1 × 200, 99 ×
 `BOUNTY_ALREADY_TAKEN`), E50 (19 vs 20, no row → 0, another domain does not count, poster-set 85), E51 (4th take

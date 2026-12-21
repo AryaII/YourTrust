@@ -46,3 +46,28 @@ SELECT pg_advisory_xact_lock(hashtextextended('bounty:take:' || @taker_id::text,
 SELECT count(*) FROM bounties
 WHERE taker_id = @taker_id::bpchar
   AND status IN ('in_progress', 'ai_precheck', 'pending_acceptance', 'rejected', 'arbitrating');
+
+-- name: InsertSubmission :one
+-- B5 (FR-BT-4): one row per submission; seq = submission_count + 1 of the locked bounty (uq_bounty_submissions).
+INSERT INTO bounty_submissions (id, bounty_id, taker_id, seq, evidence_refs, note, created_at, updated_at)
+VALUES (@id, @bounty_id, @taker_id, @seq, @evidence_refs, @note, @now::timestamptz, @now::timestamptz)
+RETURNING *;
+
+-- name: SetSubmissionCount :exec
+-- B5: the bounty row is locked and was just moved by TransitionBounty in the same transaction.
+UPDATE bounties SET submission_count = @submission_count WHERE id = @id AND status = 'ai_precheck';
+
+-- name: ListDeadlineDue :many
+-- Candidates of the B3 and B6 scan (FR-BT-4): open or in_progress with deadline <= now (idx_bounties_scan_deadline).
+-- Read without a lock; each candidate is then locked in its own transaction with LockDeadlineDue.
+SELECT id FROM bounties
+WHERE status IN ('open', 'in_progress') AND deadline <= @now::timestamptz
+ORDER BY deadline, id
+LIMIT @lim;
+
+-- name: LockDeadlineDue :many
+-- Locks one scan candidate if it is still due and nobody else holds it (a request or another worker): SKIP LOCKED
+-- leaves a busy row to the next tick, and the re-checked condition makes a second run a no-op.
+SELECT * FROM bounties
+WHERE id = @id AND status IN ('open', 'in_progress') AND deadline <= @now::timestamptz
+FOR UPDATE SKIP LOCKED;
