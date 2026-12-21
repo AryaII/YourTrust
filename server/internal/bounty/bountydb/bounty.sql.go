@@ -296,6 +296,54 @@ func (q *Queries) ListDeadlineDue(ctx context.Context, arg ListDeadlineDueParams
 	return items, nil
 }
 
+const listResponseDue = `-- name: ListResponseDue :many
+SELECT id, due_at::timestamptz AS due_at FROM bounties
+WHERE status = 'rejected' AND due_at <= $1::timestamptz
+  AND (due_at, id) > ($2::timestamptz, $3::bpchar)
+ORDER BY due_at, id
+LIMIT $4
+`
+
+type ListResponseDueParams struct {
+	Now      time.Time
+	AfterDue time.Time
+	AfterID  string
+	Lim      int32
+}
+
+type ListResponseDueRow struct {
+	ID    string
+	DueAt time.Time
+}
+
+// Candidates of the B12 no-reply scan (FR-BT-7): rejected with due_at <= now (idx_bounties_scan_due). Read without a
+// lock; each candidate is then locked in its own transaction with LockResponseDue. Keyset paging on (due_at, id), as
+// ListAcceptanceDue.
+func (q *Queries) ListResponseDue(ctx context.Context, arg ListResponseDueParams) ([]ListResponseDueRow, error) {
+	rows, err := q.db.Query(ctx, listResponseDue,
+		arg.Now,
+		arg.AfterDue,
+		arg.AfterID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListResponseDueRow
+	for rows.Next() {
+		var i ListResponseDueRow
+		if err := rows.Scan(&i.ID, &i.DueAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockAcceptanceDue = `-- name: LockAcceptanceDue :many
 SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at FROM bounties
 WHERE id = $1 AND status = 'pending_acceptance' AND due_at <= $2::timestamptz
@@ -457,6 +505,64 @@ SELECT pg_advisory_xact_lock(hashtextextended('bounty:publish:' || $1::text, 0))
 func (q *Queries) LockPosterPublish(ctx context.Context, posterID string) error {
 	_, err := q.db.Exec(ctx, lockPosterPublish, posterID)
 	return err
+}
+
+const lockResponseDue = `-- name: LockResponseDue :many
+SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at FROM bounties
+WHERE id = $1 AND status = 'rejected' AND due_at <= $2::timestamptz
+FOR UPDATE SKIP LOCKED
+`
+
+type LockResponseDueParams struct {
+	ID  string
+	Now time.Time
+}
+
+// Locks one no-reply candidate if it is still rejected and due and nobody else holds it: a taker's accept-result in
+// flight keeps the row, SKIP LOCKED leaves it to the next tick, and the re-checked condition then no longer matches
+// (the first one wins, the other writes nothing).
+func (q *Queries) LockResponseDue(ctx context.Context, arg LockResponseDueParams) ([]Bounty, error) {
+	rows, err := q.db.Query(ctx, lockResponseDue, arg.ID, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Bounty
+	for rows.Next() {
+		var i Bounty
+		if err := rows.Scan(
+			&i.ID,
+			&i.ClaimID,
+			&i.PosterID,
+			&i.TakerID,
+			&i.Mode,
+			&i.Reward,
+			&i.Fee,
+			&i.CompensationHold,
+			&i.HoldState,
+			&i.AcceptanceCriteria,
+			&i.MinReputation,
+			&i.Status,
+			&i.Deadline,
+			&i.DueAt,
+			&i.PreCheckCount,
+			&i.SubmissionCount,
+			&i.RejectReason,
+			&i.ExcludedTakerIds,
+			&i.AiPrecheckSkipped,
+			&i.ResultPublicAt,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockTakerTake = `-- name: LockTakerTake :exec

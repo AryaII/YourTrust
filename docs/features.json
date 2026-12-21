@@ -801,8 +801,28 @@
         "python": "test_fr_bt_7",
         "ts": "describe('FR-BT-7'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "30a7787",
+        "tests": [
+          "TestFR_BT_7_Rules",
+          "TestFR_BT_7_RulePostings",
+          "TestFR_BT_7_AcceptResult_Integration",
+          "TestFR_BT_7_AcceptResultAI_NoHold_Integration",
+          "TestFR_BT_7_Access_Integration",
+          "TestFR_BT_7_IllegalStates_Integration",
+          "TestFR_BT_7_Replay_Integration",
+          "TestFR_BT_7_AcceptResultConcurrent_Integration",
+          "TestFR_BT_7_AutoAcceptResult_Integration",
+          "TestFR_BT_7_FirstWins_Integration",
+          "TestFR_BT_7_AcceptResultRacesScan_Integration",
+          "TestFR_BT_7_AcceptResultAfterDue_Integration",
+          "TestFR_BT_7_ConcurrentScans_Integration",
+          "TestFR_BT_7_PoolBound_Integration"
+        ],
+        "output": "go test -tags integration -race -count=2 -v -run 'TestFR_BT_7' ./internal/bounty/ -> 14 PASS x2, 0 FAIL, ok internal/bounty 16.0s (B12 race 20 rounds: one refund each; 12 calls + scan of 6 due bounties on a 2-connection pool 510 ms); review nits in 4fa41a9; go test -p 1 -tags integration -run 'Integration|FR_' ./... ok (cmd/api incl. acceptRejection in TestCI_A_002_BannedWritesRefused_Integration); make test-fr FR=FR-BT-7 ok. B13 requestArbitration is FR-AR-1/FR-AR-5 (P1, M7) per api/openapi.yaml x-fr, not part of this flip",
+        "journal": "docs/journal/entries/20261221-1800-a-ledger-accept-result-scan.md"
+      }
     },
     {
       "id": "FR-BT-8",

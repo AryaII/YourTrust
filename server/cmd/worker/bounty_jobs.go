@@ -19,6 +19,10 @@ const bountyDeadlineScanEvery = 30 * time.Second
 // FR-BT-6). Until the scan reaches one, the poster may still accept it (same money result) but no longer reject it.
 const bountyAcceptanceScanEvery = 30 * time.Second
 
+// bountyResponseScanEvery is how often rejected bounties past their 48 h due_at are refunded because the taker did not
+// reply (B12; FR-BT-7). Until the scan reaches one, the taker may still accept the result (same money result).
+const bountyResponseScanEvery = 30 * time.Second
+
 // bountyScanBatch is the number of candidates per pass; each candidate gets its own short transaction.
 const bountyScanBatch = 200
 
@@ -33,6 +37,12 @@ func init() {
 		return runBountyScan(ctx, d, bountyAcceptanceScanEvery, "bounty acceptance scan", "bounties auto-accepted",
 			func(ctx context.Context, svc *bounty.Service) (int, error) {
 				return svc.AutoAccept(ctx, d.Pool, bountyScanBatch)
+			})
+	}})
+	register(Job{Name: "bounty-response-scan", Run: func(ctx context.Context, d Deps) error {
+		return runBountyScan(ctx, d, bountyResponseScanEvery, "bounty response scan", "bounties refunded after no reply",
+			func(ctx context.Context, svc *bounty.Service) (int, error) {
+				return svc.AutoAcceptResult(ctx, d.Pool, bountyScanBatch)
 			})
 	}})
 }

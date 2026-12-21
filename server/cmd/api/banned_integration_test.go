@@ -22,7 +22,7 @@ import (
 // CI-A-002). The topup callback is not here: it is authenticated by the gateway signature, not by a user.
 var aWrites = []string{
 	"createBounty", "cancelBounty", "takeBounty", "submitBountyEvidence", "acceptBountyResult", "rejectBountyResult",
-	"createTopup",
+	"acceptRejection", "createTopup",
 }
 
 // TestCI_A_002_BannedWritesRefused_Integration: on the production wiring, a banned account (users.status, read from

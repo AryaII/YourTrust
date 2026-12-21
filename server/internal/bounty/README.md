@@ -139,9 +139,37 @@ E55 race 20 rounds (one winner each), reject one second before and exactly at `d
 concurrent scans, 12 calls plus a scan on a 2-connection pool. Unit: `ParseReject` (14 cases), `ruleColumns`, and the
 timing/reason guards of `ApplyWith`.
 
+## Accept the rejection, B12 (FR-BT-7) — `POST /api/v1/bounties/{bounty_id}/accept-result`
+
+`accept_result.go`. B12 reads no `config_params` (the 48 h timer was set by B11), so the transaction uses only its own
+connection.
+
+- **Accept result** (`acceptRejection`, taker only): lock the row (404) → caller is not the taker (the poster, a
+  stranger, or anyone while no taker is set, as on `open` and `cancelled`) → 403 `FORBIDDEN` → `Apply(TrigAcceptResult)`:
+  only from `rejected` (else 409 `ILLEGAL_STATE_TRANSITION`), `refunded`, `P-REFUND` (reward back to the poster) +
+  `P-RELEASE` (hold back; skipped for `mode=ai`), fee kept, nothing to the taker, `due_at` cleared, `reject_reason`
+  kept, reason `result_accepted`. Allowed after `due_at` until the scan has moved the bounty: the money is the same.
+- **No-reply scan** `AutoAcceptResult(ctx, pool, limit)`, job `bounty-response-scan` every 30 s in
+  `cmd/worker/bounty_jobs.go`: same shape as the auto-accept scan (`scanEach`, `ListResponseDue` paged on
+  `(due_at, id)`, then `LockResponseDue` with `FOR UPDATE SKIP LOCKED` re-checking `status = 'rejected'` and
+  `due_at <= now`), then `Apply(TrigAutoAcceptResult)` (actor `system`, reason `auto_result_accepted`).
+- **Race**: the taker's call holds the row lock, so the scan skips it and the next run no longer matches; a scan that
+  holds the row makes the call wait and then answer 409. One refund either way.
+- B13 (`requestArbitration`, `x-fr: FR-AR-1, FR-AR-5`) ships with arbitration (M7); the taker's other choice is not
+  mounted yet. When it is built, B13 must refuse `now >= due_at` like Reject does, otherwise it races the no-reply
+  scan into a different end state (`arbitrating` vs `refunded`).
+
+FR-BT-7 tests: accept-result (exact balances, event, outbox payload, `due_at` cleared, E51 slot freed), `mode=ai` (no
+release), 403 for poster and stranger, 401/400/404, 409 from the 6 other states that have a taker and 403 from `open`
+and `cancelled`, replay with and without Redis, 12 concurrent calls (1 × 200 + 11 × 409), the scan (`due_at == now`
+due, a second later not, a due `pending_acceptance` bounty untouched, second run a no-op), both orders deterministic,
+20 race rounds (one refund each), accept-result after `due_at`, 4 concurrent scans, 12 calls plus a scan on a
+2-connection pool. Unit: the two B12 rules and their postings. Posting replay for B12 is also in
+`TestFR_BT_2_FeeNeverRefundedAnyTerminal_Integration`.
+
 ## Auth
 
-`Deps.Gates` (`auth.Gates`, built by `cmd/api/gates.go`). Every write (publish, cancel, take, submit, accept, reject) is behind `Gates.Active()`: a banned account gets 403 `ACCOUNT_BANNED` before any idempotency, transaction or money work (CI-B-001, CI-A-002); `cmd/api/banned_integration_test.go` checks each route. Module tests use `authtest.Gates(&authtest.Accounts{})`.
+`Deps.Gates` (`auth.Gates`, built by `cmd/api/gates.go`). Every write (publish, cancel, take, submit, accept, reject, accept-result) is behind `Gates.Active()`: a banned account gets 403 `ACCOUNT_BANNED` before any idempotency, transaction or money work (CI-B-001, CI-A-002); `cmd/api/banned_integration_test.go` checks each route. Module tests use `authtest.Gates(&authtest.Accounts{})`.
 
 ## Cross-module data
 

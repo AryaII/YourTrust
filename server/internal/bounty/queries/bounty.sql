@@ -96,3 +96,21 @@ LIMIT @lim;
 SELECT * FROM bounties
 WHERE id = @id AND status = 'pending_acceptance' AND due_at <= @now::timestamptz
 FOR UPDATE SKIP LOCKED;
+
+-- name: ListResponseDue :many
+-- Candidates of the B12 no-reply scan (FR-BT-7): rejected with due_at <= now (idx_bounties_scan_due). Read without a
+-- lock; each candidate is then locked in its own transaction with LockResponseDue. Keyset paging on (due_at, id), as
+-- ListAcceptanceDue.
+SELECT id, due_at::timestamptz AS due_at FROM bounties
+WHERE status = 'rejected' AND due_at <= @now::timestamptz
+  AND (due_at, id) > (@after_due::timestamptz, @after_id::bpchar)
+ORDER BY due_at, id
+LIMIT @lim;
+
+-- name: LockResponseDue :many
+-- Locks one no-reply candidate if it is still rejected and due and nobody else holds it: a taker's accept-result in
+-- flight keeps the row, SKIP LOCKED leaves it to the next tick, and the re-checked condition then no longer matches
+-- (the first one wins, the other writes nothing).
+SELECT * FROM bounties
+WHERE id = @id AND status = 'rejected' AND due_at <= @now::timestamptz
+FOR UPDATE SKIP LOCKED;
