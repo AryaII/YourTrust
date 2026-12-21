@@ -22,8 +22,8 @@ import (
 //
 // The no-reply scan locks the same row with SKIP LOCKED: if the scan holds it, this call waits and then sees refunded
 // (409); if this call holds it, the scan skips the row and next time no longer matches it. An accept-result after
-// due_at that the scan has not reached yet is still allowed: the money result is the same as the scan's (as accept
-// in FR-BT-6, CI-A-005).
+// due_at that the scan has not reached yet is still allowed: B12 has no time guard (docs/state-machines.md B12 guard
+// is —) and the money result is the same as the scan's.
 func (s *Service) AcceptResult(ctx context.Context, tx pgx.Tx, callerID, bountyID string, now time.Time) (oapi.BountyStatusResult, error) {
 	b, err := lockForTransition(ctx, tx, bountyID)
 	if err != nil {

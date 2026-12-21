@@ -155,7 +155,9 @@ connection.
   `due_at <= now`), then `Apply(TrigAutoAcceptResult)` (actor `system`, reason `auto_result_accepted`).
 - **Race**: the taker's call holds the row lock, so the scan skips it and the next run no longer matches; a scan that
   holds the row makes the call wait and then answer 409. One refund either way.
-- B13 (`requestArbitration`) ships with arbitration (M7); the taker's other choice is not mounted yet.
+- B13 (`requestArbitration`, `x-fr: FR-AR-1, FR-AR-5`) ships with arbitration (M7); the taker's other choice is not
+  mounted yet. When it is built, B13 must refuse `now >= due_at` like Reject does, otherwise it races the no-reply
+  scan into a different end state (`arbitrating` vs `refunded`).
 
 FR-BT-7 tests: accept-result (exact balances, event, outbox payload, `due_at` cleared, E51 slot freed), `mode=ai` (no
 release), 403 for poster and stranger, 401/400/404, 409 from the 6 other states that have a taker and 403 from `open`
