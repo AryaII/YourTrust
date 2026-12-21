@@ -209,8 +209,10 @@ func TestFR_BT_3_E50_ReputationTooLow_Integration(t *testing.T) {
 	requireLedgerInvariants(t, h.pool)
 }
 
-// E51: a taker with 3 bounties in progress gets 409 TAKER_LIMIT_REACHED on the 4th and nothing is written. Only
-// status in_progress counts (docs/state-machines.md B2): after one moves on to ai_precheck, a new take succeeds.
+// E51: a taker with 3 unfinished bounties gets 409 TAKER_LIMIT_REACHED on the 4th and nothing is written. Every
+// unfinished status counts (docs/state-machines.md B2, CI-A-001 decision): in_progress, ai_precheck,
+// pending_acceptance, rejected, arbitrating. Only when one ends (here: completed) may the taker take another. Before
+// CI-A-001 only in_progress counted, and B5 (→ ai_precheck) let a 4th take through.
 func TestFR_BT_3_E51_TakerLimit_Integration(t *testing.T) {
 	h := newHarness(t)
 	taker := h.user()
@@ -227,9 +229,34 @@ func TestFR_BT_3_E51_TakerLimit_Integration(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "你已有 3 单进行中的悬赏")
 
 	require.NoError(t, h.applyIn(h.svc, taken[0], TrigSubmit, &taker)) // B5: in_progress → ai_precheck
+	h.requireRefused(h.take(taker, newKey(), id), http.StatusConflict, oapi.TAKERLIMITREACHED, id, poster, before)
+	for _, st := range []string{"pending_acceptance", "rejected", "arbitrating"} {
+		_, err := h.pool.Exec(context.Background(), `UPDATE bounties SET status=$2 WHERE id=$1`, taken[0], st)
+		require.NoError(t, err, st)
+		h.requireRefused(h.take(taker, newKey(), id), http.StatusConflict, oapi.TAKERLIMITREACHED, id, poster, before)
+	}
+
+	_, err := h.pool.Exec(context.Background(), `UPDATE bounties SET status='completed', hold_state='released' WHERE id=$1`, taken[0])
+	require.NoError(t, err)
 	w = h.take(taker, newKey(), id)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	assert.Equal(t, int64(3), h.count(`SELECT count(*) FROM bounties WHERE taker_id=$1 AND status='in_progress'`, taker))
+	assert.Equal(t, int64(3), h.count(`SELECT count(*) FROM bounties WHERE taker_id=$1
+		AND status IN ('in_progress','ai_precheck','pending_acceptance','rejected','arbitrating')`, taker))
+}
+
+// E51 applies to the UTrust AI too (CI-A-001: kind=ai skips only E50).
+func TestFR_BT_3_E51_AITakerLimit_Integration(t *testing.T) {
+	h := newHarness(t)
+	ai := h.aiUser()
+	for i := 0; i < 3; i++ {
+		poster := h.user()
+		h.fund(poster, 500)
+		require.Equal(t, http.StatusOK, h.take(ai, newKey(), h.publishedAI(poster, 10)).Code)
+	}
+	poster := h.user()
+	h.fund(poster, 500)
+	id := h.publishedAI(poster, 10)
+	h.requireRefused(h.take(ai, newKey(), id), http.StatusConflict, oapi.TAKERLIMITREACHED, id, poster, h.snap(id, poster))
 }
 
 // E51 under concurrency: a taker with no bounty takes 20 different bounties at once. The per-taker lock makes the
@@ -282,8 +309,9 @@ func TestFR_BT_3_E59_OwnBounty_Integration(t *testing.T) {
 	assert.Contains(t, err.Error(), "ck_bounties_parties")
 }
 
-// E60: a human cannot take a mode=ai bounty (403 AI_ONLY_BOUNTY); the UTrust AI user can. The other half of
-// "mode=ai ⇔ taker.kind=ai": the AI user cannot take a mode=human bounty (403 FORBIDDEN, no code of its own).
+// E60: a human cannot take a mode=ai bounty (403 AI_ONLY_BOUNTY); the UTrust AI user can, with no reputation at
+// all: kind=ai skips E50 (CI-A-001), although reward 100 sets threshold 20. The other half of
+// "mode=ai ⇔ taker.kind=ai": the AI user cannot take a mode=human bounty (403 FORBIDDEN, by decision).
 func TestFR_BT_3_E60_AIOnly_Integration(t *testing.T) {
 	h := newHarness(t)
 	poster := h.user()
@@ -294,10 +322,11 @@ func TestFR_BT_3_E60_AIOnly_Integration(t *testing.T) {
 	before := h.snap(id, poster)
 	h.requireRefused(h.take(human, newKey(), id), http.StatusForbidden, oapi.AIONLYBOUNTY, id, poster, before)
 
+	// The threshold a reward of 100 gets at publish (publishedAI inserts the row directly, because publishing
+	// mode=ai still answers AI_UNAVAILABLE). The AI has no reputation rows: current 0 < required 20, not checked.
+	_, err := h.pool.Exec(context.Background(), `UPDATE bounties SET min_reputation=20 WHERE id=$1`, id)
+	require.NoError(t, err)
 	ai := h.aiUser()
-	// Set on purpose: E50 applies to the AI user too (reward 100 → threshold 20), and the AI account has no
-	// reputation rows of its own. Whether kind=ai should skip E50 is open (CI-A-001 point 7).
-	h.setRep(ai, "health", 20)
 	w := h.take(ai, newKey(), id)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Equal(t, ai, *h.takerOf(id))
@@ -309,16 +338,101 @@ func TestFR_BT_3_E60_AIOnly_Integration(t *testing.T) {
 }
 
 // docs/state-machines.md B2: a taker in excluded_taker_ids (the bounty was reopened by B8 without them, E61) gets
-// 403 FORBIDDEN; anyone else may take it. The list is written directly: B8 ships with FR-BT-5 (M3).
+// 403 TAKER_EXCLUDED "你已接过这一单，不能再接" (CI-A-001); anyone else may take it. The list is written directly: B8
+// ships with FR-BT-5 (M3). The check comes before E50: an excluded taker with too little reputation still gets
+// TAKER_EXCLUDED.
 func TestFR_BT_3_ExcludedTaker_Integration(t *testing.T) {
 	h := newHarness(t)
-	poster, id := h.openBounty(10)
+	poster, id := h.openBounty(100) // threshold 20
 	old := h.user()
 	_, err := h.pool.Exec(context.Background(), `UPDATE bounties SET excluded_taker_ids=ARRAY[$2]::char(26)[] WHERE id=$1`, id, old)
 	require.NoError(t, err)
 	before := h.snap(id, poster)
-	h.requireRefused(h.take(old, newKey(), id), http.StatusForbidden, oapi.FORBIDDEN, id, poster, before)
+	w := h.take(old, newKey(), id)
+	h.requireRefused(w, http.StatusForbidden, oapi.TAKEREXCLUDED, id, poster, before)
+	assert.Contains(t, w.Body.String(), "你已接过这一单，不能再接")
+	other := h.user()
+	h.setRep(other, "health", 20)
+	require.Equal(t, http.StatusOK, h.take(other, newKey(), id).Code)
+}
+
+// B2 deadline guard (CI-A-001): an open bounty whose deadline has passed but which the B3 scan has not expired yet
+// cannot be taken: 409 BOUNTY_DEADLINE_PASSED, nothing written. The deadline itself is already too late (now <
+// deadline); one second before it the take succeeds.
+func TestFR_BT_3_DeadlinePassed_Integration(t *testing.T) {
+	h := newHarness(t)
+	poster, id := h.openBounty(10)
+	var deadline time.Time
+	require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT deadline FROM bounties WHERE id=$1`, id).Scan(&deadline))
+	start := h.clk.Now()
+	t.Cleanup(func() { h.clk.Set(start) })
+
+	h.clk.Set(deadline)
+	before := h.snap(id, poster)
+	w := h.take(h.user(), newKey(), id)
+	h.requireRefused(w, http.StatusConflict, oapi.BOUNTYDEADLINEPASSED, id, poster, before)
+	assert.Contains(t, w.Body.String(), "该悬赏已过截止时间")
+	h.clk.Set(deadline.Add(time.Hour))
+	h.requireRefused(h.take(h.user(), newKey(), id), http.StatusConflict, oapi.BOUNTYDEADLINEPASSED, id, poster, before)
+
+	h.clk.Set(deadline.Add(-time.Second))
 	require.Equal(t, http.StatusOK, h.take(h.user(), newKey(), id).Code)
+}
+
+// The check order of B2 (CI-A-001): status → deadline → E59 → E60 → excluded → E50 → E51. Each case fails two
+// guards at once and must get the earlier one's code.
+func TestFR_BT_3_TakeCheckOrder_Integration(t *testing.T) {
+	h := newHarness(t)
+	start := h.clk.Now()
+	t.Cleanup(func() { h.clk.Set(start) })
+	past := func(id string) {
+		var d time.Time
+		require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT deadline FROM bounties WHERE id=$1`, id).Scan(&d))
+		h.clk.Set(d.Add(time.Minute))
+	}
+
+	// status before deadline: a taken bounty past its deadline is E49, not BOUNTY_DEADLINE_PASSED
+	poster, id := h.openBounty(10)
+	require.Equal(t, http.StatusOK, h.take(h.user(), newKey(), id).Code)
+	past(id)
+	h.requireRefused(h.take(h.user(), newKey(), id), http.StatusConflict, oapi.BOUNTYALREADYTAKEN, id, poster, h.snap(id, poster))
+	h.clk.Set(start)
+
+	// deadline before E59: the poster after the deadline
+	poster, id = h.openBounty(10)
+	past(id)
+	h.requireRefused(h.take(poster, newKey(), id), http.StatusConflict, oapi.BOUNTYDEADLINEPASSED, id, poster, h.snap(id, poster))
+	h.clk.Set(start)
+
+	// E59 before E60: the human poster takes their own AI-only bounty
+	p2 := h.user()
+	h.fund(p2, 500)
+	aid := h.publishedAI(p2, 100)
+	h.requireRefused(h.take(p2, newKey(), aid), http.StatusForbidden, oapi.CANNOTTAKEOWNBOUNTY, aid, p2, h.snap(aid, p2))
+
+	// E60 before excluded: an excluded human on an AI-only bounty (excluded before E50: TestFR_BT_3_ExcludedTaker)
+	human := h.user()
+	_, err := h.pool.Exec(context.Background(), `UPDATE bounties SET excluded_taker_ids=ARRAY[$2]::char(26)[] WHERE id=$1`, aid, human)
+	require.NoError(t, err)
+	h.requireRefused(h.take(human, newKey(), aid), http.StatusForbidden, oapi.AIONLYBOUNTY, aid, p2, h.snap(aid, p2))
+
+	// E60's reverse before excluded: the excluded AI on a human bounty gets FORBIDDEN, not TAKER_EXCLUDED
+	ai := h.aiUser()
+	hp, hid := h.openBounty(10)
+	_, err = h.pool.Exec(context.Background(), `UPDATE bounties SET excluded_taker_ids=ARRAY[$2]::char(26)[] WHERE id=$1`, hid, ai)
+	require.NoError(t, err)
+	h.requireRefused(h.take(ai, newKey(), hid), http.StatusForbidden, oapi.FORBIDDEN, hid, hp, h.snap(hid, hp))
+
+	// E50 before E51: a taker at the limit with too little reputation
+	taker := h.user()
+	for i := 0; i < 3; i++ {
+		_, tid := h.openBounty(10)
+		require.Equal(t, http.StatusOK, h.take(taker, newKey(), tid).Code)
+	}
+	poster, id = h.openBounty(100) // threshold 20, taker has 0
+	h.requireRefused(h.take(taker, newKey(), id), http.StatusForbidden, oapi.REPUTATIONTOOLOW, id, poster, h.snap(id, poster))
+	h.setRep(taker, "health", 20)
+	h.requireRefused(h.take(taker, newKey(), id), http.StatusConflict, oapi.TAKERLIMITREACHED, id, poster, h.snap(id, poster))
 }
 
 // Replay of the same Idempotency-Key returns the stored 200 with Idempotent-Replayed and writes nothing more; the

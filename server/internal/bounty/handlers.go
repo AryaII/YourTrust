@@ -21,11 +21,13 @@ type handlers struct {
 	idem *idempotency.Service
 }
 
-func (h *handlers) routes(r *httpx.Routes, v auth.Verifier) {
-	authed := auth.Required(v)
-	r.API.POST("/bounties", authed, h.createBounty)
-	r.API.POST("/bounties/:bounty_id/cancel", authed, h.cancelBounty)
-	r.API.POST("/bounties/:bounty_id/take", authed, h.takeBounty)
+// routes mounts the handlers. Every write uses g.Active(): a banned account gets 403 ACCOUNT_BANNED before any
+// idempotency, transaction or money work (CI-B-001, CI-A-002).
+func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
+	active := g.Active()
+	r.API.POST("/bounties", active, h.createBounty)
+	r.API.POST("/bounties/:bounty_id/cancel", active, h.cancelBounty)
+	r.API.POST("/bounties/:bounty_id/take", active, h.takeBounty)
 }
 
 // takeBounty: POST /bounties/{bounty_id}/take (x-idempotent), B2. The E51 limit is read before the transaction opens

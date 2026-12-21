@@ -66,10 +66,10 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 	}, claim.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log, Users: account.Directory{},
 	}, ledger.Deps{
-		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log,
+		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log,
 		GatewaySecret: []byte(cfg.GatewaySecret), PayURL: cfg.MockGatewayURL,
 	}, bounty.Deps{
-		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log, Directory: sqlDirectory{},
+		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Directory: sqlDirectory{},
 	})
 }
 

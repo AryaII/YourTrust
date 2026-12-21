@@ -29,13 +29,16 @@ func (q *Queries) CountPublishedSince(ctx context.Context, arg CountPublishedSin
 	return count, err
 }
 
-const countTakerInProgress = `-- name: CountTakerInProgress :one
-SELECT count(*) FROM bounties WHERE taker_id = $1::bpchar AND status = 'in_progress'
+const countTakerUnfinished = `-- name: CountTakerUnfinished :one
+SELECT count(*) FROM bounties
+WHERE taker_id = $1::bpchar
+  AND status IN ('in_progress', 'ai_precheck', 'pending_acceptance', 'rejected', 'arbitrating')
 `
 
-// Bounties of one taker in status in_progress (docs/state-machines.md B2, E51; idx_bounties_taker_active).
-func (q *Queries) CountTakerInProgress(ctx context.Context, takerID string) (int64, error) {
-	row := q.db.QueryRow(ctx, countTakerInProgress, takerID)
+// Unfinished bounties of one taker (docs/state-machines.md B2, E51, CI-A-001): the statuses of the partial index
+// idx_bounties_taker_active.
+func (q *Queries) CountTakerUnfinished(ctx context.Context, takerID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countTakerUnfinished, takerID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err

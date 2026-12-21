@@ -23,12 +23,15 @@ const (
 	KindAI    = "ai"
 )
 
-// B2 errors. E49 wording is in docs/conventions.md §4; E50, E51, E59 and E60 follow the PRD 13.4 hints and are
-// drafts (docs/contract-issues.md CI-A-001).
+// B2 errors. E49 wording is in docs/conventions.md §4; E50, E51, E59 and E60 follow the PRD 13.4 hints (drafts
+// accepted in CI-A-001, reviewed in the UI phase); TAKER_EXCLUDED is the CI-A-001 decision. BOUNTY_DEADLINE_PASSED
+// has no wording in the spec: draft, docs/contract-issues.md CI-A-003.
 var (
-	errAlreadyTaken = yterr.New(http.StatusConflict, oapi.BOUNTYALREADYTAKEN, "已被接走")
-	errOwnBounty    = yterr.New(http.StatusForbidden, oapi.CANNOTTAKEOWNBOUNTY, "不能接自己发起的悬赏")
-	errAIOnly       = yterr.New(http.StatusForbidden, oapi.AIONLYBOUNTY, "该悬赏只有 UTrust AI 能接")
+	errAlreadyTaken   = yterr.New(http.StatusConflict, oapi.BOUNTYALREADYTAKEN, "已被接走")
+	errDeadlinePassed = yterr.New(http.StatusConflict, oapi.BOUNTYDEADLINEPASSED, "该悬赏已过截止时间")
+	errOwnBounty      = yterr.New(http.StatusForbidden, oapi.CANNOTTAKEOWNBOUNTY, "不能接自己发起的悬赏")
+	errAIOnly         = yterr.New(http.StatusForbidden, oapi.AIONLYBOUNTY, "该悬赏只有 UTrust AI 能接")
+	errTakerExcluded  = yterr.New(http.StatusForbidden, oapi.TAKEREXCLUDED, "你已接过这一单，不能再接")
 )
 
 const (
@@ -64,9 +67,13 @@ type reputationDetails struct {
 //     status, so exactly one of N racers wins;
 //  2. not open: a bounty that already has a taker and is still running → 409 BOUNTY_ALREADY_TAKEN (E49), any other
 //     status → 409 ILLEGAL_STATE_TRANSITION;
-//  3. guards of docs/state-machines.md B2: taker ≠ poster (E59), mode=ai ⇔ taker.kind=ai (E60), taker not in
-//     excluded_taker_ids, domain reputation ≥ min_reputation (E50, details {required, current, missing});
-//  4. under a per-taker lock, the taker's in_progress count < bounty.max_in_progress_per_taker (E51);
+//  3. guards of docs/state-machines.md B2, in the order the contract fixes: now < deadline (409
+//     BOUNTY_DEADLINE_PASSED; the B3 scan has not expired it yet), taker ≠ poster (E59), mode=ai ⇔ taker.kind=ai
+//     (E60, or 403 FORBIDDEN for the AI on a human bounty), taker not in excluded_taker_ids (403 TAKER_EXCLUDED),
+//     domain reputation ≥ min_reputation for a human taker (E50, details {required, current, missing}; kind=ai
+//     skips it);
+//  4. under a per-taker lock, the taker's unfinished bounties (in_progress, ai_precheck, pending_acceptance,
+//     rejected, arbitrating) < bounty.max_in_progress_per_taker (E51, the AI included);
 //  5. Apply: open → in_progress with taker_id, bounty_events row, bounty.status_changed outbox row (no posting).
 //
 // Every refusal returns before anything is written.
@@ -81,7 +88,9 @@ func (s *Service) Take(ctx context.Context, tx pgx.Tx, cfg TakeConfig, callerID,
 		}
 		return oapi.BountyStatusResult{}, yterr.ErrIllegalState
 	}
-
+	if !now.Before(b.Deadline) {
+		return oapi.BountyStatusResult{}, errDeadlinePassed
+	}
 	if b.PosterID == callerID {
 		return oapi.BountyStatusResult{}, errOwnBounty
 	}
@@ -96,13 +105,13 @@ func (s *Service) Take(ctx context.Context, tx pgx.Tx, cfg TakeConfig, callerID,
 	switch {
 	case b.Mode == ModeAI && taker.Kind != KindAI:
 		return oapi.BountyStatusResult{}, errAIOnly
-	case b.Mode != ModeAI && taker.Kind == KindAI: // B2: mode=ai ⇔ taker.kind=ai; no code of its own (CI-A-001)
+	case b.Mode != ModeAI && taker.Kind == KindAI: // B2: mode=ai ⇔ taker.kind=ai; FORBIDDEN by decision (CI-A-001)
 		return oapi.BountyStatusResult{}, yterr.ErrForbidden
 	}
-	if slices.Contains(b.ExcludedTakerIds, callerID) { // B8 reopened it without this taker (E61); CI-A-001
-		return oapi.BountyStatusResult{}, yterr.ErrForbidden
+	if slices.Contains(b.ExcludedTakerIds, callerID) { // B8 reopened it without this taker (E61)
+		return oapi.BountyStatusResult{}, errTakerExcluded
 	}
-	if required := int64(b.MinReputation); taker.Reputation < required {
+	if required := int64(b.MinReputation); taker.Kind != KindAI && taker.Reputation < required {
 		missing := required - taker.Reputation
 		return oapi.BountyStatusResult{}, yterr.New(http.StatusForbidden, oapi.REPUTATIONTOOLOW, fmt.Sprintf(msgRepTooLow, missing)).
 			WithDetails(reputationDetails{Required: required, Current: taker.Reputation, Missing: missing})
@@ -112,9 +121,9 @@ func (s *Service) Take(ctx context.Context, tx pgx.Tx, cfg TakeConfig, callerID,
 	if err := q.LockTakerTake(ctx, callerID); err != nil {
 		return oapi.BountyStatusResult{}, fmt.Errorf("take lock: %w", err)
 	}
-	n, err := q.CountTakerInProgress(ctx, callerID)
+	n, err := q.CountTakerUnfinished(ctx, callerID)
 	if err != nil {
-		return oapi.BountyStatusResult{}, fmt.Errorf("in-progress count: %w", err)
+		return oapi.BountyStatusResult{}, fmt.Errorf("unfinished count: %w", err)
 	}
 	if n >= cfg.maxInProgress {
 		return oapi.BountyStatusResult{}, yterr.New(http.StatusConflict, oapi.TAKERLIMITREACHED, fmt.Sprintf(msgTakerLimit, cfg.maxInProgress))
