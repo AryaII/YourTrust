@@ -55,7 +55,7 @@ func newDirHarness(t *testing.T, maxConns int32) *dirHarness {
 	log := logging.NewTo(io.Discard, "api-server", "error")
 	e := httpx.NewEngine(log)
 	httpx.Mount(e, []httpx.Module{bounty.Module(bounty.Deps{
-		Pool: pool, Redis: rdb, NS: n, Clock: clk, Verifier: authtest.Verifier{}, Log: log, Directory: sqlDirectory{},
+		Pool: pool, Redis: rdb, NS: n, Clock: clk, Gates: authtest.Gates(&authtest.Accounts{}), Log: log, Directory: sqlDirectory{},
 	})})
 	return &dirHarness{t: t, pool: pool, clk: clk, e: e}
 }

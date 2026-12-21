@@ -98,7 +98,7 @@ func buildHarnessPool(t *testing.T, withRedis bool, maxConns int32) *harness {
 	clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
 	log := logging.NewTo(io.Discard, "api-server", "error")
 	dir := &fakeDir{claims: map[string]ClaimInfo{}, kinds: map[string]string{}, reps: map[string]int64{}}
-	d := Deps{Pool: pool, Redis: rdb, NS: n, Clock: clk, Verifier: authtest.Verifier{}, Log: log, Directory: dir}
+	d := Deps{Pool: pool, Redis: rdb, NS: n, Clock: clk, Gates: authtest.Gates(&authtest.Accounts{}), Log: log, Directory: dir}
 	e := httpx.NewEngine(log)
 	httpx.Mount(e, []httpx.Module{Module(d)})
 	return &harness{t: t, pool: pool, clk: clk, dir: dir, e: e, svc: NewService(d)}

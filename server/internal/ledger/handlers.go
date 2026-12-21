@@ -24,9 +24,11 @@ type handlers struct {
 	idem *idempotency.Service
 }
 
-func (h *handlers) routes(r *httpx.Routes, v auth.Verifier) {
-	authed := auth.Required(v)
-	r.API.POST("/topup", authed, h.createTopup)
+// routes mounts the handlers. The one user write, createTopup, uses g.Active() (banned → 403 ACCOUNT_BANNED, no
+// order); reads use g.Required() and do not check bans (CI-A-002 (4)).
+func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
+	authed, active := g.Required(), g.Active()
+	r.API.POST("/topup", active, h.createTopup)
 	r.API.GET("/topup/:order_id", authed, h.getTopup)
 	r.API.POST("/topup/:order_id/callback", h.topupCallback) // security: [] — authenticated by the HMAC signature
 	r.API.GET("/wallet", authed, h.getWallet)

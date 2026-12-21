@@ -25,6 +25,10 @@ Postings built here (amounts are `int64`, `CompensationHold = reward × pct / 10
 | `RefundPosting` | `bounty:{id}:refund` | poster.frozen → poster.available (reward); fee never returned |
 | `ReleasePosting` | `bounty:{id}:hold_release` | poster.frozen → poster.available (hold); `ok=false` when hold is 0 |
 
+## Auth
+
+`Deps.Gates` (`auth.Gates`, built by `cmd/api/gates.go`). `createTopup` is behind `Gates.Active()` (banned → 403 `ACCOUNT_BANNED`, no order); the wallet, ledger and order reads use `Gates.Required()` and do not check bans (CI-A-002 (4)); the gateway callback has no user token (HMAC signature). Module tests use `authtest.Gates(&authtest.Accounts{})`.
+
 ## Top-up (FR-AC-3)
 
 | Endpoint | Notes |

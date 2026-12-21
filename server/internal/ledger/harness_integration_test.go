@@ -65,7 +65,7 @@ func buildHarness(t *testing.T, withRedis bool, maxConns int32) *harness {
 	clk := clock.NewFake(time.Now().UTC().Truncate(time.Millisecond))
 	log := logging.NewTo(io.Discard, "api-server", "error")
 	d := Deps{
-		Pool: pool, Redis: rdb, NS: n, Clock: clk, Verifier: authtest.Verifier{}, Log: log,
+		Pool: pool, Redis: rdb, NS: n, Clock: clk, Gates: authtest.Gates(&authtest.Accounts{}), Log: log,
 		GatewaySecret: testGatewaySecret, PayURL: "/mock-gateway/topup",
 	}
 	e := httpx.NewEngine(log)

@@ -75,6 +75,10 @@ The lock makes the check exact for takes only: B7 (`ai_precheck → in_progress`
 who took a 4th bounty while one was in `ai_precheck` can be back at 4 `in_progress` after a failed precheck (the
 contract counts `in_progress` only; CI-A-001 point 3).
 
+## Auth
+
+`Deps.Gates` (`auth.Gates`, built by `cmd/api/gates.go`). Every write (publish, cancel, take) is behind `Gates.Active()`: a banned account gets 403 `ACCOUNT_BANNED` before any idempotency, transaction or money work (CI-B-001, CI-A-002); `cmd/api/banned_integration_test.go` checks each route. Module tests use `authtest.Gates(&authtest.Accounts{})`.
+
 ## Cross-module data
 
 `api.go` declares `Directory` (claim title/domain/folded, user nickname, taker kind and domain reputation). Until module B exposes them,

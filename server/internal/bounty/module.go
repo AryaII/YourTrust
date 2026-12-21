@@ -22,7 +22,7 @@ type Deps struct {
 	Redis     *goredis.Client // optional: in-flight idempotency marks
 	NS        ns.NS
 	Clock     clock.Clock
-	Verifier  auth.Verifier
+	Gates     auth.Gates // Required on reads, Active (ban check) on writes
 	Log       *slog.Logger
 	Directory Directory
 }
@@ -41,5 +41,5 @@ func Module(d Deps) httpx.Module {
 		svc:  NewService(d),
 		idem: &idempotency.Service{Pool: d.Pool, Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
 	}
-	return httpx.Module{Name: "bounty", Register: func(r *httpx.Routes) { h.routes(r, d.Verifier) }}
+	return httpx.Module{Name: "bounty", Register: func(r *httpx.Routes) { h.routes(r, d.Gates) }}
 }
