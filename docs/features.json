@@ -734,8 +734,32 @@
         "python": "test_fr_bt_6",
         "ts": "describe('FR-BT-6'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "08215df",
+        "tests": [
+          "TestFR_BT_6_Accept_Integration",
+          "TestFR_BT_6_AcceptAI_NoHold_Integration",
+          "TestFR_BT_6_Reject_Integration",
+          "TestFR_BT_6_RejectReasonInvalid_Integration",
+          "TestFR_BT_6_Access_Integration",
+          "TestFR_BT_6_IllegalStates_Integration",
+          "TestFR_BT_6_Replay_Integration",
+          "TestFR_BT_6_AcceptConcurrent_Integration",
+          "TestFR_BT_6_AutoAccept_Integration",
+          "TestFR_BT_6_AutoAcceptAfterPrecheckSkipped_Integration",
+          "TestFR_BT_6_E55_FirstWins_Integration",
+          "TestFR_BT_6_E55_AcceptRacesAutoAccept_Integration",
+          "TestFR_BT_6_E55_RejectAtBoundary_Integration",
+          "TestFR_BT_6_AutoAcceptConcurrentScans_Integration",
+          "TestFR_BT_6_PoolBound_Integration",
+          "TestFR_BT_6_ParseReject",
+          "TestFR_BT_6_RuleColumns",
+          "TestFR_BT_6_ApplyNeedsTimingAndReason"
+        ],
+        "output": "go test -tags integration -race -count=2 -v -run 'TestFR_BT_6' ./internal/bounty/ -> 18 PASS x2, 0 FAIL, ok internal/bounty 29.4s (E55 race 20 rounds: one winner each; 12 calls + scan of 6 due bounties on a 2-connection pool 430 ms); review fixes in 936a01f; after merging origin/main: go test -tags integration -run 'Integration|FR_' ./... ok (cmd/api incl. acceptBountyResult and rejectBountyResult in TestCI_A_002_BannedWritesRefused_Integration); make test-fr FR=FR-BT-6 ok",
+        "journal": "docs/journal/entries/20261221-1700-a-ledger-acceptance-race.md"
+      }
     },
     {
       "id": "FR-BT-7",
