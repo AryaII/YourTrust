@@ -302,6 +302,15 @@ func TestFR_BT_4_SubmitConcurrent_Integration(t *testing.T) {
 // transaction), while a deadline scan runs on the same pool.
 func TestFR_BT_4_SubmitPoolBound_Integration(t *testing.T) {
 	h := buildHarnessPool(t, true, 2)
+	// Bounties published under a clock 60 days back are long past their deadline under the real clock: the scan
+	// below has real work to do while the submits run.
+	h.clk.Set(pastBase())
+	var due []string
+	for i := 0; i < 4; i++ {
+		_, id := h.openBounty(10)
+		due = append(due, id)
+	}
+	h.clk.Set(time.Now().UTC().Truncate(time.Second))
 	type job struct{ taker, id string }
 	var jobs []job
 	for i := 0; i < 12; i++ {
@@ -334,4 +343,7 @@ func TestFR_BT_4_SubmitPoolBound_Integration(t *testing.T) {
 	}()
 	wg.Wait()
 	require.Equal(t, map[int]int{http.StatusOK: 12}, codes, "pool exhausted: requests starved for 30 s")
+	for _, id := range due {
+		assert.Equal(t, "refunded", h.count2status(id), "the scan ran on the same 2-connection pool")
+	}
 }

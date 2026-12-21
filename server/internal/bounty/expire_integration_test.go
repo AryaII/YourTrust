@@ -28,9 +28,9 @@ func newPastHarness(t *testing.T) *harness {
 	return h
 }
 
-// workerSvc is the service as cmd/worker builds it (outbox producer "worker"), on the harness clock.
+// workerSvc is the service as cmd/worker builds it (no Directory, no gates), on the harness clock.
 func (h *harness) workerSvc() *Service {
-	return NewService(Deps{Pool: h.pool, Clock: h.clk, Producer: outbox.ProducerWorker})
+	return NewService(Deps{Pool: h.pool, Clock: h.clk})
 }
 
 func (h *harness) expire() int {
@@ -41,7 +41,7 @@ func (h *harness) expire() int {
 }
 
 // requireRefundedBy checks the end of B3 or B6 for a mode=human bounty: refunded, version+1, hold released, one
-// system event with reason, a bounty.status_changed outbox row from the worker, P-REFUND and P-RELEASE exactly once
+// system event with reason, a bounty.status_changed outbox row, P-REFUND and P-RELEASE exactly once
 // each, the fee kept, and the poster back at fundedWith − fee.
 func (h *harness) requireRefundedBy(id, poster, from, reason string, fundedWith int64) {
 	h.t.Helper()
@@ -64,7 +64,7 @@ func (h *harness) requireRefundedBy(id, poster, from, reason string, fundedWith 
 	require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT payload->'payload', payload->>'producer' FROM outbox_events
 		WHERE aggregate_id=$1 AND event_type=$2 AND payload->'payload'->>'to_status'='refunded'`, id, EventStatusChanged).Scan(&payload, &producer))
 	assert.JSONEq(t, `{"bounty_id":"`+id+`","from_status":"`+from+`","to_status":"refunded","reason":"`+reason+`","actor_type":"system"}`, string(payload))
-	assert.Equal(t, outbox.ProducerWorker, producer)
+	assert.Equal(t, outbox.ProducerServer, producer, "bounty.events lists only server (CI-A-004)")
 
 	assert.Equal(t, int64(1), h.txnCount("bounty:"+id+":refund"))
 	assert.Equal(t, int64(1), h.txnCount("bounty:"+id+":hold_release"))
@@ -273,6 +273,11 @@ func TestFR_BT_4_ExpireContinuesAfterFailure_Integration(t *testing.T) {
 	// would go negative).
 	_, err := h.pool.Exec(context.Background(), `UPDATE bounties SET reward = reward + 1000000 WHERE id=$1`, bad)
 	require.NoError(t, err)
+	// If the test stops early, repair the row anyway: a corrupt due bounty left in the shared database would make
+	// every later scan in any test report an error.
+	t.Cleanup(func() {
+		_, _ = h.pool.Exec(context.Background(), `UPDATE bounties SET reward = reward - 1000000 WHERE id=$1 AND reward > 1000000`, bad)
+	})
 	before := h.snap(bad, poster)
 	h.clk.Advance(72 * time.Hour)
 
@@ -284,8 +289,43 @@ func TestFR_BT_4_ExpireContinuesAfterFailure_Integration(t *testing.T) {
 	assert.Equal(t, before, h.snap(bad, poster))
 
 	// repair: the next run refunds it
-	_, err = h.pool.Exec(context.Background(), `UPDATE bounties SET reward = reward - 1000000 WHERE id=$1`, bad)
+	_, err = h.pool.Exec(context.Background(), `UPDATE bounties SET reward = reward - 1000000 WHERE id=$1 AND reward > 1000000`, bad)
 	require.NoError(t, err)
 	h.expire()
 	assert.Equal(t, "refunded", h.count2status(bad))
+}
+
+// A block of due rows that are busy (held by other transactions) at the head of the order, as many as the batch
+// size, does not hide the due bounties behind them: the cursor pages past them in the same run.
+func TestFR_BT_4_ExpireNotStarvedByBusyHead_Integration(t *testing.T) {
+	h := newPastHarness(t)
+	ctx := context.Background()
+	var busy []string
+	for i := 0; i < 3; i++ {
+		_, id := h.openBounty(10)
+		busy = append(busy, id)
+	}
+	h.clk.Advance(time.Hour) // later deadlines: ordered after the busy ones
+	var behind []string
+	for i := 0; i < 4; i++ {
+		_, id := h.openBounty(10)
+		behind = append(behind, id)
+	}
+	for _, id := range busy {
+		tx, err := h.pool.Begin(ctx)
+		require.NoError(t, err)
+		_, err = lockForTransition(ctx, tx, id)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	}
+	h.clk.Advance(72 * time.Hour)
+
+	_, err := h.workerSvc().ExpireDeadlines(ctx, h.pool, 3) // batch size = number of busy rows
+	require.NoError(t, err)
+	for _, id := range behind {
+		assert.Equal(t, "refunded", h.count2status(id), "due bounty behind the busy block")
+	}
+	for _, id := range busy {
+		assert.Equal(t, "open", h.count2status(id), "busy rows are skipped, not waited for")
+	}
 }

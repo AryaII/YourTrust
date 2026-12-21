@@ -272,8 +272,10 @@ func (s *Service) Submit(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, calle
 	if err != nil {
 		return oapi.BountyStatusResult{}, fmt.Errorf("insert submission: %w", err)
 	}
-	if err := q.SetSubmissionCount(ctx, bountydb.SetSubmissionCountParams{ID: b.ID, SubmissionCount: seq}); err != nil {
+	if n, err := q.SetSubmissionCount(ctx, bountydb.SetSubmissionCountParams{ID: b.ID, SubmissionCount: seq}); err != nil {
 		return oapi.BountyStatusResult{}, fmt.Errorf("submission count: %w", err)
+	} else if n != 1 {
+		return oapi.BountyStatusResult{}, fmt.Errorf("submission count of %s: %d rows updated", b.ID, n)
 	}
 	if _, err := s.Out.Write(ctx, tx, outbox.Event{
 		Topic: outbox.TopicBounty, EventType: EventSubmitted, AggregateType: AggregateType, AggregateID: b.ID,

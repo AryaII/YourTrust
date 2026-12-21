@@ -94,10 +94,12 @@ are checked for shape only, not against MinIO (CI-A-004).
 ## Deadline scan, B3 and B6 (FR-BT-4, E2 E3) — `cmd/worker/bounty_jobs.go`
 
 `ExpireDeadlines(ctx, pool, limit)` (`expire.go`), every 30 s in the worker. It lists `open` and `in_progress`
-bounties with `deadline <= now` (index `idx_bounties_scan_deadline`) without a lock, then gives each its own
+bounties with `deadline <= now` (index `idx_bounties_scan_deadline`) without a lock, paging forward on `(deadline,
+id)` so busy or failing rows at the head cannot starve the rest, then gives each its own
 transaction: `SELECT … WHERE id AND status IN (open, in_progress) AND deadline <= now FOR UPDATE SKIP LOCKED`, then
 `Apply(TrigDeadlinePassed)`: `open → refunded` (`no_taker`) or `in_progress → refunded` (`deadline_missed`), both
-`P-REFUND` + `P-RELEASE`, fee kept, actor `system`, outbox producer `worker`. A row a request holds is skipped and seen
+`P-REFUND` + `P-RELEASE`, fee kept, actor `system`, outbox producer `server` (the only producer `events/topics.yaml`
+lists for `bounty.events`; CI-A-004). A row a request holds is skipped and seen
 on the next tick; a row no longer due is not matched, so a second run (or a second worker) changes nothing. One
 transaction per bounty keeps the request lock order (bounty row, then its accounts); a batch transaction holding
 several posters' accounts could deadlock with a settle. A bounty whose transition fails is reported in the returned
@@ -132,9 +134,10 @@ cases) and through the API (nothing written), E53 (at the deadline accepted, a s
 scan; 10 rounds of submit racing the scan at `now == deadline`: exactly one wins), 403 for the poster, another user and
 an untaken bounty, 401/400/404, replay with and without Redis, 409 from every other status and at the submission limit,
 resubmit after a B7 return (seq 2), 10 concurrent submits (1 × 200 + 9 × 409), 12 submits plus a scan on a
-2-connection pool. Scan: E2 (B3, `deadline == now` due, a later one not), E2 for `mode=ai` (no release), E3 (B6),
+2-connection pool (the scan refunds 4 due bounties on the same pool meanwhile). Scan: E2 (B3, `deadline == now` due, a later one not), E2 for `mode=ai` (no release), E3 (B6),
 only `open` and `in_progress` scanned, a second run is a no-op, a locked row is skipped and refunded on the next run,
-4 scans at once refund each bounty once, a failing bounty does not stop the others. Scan tests run the fake clock 60
+4 scans at once refund each bounty once, a failing bounty does not stop the others, a block of busy rows as large as
+the batch does not hide the due bounties behind it. Scan tests run the fake clock 60
 days in the past, so they never refund the live bounties other packages' tests create in the shared database.
 
 FR-BT-3 tests: a take (exact row, event, outbox payload, no money moves), E49 with 100 racers (1 × 200, 99 ×

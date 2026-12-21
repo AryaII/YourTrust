@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -23,37 +24,43 @@ import (
 // keeps the lock order of every request (bounty row, then that bounty's accounts in ascending id order): a batch
 // holding several posters' accounts could deadlock with a settle that locks the same accounts in another order.
 //
-// It handles at most limit candidates per pass and repeats while a full pass made progress. A bounty whose
-// transition fails is logged in the returned error and the scan goes on with the others. It returns how many
-// bounties it moved.
+// It reads limit candidates per pass and pages forward on (deadline, id) until a pass comes back short. A bounty
+// whose transition fails is reported once in the returned error and the scan goes on with the others; a skipped or
+// failed bounty is retried on the next run. It returns how many bounties it moved.
 func (s *Service) ExpireDeadlines(ctx context.Context, pool *pgxpool.Pool, limit int32) (int, error) {
 	total := 0
 	var errs []error
+	// The run's horizon is fixed at its start; the cursor walks (deadline, id) forward, so every due row is tried
+	// at most once per run and a block of busy or failing rows cannot starve the rows behind it.
+	cur := bountydb.ListDeadlineDueParams{Now: s.Clock.Now(), AfterDeadline: scanStart, AfterID: "", Lim: limit}
 	for {
-		cands, err := bountydb.New(pool).ListDeadlineDue(ctx, bountydb.ListDeadlineDueParams{Now: s.Clock.Now(), Lim: limit})
+		cands, err := bountydb.New(pool).ListDeadlineDue(ctx, cur)
 		if err != nil {
 			return total, errors.Join(append(errs, fmt.Errorf("deadline scan: %w", err))...)
 		}
-		moved := 0
-		for _, id := range cands {
+		for _, c := range cands {
 			if ctx.Err() != nil {
 				return total, errors.Join(append(errs, ctx.Err())...)
 			}
-			ok, err := s.expireOne(ctx, pool, id)
+			ok, err := s.expireOne(ctx, pool, c.ID)
 			if err != nil {
-				errs = append(errs, fmt.Errorf("expire bounty %s: %w", id, err))
+				errs = append(errs, fmt.Errorf("expire bounty %s: %w", c.ID, err))
 				continue
 			}
 			if ok {
-				moved++
+				total++
 			}
 		}
-		total += moved
-		if len(cands) < int(limit) || moved == 0 {
+		if len(cands) < int(limit) {
 			return total, errors.Join(errs...)
 		}
+		last := cands[len(cands)-1]
+		cur.AfterDeadline, cur.AfterID = last.Deadline, last.ID
 	}
 }
+
+// scanStart is before every deadline (bounties exist only after 2026).
+var scanStart = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // expireOne applies B3 or B6 to bounty id in its own transaction; false when the row is busy or no longer due.
 func (s *Service) expireOne(ctx context.Context, pool *pgxpool.Pool, id string) (bool, error) {

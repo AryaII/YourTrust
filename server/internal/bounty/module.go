@@ -25,20 +25,15 @@ type Deps struct {
 	Gates     auth.Gates // Required on reads, Active (ban check) on writes
 	Log       *slog.Logger
 	Directory Directory
-	// Producer is envelope.producer of the outbox rows this service writes: outbox.ProducerServer (the default) for
-	// the API, outbox.ProducerWorker for the timeout scans in cmd/worker.
-	Producer string
 }
 
 // NewService builds the bounty service from deps.
 func NewService(d Deps) *Service {
-	producer := d.Producer
-	if producer == "" {
-		producer = outbox.ProducerServer
-	}
+	// envelope.producer is "server" for the API and the worker's scans alike: events/topics.yaml lists only server
+	// as a producer of bounty.events (docs/contract-issues.md CI-A-004 (1)).
 	return &Service{
-		Poster: ledger.NewPoster(d.Clock, producer), Params: params.New(d.Pool, d.Clock), Clock: d.Clock,
-		Out: outbox.Writer{Producer: producer, Clock: d.Clock}, Dir: d.Directory,
+		Poster: ledger.NewPoster(d.Clock, outbox.ProducerServer), Params: params.New(d.Pool, d.Clock), Clock: d.Clock,
+		Out: outbox.Writer{Producer: outbox.ProducerServer, Clock: d.Clock}, Dir: d.Directory,
 	}
 }
 

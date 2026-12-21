@@ -8,7 +8,6 @@ import (
 
 	"github.com/AryaII/yourtrust/server/internal/bounty"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
-	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
 )
 
 // bountyDeadlineScanEvery is how often bounties past their deadline are refunded (B3, B6; FR-BT-4). A bounty is
@@ -24,7 +23,7 @@ func init() {
 }
 
 func runBountyDeadlineScan(ctx context.Context, d Deps) error {
-	svc := bounty.NewService(bounty.Deps{Pool: d.Pool, Clock: clock.Real{}, Producer: outbox.ProducerWorker})
+	svc := bounty.NewService(bounty.Deps{Pool: d.Pool, Clock: clock.Real{}})
 	t := time.NewTicker(bountyDeadlineScanEvery)
 	defer t.Stop()
 	for {

@@ -53,15 +53,18 @@ INSERT INTO bounty_submissions (id, bounty_id, taker_id, seq, evidence_refs, not
 VALUES (@id, @bounty_id, @taker_id, @seq, @evidence_refs, @note, @now::timestamptz, @now::timestamptz)
 RETURNING *;
 
--- name: SetSubmissionCount :exec
+-- name: SetSubmissionCount :execrows
 -- B5: the bounty row is locked and was just moved by TransitionBounty in the same transaction.
 UPDATE bounties SET submission_count = @submission_count WHERE id = @id AND status = 'ai_precheck';
 
 -- name: ListDeadlineDue :many
 -- Candidates of the B3 and B6 scan (FR-BT-4): open or in_progress with deadline <= now (idx_bounties_scan_deadline).
--- Read without a lock; each candidate is then locked in its own transaction with LockDeadlineDue.
-SELECT id FROM bounties
+-- Read without a lock; each candidate is then locked in its own transaction with LockDeadlineDue. Keyset paging on
+-- (deadline, id) after the last candidate of the previous pass, so rows that were skipped or failed in this run are
+-- not read again and cannot hide the due bounties behind them.
+SELECT id, deadline FROM bounties
 WHERE status IN ('open', 'in_progress') AND deadline <= @now::timestamptz
+  AND (deadline, id) > (@after_deadline::timestamptz, @after_id::bpchar)
 ORDER BY deadline, id
 LIMIT @lim;
 

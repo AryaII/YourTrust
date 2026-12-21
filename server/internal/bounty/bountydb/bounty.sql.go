@@ -200,32 +200,47 @@ func (q *Queries) InsertSubmission(ctx context.Context, arg InsertSubmissionPara
 }
 
 const listDeadlineDue = `-- name: ListDeadlineDue :many
-SELECT id FROM bounties
+SELECT id, deadline FROM bounties
 WHERE status IN ('open', 'in_progress') AND deadline <= $1::timestamptz
+  AND (deadline, id) > ($2::timestamptz, $3::bpchar)
 ORDER BY deadline, id
-LIMIT $2
+LIMIT $4
 `
 
 type ListDeadlineDueParams struct {
-	Now time.Time
-	Lim int32
+	Now           time.Time
+	AfterDeadline time.Time
+	AfterID       string
+	Lim           int32
+}
+
+type ListDeadlineDueRow struct {
+	ID       string
+	Deadline time.Time
 }
 
 // Candidates of the B3 and B6 scan (FR-BT-4): open or in_progress with deadline <= now (idx_bounties_scan_deadline).
-// Read without a lock; each candidate is then locked in its own transaction with LockDeadlineDue.
-func (q *Queries) ListDeadlineDue(ctx context.Context, arg ListDeadlineDueParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listDeadlineDue, arg.Now, arg.Lim)
+// Read without a lock; each candidate is then locked in its own transaction with LockDeadlineDue. Keyset paging on
+// (deadline, id) after the last candidate of the previous pass, so rows that were skipped or failed in this run are
+// not read again and cannot hide the due bounties behind them.
+func (q *Queries) ListDeadlineDue(ctx context.Context, arg ListDeadlineDueParams) ([]ListDeadlineDueRow, error) {
+	rows, err := q.db.Query(ctx, listDeadlineDue,
+		arg.Now,
+		arg.AfterDeadline,
+		arg.AfterID,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []ListDeadlineDueRow
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var i ListDeadlineDueRow
+		if err := rows.Scan(&i.ID, &i.Deadline); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -350,7 +365,7 @@ func (q *Queries) LockTakerTake(ctx context.Context, takerID string) error {
 	return err
 }
 
-const setSubmissionCount = `-- name: SetSubmissionCount :exec
+const setSubmissionCount = `-- name: SetSubmissionCount :execrows
 UPDATE bounties SET submission_count = $1 WHERE id = $2 AND status = 'ai_precheck'
 `
 
@@ -360,9 +375,12 @@ type SetSubmissionCountParams struct {
 }
 
 // B5: the bounty row is locked and was just moved by TransitionBounty in the same transaction.
-func (q *Queries) SetSubmissionCount(ctx context.Context, arg SetSubmissionCountParams) error {
-	_, err := q.db.Exec(ctx, setSubmissionCount, arg.SubmissionCount, arg.ID)
-	return err
+func (q *Queries) SetSubmissionCount(ctx context.Context, arg SetSubmissionCountParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setSubmissionCount, arg.SubmissionCount, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const transitionBounty = `-- name: TransitionBounty :one
