@@ -15,6 +15,8 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
 | `yt_ai/tasks/precheck.py` | FR-BT-5 pre-check handler: prompt constants (`PROMPT_VERSION`), output schema, request building (below) |
 | `yt_ai/tasks/summary.py` | FR-PL-3 summary handler: prompt constants (`PROMPT_VERSION`), 300-character limit, count note (below) |
 | `yt_ai/tasks/common.py` | input caps (`cap_texts`), `OutputCheck` (JSON Schema + code rules), `complete_checked` (one repair call) |
+| `yt_ai/search/` | search adapter (PR 4): `SearchProvider` interface, `SearchRouter` (limit, cache, fallback), `HttpSearchProvider` (vendor-neutral HTTP mechanics), `FakeSearchProvider`, `TavilySearchProvider` / `SerperSearchProvider` stubs (no network) |
+| `yt_ai/evals/` | offline eval runner (PR 4): labelled JSONL → real pre-check handler → agreement report; samples in `evals/` |
 | `yt_ai/budget.py` | `BudgetGuard`: tokens per task type per Asia/Shanghai day, in memory, per process |
 | `yt_ai/errors.py` | `ai.task_failed.error_code` vocabulary with `retryable` and the DLQ rule |
 | `yt_ai/events.py` | schema validator (envelope + domain events) |
@@ -80,6 +82,36 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
   whether to request a summary. ai-service dedupes only by `task_id` (in-process cache plus UUIDv5 `event_id`).
 - No HTTP route returns a summary (E58 is Go's 403); E57 (model down) → `MODEL_UNAVAILABLE` + DLQ like E54.
 - Prompt change: bump `PROMPT_VERSION`, update the hashes in `tests/test_summary.py` and write a journal line.
+
+## Search adapter (architecture §10.4; not wired into a task yet, the verify agent FR-BT-11 is P2)
+
+- `search.from_settings(settings)` builds a `SearchRouter`; `router.session(task_id)` gives a task its own counter.
+- Limit: `YT_AI_SEARCH_MAX_PER_TASK` (5) searches per task; cache hits and failed searches count, so the limit also
+  bounds an agent loop. The next search raises `SearchLimitExceeded` without calling anything.
+- Cache: normalised, case-folded query + `max_results`, `YT_AI_SEARCH_CACHE_TTL_S` (24 h), LRU of
+  `YT_AI_SEARCH_CACHE_SIZE` entries, in memory per process. Empty answers are cached, failures are not.
+  Concurrent identical searches share one provider call (single flight).
+- Fallback: `YT_AI_SEARCH_PRIMARY` (production `tavily`) not configured, failing (`SearchError`: transport, 401/403,
+  429, 5xx, bad body) or slower than `YT_AI_SEARCH_TIMEOUT_S` → `YT_AI_SEARCH_FALLBACK` (production `serper`).
+  An empty answer does not fall back. Nobody answers → `SearchUnavailable`.
+- Hits are untrusted: only http(s) URLs, no repeated URL, title ≤ 300 and snippet ≤ 1000 chars, at most
+  `YT_AI_SEARCH_MAX_RESULTS`. Logs carry provider, outcome, hit count, query length; never the query or hits.
+- Tavily and Serper are stubs: the real client is `HttpSearchProvider` plus a vendor `Wire` (request builder and
+  parser), written when the owner supervises real vendor calls. Keys: `YT_AI_TAVILY_API_KEY`, `YT_AI_SERPER_API_KEY`.
+
+## Eval runner
+
+```bash
+.venv/bin/python -m yt_ai.evals precheck evals/precheck.sample.jsonl [--min-agreement 0.8]
+```
+
+- One sample per JSONL line: `id`, `requirements`, `submission`, `round` (1–3, default 1), `label` (`pass`|`fail`).
+- Each sample runs through the real `handle_precheck` (same prompt, caps, schema check, repair call, retries, budget);
+  the model is whatever `YT_AI_PROVIDER` selects. With `fake`, every answer is "pass": the always-pass baseline.
+- stdout: one JSON line per sample (id, label, prediction, error code, tokens, calls) and a summary line
+  (agreement, confusion, errors, tokens, repairs, prompt version, model); never sample text or reasons.
+- Exit 0 done, 1 agreement below `--min-agreement`, 2 bad arguments or sample file (the message names the line only).
+- `evals/precheck.sample.jsonl` holds 8 synthetic samples to show the format; the 50-sample set is the owner's.
 
 ## Run
 

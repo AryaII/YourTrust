@@ -203,7 +203,30 @@ go test -tags integration -race -run FR_BT_4 ./internal/bounty/                 
 make test-fr FR=FR-BT-4
 go test -tags integration -race -run FR_BT_6 ./internal/bounty/                    # accept, reject, auto-accept scan, E55
 make test-fr FR=FR-BT-6
+go test -tags integration -race -run TestNfrConc ./internal/bounty/                # NFR-CONC suite (not reachable by make test-fr, CI-A-007)
 ```
+
+NFR-CONC tests (`nfr_conc_integration_test.go`, PRD 9 并发): `TestNfrConc_100Takes_Integration` is the acceptance
+check (100 users take one bounty at once on a 10-connection pool, with and without Redis: 1 × 200, 99 × 409
+`BOUNTY_ALREADY_TAKEN`, the winner is `taker_id`, one event, one outbox row, no money moved).
+`TestNfrConc_ContestedStates_Integration` races every state that has more than one trigger in M1, on a 4-connection
+pool, 12 rounds each, many contenders at once: open (10 takes vs 10 cancels), open at its deadline (10 cancels vs 3
+expiry scans), in_progress (10 submits), in_progress at its deadline (5 submits vs 3 scans), pending_acceptance before
+`due_at` (5 accepts vs 5 rejects) and at `due_at` (5 accepts vs 3 auto-accept scans), rejected at `due_at` (5
+accept-results vs 3 scans). Every third round is the plain race; the others give one side a 20 ms head start in turn,
+and every winning branch must be reached at least once (without the head start some races were won by the same side
+every time, so the other branch was never checked). Every round: exactly one transition leaves the state (one event,
+one outbox row, version +1), only the winner's postings exist and each once, the poster's and taker's balances moved by
+exactly those postings, every loser has the 409 the contract names. `TestNfrConc_SameKeyBurst_Integration`: 20
+identical requests with one key (take, cancel, accept): one execution, one non-replayed 200, every 200 the same body;
+with Redis the others are 409 `REQUEST_IN_PROGRESS` or a replayed 200 (when they arrive after the first finished),
+without Redis all 20 are 200 (the `idempotency_keys` row makes them wait and replay).
+`TestNfrConc_MutualAccepts_Integration` is the lock-order check: two users are each other's poster and taker and both
+accepts start at once, 20 rounds; with the union lock of `PostAll` removed it fails (checked by hand), with it both
+are 200 every round. `TestNfrConc_RingLifecycles_Integration` is the small-pool liveness check: 16 users in a ring run
+publish → take → submit → B9 → accept at the same time on a 4-connection pool; all complete and each user ends at
+funding − fee with nothing frozen. Scan contenders report the scan's error text; a scan walks every due row of the
+namespace, so a broken row left by another test would fail these cases too (as in the other scan tests).
 
 FR-BT-4 tests: a submit (exact submission row, event, both outbox payloads, no money moves), E52 in the parser (27
 cases) and through the API (nothing written), E53 (at the deadline accepted, a second later 409, then refunded by the
