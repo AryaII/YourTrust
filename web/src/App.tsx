@@ -7,6 +7,10 @@ import type { ReactNode } from 'react';
 import { routerFuture, routes } from './routes';
 import { theme } from './theme';
 import NotFoundPage from './pages/NotFoundPage';
+import { AppLayout } from './components/AppLayout';
+import { AuthBridge } from './auth/AuthBridge';
+import { LoginPromptProvider } from './auth/LoginPrompt';
+import { RequireLogin } from './auth/RequireLogin';
 
 export function Providers({ children }: { children: ReactNode }) {
   const [queryClient] = useState(
@@ -21,16 +25,40 @@ export function Providers({ children }: { children: ReactNode }) {
   );
 }
 
+/** Must be rendered inside a router (BrowserRouter in the app, MemoryRouter in tests). */
 export function AppRoutes() {
+  const site = routes.filter((r) => r.area === 'site');
+  const admin = routes.filter((r) => r.area === 'admin');
   return (
-    <Suspense fallback={<Spin />}>
-      <Routes>
-        {routes.map((r) => (
-          <Route key={r.name} path={r.path} element={<r.component />} />
-        ))}
-        <Route path="*" element={<NotFoundPage />} />
-      </Routes>
-    </Suspense>
+    <LoginPromptProvider>
+      <AuthBridge />
+      <Suspense fallback={<Spin />}>
+        <Routes>
+          <Route element={<AppLayout />}>
+            {site.map((r) => (
+              <Route
+                key={r.name}
+                path={r.path}
+                element={
+                  r.access === 'user' ? (
+                    <RequireLogin trigger={r.trigger ?? 'other'}>
+                      <r.component />
+                    </RequireLogin>
+                  ) : (
+                    <r.component />
+                  )
+                }
+              />
+            ))}
+            <Route path="*" element={<NotFoundPage />} />
+          </Route>
+          {/* The admin console has its own login (aud=admin, 2FA) and layout; it comes in a later PR. */}
+          {admin.map((r) => (
+            <Route key={r.name} path={r.path} element={<r.component />} />
+          ))}
+        </Routes>
+      </Suspense>
+    </LoginPromptProvider>
   );
 }
 

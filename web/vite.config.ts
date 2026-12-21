@@ -21,5 +21,7 @@ export default defineConfig({
     globals: true,
     setupFiles: ['src/test/setup.ts'],
     include: ['src/**/*.test.{ts,tsx}'],
+    // Node's Request needs an absolute URL; tests mock fetch at this origin.
+    env: { VITE_API_BASE_URL: 'http://yt.test' },
   },
 });

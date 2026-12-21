@@ -1,11 +1,18 @@
 import { lazy } from 'react';
 import type { ComponentType, LazyExoticComponent } from 'react';
+import type { LoginTrigger } from './lib/telemetry';
 
 export interface AppRoute {
   path: string;
   name: string;
   title: string;
   area: 'site' | 'admin';
+  /**
+   * Site pages only. `public`: a guest can read it (FR-AC-8: hot list, search, claim detail, bounty hall, public
+   * profile, login, register). `user`: a guest sees the login prompt, recorded as `login_prompted` with `trigger`.
+   */
+  access?: 'public' | 'user';
+  trigger?: LoginTrigger;
   component: LazyExoticComponent<ComponentType>;
 }
 
@@ -16,6 +23,7 @@ export const routes: AppRoute[] = [
     name: 'HomePage',
     title: '热榜',
     area: 'site',
+    access: 'public',
     component: lazy(() => import('./pages/HomePage')),
   },
   {
@@ -23,6 +31,7 @@ export const routes: AppRoute[] = [
     name: 'SearchPage',
     title: '搜索',
     area: 'site',
+    access: 'public',
     component: lazy(() => import('./pages/SearchPage')),
   },
   {
@@ -30,6 +39,7 @@ export const routes: AppRoute[] = [
     name: 'ClaimDetailPage',
     title: '说法详情',
     area: 'site',
+    access: 'public',
     component: lazy(() => import('./pages/ClaimDetailPage')),
   },
   {
@@ -37,6 +47,7 @@ export const routes: AppRoute[] = [
     name: 'BountyHallPage',
     title: '悬赏大厅',
     area: 'site',
+    access: 'public',
     component: lazy(() => import('./pages/BountyHallPage')),
   },
   {
@@ -44,6 +55,8 @@ export const routes: AppRoute[] = [
     name: 'BountyPublishPage',
     title: '发布悬赏',
     area: 'site',
+    access: 'user',
+    trigger: 'bounty',
     component: lazy(() => import('./pages/BountyPublishPage')),
   },
   {
@@ -51,6 +64,8 @@ export const routes: AppRoute[] = [
     name: 'BountyDetailPage',
     title: '悬赏详情',
     area: 'site',
+    access: 'user',
+    trigger: 'bounty_detail',
     component: lazy(() => import('./pages/BountyDetailPage')),
   },
   {
@@ -58,6 +73,8 @@ export const routes: AppRoute[] = [
     name: 'ArbitrationPage',
     title: '仲裁',
     area: 'site',
+    access: 'user',
+    trigger: 'other',
     component: lazy(() => import('./pages/ArbitrationPage')),
   },
   {
@@ -65,6 +82,8 @@ export const routes: AppRoute[] = [
     name: 'ReviewsPage',
     title: '我的评审',
     area: 'site',
+    access: 'user',
+    trigger: 'other',
     component: lazy(() => import('./pages/ReviewsPage')),
   },
   {
@@ -72,6 +91,8 @@ export const routes: AppRoute[] = [
     name: 'WalletPage',
     title: '钱包',
     area: 'site',
+    access: 'user',
+    trigger: 'other',
     component: lazy(() => import('./pages/WalletPage')),
   },
   {
@@ -79,6 +100,8 @@ export const routes: AppRoute[] = [
     name: 'TopupPage',
     title: '充值',
     area: 'site',
+    access: 'user',
+    trigger: 'other',
     component: lazy(() => import('./pages/TopupPage')),
   },
   {
@@ -86,6 +109,8 @@ export const routes: AppRoute[] = [
     name: 'ShopPage',
     title: '积分商城',
     area: 'site',
+    access: 'user',
+    trigger: 'other',
     component: lazy(() => import('./pages/ShopPage')),
   },
   {
@@ -93,6 +118,8 @@ export const routes: AppRoute[] = [
     name: 'NotificationsPage',
     title: '通知',
     area: 'site',
+    access: 'user',
+    trigger: 'other',
     component: lazy(() => import('./pages/NotificationsPage')),
   },
   {
@@ -100,6 +127,8 @@ export const routes: AppRoute[] = [
     name: 'FavouritesPage',
     title: '收藏',
     area: 'site',
+    access: 'user',
+    trigger: 'other',
     component: lazy(() => import('./pages/FavouritesPage')),
   },
   {
@@ -107,6 +136,8 @@ export const routes: AppRoute[] = [
     name: 'TicketsPage',
     title: '我的工单',
     area: 'site',
+    access: 'user',
+    trigger: 'other',
     component: lazy(() => import('./pages/TicketsPage')),
   },
   {
@@ -114,6 +145,8 @@ export const routes: AppRoute[] = [
     name: 'SettingsPage',
     title: '设置',
     area: 'site',
+    access: 'user',
+    trigger: 'profile',
     component: lazy(() => import('./pages/SettingsPage')),
   },
   {
@@ -121,6 +154,7 @@ export const routes: AppRoute[] = [
     name: 'UserProfilePage',
     title: '用户主页',
     area: 'site',
+    access: 'public',
     component: lazy(() => import('./pages/UserProfilePage')),
   },
   {
@@ -128,6 +162,7 @@ export const routes: AppRoute[] = [
     name: 'LoginPage',
     title: '登录',
     area: 'site',
+    access: 'public',
     component: lazy(() => import('./pages/LoginPage')),
   },
   {
@@ -135,6 +170,7 @@ export const routes: AppRoute[] = [
     name: 'RegisterPage',
     title: '注册',
     area: 'site',
+    access: 'public',
     component: lazy(() => import('./pages/RegisterPage')),
   },
   {
