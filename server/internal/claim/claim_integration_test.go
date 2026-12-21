@@ -42,6 +42,7 @@ type harness struct {
 	clk   *clock.Fake
 	e     *gin.Engine
 	accts *authtest.Accounts
+	mats  *fakeMaterials // the object store of FR-CL-5 tests (MinIO comes with presignUpload, CI-B-006)
 }
 
 // newHarness mounts the claim module on a pool of maxConns connections (0 = testenv default) with the production
@@ -61,12 +62,13 @@ func newHarness(t *testing.T, maxConns int32, search Searcher) *harness {
 	clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
 	log := logging.NewTo(io.Discard, "api-server", "error")
 	accts := &authtest.Accounts{}
+	mats := &fakeMaterials{objects: map[string]fakeObject{}}
 	e := httpx.NewEngine(log)
 	httpx.Mount(e, []httpx.Module{Module(Deps{
 		Pool: pool, Redis: rdb, NS: n, Clock: clk, Gates: authtest.Gates(accts), Log: log, Users: account.Directory{},
-		Votes: votesAdapter{}, Search: search,
+		Votes: votesAdapter{}, Search: search, Materials: mats,
 	})})
-	return &harness{t: t, pool: pool, clk: clk, e: e, accts: accts}
+	return &harness{t: t, pool: pool, clk: clk, e: e, accts: accts, mats: mats}
 }
 
 // votesAdapter is the production adapter of cmd/api (claimVotes): vote.Reader on the caller's transaction.
