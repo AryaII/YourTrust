@@ -1,0 +1,520 @@
+"""Task engine for `ai.tasks` -> `ai.results` (FR-BT-5, FR-PL-3; docs/phase1-a3-brief.md "Engine").
+
+- Dispatch by `event_type` to a Handler; a type without a handler gets `ai.task_failed` `UNSUPPORTED_TASK`.
+- A message that is not a valid task goes to `<topic>.dlq` at once: no retry, no model call, offset committed.
+- At-least-once: an offset is committed only after its result (or failure event) was acknowledged by the broker, and
+  per partition only up to the highest offset below which everything is done (the watermark; Kafka commits
+  "next offset to read", so offset + 1).
+- Bounded pool: at most `workers` tasks in flight; the loop does not fetch while the pool is full.
+- Retry only transient failures (ProviderError, timeouts, content outages) with `retry_delays_s`; then
+  `ai.task_failed` plus the original message on the DLQ (replayable with `make dlq-replay`).
+- Idempotency: a result's `event_id` is UUIDv5("<event_type>:<task_id>"), so a duplicate or replay produces the same
+  id and the Go side dedupes on `processed_events`. A bounded in-process cache of final results also avoids paying
+  for a duplicate model call; it is lost on restart.
+- Every outgoing event is validated against the contract first; an invalid one is our bug: `INTERNAL`, DLQ.
+AI output is advice, never an action (AGENTS.md §8): the only thing this module does with a result is publish it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import uuid
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from typing import Any, Protocol
+
+from .budget import BudgetGuard
+from .config import Settings
+from .consumer import DLQ_SUFFIX, TOPIC, Consumer, ConsumerFactory, Message, default_consumer_factory, parse
+from .content import ContentChanged, ContentSource, ContentUnavailable
+from .errors import TaskFailed, input_changed, input_unavailable, internal, model_unavailable, unsupported_task
+from .events import EventValidator
+from .ns import NS
+from .providers import CompletionRequest, CompletionResult, Provider, ProviderError
+from .publisher import OutMessage, Publisher, PublishError
+
+log = logging.getLogger(__name__)
+
+# Fixed forever: changing it changes every event_id and breaks deduplication of replays on the Go side.
+EVENT_ID_NAMESPACE = uuid.UUID("5b0f7c8e-2a41-5d36-9e7a-41a3c6d2b9f0")
+RESULTS_TOPIC = "ai.results"
+PRODUCER = "ai-service"
+DONE_CACHE_SIZE = 10_000  # final results kept for duplicate deliveries (~1 KB each)
+TASK_NAMES: Mapping[str, str] = {
+    "ai.precheck_requested": "precheck",
+    "ai.summary_requested": "summary",
+    "ai.verify_requested": "verify",
+    "ai.screen_requested": "screen",
+}
+
+Clock = Callable[[], datetime]
+Sleep = Callable[[float], Awaitable[None]]
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def rfc3339(t: datetime) -> str:
+    return t.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def event_id(event_type: str, task_id: str) -> str:
+    return str(uuid.uuid5(EVENT_ID_NAMESPACE, f"{event_type}:{task_id}"))
+
+
+@dataclass(frozen=True)
+class Task:
+    event_type: str  # ai.precheck_requested | ...
+    name: str  # precheck | summary | verify | screen (the `task` field of ai.task_failed)
+    task_id: str
+    aggregate_id: str
+    payload: Mapping[str, Any]
+    request_id: str | None
+
+    @classmethod
+    def from_event(cls, ev: Mapping[str, Any]) -> Task:
+        et = str(ev["event_type"])
+        return cls(
+            et,
+            TASK_NAMES[et],
+            str(ev["payload"]["task_id"]),
+            str(ev["aggregate_id"]),
+            ev["payload"],
+            ev.get("request_id"),
+        )
+
+
+@dataclass(frozen=True)
+class Result:
+    """What a handler returns; the engine wraps it in the envelope, validates and publishes it."""
+
+    event_type: str  # e.g. ai.precheck_completed
+    aggregate_type: str
+    aggregate_id: str
+    payload: dict[str, Any]
+
+
+class Handler(Protocol):
+    async def __call__(self, task: Task, ctx: TaskContext) -> Result: ...
+
+
+class TaskContext:
+    """Everything a handler may use. Model calls and content reads go through here so timeout, retry and the
+    budget always apply. Counters cover every call of the task, including repair calls."""
+
+    def __init__(
+        self,
+        task: Task,
+        settings: Settings,
+        provider: Provider,
+        content: ContentSource,
+        budget: BudgetGuard,
+        clock: Clock,
+        sleep: Sleep,
+        call_grace_s: float,
+    ) -> None:
+        self.task = task
+        self.settings = settings
+        self.content = content
+        self._provider, self._budget, self._clock, self._sleep = provider, budget, clock, sleep
+        self._grace = call_grace_s
+        self.attempts = 0  # model calls started, including retries
+        self.calls = 0  # model calls that returned
+        self.tokens_in = self.tokens_out = 0
+        self.model = ""
+        self._first: datetime | None = None
+        self._last: datetime | None = None
+
+    @property
+    def latency_ms(self) -> int:
+        """From the start of the first model call to the end of the last one (injected clock)."""
+        if self._first is None or self._last is None:
+            return 0
+        return max(0, int((self._last - self._first).total_seconds() * 1000))
+
+    def _log(self, msg: str, level: int = logging.INFO, **extra: Any) -> None:
+        log.log(level, msg, extra={"task_id": self.task.task_id, "task": self.task.name, **extra})
+
+    async def complete(self, req: CompletionRequest) -> CompletionResult:
+        """One model call with budget check, timeout and retries. Raises TaskFailed when it cannot succeed."""
+        req = replace(req, timeout_s=self.settings.call_timeout_s)
+        delays = self.settings.retry_delays_s
+        for attempt in range(len(delays) + 1):
+            self._budget.check(self.task.name)  # raises BUDGET_EXHAUSTED: no call is made
+            self.attempts += 1
+            started = self._clock()
+            if self._first is None:
+                self._first = started
+            try:
+                res = await asyncio.wait_for(self._provider.complete(req), timeout=req.timeout_s + self._grace)
+            except (ProviderError, TimeoutError) as e:
+                self._last = self._clock()
+                self._log("model call failed", logging.WARNING, attempt=attempt + 1, error_type=type(e).__name__)
+                if attempt < len(delays):
+                    await self._sleep(delays[attempt])
+                continue
+            self._last = self._clock()
+            self._budget.add(self.task.name, res.tokens_in + res.tokens_out)
+            self.calls += 1
+            self.tokens_in += res.tokens_in
+            self.tokens_out += res.tokens_out
+            self.model = res.model
+            self._log(
+                "model call",
+                attempt=attempt + 1,
+                model=res.model,
+                tokens_in=res.tokens_in,
+                tokens_out=res.tokens_out,
+                latency_ms=int((self._last - started).total_seconds() * 1000),
+            )
+            return res
+        raise model_unavailable()
+
+    async def read[T](self, fn: Callable[[], Awaitable[T]]) -> T:
+        """One content-source read with timeout and retries. Outage -> retried, then INPUT_UNAVAILABLE (retryable,
+        DLQ); changed content -> INPUT_UNAVAILABLE at once (not retryable)."""
+        delays = self.settings.retry_delays_s
+        for attempt in range(len(delays) + 1):
+            try:
+                return await asyncio.wait_for(fn(), timeout=self.settings.call_timeout_s + self._grace)
+            except ContentChanged:
+                raise input_changed() from None
+            except (ContentUnavailable, TimeoutError) as e:
+                self._log("content read failed", logging.WARNING, attempt=attempt + 1, error_type=type(e).__name__)
+                if attempt < len(delays):
+                    await self._sleep(delays[attempt])
+        raise input_unavailable()
+
+
+class _Part:
+    """Offsets of one partition: fetched (pending) and the next offset to commit."""
+
+    __slots__ = ("committed", "next", "pending")
+
+    def __init__(self) -> None:
+        self.pending: dict[int, bool] = {}  # offset -> done
+        self.next: int | None = None  # every offset below this is done
+        self.committed: int | None = None
+
+
+class Watermark:
+    """Per-partition commit watermark. A partition revoked in a rebalance is forgotten; a late `done` for it only
+    touches the orphaned `_Part`, so it cannot mark a re-fetched offset of a new assignment as done."""
+
+    def __init__(self) -> None:
+        self._parts: dict[Any, _Part] = {}
+
+    def add(self, tp: Any, offset: int) -> _Part:
+        part = self._parts.setdefault(tp, _Part())
+        part.pending[offset] = False
+        return part
+
+    @staticmethod
+    def done(part: _Part, offset: int) -> None:
+        if offset not in part.pending:
+            return
+        part.pending[offset] = True
+        for off in sorted(part.pending):
+            if not part.pending[off]:
+                break
+            del part.pending[off]
+            part.next = off + 1
+
+    def committable(self, tps: set[Any] | None = None) -> dict[Any, int]:
+        return {
+            tp: p.next
+            for tp, p in self._parts.items()
+            if p.next is not None and p.next != p.committed and (tps is None or tp in tps)
+        }
+
+    def committed(self, offsets: Mapping[Any, int]) -> None:
+        for tp, off in offsets.items():
+            if tp in self._parts:
+                self._parts[tp].committed = off
+
+    def forget(self, tps: set[Any]) -> None:
+        for tp in tps:
+            self._parts.pop(tp, None)
+
+
+class TaskEngine:
+    def __init__(
+        self,
+        settings: Settings,
+        validator: EventValidator,
+        provider: Provider,
+        content: ContentSource,
+        publisher: Publisher,
+        handlers: Mapping[str, Handler],
+        consumer_factory: ConsumerFactory = default_consumer_factory,
+        clock: Clock = utc_now,
+        sleep: Sleep = asyncio.sleep,
+        call_grace_s: float = 2.0,  # wait_for(timeout_s + grace): the provider's own timeout should fire first
+        drain_timeout_s: float = 8.0,  # below the app's 10 s shutdown wait
+        poll_timeout_ms: int = 500,
+    ) -> None:
+        unknown = set(handlers) - set(TASK_NAMES)
+        if unknown:
+            raise ValueError(f"handlers for unknown task types: {sorted(unknown)}")
+        self._s = settings
+        self._validator = validator
+        self._provider = provider
+        self._content = content
+        self._publisher = publisher
+        self._handlers = dict(handlers)
+        self._factory = consumer_factory
+        self._clock, self._sleep = clock, sleep
+        self._grace, self._drain_s, self._poll_ms = call_grace_s, drain_timeout_s, poll_timeout_ms
+        ns = NS(settings.ns)
+        self.source_topic = ns.topic(TOPIC)
+        self.dlq_topic = ns.topic(TOPIC + DLQ_SUFFIX)
+        self.results_topic = ns.topic(RESULTS_TOPIC)
+        self.budget = BudgetGuard(
+            {"precheck": settings.daily_budget_precheck, "summary": settings.daily_budget_summary}, clock
+        )
+        self._wm = Watermark()
+        self._done: OrderedDict[str, tuple[OutMessage, ...]] = OrderedDict()
+        self._busy: dict[str, asyncio.Future[None]] = {}
+        self._inflight: set[asyncio.Task[None]] = set()
+        self._consumer: Consumer | None = None
+        self.fatal: str | None = None
+        self.running = False
+        self.counts: dict[str, int] = {"completed": 0, "failed": 0, "invalid": 0, "duplicate": 0}
+
+    # ── main loop ────────────────────────────────────────────────────────────────────────────────────────────────
+    async def run(self, stop: asyncio.Event) -> None:
+        consumer = self._factory(self._s, self._on_revoked)
+        self._consumer = consumer
+        await self._publisher.start()
+        await consumer.start()
+        self.running = True
+        log.info("task engine started", extra={"topic": self.source_topic, "workers": self._s.workers})
+        try:
+            while not stop.is_set() and self.fatal is None:
+                free = self._s.workers - len(self._inflight)
+                if free <= 0:  # pool full: do not fetch, wait for a slot
+                    await asyncio.wait(
+                        set(self._inflight), timeout=self._poll_ms / 1000, return_when=asyncio.FIRST_COMPLETED
+                    )
+                else:
+                    batches = await consumer.getmany(timeout_ms=self._poll_ms, max_records=free)
+                    for tp, msgs in batches.items():
+                        for m in msgs:
+                            part = self._wm.add(tp, m.offset)
+                            t = asyncio.create_task(self._guarded(part, m))
+                            self._inflight.add(t)
+                            t.add_done_callback(self._inflight.discard)
+                await self._commit()
+        finally:
+            self.running = False
+            await self._drain()
+            await self._commit()
+            await consumer.stop()
+            await self._publisher.stop()
+            log.info("task engine stopped", extra={"fatal": self.fatal, **self.counts})
+
+    async def _drain(self) -> None:
+        if not self._inflight:
+            return
+        _, pending = await asyncio.wait(set(self._inflight), timeout=self._drain_s)
+        for t in pending:  # not done: not committed, so the broker delivers them again after a restart
+            t.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+            log.warning("in-flight tasks cancelled at shutdown", extra={"count": len(pending)})
+
+    async def _commit(self, tps: set[Any] | None = None) -> None:
+        offsets = self._wm.committable(tps)
+        if not offsets or self._consumer is None:
+            return
+        try:
+            await self._consumer.commit(offsets)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # e.g. CommitFailedError during a rebalance: retried on the next loop
+            log.warning("offset commit failed", extra={"error_type": type(e).__name__})
+            return
+        self._wm.committed(offsets)
+
+    async def _on_revoked(self, tps: set[Any]) -> None:
+        await self._commit(tps)
+        self._wm.forget(tps)
+
+    async def _guarded(self, part: _Part, m: Message) -> None:
+        try:
+            await self._process(m)
+        except asyncio.CancelledError:
+            raise
+        except PublishError as e:
+            self._stop_fatal("publish failed", e)
+            return
+        except Exception as e:  # an engine bug: stop rather than commit past an unprocessed message
+            self._stop_fatal("engine error", e)
+            return
+        Watermark.done(part, m.offset)
+
+    def _stop_fatal(self, what: str, e: Exception) -> None:
+        if self.fatal is None:
+            self.fatal = f"{what}: {type(e).__name__}"
+        log.error("task engine stopping", extra={"reason": what, "error_type": type(e).__name__})
+
+    # ── one message ──────────────────────────────────────────────────────────────────────────────────────────────
+    async def _process(self, m: Message) -> None:
+        event, reason = parse(m.value, self._validator)
+        if event is None:
+            self.counts["invalid"] += 1
+            log.warning("invalid task message", extra={"reason": reason, "partition": m.partition, "offset": m.offset})
+            await self._publisher.send(self._dead_letter(m, reason, attempts=0))
+            return
+        task = Task.from_event(event)
+        while (busy := self._busy.get(task.task_id)) is not None:  # same task already running (duplicate delivery)
+            await asyncio.shield(busy)
+        cached = self._done.get(task.task_id)
+        if cached is not None:
+            self._done.move_to_end(task.task_id)
+            self.counts["duplicate"] += 1
+            log.info("duplicate task, result sent again", extra={"task_id": task.task_id, "task": task.name})
+            for out in cached:
+                await self._publisher.send(out)
+            return
+        fut: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._busy[task.task_id] = fut
+        try:
+            outs, final = await self._execute(task, m)
+            for out in outs:
+                await self._publisher.send(out)
+            if final:  # only after the broker acknowledged it (AGENTS.md: record after publish)
+                self._remember(task.task_id, outs)
+        finally:
+            del self._busy[task.task_id]
+            fut.set_result(None)
+
+    def _remember(self, task_id: str, outs: list[OutMessage]) -> None:
+        self._done[task_id] = tuple(outs)
+        while len(self._done) > DONE_CACHE_SIZE:
+            self._done.popitem(last=False)
+
+    async def _execute(self, task: Task, m: Message) -> tuple[list[OutMessage], bool]:
+        """Run the handler and build the messages to publish. Returns (messages, final)."""
+        ctx = TaskContext(
+            task, self._s, self._provider, self._content, self.budget, self._clock, self._sleep, self._grace
+        )
+        handler = self._handlers.get(task.event_type)
+        failure: TaskFailed
+        if handler is None:
+            failure = unsupported_task()
+        else:
+            try:
+                result = await handler(task, ctx)
+            except TaskFailed as f:
+                failure = f
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # a handler bug; the message text may quote task content, so log the type only
+                log.error("handler error", extra={"task_id": task.task_id, "error_type": type(e).__name__})
+                failure = internal("handler_error")
+            else:
+                event = self._envelope(
+                    result.event_type, result.aggregate_type, result.aggregate_id, result.payload, task
+                )
+                if not self._validator.errors(event):
+                    self.counts["completed"] += 1
+                    log.info(
+                        "task completed",
+                        extra={
+                            "task_id": task.task_id,
+                            "task": task.name,
+                            "event_type": result.event_type,
+                            "model": ctx.model,
+                            "calls": ctx.calls,
+                            "tokens_in": ctx.tokens_in,
+                            "tokens_out": ctx.tokens_out,
+                            "latency_ms": ctx.latency_ms,
+                        },
+                    )
+                    return [self._message(event)], True
+                log.error(
+                    "own result event failed validation",
+                    extra={"task_id": task.task_id, "event_type": result.event_type},
+                )
+                failure = internal("own_event_invalid")
+
+        self.counts["failed"] += 1
+        outs: list[OutMessage] = []
+        failed = self._envelope(
+            "ai.task_failed",
+            "ai_task",
+            task.task_id,
+            {
+                "task_id": task.task_id,
+                "task": task.name,
+                "error_code": failure.code.value,
+                "retryable": failure.retryable,
+            },
+            task,
+        )
+        if self._validator.errors(failed):  # cannot happen with a valid task; never publish an invalid event
+            log.error("own failure event failed validation", extra={"task_id": task.task_id})
+            failure = internal("own_event_invalid")
+        else:
+            outs.append(self._message(failed))
+        if failure.dlq:
+            outs.append(self._dead_letter(m, failure.reason, attempts=ctx.attempts))
+        log.warning(
+            "task failed",
+            extra={
+                "task_id": task.task_id,
+                "task": task.name,
+                "error_code": failure.code.value,
+                "retryable": failure.retryable,
+                "dlq": failure.dlq,
+                "attempts": ctx.attempts,
+            },
+        )
+        return outs, not failure.retryable and not failure.dlq
+
+    # ── message building ─────────────────────────────────────────────────────────────────────────────────────────
+    def _envelope(
+        self, event_type: str, aggregate_type: str, aggregate_id: str, payload: Mapping[str, Any], task: Task
+    ) -> dict[str, Any]:
+        return {
+            "event_id": event_id(event_type, task.task_id),
+            "event_type": event_type,
+            "event_version": 1,
+            "occurred_at": rfc3339(self._clock()),
+            "aggregate_type": aggregate_type,
+            "aggregate_id": aggregate_id,
+            "request_id": task.request_id,
+            "producer": PRODUCER,
+            "payload": dict(payload),
+        }
+
+    def _message(self, event: Mapping[str, Any]) -> OutMessage:
+        headers: list[tuple[str, bytes]] = []
+        if event.get("request_id"):
+            headers.append(("x-request-id", str(event["request_id"]).encode()))
+        headers += [
+            ("event-type", str(event["event_type"]).encode()),
+            ("event-version", str(event["event_version"]).encode()),
+        ]
+        value = json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode()
+        return OutMessage(self.results_topic, str(event["aggregate_id"]).encode(), value, tuple(headers))
+
+    def _dead_letter(self, m: Message, reason: str, attempts: int) -> OutMessage:
+        """Original key and value byte for byte (infra/kafka/dlq-replay.sh copies key and value back to the source
+        topic); our headers describe why. Earlier x-* diagnosis headers are replaced, other headers are kept."""
+        ours = {"x-error", "x-attempts", "x-original-topic", "x-original-partition", "x-original-offset"}
+        kept = tuple((k, v) for k, v in (m.headers or ()) if k not in ours)
+        added = (
+            ("x-error", reason.encode()),
+            ("x-attempts", str(attempts).encode()),
+            ("x-original-topic", m.topic.encode()),
+            ("x-original-partition", str(m.partition).encode()),
+            ("x-original-offset", str(m.offset).encode()),
+        )
+        return OutMessage(self.dlq_topic, m.key, m.value, kept + added)

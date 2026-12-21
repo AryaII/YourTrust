@@ -14,9 +14,11 @@ from pydantic import BaseModel, Field
 
 from . import config, jsonlog
 from .auth import require_internal_token
-from .consumer import TaskConsumer
+from .content import ContentSource, UnconfiguredContentSource
+from .engine import Handler, TaskEngine
 from .events import EventValidator
 from .providers import Provider, from_settings
+from .publisher import KafkaPublisher, Publisher
 
 log = logging.getLogger(__name__)
 ULID = r"^[0-9A-HJKMNP-TV-Z]{26}$"
@@ -35,7 +37,17 @@ class JudgeRequest(BaseModel):
     candidates: Annotated[list[Candidate], Field(min_length=1, max_length=3)]
 
 
-def create_app(settings: config.Settings | None = None, provider: Provider | None = None) -> FastAPI:
+# Task handlers by event type. None yet: every task gets `ai.task_failed` UNSUPPORTED_TASK, never a silent drop.
+# PR 2 adds ai.precheck_requested (FR-BT-5), PR 3 ai.summary_requested (FR-PL-3).
+HANDLERS: dict[str, Handler] = {}
+
+
+def create_app(
+    settings: config.Settings | None = None,
+    provider: Provider | None = None,
+    content: ContentSource | None = None,
+    publisher: Publisher | None = None,
+) -> FastAPI:
     s = settings or config.load()
     validator = EventValidator(s.schema_dir)  # fails at start if the contract schemas are missing
 
@@ -44,7 +56,7 @@ def create_app(settings: config.Settings | None = None, provider: Provider | Non
         stop = asyncio.Event()
         task: asyncio.Task[None] | None = None
         if s.consumer_enabled:
-            task = asyncio.create_task(app.state.consumer.run(stop))
+            task = asyncio.create_task(app.state.engine.run(stop))
         yield
         stop.set()
         if task is not None:
@@ -54,7 +66,15 @@ def create_app(settings: config.Settings | None = None, provider: Provider | Non
     app = FastAPI(title="YourTrust ai-service", version="0.1.0", lifespan=lifespan)
     app.state.settings = s
     app.state.provider = provider or from_settings(s)
-    app.state.consumer = TaskConsumer(s, validator)
+    # No real content client exists yet (docs/contract-issues.md CI-D-001): reads report an outage, never fake text.
+    app.state.engine = TaskEngine(
+        s,
+        validator,
+        provider=app.state.provider,
+        content=content or UnconfiguredContentSource(),
+        publisher=publisher or KafkaPublisher(s),
+        handlers=HANDLERS,
+    )
 
     @app.get("/healthz")
     async def healthz() -> dict[str, bool]:
@@ -64,7 +84,7 @@ def create_app(settings: config.Settings | None = None, provider: Provider | Non
     async def readyz() -> JSONResponse:
         checks = {
             "provider": app.state.provider.ready(),
-            "consumer": app.state.consumer.running or not s.consumer_enabled,
+            "consumer": app.state.engine.running or not s.consumer_enabled,
         }
         ok = all(checks.values())
         return JSONResponse({"ok": ok, "checks": checks}, status_code=200 if ok else 503)

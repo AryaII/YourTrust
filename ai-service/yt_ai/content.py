@@ -1,0 +1,89 @@
+"""Where task text comes from. The task events carry ids only (docs/contract-issues.md CI-D-001, open).
+
+Until the owner decides, the boundary is this Protocol. No real client is written: the running app is wired to
+`UnconfiguredContentSource`, which always reports an outage, so fake text can never reach a real pre-check.
+Everything a source returns is untrusted data (AGENTS.md §8): handlers put it in `CompletionRequest.data` only.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Protocol
+
+
+class ContentUnavailable(Exception):
+    """Transient: the source could not be reached. The engine retries with the configured delays."""
+
+
+class ContentChanged(Exception):
+    """Permanent: the snapshot the task refers to (for example the `evidence_hash`) can no longer be served."""
+
+
+@dataclass(frozen=True)
+class PrecheckInput:
+    requirements: str  # bounty requirements text (untrusted)
+    submission: str  # the taker's submission text (untrusted)
+
+
+@dataclass(frozen=True)
+class EvidenceItem:
+    evidence_id: str
+    stance: str  # support | refute
+    text: str  # untrusted
+
+
+class ContentSource(Protocol):
+    async def precheck_input(self, bounty_id: str, submission_id: str) -> PrecheckInput: ...
+
+    async def evidence(self, claim_id: str, evidence_hash: str) -> list[EvidenceItem]: ...
+
+
+class UnconfiguredContentSource:
+    """Production stand-in until CI-D-001 is decided: every read is an outage (retried, then `INPUT_UNAVAILABLE`)."""
+
+    async def precheck_input(self, bounty_id: str, submission_id: str) -> PrecheckInput:
+        raise ContentUnavailable("content source not configured")
+
+    async def evidence(self, claim_id: str, evidence_hash: str) -> list[EvidenceItem]:
+        raise ContentUnavailable("content source not configured")
+
+
+class FakeContentSource:
+    """Test double. `outages` makes the next N reads raise ContentUnavailable; `changed` holds hashes that are gone."""
+
+    def __init__(
+        self,
+        prechecks: Mapping[str, PrecheckInput] | None = None,  # key: submission_id
+        evidence: Mapping[str, list[EvidenceItem]] | None = None,  # key: evidence_hash
+        outages: int = 0,
+        changed: frozenset[str] = frozenset(),
+        gate: asyncio.Event | None = None,
+    ) -> None:
+        self._prechecks = dict(prechecks or {})
+        self._evidence = dict(evidence or {})
+        self.outages = outages
+        self._changed = changed
+        self._gate = gate
+        self.calls: list[tuple[str, str]] = []
+
+    async def _enter(self, key: str) -> None:
+        self.calls.append(("read", key))
+        if self._gate is not None:
+            await self._gate.wait()
+        if self.outages > 0:
+            self.outages -= 1
+            raise ContentUnavailable("fake outage")
+
+    async def precheck_input(self, bounty_id: str, submission_id: str) -> PrecheckInput:
+        await self._enter(submission_id)
+        if submission_id not in self._prechecks:
+            raise ContentChanged("unknown submission")
+        return self._prechecks[submission_id]
+
+    async def evidence(self, claim_id: str, evidence_hash: str) -> list[EvidenceItem]:
+        await self._enter(evidence_hash)
+        if evidence_hash in self._changed:
+            raise ContentChanged("evidence changed")
+        return list(self._evidence.get(evidence_hash, []))
