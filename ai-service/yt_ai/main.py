@@ -56,7 +56,7 @@ def create_app(
         stop = asyncio.Event()
         task: asyncio.Task[None] | None = None
         if s.consumer_enabled:
-            task = asyncio.create_task(app.state.engine.run(stop))
+            task = asyncio.create_task(app.state.engine.supervise(stop))
         yield
         stop.set()
         if task is not None:

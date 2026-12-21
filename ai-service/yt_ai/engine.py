@@ -261,6 +261,10 @@ class TaskEngine:
         unknown = set(handlers) - set(TASK_NAMES)
         if unknown:
             raise ValueError(f"handlers for unknown task types: {sorted(unknown)}")
+        budgets = {"precheck": settings.daily_budget_precheck, "summary": settings.daily_budget_summary}
+        unbudgeted = {TASK_NAMES[et] for et in handlers} - set(budgets)
+        if unbudgeted:  # a missing budget would read as 0 and fail every task with BUDGET_EXHAUSTED
+            raise ValueError(f"no daily budget configured for task types: {sorted(unbudgeted)}")
         self._s = settings
         self._validator = validator
         self._provider = provider
@@ -274,27 +278,55 @@ class TaskEngine:
         self.source_topic = ns.topic(TOPIC)
         self.dlq_topic = ns.topic(TOPIC + DLQ_SUFFIX)
         self.results_topic = ns.topic(RESULTS_TOPIC)
-        self.budget = BudgetGuard(
-            {"precheck": settings.daily_budget_precheck, "summary": settings.daily_budget_summary}, clock
-        )
+        self.budget = BudgetGuard(budgets, clock)
         self._wm = Watermark()
         self._done: OrderedDict[str, tuple[OutMessage, ...]] = OrderedDict()
-        self._busy: dict[str, asyncio.Future[None]] = {}
+        self._busy: dict[str, asyncio.Future[tuple[OutMessage, ...] | None]] = {}
         self._inflight: set[asyncio.Task[None]] = set()
         self._consumer: Consumer | None = None
         self.fatal: str | None = None
         self.running = False
         self.counts: dict[str, int] = {"completed": 0, "failed": 0, "invalid": 0, "duplicate": 0}
 
+    # ── supervision ──────────────────────────────────────────────────────────────────────────────────────────────
+    async def supervise(self, stop: asyncio.Event, backoff_s: tuple[float, ...] = (1.0, 5.0, 30.0)) -> None:
+        """Run the engine until `stop`; after a fatal stop (broker did not ack, start failed, engine bug) start it
+        again with a fresh consumer after a backoff. Offsets past the failure were never committed, so the restarted
+        consumer re-reads them. `/readyz` is 503 while the engine is down."""
+        failures = 0
+        while not stop.is_set():
+            try:
+                await self.run(stop)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self._stop_fatal("engine run failed", e)
+            if stop.is_set():
+                return
+            if self.fatal is None:  # run() returned without a fatal error and without stop: start again at once
+                failures = 0
+                continue
+            delay = backoff_s[min(failures, len(backoff_s) - 1)]
+            failures += 1
+            log.warning("task engine restarting", extra={"reason": self.fatal, "delay_s": delay, "restarts": failures})
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=delay)
+            except TimeoutError:
+                pass
+
     # ── main loop ────────────────────────────────────────────────────────────────────────────────────────────────
     async def run(self, stop: asyncio.Event) -> None:
+        self.fatal = None
+        self._wm = Watermark()  # a new consumer gets a new assignment; offsets come from the committed position
         consumer = self._factory(self._s, self._on_revoked)
         self._consumer = consumer
-        await self._publisher.start()
-        await consumer.start()
-        self.running = True
-        log.info("task engine started", extra={"topic": self.source_topic, "workers": self._s.workers})
+        consumer_started = False
         try:
+            await self._publisher.start()
+            await consumer.start()
+            consumer_started = True
+            self.running = True
+            log.info("task engine started", extra={"topic": self.source_topic, "workers": self._s.workers})
             while not stop.is_set() and self.fatal is None:
                 free = self._s.workers - len(self._inflight)
                 if free <= 0:  # pool full: do not fetch, wait for a slot
@@ -313,9 +345,11 @@ class TaskEngine:
         finally:
             self.running = False
             await self._drain()
-            await self._commit()
-            await consumer.stop()
+            if consumer_started:
+                await self._commit()
+                await consumer.stop()
             await self._publisher.stop()
+            self._consumer = None
             log.info("task engine stopped", extra={"fatal": self.fatal, **self.counts})
 
     async def _drain(self) -> None:
@@ -373,7 +407,13 @@ class TaskEngine:
             return
         task = Task.from_event(event)
         while (busy := self._busy.get(task.task_id)) is not None:  # same task already running (duplicate delivery)
-            await asyncio.shield(busy)
+            earlier = await asyncio.shield(busy)
+            if earlier is not None:  # reuse the outcome of the run we waited for: no second model call, no second DLQ
+                self.counts["duplicate"] += 1
+                log.info("duplicate task, shared result sent", extra={"task_id": task.task_id, "task": task.name})
+                for out in earlier:
+                    await self._publisher.send(out)
+                return
         cached = self._done.get(task.task_id)
         if cached is not None:
             self._done.move_to_end(task.task_id)
@@ -382,20 +422,23 @@ class TaskEngine:
             for out in cached:
                 await self._publisher.send(out)
             return
-        fut: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        fut: asyncio.Future[tuple[OutMessage, ...] | None] = asyncio.get_running_loop().create_future()
         self._busy[task.task_id] = fut
+        shared: tuple[OutMessage, ...] | None = None
         try:
             outs, final = await self._execute(task, m)
             for out in outs:
                 await self._publisher.send(out)
+            results = tuple(o for o in outs if o.topic == self.results_topic)
             if final:  # only after the broker acknowledged it (AGENTS.md: record after publish)
-                self._remember(task.task_id, outs)
+                self._remember(task.task_id, results)
+            shared = results or None
         finally:
             del self._busy[task.task_id]
-            fut.set_result(None)
+            fut.set_result(shared)  # None when publishing failed: a waiting duplicate then runs the task itself
 
-    def _remember(self, task_id: str, outs: list[OutMessage]) -> None:
-        self._done[task_id] = tuple(outs)
+    def _remember(self, task_id: str, outs: tuple[OutMessage, ...]) -> None:
+        self._done[task_id] = outs
         while len(self._done) > DONE_CACHE_SIZE:
             self._done.popitem(last=False)
 

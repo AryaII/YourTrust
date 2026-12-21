@@ -55,11 +55,14 @@ class FakeKafka:
         self.started = self.stopped = False
         self.on_revoked: OnRevoked | None = None
         self.fail_commit = False
+        self.fail_start = False
 
     def feed(self, *msgs: Msg) -> None:
         self.queue.extend(msgs)
 
     async def start(self) -> None:
+        if self.fail_start:
+            raise ConnectionError("fake broker unreachable")
         self.started = True
 
     async def stop(self) -> None:

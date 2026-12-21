@@ -30,7 +30,7 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
 | no handler (today: all four task types) | `ai.task_failed` `UNSUPPORTED_TASK` | no | yes |
 | handler bug, or our own event fails the contract | `ai.task_failed` `INTERNAL` (the invalid event is never sent) | yes | yes |
 | message is not a valid task (empty, not JSON, schema, wrong type) | nothing | yes, at once, no retry | yes |
-| broker does not ack a publish | nothing more; the engine stops and `/readyz` answers 503 | no | no (redelivered) |
+| broker does not ack a publish, or the consumer cannot start | nothing more; the engine stops (`/readyz` 503) and `supervise` restarts it after 1, 5, then 30 s | no | no (redelivered) |
 
 - **Watermark**: tasks run concurrently (`YT_AI_WORKERS`); per partition the commit is the lowest unfinished offset,
   so offset N+1 finishing first never commits past N-1. Shutdown stops fetching, waits up to 8 s, commits, closes.

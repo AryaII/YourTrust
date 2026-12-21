@@ -532,3 +532,71 @@ def test_fr_bt_5_task_failed_examples_shape(domain_examples: dict[str, Any], val
     ex["producer"] = "ai-service"
     ex["payload"]["error_code"] = "MODEL_UNAVAILABLE"
     assert validator.errors(ex) == []
+
+
+# ── review follow-ups: supervision, budgets, shared outcome ──────────────────────────────────────────────────────
+def test_fr_bt_5_supervisor_restarts_engine_after_publish_failure() -> None:
+    pub = MemoryPublisher(fail_on=frozenset({RESULTS}))
+    rig = make_rig(pub=pub)
+    rig.kafka.feed(Msg(raw(precheck_task(1)), 0))
+
+    async def go() -> None:
+        stop = asyncio.Event()
+        t = asyncio.create_task(rig.engine.supervise(stop, backoff_s=(0.01,)))
+        await until(lambda: rig.engine.fatal is not None)
+        assert rig.kafka.committed() is None
+        pub.fail_on = frozenset()  # broker is back
+        rig.kafka.feed(Msg(raw(precheck_task(1)), 0))  # the real broker re-delivers the uncommitted offset
+        await until(lambda: len(rig.pub.on(RESULTS)) == 1 and rig.kafka.committed() == 1)
+        assert rig.engine.running and rig.engine.fatal is None
+        stop.set()
+        await asyncio.wait_for(t, 3)
+
+    run(go())
+    assert rig.kafka.committed() == 1
+
+
+def test_fr_bt_5_consumer_start_failure_closes_producer_and_is_retried() -> None:
+    rig = make_rig()
+    rig.kafka.fail_start = True
+
+    async def go() -> None:
+        stop = asyncio.Event()
+        t = asyncio.create_task(rig.engine.supervise(stop, backoff_s=(0.01,)))
+        await until(lambda: rig.engine.fatal is not None and rig.pub.stopped)
+        assert rig.engine.fatal == "engine run failed: ConnectionError" and not rig.engine.running
+        rig.kafka.fail_start = False
+        rig.kafka.feed(Msg(raw(precheck_task(1)), 0))
+        await until(lambda: rig.kafka.committed() == 1)
+        stop.set()
+        await asyncio.wait_for(t, 3)
+
+    run(go())
+    assert len(rig.results()) == 1
+
+
+def test_fr_bt_5_handler_without_budget_is_rejected_at_startup() -> None:
+    with pytest.raises(ValueError, match="budget"):
+        make_rig(handlers={"ai.verify_requested": StubPrecheck()})
+
+
+def test_fr_bt_5_waiting_duplicate_reuses_retryable_failure() -> None:
+    """A duplicate that waited for a run ending in MODEL_UNAVAILABLE reuses that outcome: no second retry cycle and
+    no second DLQ message (the result event is sent again with the same event_id)."""
+    gate = asyncio.Event()
+    rig = make_rig(provider=FakeProvider(script=[Wait(gate, Fail()), Fail(), Fail(), Fail()]))
+    rig.kafka.feed(Msg(raw(precheck_task(1)), 0), Msg(raw(precheck_task(1)), 1))
+
+    async def go() -> None:
+        async def release() -> None:
+            await until(lambda: len(rig.provider.calls) >= 1)
+            await asyncio.sleep(0.01)
+            gate.set()
+
+        await asyncio.gather(run_until(rig, lambda: len(rig.pub.sent) == 3), release())
+
+    run(go())
+    assert len(rig.provider.calls) == 4 and len(rig.dlq()) == 1
+    a, b = rig.pub.on(RESULTS)
+    assert a == b and json.loads(a.value or b"")["payload"]["error_code"] == "MODEL_UNAVAILABLE"
+    assert rig.kafka.committed() == 2

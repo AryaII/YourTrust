@@ -3,6 +3,9 @@
 
 Reads YT_TEST_KAFKA_BROKERS (falls back to YT_KAFKA_BROKERS) and YT_NS. The handler is the engine test stub with the
 fake provider: this proves commit, publish and envelope on a real broker, not model quality.
+It never touches real work in the namespace: it reads with its own throwaway consumer group and hands the engine only
+the message it produced itself (matched by key), so other tasks are neither answered nor committed under the
+production group `<ns>.ai-service`.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from typing import Any
 import pytest
 
 from yt_ai.config import Settings
+from yt_ai.consumer import Consumer, OnRevoked
 from yt_ai.content import FakeContentSource
 from yt_ai.engine import TaskEngine, event_id
 from yt_ai.events import EventValidator
@@ -46,6 +50,29 @@ def _reachable(brokers: list[str]) -> bool:
         except (OSError, ValueError):
             continue
     return False
+
+
+class _OnlyKey:
+    """Wraps a consumer and drops every message whose key is not ours (the group is throwaway, so dropping is safe)."""
+
+    def __init__(self, inner: Any, key: bytes) -> None:
+        self._inner, self._key = inner, key
+
+    async def start(self) -> None:
+        await self._inner.start()
+
+    async def stop(self) -> None:
+        await self._inner.stop()
+
+    async def getmany(
+        self, *partitions: Any, timeout_ms: int = 0, max_records: int | None = None
+    ) -> dict[Any, list[Any]]:
+        batches = await self._inner.getmany(*partitions, timeout_ms=timeout_ms, max_records=max_records)
+        out = {tp: [m for m in msgs if m.key == self._key] for tp, msgs in batches.items()}
+        return {tp: msgs for tp, msgs in out.items() if msgs}
+
+    async def commit(self, offsets: dict[Any, int]) -> None:
+        await self._inner.commit(offsets)
 
 
 def _ulid() -> str:
@@ -88,6 +115,16 @@ async def _round_trip(brokers: list[str], ns_name: str, validator: EventValidato
         finally:
             await producer.stop()
 
+        def factory(_s: Settings, _on_revoked: OnRevoked) -> Consumer:
+            inner = AIOKafkaConsumer(
+                ns.topic("ai.tasks"),
+                bootstrap_servers=",".join(brokers),
+                group_id=ns.group(f"ai-service-it-{tid.lower()}"),  # throwaway group, never the production one
+                enable_auto_commit=False,
+                auto_offset_reset="earliest",  # no race with the produce above; foreign messages are filtered out
+            )
+            return _OnlyKey(inner, tid.encode())
+
         engine = TaskEngine(
             s,
             validator,
@@ -95,6 +132,7 @@ async def _round_trip(brokers: list[str], ns_name: str, validator: EventValidato
             content=FakeContentSource(),
             publisher=KafkaPublisher(s),
             handlers={"ai.precheck_requested": StubPrecheck()},
+            consumer_factory=factory,
         )
         stop = asyncio.Event()
         run = asyncio.create_task(engine.run(stop))
@@ -120,3 +158,4 @@ async def _round_trip(brokers: list[str], ns_name: str, validator: EventValidato
     assert found["event_id"] == event_id("ai.precheck_completed", tid)
     assert validator.errors(found) == []
     assert engine.fatal is None
+    assert engine.counts["completed"] == 1  # only our own task was handled
