@@ -1,9 +1,41 @@
 package vote
 
-import "github.com/AryaII/yourtrust/server/internal/platform/httpx"
+import (
+	"log/slog"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	goredis "github.com/redis/go-redis/v9"
+
+	"github.com/AryaII/yourtrust/server/internal/platform/auth"
+	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
+	"github.com/AryaII/yourtrust/server/internal/platform/idempotency"
+	"github.com/AryaII/yourtrust/server/internal/platform/ns"
+	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
+)
+
+// Deps are the handles the vote module needs; cmd/api builds them.
+type Deps struct {
+	Pool   *pgxpool.Pool
+	Redis  *goredis.Client // optional: in-flight idempotency marks (the SETNX pre-check of E33)
+	NS     ns.NS
+	Clock  clock.Clock
+	Gates  auth.Gates // castVote, removeLike: Active (a banned account gets 403 ACCOUNT_BANNED)
+	Log    *slog.Logger
+	Claims Claims // claim.Directory in production, adapted in cmd/api
+}
+
+// NewService builds the vote service from deps.
+func NewService(d Deps) *Service {
+	return &Service{Clock: d.Clock, Claims: d.Claims, Out: outbox.Writer{Producer: outbox.ProducerServer, Clock: d.Clock}}
+}
 
 // Module returns the registration of this module; cmd/api mounts it.
-func Module() httpx.Module { return httpx.Module{Name: "vote", Register: register} }
-
-// register adds this module's routes. Phase 0: none.
-func register(_ *httpx.Routes) {}
+func Module(d Deps) httpx.Module {
+	h := &handlers{
+		svc:  NewService(d),
+		pool: d.Pool,
+		idem: &idempotency.Service{Pool: d.Pool, Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
+	}
+	return httpx.Module{Name: "vote", Register: func(r *httpx.Routes) { h.routes(r, d.Gates) }}
+}

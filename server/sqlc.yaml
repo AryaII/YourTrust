@@ -83,3 +83,11 @@ sql:
         <<: *gogen
         package: claimdb
         out: internal/claim/claimdb
+  - engine: postgresql
+    schema: ../db/migrations
+    queries: internal/vote/queries
+    gen:
+      go:
+        <<: *gogen
+        package: votedb
+        out: internal/vote/votedb

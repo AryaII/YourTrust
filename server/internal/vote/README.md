@@ -1,0 +1,40 @@
+# internal/vote — likes and credibility votes (agent B)
+
+Contracts: PRD 3.2 / 8 (FR-CL-4, E33, E34), `docs/conventions.md` §6 (idempotency), §7 (bans),
+`api/openapi.yaml` operations `castVote`, `removeLike` (schemas `VoteRequest`, `MyVotes`, `ClaimStats`),
+`events/schemas/domain-events.v1.json` (`vote.cast`). Table owned here: `votes`. Queries: `queries/vote.sql` → `votedb`.
+Open questions: `docs/contract-issues.md` CI-B-003.
+
+## Endpoints
+
+| Operation | Route | Notes |
+|---|---|---|
+| `castVote` | `POST /api/v1/claims/{claim_id}/votes` | `gates.Active()`, `Idempotency-Key`. Body `{kind, value}`: `like` → `like`, `credibility` → `credible` or `not_credible`. AI account → 403 `FORBIDDEN`; bad id or body → 400; unknown claim → 404; folded → 409 `CLAIM_FOLDED` "该说法已折叠" (E34). 200 `MyVotes` |
+| `removeLike` | `DELETE /api/v1/claims/{claim_id}/votes/like` | `gates.Active()`, no key (deleting twice gives the same state). Unknown or malformed id → 404. Allowed on a folded claim (CI-B-003). 200 `MyVotes` |
+
+## How it works
+
+- **One vote per kind (E33).** `INSERT … ON CONFLICT ON CONSTRAINT uq_votes DO UPDATE … WHERE value <> new value`:
+  PostgreSQL's unique key decides, so concurrent duplicates leave one row. A different value replaces the old one;
+  the same value changes nothing and writes no event. Redis takes part only through `platform/idempotency` (the SETNX
+  in-flight mark on the same key); when Redis is down the flow runs on PostgreSQL alone.
+- **Folded claims (E34).** The claim is read through `Claims` (declared in `api.go`, implemented by `claim.Directory`
+  and adapted in `cmd/api/vote_claims.go`) on the vote's transaction, `FOR SHARE`: a fold that runs at the same time
+  waits for the vote, and a vote after the fold sees `folded`.
+- **Events.** Every change writes `vote.cast` (`claim_id`, `user_id`, `kind`, `removed`) to the outbox in the same
+  transaction. The value is never in the event or in a log line.
+- **Stats (FR-CL-4: within 5 s).** `Reader.Stats` counts the rows (`count(*) FILTER …` on the `claim_id` prefix of
+  `uq_votes`), so a change is visible as soon as it commits. `Reader.Mine` gives a user's `MyVotes`. Both are in
+  `api.go` for `getClaim` (FR-CL-3). The vote does not update the `claims` row (no hot row under concurrent votes);
+  `claims.vote_count` is rebuilt by the hot-list job (FR-CL-1). A Redis counter cache comes with NFR-CACHE.
+- No second pool connection inside the transaction: the claim read, the upsert, the outbox row and the `MyVotes`
+  read all run on the same `tx`.
+
+## Tests
+
+`make test-fr FR=FR-CL-4`: `TestFR_CL_4_*` — unit: `ParseRequest`; integration: cast and change with stats and
+events, `removeLike`, E33 (100 parallel identical calls with separate keys, 100 flipping calls, 100 calls with one
+key), E34 (table-driven folded claim; a fold that holds the row makes the vote wait and then refuse), refusals (no
+token, bad token, banned, AI account, no key, bad body, bad or unknown id), pool of 2 with 12 concurrent requests,
+Redis failing every command, no vote value or token in the logs. `cmd/api`: `TestFR_CL_4_VoteClaimsAdapter_Integration`
+and `TestCI_B_001_BannedWritesRefused_Integration` (production wiring).

@@ -1,0 +1,64 @@
+package vote
+
+// api.go is the only part of this package other modules may use (make lint-deps). It also declares what this module
+// needs from others; cmd/api fills it in, so vote never reads another module's tables (AGENTS.md §3).
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
+	"github.com/AryaII/yourtrust/server/internal/vote/votedb"
+)
+
+// ErrClaimNotFound is what a Claims implementation returns for an unknown claim id.
+var ErrClaimNotFound = errors.New("claim not found")
+
+// ClaimInfo is what vote needs to know about a claim before it writes a vote.
+type ClaimInfo struct {
+	Folded bool // E34: a folded claim takes no votes
+}
+
+// Claims reads a claim on the caller's transaction and keeps its row locked FOR SHARE until tx ends, so a fold that
+// runs at the same time cannot slip between the check and the vote (module claim owns the claims table; cmd/api
+// adapts claim.Directory).
+type Claims interface {
+	Claim(ctx context.Context, tx pgx.Tx, claimID string) (ClaimInfo, error)
+}
+
+// Reader gives other modules the vote data of a claim (getClaim, FR-CL-3). It runs on the caller's querier: a pool
+// for a plain read, or the caller's transaction (never a second connection inside one, AGENTS.md §8).
+type Reader struct{}
+
+// Stats counts the votes of claimID from the rows (PostgreSQL is the truth). A changed vote is visible as soon as
+// its transaction commits, well inside the 5 seconds of FR-CL-4. Showing the stats only to a user who has cast a
+// credibility vote (spec 8.1) is the caller's rule.
+func (Reader) Stats(ctx context.Context, q votedb.DBTX, claimID string) (oapi.ClaimStats, error) {
+	r, err := votedb.New(q).VoteStats(ctx, claimID)
+	if err != nil {
+		return oapi.ClaimStats{}, fmt.Errorf("vote stats %s: %w", claimID, err)
+	}
+	return oapi.ClaimStats{LikeCount: int(r.LikeCount), CredibleCount: int(r.CredibleCount), NotCredibleCount: int(r.NotCredibleCount)}, nil
+}
+
+// Mine returns userID's votes on claimID (like false and credibility null when there are none).
+func (Reader) Mine(ctx context.Context, q votedb.DBTX, claimID, userID string) (oapi.MyVotes, error) {
+	rows, err := votedb.New(q).MyVotes(ctx, votedb.MyVotesParams{ClaimID: claimID, UserID: userID})
+	if err != nil {
+		return oapi.MyVotes{}, fmt.Errorf("my votes %s: %w", claimID, err)
+	}
+	var m oapi.MyVotes
+	for _, r := range rows {
+		switch r.Kind {
+		case KindLike:
+			m.Like = true
+		case KindCredibility:
+			c := oapi.MyVotesCredibility(r.Value)
+			m.Credibility = &c
+		}
+	}
+	return m, nil
+}

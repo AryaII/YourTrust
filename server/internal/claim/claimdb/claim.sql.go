@@ -56,6 +56,31 @@ func (q *Queries) CountSearchClaims(ctx context.Context, arg CountSearchClaimsPa
 	return count, err
 }
 
+const getClaimForShare = `-- name: GetClaimForShare :one
+SELECT id, creator_id, domain::text AS domain, status FROM claims WHERE id = $1 FOR SHARE
+`
+
+type GetClaimForShareRow struct {
+	ID        string
+	CreatorID string
+	Domain    string
+	Status    string
+}
+
+// Directory.Claim (api.go): FOR SHARE, so a fold that runs at the same time waits until the caller's write (a vote,
+// later a comment or evidence) commits or rolls back, and a write that comes after the fold sees status folded (E34).
+func (q *Queries) GetClaimForShare(ctx context.Context, id string) (GetClaimForShareRow, error) {
+	row := q.db.QueryRow(ctx, getClaimForShare, id)
+	var i GetClaimForShareRow
+	err := row.Scan(
+		&i.ID,
+		&i.CreatorID,
+		&i.Domain,
+		&i.Status,
+	)
+	return i, err
+}
+
 const insertClaim = `-- name: InsertClaim :one
 
 INSERT INTO claims (id, title, domain, creator_id, last_activity_at, created_at, updated_at)

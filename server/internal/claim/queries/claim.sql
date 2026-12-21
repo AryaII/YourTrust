@@ -57,3 +57,8 @@ SELECT count(*)
 FROM claims
 WHERE status = 'normal'
   AND (sqlc.narg('domain')::text IS NULL OR domain::text = sqlc.narg('domain')::text);
+
+-- name: GetClaimForShare :one
+-- Directory.Claim (api.go): FOR SHARE, so a fold that runs at the same time waits until the caller's write (a vote,
+-- later a comment or evidence) commits or rolls back, and a write that comes after the fold sees status folded (E34).
+SELECT id, creator_id, domain::text AS domain, status FROM claims WHERE id = @id FOR SHARE;
