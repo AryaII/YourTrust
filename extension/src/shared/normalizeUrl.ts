@@ -43,7 +43,9 @@ export function normalizeUrl(
   const host = u.hostname.replace(/^(www\.)+/, '');
   if (!host) return { ok: false, error: 'invalid_url' }; // rule 3 can leave no host (https://www./a)
   const port = u.port && u.port !== DEFAULT_PORT[u.protocol] ? `:${u.port}` : '';
-  const path = u.pathname.replace(/\/+$/, '');
+  // '^' is in the WHATWG path percent-encode set since 2024-12 (whatwg/url#846). Engines older than that keep it,
+  // so encode it here (rule 8) and every engine gives the same url_hash.
+  const path = u.pathname.replace(/\^/g, '%5E').replace(/\/+$/, '');
 
   // Work on the raw query text so that kept parameters are byte-for-byte unchanged (URLSearchParams would re-encode).
   const query = u.search.startsWith('?') ? u.search.slice(1) : '';

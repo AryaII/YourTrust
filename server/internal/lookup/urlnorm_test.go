@@ -54,7 +54,7 @@ func TestFR_PL_1_URLNormalizeWHATWG(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://my_host.example.com/x":         "https://my_host.example.com/x", // underscore: no STD3 rules
 		"https://ab--cd.example.com/":           "https://ab--cd.example.com",    // CheckHyphens=false
-		"https://example.com/a|b^c":             "https://example.com/a|b^c",     // not in the path percent-encode set
+		"https://example.com/a|b^c":             "https://example.com/a|b%5Ec",   // | stays, ^ is in the path percent-encode set
 		"https://example.com/a%zz":              "https://example.com/a%zz",      // stray % kept
 		`https://example.com\a\b`:               "https://example.com/a/b",       // \ is a separator in special URLs
 		"https://example.com/a/./b/../c":        "https://example.com/a/c",

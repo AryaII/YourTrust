@@ -8,7 +8,7 @@
     "5. Default ports are removed (80 for http, 443 for https); other ports are kept.",
     "6. The fragment (#...) is removed.",
     "7. Query: split the raw query on '&', drop empty parts; the key is the raw text before the first '='. A part is removed when its lower-cased key starts with 'utm_' or equals one of spm, fbclid, gclid, from, share_token (config_params lookup.strip_params). Kept parts are NOT decoded or re-encoded, and are sorted by plain string comparison of (key, whole part). No parts left -> no '?'.",
-    "8. Path: percent-encoded as by the WHATWG URL parser (non-ASCII -> UTF-8 %XX, upper-case hex); case is kept; all trailing '/' are removed, so the root path becomes empty (https://example.com).",
+    "8. Path: percent-encoded as by the WHATWG URL parser (non-ASCII -> UTF-8 %XX, upper-case hex); case is kept; all trailing '/' are removed, so the root path becomes empty (https://example.com). '^' is written as %5E (it is in the WHATWG path percent-encode set since December 2024, whatwg/url#846; browsers do it, and the Go and TypeScript code do it themselves so that older engines agree), '|' is kept.",
     "9. The result must be at most 2048 characters, otherwise error too_long.",
     "10. For everything the rules above do not spell out, the browser URL parser (WHATWG, `new URL`) is the reference: backslash is a path separator, dot segments are resolved, path and query use the WHATWG percent-encode sets, numeric hosts are IPv4 numbers, IPv6 is written lower-case and compressed, tab and newline are removed anywhere, leading and trailing C0 controls and spaces are stripped (CI-B-002).",
     "url_hash = lowercase hex SHA-256 of the normalised URL (UTF-8). domain_hash = first 16 hex chars of SHA-256 of the normalised host (no port). An IPv6 host is hashed without its square brackets, although the normalised URL keeps them."
@@ -270,9 +270,9 @@
     },
     {
       "input": "https://example.com/a|b^c",
-      "note": "| and ^ are not in the WHATWG path percent-encode set",
-      "normalized": "https://example.com/a|b^c",
-      "url_hash": "5e07315c77510b78bd3e5db99ef9731779a25e9ea1eb02bb6dd931e20540abbf",
+      "note": "| is not in the WHATWG path percent-encode set and stays; ^ is (whatwg/url#846, 2024) and becomes %5E",
+      "normalized": "https://example.com/a|b%5Ec",
+      "url_hash": "a65819b76a7ea95d2ae01d12fb87107902b2ce9803bff9b4c18cb48e8859a6ed",
       "domain_hash": "a379a6f6eeafb9a5"
     },
     {
