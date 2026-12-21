@@ -6,6 +6,9 @@ Why you start now: M3 needs only the frozen contracts in `events/` and `api/`, p
 
 Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-3, E4, E54, E57, E58, E61, the §9 AI row), `docs/spec/architecture.md` §10, `docs/spec/milestone-plan.md` (M3), `events/topics.yaml`, `events/schemas/envelope.v1.json`, `events/schemas/domain-events.v1.json`, `events/examples/domain.examples.json`, `api/ai-service.openapi.yaml`, and the existing code: `ai-service/README.md`, `ai-service/yt_ai/consumer.py`, `ai-service/yt_ai/events.py`, `ai-service/yt_ai/config.py`, `ai-service/yt_ai/providers/base.py`, `ai-service/yt_ai/providers/fake.py`, `ai-service/tests/test_consumer.py`.
 
+## Update (owner, 2026-12-22): CI-D-001 is decided
+See `docs/contract-issues.md`. Keep the fake content source until the internal API is in the contract.
+
 ## What exists today (Phase 0 skeleton)
 
 - `Provider` interface (model calls only), `FakeProvider` (canned output per task name), and `qwen`/`anthropic` stubs that raise `ProviderError`.
