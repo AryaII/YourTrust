@@ -535,7 +535,10 @@ func TestFR_CL_5_EvidencePoolOfTwo_Integration(t *testing.T) {
 	h := newHarness(t, 2, nil)
 	u := h.user()
 	c := testenv.NewClaim(t, h.pool, h.user(), false).ID
-	key := h.mats.put(u, "image/jpeg", 100)
+	keys := make([]string, 12) // one object per evidence item: an object backs at most one (CI-B-006 (5))
+	for i := range keys {
+		keys[i] = h.mats.put(u, "image/jpeg", 100)
+	}
 	var wg sync.WaitGroup
 	codes := make(chan int, 24)
 	for i := 0; i < 12; i++ {
@@ -544,7 +547,7 @@ func TestFR_CL_5_EvidencePoolOfTwo_Integration(t *testing.T) {
 			defer wg.Done()
 			b := linkEvidence(fmt.Sprintf("并发证据 %d", i))
 			if i%2 == 0 {
-				b["material_keys"] = []string{key}
+				b["material_keys"] = []string{keys[i]}
 			}
 			codes <- h.evidence(u, c, "", b).Code
 		}(i)
@@ -571,4 +574,47 @@ func TestFR_CL_5_EvidencePoolOfTwo_Integration(t *testing.T) {
 	}
 	require.Equal(t, 12, created)
 	require.Equal(t, 12, h.count(`SELECT count(*) FROM evidences WHERE claim_id = $1`, c))
+}
+
+// TestFR_CL_5_MaterialUsedOnce_Integration (CI-B-006 (5), migration 0003): an uploaded object backs at most one
+// evidence item. A second use, on the same or another claim, is 400 material_used on material_keys (not 500) and
+// stores nothing; 10 racing requests (separate idempotency keys) for one object leave exactly one evidence item.
+func TestFR_CL_5_MaterialUsedOnce_Integration(t *testing.T) {
+	h := newHarness(t, 0, nil)
+	u := h.user()
+	c1 := testenv.NewClaim(t, h.pool, h.user(), false).ID
+	c2 := testenv.NewClaim(t, h.pool, h.user(), false).ID
+	key := h.mats.put(u, "image/png", 10)
+	body := map[string]any{"stance": "refute", "body": "同一张截图", "material_keys": []string{key}}
+	require.Equal(t, http.StatusCreated, h.evidence(u, c1, "", body).Code)
+	for _, c := range []string{c1, c2} {
+		w := h.evidence(u, c, "", body)
+		require.Equal(t, map[string]string{"material_keys": "material_used"}, ruleOf(t, w))
+		require.Equal(t, "该材料已用于其他证据，请重新上传", errorOf(t, w).Message)
+	}
+	require.Equal(t, 0, h.count(`SELECT count(*) FROM evidences WHERE claim_id = $1`, c2))
+	require.Equal(t, 1, h.count(`SELECT count(*) FROM evidence_materials WHERE object_key = $1`, key))
+
+	race := h.mats.put(u, "image/png", 10)
+	codes := make([]int, 10)
+	var wg sync.WaitGroup
+	for i := range codes {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			codes[i] = h.evidence(u, c2, "", map[string]any{"stance": "support", "body": fmt.Sprintf("抢同一个材料 %d", i), "material_keys": []string{race}}).Code
+		}(i)
+	}
+	wg.Wait()
+	won := 0
+	for _, code := range codes {
+		require.Contains(t, []int{http.StatusCreated, http.StatusBadRequest}, code)
+		if code == http.StatusCreated {
+			won++
+		}
+	}
+	require.Equal(t, 1, won, "exactly one request gets the object")
+	require.Equal(t, 1, h.count(`SELECT count(*) FROM evidence_materials WHERE object_key = $1`, race))
+	require.Equal(t, 1, h.count(`SELECT count(*) FROM evidences WHERE claim_id = $1`, c2))
+	require.Len(t, h.outbox(c2), 1, "the losers wrote no event")
 }

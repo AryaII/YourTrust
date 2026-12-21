@@ -49,6 +49,13 @@ type harness struct {
 // account.Directory. search, when set, is the primary searcher (E36 tests).
 func newHarness(t *testing.T, maxConns int32, search Searcher) *harness {
 	t.Helper()
+	return newHarnessStore(t, maxConns, search, nil)
+}
+
+// newHarnessStore is newHarness with store as the object store (MaterialVerifier and Uploader); nil = the fake store,
+// with no Uploader (presignUpload 503).
+func newHarnessStore(t *testing.T, maxConns int32, search Searcher, store *MinIOMaterials) *harness {
+	t.Helper()
 	pool := testenv.PG(t) // skips without YT_TEST_PG_DSN, migrates up once
 	if maxConns > 0 {
 		cfg, err := pgxpool.ParseConfig(os.Getenv("YT_TEST_PG_DSN"))
@@ -63,11 +70,15 @@ func newHarness(t *testing.T, maxConns int32, search Searcher) *harness {
 	log := logging.NewTo(io.Discard, "api-server", "error")
 	accts := &authtest.Accounts{}
 	mats := &fakeMaterials{objects: map[string]fakeObject{}}
-	e := httpx.NewEngine(log)
-	httpx.Mount(e, []httpx.Module{Module(Deps{
+	d := Deps{
 		Pool: pool, Redis: rdb, NS: n, Clock: clk, Gates: authtest.Gates(accts), Log: log, Users: account.Directory{},
 		Votes: votesAdapter{}, Search: search, Materials: mats,
-	})})
+	}
+	if store != nil {
+		d.Materials, d.Uploads = store, store
+	}
+	e := httpx.NewEngine(log)
+	httpx.Mount(e, []httpx.Module{Module(d)})
 	return &harness{t: t, pool: pool, clk: clk, e: e, accts: accts, mats: mats}
 }
 

@@ -57,6 +57,7 @@ type Service struct {
 	Out       outbox.Writer
 	Search    Searcher
 	Materials MaterialVerifier // createEvidence, listEvidences (FR-CL-5)
+	Uploads   Uploader         // presignUpload; nil = no object store (503)
 }
 
 // SearchConfig is read before any transaction opens (AGENTS.md §8: a params cache miss takes a pool connection).

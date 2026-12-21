@@ -63,9 +63,25 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   events. `tips_total` is 0 until A provides a tips reader (tipEvidence, M5, CI-B-006).
 - **MaterialVerifier** (`api.go`): `Verify(ctx, userID, keys)` → mime and size per key, or `ErrMaterialInvalid` /
   `ErrMaterialsUnavailable` (both 400 on `material_keys`; conventions §4 keeps 422 for key reuse); `DownloadURL(key)`
-  for `MaterialRef.download_url`. Production uses `NoMaterials` (refuses every material) until `presignUpload` and the
-  MinIO verifier ship as the next PR (owner decision 2026-12-22, CI-B-006); module bounty may use it through
-  `cmd/api` (CI-A-004 (4)).
+  for `MaterialRef.download_url`. Module bounty may use it through `cmd/api` (CI-A-004 (4)).
+- **Object store** (`objstore.go`, `upload.go`, CI-B-006 (4)): `MinIOMaterials` is the production `MaterialVerifier`
+  and `Uploader`, in bucket `<ns>-yt-materials`. Keys are `evidence/<user_id>/<ulid>`; the uploader is the key prefix
+  only. `presignUpload` (`Active`, stores nothing) validates `PresignRequest` and signs a PUT valid 15 minutes with
+  `Content-Type`, `Content-Length` and `If-None-Match: *` as signed headers, so MinIO itself refuses another type or
+  size, and the link writes once (a second PUT is 412: the file cannot be swapped after `Verify`). `Verify` (3 s
+  timeout for all keys) checks the prefix, then `StatObject` (1 byte to 10 MB, one of the four types) and the first
+  512 bytes of that same version (`If-Match` on the stat's ETag) against the declared type (an HTML page labelled
+  `image/png` is refused); a missing object is `ErrMaterialInvalid`, a store that does not answer is
+  `ErrMaterialsUnavailable` (its cause is logged at warn; the client sees 400). At startup `cmd/api` checks that the
+  bucket exists and logs an error if not (not fatal). Links are signed by a second client
+  on `YT_MINIO_PUBLIC_ENDPOINT` (default `YT_MINIO_ENDPOINT`) with the region set (`YT_MINIO_REGION`, default
+  `us-east-1`) and path-style lookup, so signing never sends a request. `cmd/api/materials.go` reads the variables
+  (`platform/config` holds only the endpoint, CI-B-007); without endpoint and credentials it wires `NoMaterials` and
+  no `Uploader`: materials are refused and `presignUpload` answers 503 (degrade, architecture 11.3).
+- **One object, one evidence item** (CI-B-006 (5), migration `0003`): `uq_evidence_materials_object_key`. A second
+  use, also by two racing requests that both passed `Verify`, is 400 `material_used` on `material_keys`. The
+  migration keeps duplicate rows that development databases already hold: the oldest row per key keeps it, the others
+  get `#dup-<id>` (no valid key contains `#`), and the down file restores them.
 - **Cross-module**: `api.go` declares `UserDirectory` (`cmd/api` passes `account.Directory{}`) and `Votes` (`cmd/api`
   passes `claimVotes`, an adapter over `vote.Reader`). This module never reads `users` or `votes` itself.
 
@@ -87,6 +103,13 @@ wiring), `TestFR_CL_3_ClaimPagePoolOfTwo_Integration` (pool of 2 with the pool-b
 errors, `NoMaterials` and the 400 mapping, `source_type`; integration: create with a link and with materials, materials
 refused (foreign key, store unavailable), E31, E52, E32 link never fetched, E34 on a folded claim and a fold racing
 the evidence, idempotent replay and 12-way race, list paging and folded evidence, pool of 2 with 24 concurrent
-requests). `cmd/api`: `TestFR_CL_5_EvidenceProductionWiring_Integration` (`NoMaterials` on the real wiring) and
-`createEvidence` in `TestCI_B_001_BannedWritesRefused_Integration`. FR-CL-5 `passes` stays false until material
-evidence works against real MinIO (owner, 2026-12-22).
+requests, one object used once and 10 requests racing for one object, migration 0003 on duplicate keys in a scratch
+schema). Unit tests of the store need no MinIO: key format and owner, configuration and endpoints, local signing
+(signed headers, 15 minutes, public host), an unreachable store, content sniffing, `ParsePresign`. Against the real
+MinIO (`YT_TEST_MINIO_ENDPOINT`; they skip without it, as in CI): upload and verify for the four types with the
+download returning the same bytes, the signed type, size and `If-None-Match` enforced by MinIO (a second PUT on the
+same link is 412 and the first file stays), refusals (disguised HTML, SVG, empty,
+10 MB + 1 byte, another user's object, missing), and the end-to-end flow through the HTTP API. These tests delete the objects they store. `cmd/api`:
+`TestFR_CL_5_EvidenceProductionWiring_Integration` (no store: materials refused, presign 503),
+`TestFR_CL_5_MaterialsProductionWiring_Integration` (MinIO from the variables) and `createEvidence`,
+`presignUpload` in `TestCI_B_001_BannedWritesRefused_Integration`.
