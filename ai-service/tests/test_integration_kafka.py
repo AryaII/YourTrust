@@ -1,8 +1,9 @@
-"""FR-BT-5 part 1, through the real broker: ai.precheck_requested on `<ns>.ai.tasks` -> ai.precheck_completed on
+"""FR-BT-5, through the real broker: ai.precheck_requested on `<ns>.ai.tasks` -> ai.precheck_completed on
 `<ns>.ai.results`. Marked `integration` (run by `make test-int`); skipped when no broker answers within 2 s.
 
-Reads YT_TEST_KAFKA_BROKERS (falls back to YT_KAFKA_BROKERS) and YT_NS. The handler is the engine test stub with the
-fake provider: this proves commit, publish and envelope on a real broker, not model quality.
+Reads YT_TEST_KAFKA_BROKERS (falls back to YT_KAFKA_BROKERS) and YT_NS. The handler is the real pre-check handler with
+the fake provider and a fake content source: this proves commit, publish and envelope on a real broker, not model
+quality.
 It never touches real work in the namespace: it reads with its own throwaway consumer group and hands the engine only
 the message it produced itself (matched by key), so other tasks are neither answered nor committed under the
 production group `<ns>.ai-service`.
@@ -21,15 +22,16 @@ import pytest
 
 from yt_ai.config import Settings
 from yt_ai.consumer import Consumer, OnRevoked
-from yt_ai.content import FakeContentSource
+from yt_ai.content import FakeContentSource, PrecheckInput
 from yt_ai.engine import TaskEngine, event_id
 from yt_ai.events import EventValidator
 from yt_ai.ns import NS
 from yt_ai.providers import FakeProvider
 from yt_ai.publisher import KafkaPublisher
+from yt_ai.tasks.precheck import handle_precheck
 
 from .conftest import SCHEMAS
-from .engine_kit import PASS, StubPrecheck, precheck_task
+from .engine_kit import PASS, precheck_task
 
 pytestmark = pytest.mark.integration
 
@@ -94,7 +96,8 @@ async def _round_trip(brokers: list[str], ns_name: str, validator: EventValidato
     task = precheck_task(1)
     tid = _ulid()
     task["aggregate_id"] = tid
-    task["payload"].update(task_id=tid, bounty_id=tid, submission_id=tid)
+    sid = tid
+    task["payload"].update(task_id=tid, bounty_id=tid, submission_id=sid)
 
     reader = AIOKafkaConsumer(bootstrap_servers=",".join(brokers), enable_auto_commit=False)
     await reader.start()
@@ -129,9 +132,9 @@ async def _round_trip(brokers: list[str], ns_name: str, validator: EventValidato
             s,
             validator,
             provider=FakeProvider(canned={"precheck": PASS}),
-            content=FakeContentSource(),
+            content=FakeContentSource(prechecks={sid: PrecheckInput("提供 2 个可靠来源。", "来源一、来源二。")}),
             publisher=KafkaPublisher(s),
-            handlers={"ai.precheck_requested": StubPrecheck()},
+            handlers={"ai.precheck_requested": handle_precheck},
             consumer_factory=factory,
         )
         stop = asyncio.Event()
@@ -155,6 +158,7 @@ async def _round_trip(brokers: list[str], ns_name: str, validator: EventValidato
 
     assert found is not None
     assert found["event_type"] == "ai.precheck_completed" and found["producer"] == "ai-service"
+    assert found["payload"]["result"] == "pass" and found["payload"]["submission_id"] == sid
     assert found["event_id"] == event_id("ai.precheck_completed", tid)
     assert validator.errors(found) == []
     assert engine.fatal is None
