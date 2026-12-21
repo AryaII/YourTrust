@@ -1665,8 +1665,19 @@
         "python": "test_nfr_conc",
         "ts": "describe('NFR-CONC'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "fcb7403",
+        "tests": [
+          "TestNfrConc_ContestedStates_Integration",
+          "TestNfrConc_100Takes_Integration",
+          "TestNfrConc_SameKeyBurst_Integration",
+          "TestNfrConc_MutualAccepts_Integration",
+          "TestNfrConc_RingLifecycles_Integration"
+        ],
+        "output": "go test -tags integration -race -count=3 -run 'TestNfrConc' ./internal/bounty/ -> ok internal/bounty 75.4s (5 tests x3, 0 FAIL); -v run: 100 concurrent takes on a 10-connection pool map[200:1 409 BOUNTY_ALREADY_TAKEN:99] in 130 ms (redis) / 141 ms (no redis); 7 contested states x 12 rounds, every winning branch reached (e.g. submit vs expiry submitted:5 deadline_missed:7, accept vs auto-accept accepted:8 auto_accepted:4); same-key burst x20: one execution (no redis 20 x 200); mutual accepts 20 rounds both 200 (fails with the PostAll union lock removed by hand); 16 ring lifecycles on a 4-connection pool 671 ms. After merging origin/main: go test -p 1 -race -tags integration -run 'Integration|FR_' ./... ok. make test-fr FR=NFR-CONC cannot reach the TestNfrConc names (CI-A-007)",
+        "journal": "docs/journal/entries/20261222-0600-a-ledger-nfr-conc-suite.md"
+      }
     },
     {
       "id": "NFR-CONS",
