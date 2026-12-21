@@ -10,6 +10,18 @@ import (
 	"time"
 )
 
+const countActiveEvidences = `-- name: CountActiveEvidences :one
+SELECT count(*) FROM evidences WHERE claim_id = $1 AND status = 'active'
+`
+
+// evidence_count of getClaim (idx_evidences_claim).
+func (q *Queries) CountActiveEvidences(ctx context.Context, claimID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countActiveEvidences, claimID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countClaimSources = `-- name: CountClaimSources :one
 SELECT count(*) FROM claim_sources WHERE claim_id = $1
 `
@@ -54,6 +66,63 @@ func (q *Queries) CountSearchClaims(ctx context.Context, arg CountSearchClaimsPa
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const countVisibleComments = `-- name: CountVisibleComments :one
+SELECT count(*) FROM comments WHERE claim_id = $1 AND status = 'visible'
+`
+
+// comment_count of getClaim and total of listComments: folded comments are not shown (idx_comments_claim).
+func (q *Queries) CountVisibleComments(ctx context.Context, claimID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countVisibleComments, claimID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const getClaim = `-- name: GetClaim :one
+SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count, comment_count,
+       hot_score, last_activity_at, created_at, creator_id
+FROM claims
+WHERE id = $1
+`
+
+type GetClaimRow struct {
+	ID             string
+	Title          string
+	Domain         string
+	Status         string
+	VerdictState   string
+	Verdict        *string
+	VoteCount      int32
+	EvidenceCount  int32
+	CommentCount   int32
+	HotScore       float64
+	LastActivityAt time.Time
+	CreatedAt      time.Time
+	CreatorID      string
+}
+
+// getClaim (FR-CL-3): the whole row, no lock (a read-only snapshot).
+func (q *Queries) GetClaim(ctx context.Context, id string) (GetClaimRow, error) {
+	row := q.db.QueryRow(ctx, getClaim, id)
+	var i GetClaimRow
+	err := row.Scan(
+		&i.ID,
+		&i.Title,
+		&i.Domain,
+		&i.Status,
+		&i.VerdictState,
+		&i.Verdict,
+		&i.VoteCount,
+		&i.EvidenceCount,
+		&i.CommentCount,
+		&i.HotScore,
+		&i.LastActivityAt,
+		&i.CreatedAt,
+		&i.CreatorID,
+	)
+	return i, err
 }
 
 const getClaimForShare = `-- name: GetClaimForShare :one
@@ -170,6 +239,47 @@ func (q *Queries) InsertClaimSource(ctx context.Context, arg InsertClaimSourcePa
 	return result.RowsAffected(), nil
 }
 
+const insertComment = `-- name: InsertComment :one
+INSERT INTO comments (id, claim_id, user_id, body, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $5)
+RETURNING id, claim_id, user_id, body, created_at
+`
+
+type InsertCommentParams struct {
+	ID      string
+	ClaimID string
+	UserID  string
+	Body    string
+	Now     time.Time
+}
+
+type InsertCommentRow struct {
+	ID        string
+	ClaimID   string
+	UserID    string
+	Body      string
+	CreatedAt time.Time
+}
+
+func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (InsertCommentRow, error) {
+	row := q.db.QueryRow(ctx, insertComment,
+		arg.ID,
+		arg.ClaimID,
+		arg.UserID,
+		arg.Body,
+		arg.Now,
+	)
+	var i InsertCommentRow
+	err := row.Scan(
+		&i.ID,
+		&i.ClaimID,
+		&i.UserID,
+		&i.Body,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const latestClaims = `-- name: LatestClaims :many
 SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count, comment_count,
        hot_score, last_activity_at, created_at
@@ -223,6 +333,55 @@ func (q *Queries) LatestClaims(ctx context.Context, arg LatestClaimsParams) ([]L
 			&i.CommentCount,
 			&i.HotScore,
 			&i.LastActivityAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVisibleComments = `-- name: ListVisibleComments :many
+SELECT id, claim_id, user_id, body, created_at
+FROM comments
+WHERE claim_id = $1 AND status = 'visible'
+ORDER BY created_at DESC, id DESC
+LIMIT $3 OFFSET $2
+`
+
+type ListVisibleCommentsParams struct {
+	ClaimID string
+	Off     int32
+	Lim     int32
+}
+
+type ListVisibleCommentsRow struct {
+	ID        string
+	ClaimID   string
+	UserID    string
+	Body      string
+	CreatedAt time.Time
+}
+
+// listComments: newest first (idx_comments_claim), ties by id so pages never overlap.
+func (q *Queries) ListVisibleComments(ctx context.Context, arg ListVisibleCommentsParams) ([]ListVisibleCommentsRow, error) {
+	rows, err := q.db.Query(ctx, listVisibleComments, arg.ClaimID, arg.Off, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListVisibleCommentsRow
+	for rows.Next() {
+		var i ListVisibleCommentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ClaimID,
+			&i.UserID,
+			&i.Body,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err

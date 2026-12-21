@@ -232,8 +232,31 @@
         "python": "test_fr_cl_3",
         "ts": "describe('FR-CL-3'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "8c1e5bca56012133ed7e990b19043bf0bd10a276",
+        "tests": [
+          "TestFR_CL_3_ParseComment",
+          "TestFR_CL_3_AllowedActions",
+          "TestFR_CL_3_FoldedVisibleToAuthorOnly",
+          "TestFR_CL_3_ParsePage",
+          "TestFR_CL_3_GetClaimGuest_Integration",
+          "TestFR_CL_3_TwoIndependentBars_Integration",
+          "TestFR_CL_3_GetClaimVisibility_Integration",
+          "TestFR_CL_3_AllowedActionsByViewer_Integration",
+          "TestFR_CL_3_CreateComment_Integration",
+          "TestFR_CL_3_CreateCommentRefused_Integration",
+          "TestFR_CL_3_E34_CommentOnFoldedClaim_Integration",
+          "TestFR_CL_3_E34_FoldDuringComment_Integration",
+          "TestFR_CL_3_CreateCommentIdempotent_Integration",
+          "TestFR_CL_3_PoolOfTwo_Integration",
+          "TestFR_CL_3_ListComments_Integration",
+          "TestFR_CL_3_ClaimPageProductionWiring_Integration",
+          "TestFR_CL_3_ClaimPagePoolOfTwo_Integration"
+        ],
+        "output": "go test -p 1 -tags integration -count=1 -v -run 'TestFR_CL_3' ./internal/claim/ ./cmd/api/ -> 17 PASS, 0 FAIL, 0 SKIP; ok github.com/AryaII/yourtrust/server/internal/claim 1.642s; ok github.com/AryaII/yourtrust/server/cmd/api 0.803s (frontend tests are agent C's, M4)",
+        "journal": "docs/journal/entries/20261221-2100-b-content-claim-page-snapshot.md"
+      }
     },
     {
       "id": "FR-CL-4",
@@ -1320,8 +1343,17 @@
         "python": "test_fr_ac_8",
         "ts": "describe('FR-AC-8'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "8c1e5bca56012133ed7e990b19043bf0bd10a276",
+        "tests": [
+          "TestFR_AC_8_E14_GuestWritesNeedLogin",
+          "TestFR_AC_8_ContractGuestList",
+          "TestFR_AC_8_E14_GuestGateTouchesNothing_Integration"
+        ],
+        "output": "go test -p 1 -tags integration -count=1 -v -run 'TestFR_AC_8' ./cmd/api/ -> 3 PASS, 0 FAIL, 0 SKIP; ok github.com/AryaII/yourtrust/server/cmd/api 0.803s (frontend tests are agent C's, M4)",
+        "journal": "docs/journal/entries/20261220-1730-b-content-guest-gate-matrix.md"
+      }
     },
     {
       "id": "FR-AD-1",

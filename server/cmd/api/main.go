@@ -64,7 +64,7 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 	return modules(account.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log, JWTSecret: []byte(cfg.JWTSecret),
 	}, claim.Deps{
-		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Users: account.Directory{},
+		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Users: account.Directory{}, Votes: claimVotes{},
 	}, vote.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Claims: voteClaims{},
 	}, ledger.Deps{

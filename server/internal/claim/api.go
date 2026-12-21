@@ -11,12 +11,24 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AryaII/yourtrust/server/internal/claim/claimdb"
+	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
 
 // UserDirectory gives the public nickname of a user (module account owns the users table). It runs on the caller's
 // transaction, never on a second pool connection (AGENTS.md §8).
 type UserDirectory interface {
 	Nickname(ctx context.Context, tx pgx.Tx, userID string) (string, error)
+	// Nicknames returns the nicknames of userIDs; an unknown id is absent from the map.
+	Nicknames(ctx context.Context, tx pgx.Tx, userIDs []string) (map[string]string, error)
+}
+
+// Votes gives the vote data of a claim to getClaim (module vote owns the votes table; cmd/api adapts vote.Reader).
+// Both run on the caller's transaction, never on a second pool connection (AGENTS.md §8).
+type Votes interface {
+	// Stats counts the votes of claimID.
+	Stats(ctx context.Context, tx pgx.Tx, claimID string) (oapi.ClaimStats, error)
+	// Mine returns userID's votes on claimID (like false and credibility null when there are none).
+	Mine(ctx context.Context, tx pgx.Tx, claimID, userID string) (oapi.MyVotes, error)
 }
 
 // ErrNotFound is returned by Directory when the claim id names no claim.

@@ -37,6 +37,37 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (time.Ti
 	return created_at, err
 }
 
+const getNicknames = `-- name: GetNicknames :many
+SELECT id, nickname FROM users WHERE id = ANY($1::bpchar[])
+`
+
+type GetNicknamesRow struct {
+	ID       string
+	Nickname string
+}
+
+// Directory.Nicknames: public nicknames of a page of authors in one read (listComments). bpchar[] matches the
+// char(26) primary key, so the index is used (text[] would cast the column).
+func (q *Queries) GetNicknames(ctx context.Context, ids []string) ([]GetNicknamesRow, error) {
+	rows, err := q.db.Query(ctx, getNicknames, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetNicknamesRow
+	for rows.Next() {
+		var i GetNicknamesRow
+		if err := rows.Scan(&i.ID, &i.Nickname); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getUserByEmail = `-- name: GetUserByEmail :one
 SELECT id, nickname, email, phone, password_hash, kind, status, is_reviewer, is_arbitrator, banned_reason, version, created_at, updated_at FROM users WHERE email = $1
 `

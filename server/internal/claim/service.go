@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AryaII/yourtrust/server/internal/claim/claimdb"
 	"github.com/AryaII/yourtrust/server/internal/lookup"
@@ -47,6 +48,8 @@ const TopicClaim = "claim.events"
 
 // Service holds the claim use cases.
 type Service struct {
+	Pool   *pgxpool.Pool // the claim page reads (readTx)
+	Votes  Votes
 	Params *params.Reader
 	Clock  clock.Clock
 	Log    *slog.Logger
@@ -182,7 +185,7 @@ type sourceBound struct {
 // Create inserts the claim, its source binding (when source_url was given, bound_by = creator) and the outbox rows,
 // all in tx. A similar title is not refused (E30: the client shows similar claims before submitting, through
 // searchClaims; the user may still go on).
-func (s *Service) Create(ctx context.Context, tx pgx.Tx, userID string, in CreateInput, now time.Time) (oapi.ClaimDetail, error) {
+func (s *Service) Create(ctx context.Context, tx pgx.Tx, userID, kind string, in CreateInput, now time.Time) (oapi.ClaimDetail, error) {
 	db := claimdb.New(tx)
 	row, err := db.InsertClaim(ctx, claimdb.InsertClaimParams{ID: ids.NewULID(), Title: in.Title, Domain: in.Domain, CreatorID: userID, Now: now})
 	if err != nil {
@@ -218,6 +221,8 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, userID string, in Creat
 		Stats:   nil,                        // the creator has not voted (spec 8.1: no stats before a credibility vote)
 		MyVotes: &oapi.MyVotes{Like: false}, // logged in, nothing cast yet
 	}
+	actions := AllowedActions(Viewer{LoggedIn: true, UserID: userID, Kind: kind}, false) // passed RequireActive: not banned
+	d.AllowedActions = &actions
 	d.Creator.Id, d.Creator.Nickname = userID, nick
 	return d, nil
 }

@@ -31,3 +31,20 @@ func (Directory) Nickname(ctx context.Context, tx pgx.Tx, userID string) (string
 	}
 	return u.Nickname, nil
 }
+
+// Nicknames returns the public nicknames of userIDs in one read (a page of comment authors). An id that names no user
+// is absent from the map.
+func (Directory) Nicknames(ctx context.Context, tx pgx.Tx, userIDs []string) (map[string]string, error) {
+	out := make(map[string]string, len(userIDs))
+	if len(userIDs) == 0 {
+		return out, nil
+	}
+	rows, err := accountdb.New(tx).GetNicknames(ctx, userIDs)
+	if err != nil {
+		return nil, fmt.Errorf("nicknames: %w", err)
+	}
+	for _, r := range rows {
+		out[r.ID] = r.Nickname
+	}
+	return out, nil
+}

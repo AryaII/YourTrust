@@ -21,16 +21,17 @@ type Deps struct {
 	Redis  *goredis.Client // optional: in-flight idempotency marks
 	NS     ns.NS
 	Clock  clock.Clock
-	Gates  auth.Gates // createClaim: Active (a banned account gets 403 ACCOUNT_BANNED, CI-B-001)
+	Gates  auth.Gates // writes: Active (a banned account gets 403 ACCOUNT_BANNED, CI-B-001); guest reads: Optional
 	Log    *slog.Logger
 	Users  UserDirectory // account.Directory in production
+	Votes  Votes         // vote.Reader in production, adapted in cmd/api (getClaim)
 	Search Searcher      // optional primary searcher (Elasticsearch, P1); PostgreSQL is always the fallback (E36)
 }
 
 // NewService builds the claim service from deps.
 func NewService(d Deps) *Service {
 	return &Service{
-		Params: params.New(d.Pool, d.Clock), Clock: d.Clock, Log: d.Log, Users: d.Users,
+		Pool: d.Pool, Votes: d.Votes, Params: params.New(d.Pool, d.Clock), Clock: d.Clock, Log: d.Log, Users: d.Users,
 		Out:    outbox.Writer{Producer: outbox.ProducerServer, Clock: d.Clock},
 		Search: FallbackSearcher{Primary: d.Search, Fallback: PGSearcher{Pool: d.Pool}, Log: d.Log},
 	}
@@ -39,8 +40,9 @@ func NewService(d Deps) *Service {
 // Module returns the registration of this module; cmd/api mounts it.
 func Module(d Deps) httpx.Module {
 	h := &handlers{
-		svc:  NewService(d),
-		idem: &idempotency.Service{Pool: d.Pool, Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
+		svc:      NewService(d),
+		idem:     &idempotency.Service{Pool: d.Pool, Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
+		accounts: d.Gates.Accounts,
 	}
 	return httpx.Module{Name: "claim", Register: func(r *httpx.Routes) { h.routes(r, d.Gates) }}
 }
