@@ -9,6 +9,10 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-
 ## Update (owner, 2026-12-22): CI-D-001 is decided
 See `docs/contract-issues.md`. Keep the fake content source until the internal API is in the contract.
 
+## Update (owner): go PR 4
+
+Start PR 4 after PR 3 (#40) is merged.
+
 ## What exists today (Phase 0 skeleton)
 
 - `Provider` interface (model calls only), `FakeProvider` (canned output per task name), and `qwen`/`anthropic` stubs that raise `ProviderError`.
