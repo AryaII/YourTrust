@@ -255,8 +255,26 @@
         "python": "test_fr_cl_4",
         "ts": "describe('FR-CL-4'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "7d77f7545717bf509d41877b85170d1c3dc44f80",
+        "tests": [
+          "TestFR_CL_4_ParseRequest",
+          "TestFR_CL_4_CastAndChange_Integration",
+          "TestFR_CL_4_RemoveLike_Integration",
+          "TestFR_CL_4_E33_ConcurrentDuplicateVotes_Integration",
+          "TestFR_CL_4_E33_SameKeyRace_Integration",
+          "TestFR_CL_4_E34_FoldedClaim_Integration",
+          "TestFR_CL_4_E34_FoldDuringVote_Integration",
+          "TestFR_CL_4_Refusals_Integration",
+          "TestFR_CL_4_PoolOfTwo_Integration",
+          "TestFR_CL_4_RedisDown_Integration",
+          "TestFR_CL_4_NoVoteValueInLogs_Integration",
+          "TestFR_CL_4_VoteClaimsAdapter_Integration"
+        ],
+        "output": "go test -tags integration -race -count=3 -v -run 'TestFR_CL_4_' ./internal/vote/ ./cmd/api/ -> 12 tests x 3 = 36 PASS, 0 FAIL, 0 SKIP; ok internal/vote 7.066s, ok cmd/api 1.124s (frontend tests are agent C's, M4)",
+        "journal": "docs/journal/entries/20261221-1900-b-content-vote-uniqueness-no-hot-row.md"
+      }
     },
     {
       "id": "FR-CL-5",
