@@ -20,6 +20,7 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
@@ -32,13 +33,15 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
+	"github.com/AryaII/yourtrust/server/internal/vote"
 )
 
 type harness struct {
-	t    *testing.T
-	pool *pgxpool.Pool
-	clk  *clock.Fake
-	e    *gin.Engine
+	t     *testing.T
+	pool  *pgxpool.Pool
+	clk   *clock.Fake
+	e     *gin.Engine
+	accts *authtest.Accounts
 }
 
 // newHarness mounts the claim module on a pool of maxConns connections (0 = testenv default) with the production
@@ -57,11 +60,24 @@ func newHarness(t *testing.T, maxConns int32, search Searcher) *harness {
 	rdb, n := testenv.Redis(t)
 	clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
 	log := logging.NewTo(io.Discard, "api-server", "error")
+	accts := &authtest.Accounts{}
 	e := httpx.NewEngine(log)
 	httpx.Mount(e, []httpx.Module{Module(Deps{
-		Pool: pool, Redis: rdb, NS: n, Clock: clk, Gates: authtest.Gates(&authtest.Accounts{}), Log: log, Users: account.Directory{}, Search: search,
+		Pool: pool, Redis: rdb, NS: n, Clock: clk, Gates: authtest.Gates(accts), Log: log, Users: account.Directory{},
+		Votes: votesAdapter{}, Search: search,
 	})})
-	return &harness{t: t, pool: pool, clk: clk, e: e}
+	return &harness{t: t, pool: pool, clk: clk, e: e, accts: accts}
+}
+
+// votesAdapter is the production adapter of cmd/api (claimVotes): vote.Reader on the caller's transaction.
+type votesAdapter struct{}
+
+func (votesAdapter) Stats(ctx context.Context, tx pgx.Tx, claimID string) (oapi.ClaimStats, error) {
+	return vote.Reader{}.Stats(ctx, tx, claimID)
+}
+
+func (votesAdapter) Mine(ctx context.Context, tx pgx.Tx, claimID, userID string) (oapi.MyVotes, error) {
+	return vote.Reader{}.Mine(ctx, tx, claimID, userID)
 }
 
 func (h *harness) user() string { return testenv.NewUser(h.t, h.pool, "human") }
