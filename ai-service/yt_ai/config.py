@@ -7,7 +7,7 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 NS_RE = re.compile(r"^[a-z][a-z0-9]{1,15}$")
 _DEFAULT_SCHEMAS = Path(__file__).resolve().parent.parent.parent / "events" / "schemas"
@@ -37,6 +37,16 @@ class Settings(BaseModel):
     input_max_chars: int = Field(default=12000, ge=1)  # YT_AI_INPUT_MAX_CHARS: cap for all untrusted text of a task
     daily_budget_precheck: int = Field(default=500_000, ge=0)  # YT_AI_DAILY_BUDGET_PRECHECK: tokens in+out per day
     daily_budget_summary: int = Field(default=500_000, ge=0)  # YT_AI_DAILY_BUDGET_SUMMARY: tokens in+out per day
+    # Search (architecture §10.4; PR 4). Not wired into a task yet: the verify agent (FR-BT-11) is P2.
+    search_primary: str = "fake"  # YT_AI_SEARCH_PRIMARY: fake | tavily | serper (production: tavily)
+    search_fallback: str = ""  # YT_AI_SEARCH_FALLBACK: "" (none) | fake | tavily | serper (production: serper)
+    tavily_api_key: str = Field(default="", repr=False)  # YT_AI_TAVILY_API_KEY
+    serper_api_key: str = Field(default="", repr=False)  # YT_AI_SERPER_API_KEY
+    search_max_per_task: int = Field(default=5, ge=1, le=50)  # YT_AI_SEARCH_MAX_PER_TASK
+    search_max_results: int = Field(default=5, ge=1, le=20)  # YT_AI_SEARCH_MAX_RESULTS: hits per search
+    search_timeout_s: float = Field(default=8.0, gt=0)  # YT_AI_SEARCH_TIMEOUT_S: one search call
+    search_cache_ttl_s: float = Field(default=86_400.0, ge=0)  # YT_AI_SEARCH_CACHE_TTL_S: 24 h; 0 = no cache
+    search_cache_size: int = Field(default=1000, ge=0)  # YT_AI_SEARCH_CACHE_SIZE: entries; 0 = no cache
 
     @field_validator("ns")
     @classmethod
@@ -52,6 +62,14 @@ class Settings(BaseModel):
             raise ValueError("YT_AI_PROVIDER must be fake, qwen or anthropic")
         return v
 
+    @field_validator("search_primary", "search_fallback")
+    @classmethod
+    def _search(cls, v: str, info: ValidationInfo) -> str:
+        allowed = ("fake", "tavily", "serper") + (("",) if info.field_name == "search_fallback" else ())
+        if v not in allowed:
+            raise ValueError("YT_AI_SEARCH_PRIMARY/YT_AI_SEARCH_FALLBACK must be fake, tavily or serper")
+        return v
+
     @field_validator("retry_delays_s")
     @classmethod
     def _delays(cls, v: list[float]) -> list[float]:
@@ -63,6 +81,8 @@ class Settings(BaseModel):
     def _caps(self) -> Settings:
         if self.input_max_chars < self.item_max_chars:
             raise ValueError("YT_AI_INPUT_MAX_CHARS must be at least YT_AI_ITEM_MAX_CHARS")
+        if self.search_fallback and self.search_fallback == self.search_primary:
+            raise ValueError("YT_AI_SEARCH_FALLBACK must differ from YT_AI_SEARCH_PRIMARY")
         return self
 
 
@@ -120,4 +140,13 @@ def load(env: Mapping[str, str] | None = None) -> Settings:
         input_max_chars=_int(e, "YT_AI_INPUT_MAX_CHARS", 12000),
         daily_budget_precheck=_int(e, "YT_AI_DAILY_BUDGET_PRECHECK", 500_000),
         daily_budget_summary=_int(e, "YT_AI_DAILY_BUDGET_SUMMARY", 500_000),
+        search_primary=e.get("YT_AI_SEARCH_PRIMARY", "fake").strip(),
+        search_fallback=e.get("YT_AI_SEARCH_FALLBACK", "").strip(),
+        tavily_api_key=e.get("YT_AI_TAVILY_API_KEY", ""),
+        serper_api_key=e.get("YT_AI_SERPER_API_KEY", ""),
+        search_max_per_task=_int(e, "YT_AI_SEARCH_MAX_PER_TASK", 5),
+        search_max_results=_int(e, "YT_AI_SEARCH_MAX_RESULTS", 5),
+        search_timeout_s=_float(e, "YT_AI_SEARCH_TIMEOUT_S", 8.0),
+        search_cache_ttl_s=_float(e, "YT_AI_SEARCH_CACHE_TTL_S", 86_400.0),
+        search_cache_size=_int(e, "YT_AI_SEARCH_CACHE_SIZE", 1000),
     )
