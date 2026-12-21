@@ -47,23 +47,32 @@ const (
 	oTaken   = "409 " + string(oapi.BOUNTYALREADYTAKEN)
 )
 
-// contest starts all contenders at the same instant and counts their outcomes.
-func contest(cs []func() string) map[string]int {
+// contest starts both groups at the same instant, group a after delayA and group b after delayB, and counts the
+// outcomes. A zero delay on both sides is the plain race; a head start for one side makes sure the rounds also reach
+// the branch that side wins, so every winning branch is checked, not only the one that happens to be faster.
+func contest(a, b []func() string, delayA, delayB time.Duration) map[string]int {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	out := map[string]int{}
 	start := make(chan struct{})
-	for _, c := range cs {
-		wg.Add(1)
-		go func(c func() string) {
-			defer wg.Done()
-			<-start
-			o := c()
-			mu.Lock()
-			out[o]++
-			mu.Unlock()
-		}(c)
+	launch := func(cs []func() string, d time.Duration) {
+		for _, c := range cs {
+			wg.Add(1)
+			go func(c func() string) {
+				defer wg.Done()
+				<-start
+				if d > 0 {
+					time.Sleep(d)
+				}
+				o := c()
+				mu.Lock()
+				out[o]++
+				mu.Unlock()
+			}(c)
+		}
 	}
+	launch(a, delayA)
+	launch(b, delayB)
 	close(start)
 	wg.Wait()
 	return out
@@ -77,7 +86,8 @@ func repeat(n int, c func() string) []func() string {
 	return cs
 }
 
-// scanner wraps a timeout scan as a contender, as cmd/worker runs it (own service, harness clock).
+// scanner wraps a timeout scan as a contender, as cmd/worker runs it (own service, harness clock). A scan error is
+// reported with its text, so a failure names the row it came from.
 func (h *harness) scanner(run scanFunc) func() string {
 	return func() string {
 		if _, err := run(context.Background(), h.workerSvc(), h.pool); err != nil {
@@ -108,38 +118,66 @@ type concOutcome struct {
 	postings []string       // posting key suffixes written exactly once; the others not at all
 }
 
-// concCase: setup brings a fresh bounty to from (the clock set as the case needs) and returns its contenders.
+// concRound is one prepared race: the bounty, its poster, its taker ("" while open), and the two contender groups.
+type concRound struct {
+	id, poster, taker string
+	a, b              []func() string
+}
+
+// concCase: setup brings a fresh bounty of concReward to from (the clock set as the case needs).
 type concCase struct {
 	name  string
 	from  Status
-	setup func(h *harness) (id string, cs []func() string)
-	wins  map[string]concOutcome // keyed by the reason of the one transition
+	setup func(h *harness) concRound
+	wins  map[string]concOutcome // keyed by the reason of the one transition; every key must be reached
 }
+
+const concReward = int64(10)
 
 var bountyPostingSuffixes = []string{"refund", "hold_release", "settle"}
 
+// balanceDelta is what the winner's postings move: poster available and frozen, taker available
+// (docs/state-machines.md §7; reward 10, hold floor(10×20/100) = 2).
+func balanceDelta(postings []string) (posterAvail, posterFrozen, takerAvail int64) {
+	hold := concReward * 20 / 100
+	for _, p := range postings {
+		switch p {
+		case "refund":
+			posterAvail, posterFrozen = posterAvail+concReward, posterFrozen-concReward
+		case "hold_release":
+			posterAvail, posterFrozen = posterAvail+hold, posterFrozen-hold
+		case "settle":
+			posterFrozen, takerAvail = posterFrozen-concReward, takerAvail+concReward
+		}
+	}
+	return posterAvail, posterFrozen, takerAvail
+}
+
 // TestNfrConc_ContestedStates_Integration: every state with more than one trigger reachable in M1, raced by many
-// contenders at once (users with distinct keys, plus the timeout scan where the clock makes it legal), 10 rounds
-// each. Every round: exactly one bounty_events row and one bounty.status_changed row leave the start state, version
-// +1, the winner's postings exactly once and no other, every loser 409 with the code the contract names, nothing
-// else written. The clock runs 60 days back so the scans only reach bounties of such a clock.
+// contenders at once (users with distinct keys, plus the timeout scan where the clock makes it legal), on a pool of 4
+// connections. 12 rounds per case: every third round is the plain race, the others give one group a 20 ms head start
+// in turn, and every winning branch listed must be reached at least once. Every round: exactly one bounty_events row
+// and one bounty.status_changed row leave the start state, version +1, the winner's postings exactly once and no
+// other, the poster's and taker's balances moved by exactly those postings, every loser 409 with the code the
+// contract names. The clock runs 60 days back so the scans only reach bounties of such a clock.
 func TestNfrConc_ContestedStates_Integration(t *testing.T) {
-	h := newPastHarness(t)
-	const rounds = 10
+	h := buildHarnessPool(t, true, 4)
+	const rounds = 12
+	const headStart = 20 * time.Millisecond
 
 	cases := []concCase{
 		{
 			name: "open: 10 takes vs 10 cancels", from: StatusOpen,
-			setup: func(h *harness) (string, []func() string) {
+			setup: func(h *harness) concRound {
 				h.clk.Set(pastBase())
-				poster, id := h.openBounty(10)
-				var cs []func() string
+				poster, id := h.openBounty(concReward)
+				var takes []func() string
 				for i := 0; i < 10; i++ {
 					taker := h.user()
-					cs = append(cs, func() string { return outcomeOf(h.take(taker, newKey(), id)) })
+					takes = append(takes, func() string { return outcomeOf(h.take(taker, newKey(), id)) })
 				}
-				cs = append(cs, repeat(10, func() string { return outcomeOf(h.cancel(poster, newKey(), id)) })...)
-				return id, cs
+				cancels := repeat(10, func() string { return outcomeOf(h.cancel(poster, newKey(), id)) })
+				return concRound{id: id, poster: poster, a: takes, b: cancels}
 			},
 			wins: map[string]concOutcome{
 				"taken":     {StatusInProgress, map[string]int{o200: 1, oTaken: 9, oIllegal: 10}, nil},
@@ -148,12 +186,13 @@ func TestNfrConc_ContestedStates_Integration(t *testing.T) {
 		},
 		{
 			name: "open at its deadline: 10 cancels vs 3 expiry scans (B4 vs B3, CI-045)", from: StatusOpen,
-			setup: func(h *harness) (string, []func() string) {
+			setup: func(h *harness) concRound {
 				h.clk.Set(pastBase())
-				poster, id := h.openBounty(10)
+				poster, id := h.openBounty(concReward)
 				h.clk.Set(h.deadlineOf(id))
-				cs := repeat(10, func() string { return outcomeOf(h.cancel(poster, newKey(), id)) })
-				return id, append(cs, repeat(3, h.scanner(expireScan))...)
+				return concRound{id: id, poster: poster,
+					a: repeat(10, func() string { return outcomeOf(h.cancel(poster, newKey(), id)) }),
+					b: repeat(3, h.scanner(expireScan))}
 			},
 			wins: map[string]concOutcome{
 				"cancelled": {StatusCancelled, map[string]int{o200: 1, oIllegal: 9, oScan: 3}, []string{"refund", "hold_release"}},
@@ -162,10 +201,11 @@ func TestNfrConc_ContestedStates_Integration(t *testing.T) {
 		},
 		{
 			name: "in_progress: 10 submits by the taker", from: StatusInProgress,
-			setup: func(h *harness) (string, []func() string) {
+			setup: func(h *harness) concRound {
 				h.clk.Set(pastBase())
-				_, taker, id := h.inProgress(10)
-				return id, repeat(10, func() string { return outcomeOf(h.submit(taker, newKey(), id, validSubmission())) })
+				poster, taker, id := h.inProgress(concReward)
+				return concRound{id: id, poster: poster, taker: taker,
+					a: repeat(10, func() string { return outcomeOf(h.submit(taker, newKey(), id, validSubmission())) })}
 			},
 			wins: map[string]concOutcome{
 				"submitted": {StatusAIPrecheck, map[string]int{o200: 1, oIllegal: 9}, nil},
@@ -173,12 +213,13 @@ func TestNfrConc_ContestedStates_Integration(t *testing.T) {
 		},
 		{
 			name: "in_progress at its deadline: 5 submits vs 3 expiry scans (B5 vs B6, E53)", from: StatusInProgress,
-			setup: func(h *harness) (string, []func() string) {
+			setup: func(h *harness) concRound {
 				h.clk.Set(pastBase())
-				_, taker, id := h.inProgress(10)
+				poster, taker, id := h.inProgress(concReward)
 				h.clk.Set(h.deadlineOf(id))
-				cs := repeat(5, func() string { return outcomeOf(h.submit(taker, newKey(), id, validSubmission())) })
-				return id, append(cs, repeat(3, h.scanner(expireScan))...)
+				return concRound{id: id, poster: poster, taker: taker,
+					a: repeat(5, func() string { return outcomeOf(h.submit(taker, newKey(), id, validSubmission())) }),
+					b: repeat(3, h.scanner(expireScan))}
 			},
 			wins: map[string]concOutcome{
 				"submitted":       {StatusAIPrecheck, map[string]int{o200: 1, oIllegal: 4, oScan: 3}, nil},
@@ -187,12 +228,13 @@ func TestNfrConc_ContestedStates_Integration(t *testing.T) {
 		},
 		{
 			name: "pending_acceptance before due_at: 5 accepts vs 5 rejects (B10 vs B11)", from: StatusPendingAcceptance,
-			setup: func(h *harness) (string, []func() string) {
+			setup: func(h *harness) concRound {
 				h.clk.Set(pastBase())
-				poster, _, id := h.awaitingAcceptance(10)
+				poster, taker, id := h.awaitingAcceptance(concReward)
 				h.clk.Set(h.dueOf(id).Add(-time.Second))
-				cs := repeat(5, func() string { return outcomeOf(h.accept(poster, newKey(), id)) })
-				return id, append(cs, repeat(5, func() string { return outcomeOf(h.reject(poster, newKey(), id, rejectBody())) })...)
+				return concRound{id: id, poster: poster, taker: taker,
+					a: repeat(5, func() string { return outcomeOf(h.accept(poster, newKey(), id)) }),
+					b: repeat(5, func() string { return outcomeOf(h.reject(poster, newKey(), id, rejectBody())) })}
 			},
 			wins: map[string]concOutcome{
 				"accepted": {StatusCompleted, map[string]int{o200: 1, oIllegal: 9}, []string{"settle", "hold_release"}},
@@ -201,12 +243,13 @@ func TestNfrConc_ContestedStates_Integration(t *testing.T) {
 		},
 		{
 			name: "pending_acceptance at due_at: 5 accepts vs 3 auto-accept scans (E55)", from: StatusPendingAcceptance,
-			setup: func(h *harness) (string, []func() string) {
+			setup: func(h *harness) concRound {
 				h.clk.Set(pastBase())
-				poster, _, id := h.awaitingAcceptance(10)
+				poster, taker, id := h.awaitingAcceptance(concReward)
 				h.clk.Set(*h.dueOf(id))
-				cs := repeat(5, func() string { return outcomeOf(h.accept(poster, newKey(), id)) })
-				return id, append(cs, repeat(3, h.scanner(autoAcceptScan))...)
+				return concRound{id: id, poster: poster, taker: taker,
+					a: repeat(5, func() string { return outcomeOf(h.accept(poster, newKey(), id)) }),
+					b: repeat(3, h.scanner(autoAcceptScan))}
 			},
 			wins: map[string]concOutcome{
 				"accepted":      {StatusCompleted, map[string]int{o200: 1, oIllegal: 4, oScan: 3}, []string{"settle", "hold_release"}},
@@ -215,12 +258,13 @@ func TestNfrConc_ContestedStates_Integration(t *testing.T) {
 		},
 		{
 			name: "rejected at due_at: 5 accept-results vs 3 no-reply scans (B12)", from: StatusRejected,
-			setup: func(h *harness) (string, []func() string) {
+			setup: func(h *harness) concRound {
 				h.clk.Set(pastBase())
-				_, taker, id := h.rejectedBounty(10)
+				poster, taker, id := h.rejectedBounty(concReward)
 				h.clk.Set(*h.dueOf(id))
-				cs := repeat(5, func() string { return outcomeOf(h.acceptResult(taker, newKey(), id)) })
-				return id, append(cs, repeat(3, h.scanner(autoResultScan))...)
+				return concRound{id: id, poster: poster, taker: taker,
+					a: repeat(5, func() string { return outcomeOf(h.acceptResult(taker, newKey(), id)) }),
+					b: repeat(3, h.scanner(autoResultScan))}
 			},
 			wins: map[string]concOutcome{
 				"result_accepted":      {StatusRefunded, map[string]int{o200: 1, oIllegal: 4, oScan: 3}, []string{"refund", "hold_release"}},
@@ -236,29 +280,41 @@ func TestNfrConc_ContestedStates_Integration(t *testing.T) {
 			defer func() { h.t = outer }()
 			wins := map[string]int{}
 			for round := 0; round < rounds; round++ {
-				id, cs := c.setup(h)
-				before := h.versionOf(id)
+				r := c.setup(h)
+				before := h.versionOf(r.id)
 				for _, s := range bountyPostingSuffixes {
-					require.Zero(t, h.txnCount("bounty:"+id+":"+s), "round %d: %s before the race", round, s)
+					require.Zero(t, h.txnCount("bounty:"+r.id+":"+s), "round %d: %s before the race", round, s)
+				}
+				pa, pf := h.balance(r.poster, ledger.KindAvailable), h.balance(r.poster, ledger.KindFrozen)
+				var ta int64
+				if r.taker != "" {
+					ta = h.balance(r.taker, ledger.KindAvailable)
 				}
 
-				got := contest(cs)
+				var delayA, delayB time.Duration
+				switch round % 3 {
+				case 1:
+					delayB = headStart
+				case 2:
+					delayA = headStart
+				}
+				got := contest(r.a, r.b, delayA, delayB)
 
 				var reason, to string
 				require.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounty_events WHERE bounty_id=$1 AND from_status=$2`,
-					id, string(c.from)), "round %d: exactly one transition leaves %s (outcomes %v)", round, c.from, got)
+					r.id, string(c.from)), "round %d: exactly one transition leaves %s (outcomes %v)", round, c.from, got)
 				require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT reason, to_status FROM bounty_events
-					WHERE bounty_id=$1 AND from_status=$2`, id, string(c.from)).Scan(&reason, &to))
+					WHERE bounty_id=$1 AND from_status=$2`, r.id, string(c.from)).Scan(&reason, &to))
 				want, ok := c.wins[reason]
 				require.True(t, ok, "round %d: unexpected winner %q (outcomes %v)", round, reason, got)
 				wins[reason]++
 
 				assert.Equal(t, want.codes, got, "round %d, winner %s", round, reason)
 				assert.Equal(t, string(want.to), to)
-				assert.Equal(t, string(want.to), h.count2status(id), "round %d: no second transition after the winner", round)
-				assert.Equal(t, before+1, h.versionOf(id), "round %d: version +1 exactly once", round)
+				assert.Equal(t, string(want.to), h.count2status(r.id), "round %d: no second transition after the winner", round)
+				assert.Equal(t, before+1, h.versionOf(r.id), "round %d: version +1 exactly once", round)
 				assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM outbox_events WHERE event_type=$1 AND aggregate_id=$2
-					AND payload->'payload'->>'from_status'=$3`, EventStatusChanged, id, string(c.from)), "round %d: one outbox row", round)
+					AND payload->'payload'->>'from_status'=$3`, EventStatusChanged, r.id, string(c.from)), "round %d: one outbox row", round)
 				for _, s := range bountyPostingSuffixes {
 					n := int64(0)
 					for _, p := range want.postings {
@@ -266,10 +322,19 @@ func TestNfrConc_ContestedStates_Integration(t *testing.T) {
 							n = 1
 						}
 					}
-					assert.Equal(t, n, h.txnCount("bounty:"+id+":"+s), "round %d: posting %s", round, s)
+					assert.Equal(t, n, h.txnCount("bounty:"+r.id+":"+s), "round %d: posting %s", round, s)
+				}
+				dpa, dpf, dta := balanceDelta(want.postings)
+				assert.Equal(t, []int64{pa + dpa, pf + dpf}, []int64{h.balance(r.poster, ledger.KindAvailable),
+					h.balance(r.poster, ledger.KindFrozen)}, "round %d: poster available, frozen", round)
+				if r.taker != "" {
+					assert.Equal(t, ta+dta, h.balance(r.taker, ledger.KindAvailable), "round %d: taker available", round)
 				}
 			}
 			t.Logf("%s: winners over %d rounds: %v", c.name, rounds, wins)
+			for reason := range c.wins {
+				assert.Positive(t, wins[reason], "winning branch %q never reached in %d rounds", reason, rounds)
+			}
 			requireLedgerInvariants(t, h.pool)
 		})
 	}
@@ -308,7 +373,7 @@ func TestNfrConc_100Takes_Integration(t *testing.T) {
 				}
 			}
 			start := time.Now()
-			got := contest(cs)
+			got := contest(cs, nil, 0, 0)
 			elapsed := time.Since(start)
 			t.Logf("100 concurrent takes on a 10-connection pool (redis=%v): %v in %s", withRedis, got,
 				elapsed.Round(time.Millisecond))
@@ -379,7 +444,7 @@ func TestNfrConc_SameKeyBurst_Integration(t *testing.T) {
 						mu.Unlock()
 					}
 					return outcomeOf(w)
-				}))
+				}), nil, 0, 0)
 				t.Logf("20 identical %s requests (redis=%v): %v", o.name, withRedis, got)
 
 				if withRedis {
@@ -416,11 +481,47 @@ func keys(m map[string]int) []string {
 	return out
 }
 
-// TestNfrConc_RingLifecycles_Integration: 16 users in a ring, user i posts bounty i and takes bounty i−1, all 16
-// lifecycles (publish, take, submit, B9, accept) run at the same time on a pool of 4 connections. Every transaction
-// that settles locks a poster's and a taker's accounts, and each user is the poster of one bounty and the taker of
-// another, so a lock order that depended on the role would deadlock (40P01). All 16 complete within the deadline,
-// and every user ends at funding − fee (paid the reward as poster, received one as taker, hold back), frozen 0.
+// TestNfrConc_MutualAccepts_Integration: the lock-order check. Users A and B are each other's poster and taker (A
+// posts X, B takes X; B posts Y, A takes Y). With both bounties in pending_acceptance, the two accepts start at the
+// same instant: X settles from A to B and Y from B to A, so each transaction locks both users' accounts. A lock order
+// that followed the role (poster first) would make them wait on each other, and PostgreSQL would abort one with
+// 40P01 (a 500 here). PostAll locks the union in ascending account id order, so both are 200 in every one of 20
+// rounds on a pool of 4 connections, and both users end at funding − fee with nothing frozen.
+func TestNfrConc_MutualAccepts_Integration(t *testing.T) {
+	const rounds, funding = 20, int64(100)
+	h := buildHarnessPool(t, true, 4)
+	pending := func(poster, taker string) string {
+		id := h.published(poster, concReward)
+		require.Equal(t, http.StatusOK, h.take(taker, newKey(), id).Code)
+		require.Equal(t, http.StatusOK, h.submit(taker, newKey(), id, validSubmission()).Code)
+		require.NoError(t, h.applyIn(h.svc, id, TrigPrecheckPassed, nil))
+		return id
+	}
+	for round := 0; round < rounds; round++ {
+		a, b := h.user(), h.user()
+		for _, u := range []string{a, b} {
+			h.fund(u, funding)
+			h.setRep(u, "health", 100)
+		}
+		x, y := pending(a, b), pending(b, a)
+		got := contest(
+			[]func() string{func() string { return outcomeOf(h.accept(a, newKey(), x)) }},
+			[]func() string{func() string { return outcomeOf(h.accept(b, newKey(), y)) }}, 0, 0)
+		require.Equal(t, map[string]int{o200: 2}, got, "round %d", round)
+		for _, u := range []string{a, b} {
+			assert.Equal(t, []int64{funding - 1, 0}, []int64{h.balance(u, ledger.KindAvailable), h.balance(u, ledger.KindFrozen)},
+				"round %d: funding − fee, nothing frozen", round)
+		}
+	}
+	requireLedgerInvariants(t, h.pool)
+}
+
+// TestNfrConc_RingLifecycles_Integration: liveness on a small pool. 16 users in a ring, user i posts bounty i and
+// takes bounty i−1; all 16 lifecycles (publish, take, submit, B9, accept) run at the same time on a pool of 4
+// connections, so a transaction that took a second pool connection would starve. (No two of these transactions lock
+// the same pair of accounts, so this test does not prove the lock order; TestNfrConc_MutualAccepts_Integration does.)
+// All 16 complete within the deadline, and every user ends at funding − fee (paid the reward as poster, received one
+// as taker, hold back), frozen 0.
 func TestNfrConc_RingLifecycles_Integration(t *testing.T) {
 	const n, reward, funding = 16, int64(10), int64(100)
 	h := buildHarnessPool(t, true, 4)
