@@ -78,9 +78,9 @@ func TestCI_B_004_ClaimBountyIDs_Integration(t *testing.T) {
 	h.clk.Set(t0.Add(10 * 24 * time.Hour))
 	require.NoError(t, h.applyIn(h.svc, completed, TrigForceComplete, nil)) // ended at t0 + 10 d
 
-	h.clk.Set(t0.Add(-time.Minute))
+	h.clk.Set(t0.Add(10*24*time.Hour + time.Minute))
 	assert.Equal(t, []string{completed, refundedTooOld, cancelledAtEdge, open}, h.claimBountyIDs(claim),
-		"before anything is 30 days old: open plus every ended bounty, newest first, in_progress left out")
+		"after every end, before any is 30 days old: open plus every ended bounty, newest first, in_progress left out")
 
 	h.clk.Set(t0.Add(RecentBountyWindow))
 	assert.Equal(t, []string{completed, cancelledAtEdge, open}, h.claimBountyIDs(claim),
@@ -94,6 +94,31 @@ func TestCI_B_004_ClaimBountyIDs_Integration(t *testing.T) {
 
 	assert.Equal(t, []string{otherOpen}, h.claimBountyIDs(other))
 	assert.Equal(t, "in_progress", h.count2status(inProgress))
+}
+
+// Every in-flight status is left out (the literal reading of CI-B-004 (2); CI-A-006 asks the owner), whatever its
+// age. The statuses after in_progress are set directly on a taken bounty, as in the FR-BT-6 illegal-state test.
+// Two bounties published at the same instant are ordered by id, descending. (B8, reopen to open, is refused by Apply
+// until FR-BT-5 and cannot be built here yet.)
+func TestCI_B_004_ClaimBountyIDsInFlightAndTieBreak_Integration(t *testing.T) {
+	h := newHarness(t)
+	claim := h.newClaim(false)
+	for _, s := range []Status{StatusInProgress, StatusAIPrecheck, StatusPendingAcceptance, StatusRejected, StatusArbitrating} {
+		_, id := h.publishOn(claim)
+		h.takeOn(id)
+		_, err := h.pool.Exec(context.Background(), `UPDATE bounties SET status=$2 WHERE id=$1`, id, string(s))
+		require.NoError(t, err)
+		require.Equal(t, string(s), h.count2status(id))
+	}
+	assert.Empty(t, h.claimBountyIDs(claim), "no in-flight bounty is listed")
+
+	_, a := h.publishOn(claim) // same clock instant
+	_, b := h.publishOn(claim)
+	want := []string{a, b}
+	if a < b {
+		want = []string{b, a}
+	}
+	assert.Equal(t, want, h.claimBountyIDs(claim), "equal created_at: id descending")
 }
 
 // Unknown, malformed and empty claim ids give an empty, non-nil slice (bounty_ids serialises as [] not null).
