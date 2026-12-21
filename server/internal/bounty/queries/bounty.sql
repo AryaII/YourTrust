@@ -114,3 +114,16 @@ LIMIT @lim;
 SELECT * FROM bounties
 WHERE id = @id AND status = 'rejected' AND due_at <= @now::timestamptz
 FOR UPDATE SKIP LOCKED;
+
+-- name: ListClaimBountyIDs :many
+-- A claim's open bounties and those that ended at or after ended_since (CI-B-004 (2)): newest first. The end time is
+-- the created_at of the bounty_events row that moved the bounty into its terminal status (written with the domain
+-- clock), not updated_at (set by a trigger from the database clock). Uses idx_bounties_domain_list and
+-- idx_bounty_events_bounty.
+SELECT b.id FROM bounties b
+WHERE b.claim_id = @claim_id
+  AND (b.status = 'open'
+       OR (b.status IN ('completed', 'refunded', 'cancelled') AND EXISTS (
+             SELECT 1 FROM bounty_events e
+             WHERE e.bounty_id = b.id AND e.to_status = b.status AND e.created_at >= @ended_since::timestamptz)))
+ORDER BY b.created_at DESC, b.id DESC;

@@ -90,3 +90,28 @@ LIMIT @lim OFFSET @off;
 INSERT INTO comments (id, claim_id, user_id, body, created_at, updated_at)
 VALUES (@id, @claim_id, @user_id, @body, @now, @now)
 RETURNING id, claim_id, user_id, body, created_at;
+
+-- name: InsertEvidence :one
+-- createEvidence (FR-CL-5): ck_evidences_source refuses a row with neither a source nor a material (E31, E52).
+INSERT INTO evidences (id, claim_id, author_id, stance, body, source_url, has_material, created_at, updated_at)
+VALUES (@id, @claim_id, @author_id, @stance, @body, sqlc.narg('source_url'), @has_material, @now, @now)
+RETURNING id, claim_id, author_id, stance, body, source_url, status, created_at;
+
+-- name: InsertEvidenceMaterial :exec
+INSERT INTO evidence_materials (id, evidence_id, object_key, mime, size_bytes, created_at, updated_at)
+VALUES (@id, @evidence_id, @object_key, @mime, @size_bytes, @now, @now);
+
+-- name: ListActiveEvidences :many
+-- listEvidences: newest first (idx_evidences_claim), ties by id so pages never overlap. Folded evidence is hidden.
+SELECT id, claim_id, author_id, stance, body, source_url, status, created_at
+FROM evidences
+WHERE claim_id = @claim_id AND status = 'active'
+ORDER BY created_at DESC, id DESC
+LIMIT @lim OFFSET @off;
+
+-- name: ListEvidenceMaterials :many
+-- The materials of one page of evidence (idx_evidence_materials_evidence), in upload order.
+SELECT id, evidence_id, object_key, mime, size_bytes
+FROM evidence_materials
+WHERE evidence_id = ANY(@evidence_ids::text[])
+ORDER BY evidence_id, created_at, id;

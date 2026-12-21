@@ -38,6 +38,8 @@ func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.GET("/claims/:claim_id", g.Optional(), h.getClaim)
 	r.API.GET("/claims/:claim_id/comments", g.Optional(), h.listComments)
 	r.API.POST("/claims/:claim_id/comments", g.Active(), h.createComment)
+	r.API.GET("/claims/:claim_id/evidences", g.Optional(), h.listEvidences)
+	r.API.POST("/claims/:claim_id/evidences", g.Active(), h.createEvidence)
 }
 
 // viewer builds the caller of a guest-callable read. A logged-in caller's ban state is read from PostgreSQL (never
@@ -173,6 +175,109 @@ func (h *handlers) createComment(c *gin.Context) {
 		}
 		return http.StatusCreated, cm, nil
 	})
+}
+
+// maxEvidenceBody bounds createEvidence bodies (1000 characters of up to 4 UTF-8 bytes JSON-escaped, a 2048-character
+// link, 5 keys of 512 bytes).
+const maxEvidenceBody = 32 << 10
+
+// listEvidences: GET /claims/{claim_id}/evidences → 200 EvidencePage, newest first. Guests allowed (Optional). A
+// malformed id is 404 like an unknown one.
+func (h *handlers) listEvidences(c *gin.Context) {
+	claimID := c.Param("claim_id")
+	if !ids.ValidULID(claimID) {
+		httpx.WriteError(c, errNotFound)
+		return
+	}
+	q, err := parsePage(c)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	ctx := c.Request.Context()
+	v, err := h.viewer(ctx)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	res, err := h.svc.Evidences(ctx, v, claimID, q)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	total := int(res.Total)
+	c.JSON(http.StatusOK, oapi.EvidencePage{
+		Items: res.Items, Page: q.Page, PageSize: q.PageSize, Total: &total,
+		HasMore: hasMore(q.Page, q.PageSize, res.Total),
+	})
+}
+
+// createEvidence: POST /claims/{claim_id}/evidences (x-idempotent) → 201 Evidence. Active: a banned account gets 403
+// ACCOUNT_BANNED. The id and the body are checked first (E31, E52: nothing is stored, the object store is not asked).
+// Inside the idempotency run, the materials are verified first, before the claim row is locked: a missing key (400),
+// a reused key (422) and a replay (the stored 201) are answered by idempotency.Run without calling the object store,
+// so a retry of a committed request never turns into a 400 when the store is down. While the store is asked, the only
+// row held is this request's own idempotency key; the price is one pool connection held for that call (the MinIO
+// verifier bounds it with a short timeout, CI-B-006). A replay re-signs the download links, so a stored response
+// never hands out an expired one.
+func (h *handlers) createEvidence(c *gin.Context) {
+	p, _ := auth.FromContext(c.Request.Context())
+	claimID := c.Param("claim_id")
+	if !ids.ValidULID(claimID) {
+		httpx.WriteError(c, errNotFound)
+		return
+	}
+	body, err := idempotency.ReadBody(c, maxEvidenceBody+1)
+	if err != nil {
+		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON 对象"}))
+		return
+	}
+	if len(body) > maxEvidenceBody {
+		httpx.WriteError(c, yterr.Validation("请求内容过长", yterr.FieldError{Field: "body", Rule: "max_bytes", Message: "请求内容过长"}))
+		return
+	}
+	in, err := ParseEvidence(body)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	key := c.GetHeader(idempotency.HeaderKey)
+	if !idempotency.ValidKey(key) {
+		httpx.WriteError(c, idempotency.ErrKeyRequired)
+		return
+	}
+	hash, err := idempotency.RequestHash(c.Request.Method, c.Request.URL.Path, body)
+	if err != nil {
+		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON 对象"}))
+		return
+	}
+	ctx := c.Request.Context()
+	resp, err := h.idem.Run(ctx, idempotency.Request{UserID: p.UserID, Key: key, Hash: hash}, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+		var mats []Material
+		if len(in.Keys) > 0 {
+			if mats, err = h.svc.Materials.Verify(ctx, p.UserID, in.Keys); err != nil {
+				return 0, nil, MaterialError(err)
+			}
+		}
+		ev, err := h.svc.CreateEvidence(ctx, tx, claimID, p.UserID, in, mats, h.svc.Clock.Now())
+		if err != nil {
+			return 0, nil, err
+		}
+		return http.StatusCreated, ev, nil
+	})
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	out := resp.Body
+	if resp.Replayed {
+		c.Header(idempotency.HeaderReplayed, "true")
+		if out, err = h.svc.ResignMaterials(ctx, resp.Body); err != nil {
+			httpx.WriteError(c, err)
+			return
+		}
+	}
+	c.Data(resp.Status, "application/json; charset=utf-8", out)
 }
 
 const depthMsg = "最多只能翻到第 10000 条结果，请换个关键词或加筛选"
