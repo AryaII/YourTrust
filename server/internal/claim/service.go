@@ -48,14 +48,15 @@ const TopicClaim = "claim.events"
 
 // Service holds the claim use cases.
 type Service struct {
-	Pool   *pgxpool.Pool // the claim page reads (readTx)
-	Votes  Votes
-	Params *params.Reader
-	Clock  clock.Clock
-	Log    *slog.Logger
-	Users  UserDirectory
-	Out    outbox.Writer
-	Search Searcher
+	Pool      *pgxpool.Pool // the claim page reads (readTx)
+	Votes     Votes
+	Params    *params.Reader
+	Clock     clock.Clock
+	Log       *slog.Logger
+	Users     UserDirectory
+	Out       outbox.Writer
+	Search    Searcher
+	Materials MaterialVerifier // createEvidence, listEvidences (FR-CL-5)
 }
 
 // SearchConfig is read before any transaction opens (AGENTS.md §8: a params cache miss takes a pool connection).

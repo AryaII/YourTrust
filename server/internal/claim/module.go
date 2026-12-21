@@ -26,15 +26,25 @@ type Deps struct {
 	Users  UserDirectory // account.Directory in production
 	Votes  Votes         // vote.Reader in production, adapted in cmd/api (getClaim)
 	Search Searcher      // optional primary searcher (Elasticsearch, P1); PostgreSQL is always the fallback (E36)
+	// Materials verifies evidence materials; nil = NoMaterials (until presignUpload and MinIO ship, CI-B-006).
+	Materials MaterialVerifier
 }
 
 // NewService builds the claim service from deps.
 func NewService(d Deps) *Service {
 	return &Service{
 		Pool: d.Pool, Votes: d.Votes, Params: params.New(d.Pool, d.Clock), Clock: d.Clock, Log: d.Log, Users: d.Users,
-		Out:    outbox.Writer{Producer: outbox.ProducerServer, Clock: d.Clock},
-		Search: FallbackSearcher{Primary: d.Search, Fallback: PGSearcher{Pool: d.Pool}, Log: d.Log},
+		Out:       outbox.Writer{Producer: outbox.ProducerServer, Clock: d.Clock},
+		Search:    FallbackSearcher{Primary: d.Search, Fallback: PGSearcher{Pool: d.Pool}, Log: d.Log},
+		Materials: materials(d.Materials),
 	}
+}
+
+func materials(m MaterialVerifier) MaterialVerifier {
+	if m == nil {
+		return NoMaterials{}
+	}
+	return m
 }
 
 // Module returns the registration of this module; cmd/api mounts it.

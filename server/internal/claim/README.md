@@ -48,6 +48,24 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   (ids only, never the body) are written in one transaction. The `claims` row is not updated (it would be a lock hot
   spot, and a `FOR SHARE` holder must not update the row). The list resolves a page of authors with one
   `UserDirectory.Nicknames` read on the same transaction.
+- **Evidence** (`evidence.go`, FR-CL-5): `ParseEvidence` checks the body first (stance; body 1–1000 characters;
+  `source_url` `^https?://` with a host, at most 2048 characters, never fetched (E32); at most 5 distinct, well-formed
+  material keys; a link or a material is required (E31, E52)): a refused body stores nothing and never reaches the
+  object store. The handler calls `idempotency.Run` itself (not `Handle`): a missing key (400), a reused key (422) and
+  a replay (the stored 201) are answered without asking the object store, so a retry of a committed request still
+  gets its 201 when the store is down. Inside the run, material keys are verified by `MaterialVerifier` first, before
+  the claim row is locked (only this request's own key row is held; the cost is one pool connection during the call,
+  bounded by the verifier's timeout). Then the evidence row, one `evidence_materials` row per material (type and size
+  as the object store reports them, not as the client says) and the `evidence.submitted` outbox row (ids, stance and
+  `source_type` only, never the body or link) are written in that transaction, with the claim row `FOR SHARE` as for
+  comments (E34: author 409, others 404). A replay re-signs its download links (`ResignMaterials`, one pool read after
+  the run), so a stored body never hands out an expired link. Evidence and comments are separate tables, lists and
+  events. `tips_total` is 0 until A provides a tips reader (tipEvidence, M5, CI-B-006).
+- **MaterialVerifier** (`api.go`): `Verify(ctx, userID, keys)` → mime and size per key, or `ErrMaterialInvalid` /
+  `ErrMaterialsUnavailable` (both 400 on `material_keys`; conventions §4 keeps 422 for key reuse); `DownloadURL(key)`
+  for `MaterialRef.download_url`. Production uses `NoMaterials` (refuses every material) until `presignUpload` and the
+  MinIO verifier ship as the next PR (owner decision 2026-12-22, CI-B-006); module bounty may use it through
+  `cmd/api` (CI-A-004 (4)).
 - **Cross-module**: `api.go` declares `UserDirectory` (`cmd/api` passes `account.Directory{}`) and `Votes` (`cmd/api`
   passes `claimVotes`, an adapter over `vote.Reader`). This module never reads `users` or `votes` itself.
 
@@ -64,3 +82,11 @@ its outbox row, refusals (E14, bad token, banned, no key, bad id, unknown claim,
 and a fold racing a comment, idempotent replay and 12-way race, pool of 2 with 36 concurrent requests, list paging and
 folded comments). `cmd/api`: `TestFR_CL_3_ClaimPageProductionWiring_Integration` (castVote → getClaim on the real
 wiring), `TestFR_CL_3_ClaimPagePoolOfTwo_Integration` (pool of 2 with the pool-backed ban reads of production) and `createComment` in `TestCI_B_001_BannedWritesRefused_Integration`.
+
+`make test-fr FR=FR-CL-5`: `TestFR_CL_5_*` (unit: evidence parsing, E31 link rules, E52 material rules, field
+errors, `NoMaterials` and the 400 mapping, `source_type`; integration: create with a link and with materials, materials
+refused (foreign key, store unavailable), E31, E52, E32 link never fetched, E34 on a folded claim and a fold racing
+the evidence, idempotent replay and 12-way race, list paging and folded evidence, pool of 2 with 24 concurrent
+requests). `cmd/api`: `TestFR_CL_5_EvidenceProductionWiring_Integration` (`NoMaterials` on the real wiring) and
+`createEvidence` in `TestCI_B_001_BannedWritesRefused_Integration`. FR-CL-5 `passes` stays false until material
+evidence works against real MinIO (owner, 2026-12-22).

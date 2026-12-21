@@ -31,6 +31,54 @@ type Votes interface {
 	Mine(ctx context.Context, tx pgx.Tx, claimID, userID string) (oapi.MyVotes, error)
 }
 
+// Material is one verified evidence material: an object the caller uploaded through presignUpload.
+type Material struct {
+	Key  string // the object key the client sent in material_keys
+	Mime string // image/jpeg, image/png, image/webp or application/pdf (evidence_materials.mime)
+	Size int64  // bytes, 1 to MaxMaterialBytes (evidence_materials.size_bytes)
+}
+
+// MaxMaterialBytes is the largest material (PRD 13.2: 10 MB; PresignRequest.size_bytes, evidence_materials).
+const MaxMaterialBytes = 10 << 20
+
+// MaterialVerifier checks evidence materials against the object store (presignUpload: "the server verifies the
+// object (size, mime) when the evidence is created"). Module claim owns it (FR-CL-5, CI-A-004 (4)); module bounty
+// may use it for submission materials, injected by cmd/api. Implementations never use PostgreSQL (so they never take
+// a second pool connection inside a transaction, AGENTS.md §8).
+type MaterialVerifier interface {
+	// Verify returns one Material per key, in order, when every key names an object that userID uploaded, of an
+	// allowed type and at most MaxMaterialBytes. A key that fails → an error wrapping ErrMaterialInvalid; the object
+	// store not configured or unreachable → an error wrapping ErrMaterialsUnavailable. It asks the object store over
+	// the network: callers run it before they lock shared rows, and implementations bound it with a short timeout.
+	Verify(ctx context.Context, userID string, keys []string) ([]Material, error)
+	// DownloadURL returns a short-lived URL that reads the object of key (MaterialRef.download_url). It must be pure
+	// local signing (no network I/O; for MinIO the region is configured so no bucket-location lookup happens), and must
+	// not fail for a key that Verify accepted: it is called inside transactions, for every material of a page.
+	DownloadURL(ctx context.Context, key string) (string, error)
+}
+
+var (
+	// ErrMaterialInvalid: a material key names no usable object of the caller (missing, foreign, too large, wrong type).
+	ErrMaterialInvalid = errors.New("material invalid")
+	// ErrMaterialsUnavailable: material upload cannot be checked now (object store not wired yet, or down).
+	ErrMaterialsUnavailable = errors.New("materials unavailable")
+)
+
+// NoMaterials is the MaterialVerifier until presignUpload and the MinIO verifier ship (the next PR, owner decision
+// 2026-12-22, CI-B-006): every material is refused as unavailable, so only evidence with a source link can be
+// created. It never accepts a key it cannot check.
+type NoMaterials struct{}
+
+// Verify always fails with ErrMaterialsUnavailable.
+func (NoMaterials) Verify(context.Context, string, []string) ([]Material, error) {
+	return nil, ErrMaterialsUnavailable
+}
+
+// DownloadURL always fails with ErrMaterialsUnavailable (no material can have been stored through it).
+func (NoMaterials) DownloadURL(context.Context, string) (string, error) {
+	return "", ErrMaterialsUnavailable
+}
+
 // ErrNotFound is returned by Directory when the claim id names no claim.
 var ErrNotFound = errors.New("claim not found")
 
