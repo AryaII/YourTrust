@@ -55,12 +55,16 @@ func FromContext(ctx context.Context) (Principal, bool) {
 	return p, ok
 }
 
-// bearer reads the Authorization header. present is false when there is no header at all (a guest); tok is "" when
-// the header is there but is not "Bearer <token>".
+// bearer reads the Authorization header. present is false only when there is no header at all (a guest); an empty
+// or blank header is present. tok is "" when the header is there but is not "Bearer <token>".
 func bearer(c *gin.Context) (tok string, present bool) {
-	h := c.GetHeader("Authorization")
-	if h == "" {
+	vals, present := c.Request.Header["Authorization"]
+	if !present {
 		return "", false
+	}
+	h := ""
+	if len(vals) > 0 {
+		h = vals[0]
 	}
 	tok, ok := strings.CutPrefix(h, "Bearer ")
 	if !ok {
@@ -143,8 +147,12 @@ var ErrUnknownAccount = errors.New("unknown account")
 // RequireActive is Required plus the ban check, for every write (CI-B-001): no header → 401 LOGIN_REQUIRED; a bad
 // token → 401 UNAUTHENTICATED; an account that does not exist → 401 UNAUTHENTICATED; a banned account → 403
 // ACCOUNT_BANNED. The status is read on every request, before the handler opens a transaction (one short pool read,
-// never inside db.InTx). A read error is 500 and the request is not served: a ban must not be skipped.
-func RequireActive(v Verifier, s AccountStatus) gin.HandlerFunc {
+// never inside db.InTx). A read error is 500 and the request is not served: a ban must not be skipped; the cause is
+// logged to log (may be nil), never the token.
+func RequireActive(v Verifier, s AccountStatus, log *slog.Logger) gin.HandlerFunc {
+	if v == nil || s == nil {
+		panic("auth.RequireActive: nil Verifier or AccountStatus") // fail at mount time, not on the first request
+	}
 	return func(c *gin.Context) {
 		tok, present := bearer(c)
 		if !present {
@@ -161,6 +169,9 @@ func RequireActive(v Verifier, s AccountStatus) gin.HandlerFunc {
 			httpx.WriteError(c, yterr.ErrUnauthenticated.Wrap(err))
 			return
 		case err != nil:
+			if log != nil {
+				log.ErrorContext(c.Request.Context(), "auth: account status read failed", "err", err.Error())
+			}
 			httpx.WriteError(c, fmt.Errorf("auth: account status: %w", err))
 			return
 		case status == StatusBanned:
@@ -177,6 +188,9 @@ func RequireActive(v Verifier, s AccountStatus) gin.HandlerFunc {
 // the caller is in the context; a valid user-audience token (a logged-in non-admin) → 403 FORBIDDEN; anything else
 // → 401 UNAUTHENTICATED. Role, action and data-scope checks (RBAC, spec 4.1) come on top of it with M7.
 func Admin(admin, user Verifier) gin.HandlerFunc {
+	if admin == nil || user == nil {
+		panic("auth.Admin: nil Verifier") // fail at mount time, not on the first request
+	}
 	return func(c *gin.Context) {
 		tok, _ := bearer(c)
 		if tok == "" {
@@ -202,6 +216,7 @@ type Gates struct {
 	User     Verifier      // aud=user access tokens
 	Admin    Verifier      // aud=admin access tokens
 	Accounts AccountStatus // ban state, read from PostgreSQL
+	Log      *slog.Logger  // RequireActive logs a failed status read here (may be nil)
 }
 
 // Required is Required(g.User): reads that need login.
@@ -211,7 +226,7 @@ func (g Gates) Required() gin.HandlerFunc { return Required(g.User) }
 func (g Gates) Optional() gin.HandlerFunc { return Optional(g.User) }
 
 // Active is RequireActive(g.User, g.Accounts): every write.
-func (g Gates) Active() gin.HandlerFunc { return RequireActive(g.User, g.Accounts) }
+func (g Gates) Active() gin.HandlerFunc { return RequireActive(g.User, g.Accounts, g.Log) }
 
 // AdminOnly is Admin(g.Admin, g.User): the admin API, except its own login.
 func (g Gates) AdminOnly() gin.HandlerFunc { return Admin(g.Admin, g.User) }

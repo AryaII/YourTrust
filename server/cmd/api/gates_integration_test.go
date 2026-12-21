@@ -138,9 +138,24 @@ func TestAuthGates_Integration(t *testing.T) {
 		_, _, err = jwt.NewParser().ParseUnverified(revokedAdmin, &cl)
 		require.NoError(t, err)
 		require.NoError(t, rev.Revoke(ctx, cl.ID, clk.Now(), cl.ExpiresAt.Time))
-	} else {
-		t.Log("YT_TEST_REDIS_ADDR not set: the revoked-token cases are skipped")
 	}
+
+	// Its own subtest, so a run without Redis shows SKIP instead of a silent pass.
+	t.Run("revoked", func(t *testing.T) {
+		if rdb == nil {
+			t.Skip("YT_TEST_REDIS_ADDR not set: the revocation list cannot be checked")
+		}
+		for _, c := range []struct{ method, path, authz string }{
+			{http.MethodGet, "/api/v1/probe", "Bearer " + revokedAccess},
+			{http.MethodPost, "/api/v1/probe", "Bearer " + revokedAccess},
+			{http.MethodGet, "/admin/api/v1/probe", "Bearer " + revokedAccess},
+			{http.MethodGet, "/admin/api/v1/probe", "Bearer " + revokedAdmin},
+		} {
+			code, body := probe(e, c.method, c.path, c.authz)
+			require.Equal(t, http.StatusUnauthorized, code, "%s %s", c.method, c.path)
+			require.Equal(t, "UNAUTHENTICATED", body, "%s %s", c.method, c.path)
+		}
+	})
 
 	t.Run("optional", func(t *testing.T) {
 		code, body := probe(e, http.MethodGet, "/api/v1/probe", "")

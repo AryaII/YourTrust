@@ -23,6 +23,7 @@ func newGates(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns
 		User:     &auth.JWT{Secret: []byte(cfg.JWTSecret), Redis: rdb, NS: nsp, Now: clk.Now, Log: log},
 		Admin:    &auth.JWT{Secret: []byte(cfg.JWTSecret), Audience: "admin", Redis: rdb, NS: nsp, Now: clk.Now, Log: log},
 		Accounts: sqlAccountStatus{Pool: pool},
+		Log:      log,
 	}
 }
 

@@ -1,9 +1,11 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -43,9 +45,28 @@ type gateFixture struct {
 	valid, expired, forged      string // aud=user access tokens
 	refresh, bannedTok, ghostTk string
 	adminTok, adminExpired      string
+	revoked, adminRevoked       string // valid signatures, but on the (fake) revocation list
 	gates                       Gates
 	accounts                    *statuses
+	logs                        bytes.Buffer
 }
+
+// revoking stands in for the Redis revocation list of JWT.Verify (covered against real Redis by
+// cmd/api TestAuthGates_Integration/revoked): a token on the list is ErrInvalidToken, as JWT returns it.
+type revoking struct {
+	v    Verifier
+	list map[string]bool
+}
+
+func (r revoking) Verify(ctx context.Context, tok string) (Principal, error) {
+	if r.list[tok] {
+		return Principal{}, ErrInvalidToken
+	}
+	return r.v.Verify(ctx, tok)
+}
+
+// emptyHeader asks get for an Authorization header with an empty value (present, not absent).
+const emptyHeader = "\x00empty"
 
 func newGateFixture(t *testing.T) *gateFixture {
 	t.Helper()
@@ -68,12 +89,16 @@ func newGateFixture(t *testing.T) *gateFixture {
 	f.ghostTk = sign(t, secret, jwt.SigningMethodHS256, claims(f.ghost, "user", "human", in))
 	f.adminTok = sign(t, secret, jwt.SigningMethodHS256, claims(f.admin, "admin", "human", in))
 	f.adminExpired = sign(t, secret, jwt.SigningMethodHS256, claims(f.admin, "admin", "human", f.now.Add(-time.Second)))
+	f.revoked = sign(t, secret, jwt.SigningMethodHS256, claims(f.user, "user", "human", in))
+	f.adminRevoked = sign(t, secret, jwt.SigningMethodHS256, claims(f.admin, "admin", "human", in))
 	nowFn := func() time.Time { return f.now }
+	list := map[string]bool{f.revoked: true, f.adminRevoked: true}
 	f.accounts = &statuses{m: map[string]string{f.user: "normal", f.banned: StatusBanned, f.admin: "normal"}}
 	f.gates = Gates{
-		User:     &JWT{Secret: secret, Now: nowFn},
-		Admin:    &JWT{Secret: secret, Audience: "admin", Now: nowFn},
+		User:     revoking{&JWT{Secret: secret, Now: nowFn}, list},
+		Admin:    revoking{&JWT{Secret: secret, Audience: "admin", Now: nowFn}, list},
 		Accounts: f.accounts,
+		Log:      slog.New(slog.NewJSONHandler(&f.logs, nil)),
 	}
 	return f
 }
@@ -101,7 +126,11 @@ func get(t *testing.T, e *gin.Engine, authz string) answer {
 	r := httptest.NewRequest(http.MethodGet, "/r", nil)
 	r = r.WithContext(logging.WithRequestID(r.Context(), "req-12345678"))
 	if authz != "" {
-		r.Header.Set("Authorization", authz)
+		if authz == emptyHeader {
+			r.Header["Authorization"] = []string{""}
+		} else {
+			r.Header.Set("Authorization", authz)
+		}
 	}
 	w := httptest.NewRecorder()
 	e.ServeHTTP(w, r)
@@ -126,8 +155,10 @@ func (f *gateFixture) badHeaders() map[string]string {
 		"forged":             "Bearer " + f.forged,
 		"refresh as access":  "Bearer " + f.refresh,
 		"not a JWT":          "Bearer not-a-jwt",
-		"no Bearer scheme":   "Basic dXNlcjpwYXNz",
+		"no Bearer scheme":   "Basic dXNlcjpwYXNz", // gitleaks:allow
 		"Bearer, no token":   "Bearer ",
+		"empty header":       emptyHeader,
+		"revoked":            "Bearer " + f.revoked,
 		"admin token (user)": "Bearer " + f.adminTok,
 	}
 }
@@ -177,6 +208,13 @@ func TestRequireActive(t *testing.T) {
 
 	f.accounts.fail = true
 	require.Equal(t, answer{500, "INTERNAL"}, get(t, e, "Bearer "+f.valid), "status unreadable → not served")
+	require.Contains(t, f.logs.String(), "db down", "the cause of the 500 is logged")
+	require.NotContains(t, f.logs.String(), f.valid, "never the token")
+}
+
+func TestGatesPanicAtMountWithoutDeps(t *testing.T) {
+	require.Panics(t, func() { Gates{User: &JWT{Secret: secret}}.Active() }, "no AccountStatus")
+	require.Panics(t, func() { Gates{User: &JWT{Secret: secret}}.AdminOnly() }, "no admin verifier")
 }
 
 func TestAdmin(t *testing.T) {
@@ -192,8 +230,11 @@ func TestAdmin(t *testing.T) {
 		"forged":              "Bearer " + f.forged,
 		"refresh as access":   "Bearer " + f.refresh,
 		"not a JWT":           "Bearer not-a-jwt",
-		"no Bearer scheme":    "Basic dXNlcjpwYXNz",
+		"no Bearer scheme":    "Basic dXNlcjpwYXNz", // gitleaks:allow
 		"Bearer, no token":    "Bearer ",
+		"empty header":        emptyHeader,
+		"revoked admin token": "Bearer " + f.adminRevoked,
+		"revoked user token":  "Bearer " + f.revoked,
 	} {
 		require.Equal(t, answer{401, "UNAUTHENTICATED"}, get(t, e, h), name)
 	}
