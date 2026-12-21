@@ -187,7 +187,7 @@ func TestFR_CL_2_CreateClaim_Integration(t *testing.T) {
 	require.Nil(t, d.Claim.Verdict)
 	require.Equal(t, u, d.Creator.Id)
 	require.NotEmpty(t, d.Creator.Nickname)
-	require.Nil(t, d.Stats, "no statistics before a credibility vote")
+	require.Equal(t, &oapi.ClaimStats{}, d.Stats, "the creator sees their own claim's stats, all zero (CI-B-004 (7))")
 	require.Equal(t, &oapi.MyVotes{Like: false, Credibility: nil}, d.MyVotes)
 	require.Equal(t, 0, *d.SourcesCount)
 	require.Equal(t, h.clk.Now(), d.Claim.CreatedAt)

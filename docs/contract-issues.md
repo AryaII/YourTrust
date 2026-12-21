@@ -403,6 +403,14 @@ To add an entry, put it **directly above your own marker line** (`<!-- new entri
 **Proposal (English).** (1) Make `allowed_actions` an enum in the contract and state the condition for each value (my rules above can be used). (2) Ask A for a read-only function in `bounty/api.go` (on the caller's transaction, listing a claim's `open` bounties and those that ended in the last N days) and define "recent"; I then wire it in. (3) State in the descriptions of `getClaim` and `listComments` that a folded claim is visible to its author and the back office only, 404 for anyone else. (4) Define what `restricted` and `muted` may do; add 429 `RATE_LIMITED` and a number to `createComment`. (5) Confirm that the hot-list job rebuilds these columns. (7) Decide whether a creator sees the stats of their own claim (for example, the creator counts as having voted); until then this PR makes no exception for the creator.
 **Owner decision (English).** 2026-12-22: (1) `allowed_actions` becomes an enum with the current values. (2) A provides a read-only list of the claim's `open` bounties and those ended in the last 30 days. (3) A folded claim is visible to its author and admins only; others get 404. (4) `restricted` and `muted` are treated as normal for now; comments are limited to 10 per user per minute. (5) The minute job rebuilds the count columns. (6) Noted. (7) Creators see the stats of their own claim.
 
+### CI-B-005 | open | agent a2 (FR-CL-3, CI-B-004 (7)) | `api/openapi.yaml` (`getClaim` description, `ClaimDetail.stats`), generated `types.gen.go`, `web/src/api/schema.d.ts`
+**问题（中文）。** CI-B-004 (7) 已定：发起人可以看到自己说法的统计。本 PR 已按此实现（`getClaim` 对发起人返回 `stats`，`createClaim` 返回全零的 `stats`）。但 `getClaim` 的描述仍写“调用者没有投可信度票（包括所有访客）时不返回 `stats`”，生成的类型注释也一样。agent C 按契约写前端时，可能在客户端再把发起人的统计藏起来。
+**我的做法（中文）。** 按负责人决定实现，契约文字未改（契约归负责人）。
+**建议（中文）。** 在下一个契约 PR 里把描述改为：“调用者没有投可信度票时不返回 `stats` 和 AI 总结（规格 8.1），说法发起人除外（CI-B-004 (7)）；访客一律不返回。”然后 `make gen`。
+**Problem (English).** CI-B-004 (7) is decided: creators see the stats of their own claim. This PR implements it (`getClaim` returns `stats` to the creator; `createClaim` returns all-zero `stats`). But the `getClaim` description still says "Without a credibility vote from the caller (including every guest) `stats` ... are withheld", and the generated type comments say the same. Agent C, building from the contract, might hide the creator's stats again on the client.
+**What I did (English).** Implemented the owner's decision; the contract text is unchanged (it is the owner's).
+**Proposal (English).** In the next contract PR, change the description to: "Without a credibility vote from the caller, `stats` and the AI summary are withheld (spec 8.1), except for the claim's creator (CI-B-004 (7)); guests never get them." Then run `make gen`.
+
 <!-- new entries of agent B go above this line -->
 
 ## Entries - agent D, a3 (CI-D-nnn)

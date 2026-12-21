@@ -218,7 +218,7 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, userID, kind string, in
 	}
 	d := oapi.ClaimDetail{
 		Claim: summary(row), SourcesCount: &sources,
-		Stats:   nil,                        // the creator has not voted (spec 8.1: no stats before a credibility vote)
+		Stats:   &oapi.ClaimStats{},         // the creator sees their own claim's stats (CI-B-004 (7)); none yet
 		MyVotes: &oapi.MyVotes{Like: false}, // logged in, nothing cast yet
 	}
 	actions := AllowedActions(Viewer{LoggedIn: true, UserID: userID, Kind: kind}, false) // passed RequireActive: not banned

@@ -54,21 +54,27 @@ type harness struct {
 }
 
 type opts struct {
-	maxConns    int32 // 0: testenv.PG's pool
+	maxConns    int32 // 0: sharedServerConns
 	brokenRedis bool  // a client that cannot connect: Redis outage
 }
 
+// sharedServerConns caps the harness pool: the dev PostgreSQL is shared by every namespace and agent (97 slots) and
+// testenv.PG allows 40 per pool. No account test has failed from this; the cap is a precaution taken with the fix of
+// the E33 flake in internal/vote (same constant, 2026-12-22).
+const sharedServerConns = 10
+
 func newHarness(t *testing.T, o opts) *harness {
 	t.Helper()
-	pool := testenv.PG(t)
-	if o.maxConns > 0 {
-		cfg, err := pgxpool.ParseConfig(os.Getenv("YT_TEST_PG_DSN"))
-		require.NoError(t, err)
-		cfg.MaxConns = o.maxConns
-		pool, err = pgxpool.NewWithConfig(context.Background(), cfg)
-		require.NoError(t, err)
-		t.Cleanup(pool.Close)
+	_ = testenv.PG(t) // only for the skip without YT_TEST_PG_DSN and the one-time migration; its pool is not used
+	if o.maxConns == 0 {
+		o.maxConns = sharedServerConns
 	}
+	cfg, err := pgxpool.ParseConfig(os.Getenv("YT_TEST_PG_DSN"))
+	require.NoError(t, err)
+	cfg.MaxConns = o.maxConns
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
 	rdb, n := testenv.Redis(t)
 	if rdb == nil {
 		t.Skip("YT_TEST_REDIS_ADDR not set: refresh and logout need Redis")

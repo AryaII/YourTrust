@@ -39,5 +39,7 @@ Open questions: `docs/contract-issues.md` CI-B-003.
 events, `removeLike`, E33 (100 parallel identical calls with separate keys, 100 flipping calls, 100 calls with one
 key), E34 (table-driven folded claim; a fold that holds the row makes the vote wait and then refuse), refusals (no
 token, bad token, banned, AI account, no key, bad body, bad or unknown id), pool of 2 with 12 concurrent requests,
-Redis failing every command, no vote value or token in the logs. `cmd/api`: `TestFR_CL_4_VoteClaimsAdapter_Integration`
+Redis failing every command, no vote value or token in the logs. The harness pool is capped at 10 connections
+(`sharedServerConns`): with `testenv.PG`'s 40 the 100-call E33 test could take 40 of the 97 slots of the shared dev
+PostgreSQL and get 500 from "too many clients" (SQLSTATE 53300) while other packages or agents ran. `cmd/api`: `TestFR_CL_4_VoteClaimsAdapter_Integration`
 and `TestCI_B_001_BannedWritesRefused_Integration` (production wiring).
