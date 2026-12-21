@@ -23,7 +23,7 @@ func (h *harness) applyIn(svc *Service, id string, t Trigger, actor *string) err
 		if err != nil {
 			return err
 		}
-		_, err = svc.Apply(context.Background(), tx, b, t, actor, h.clk.Now())
+		_, err = svc.ApplyWith(context.Background(), tx, b, t, actor, h.clk.Now(), testEffects)
 		return err
 	})
 }

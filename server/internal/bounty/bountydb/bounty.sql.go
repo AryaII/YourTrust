@@ -199,6 +199,54 @@ func (q *Queries) InsertSubmission(ctx context.Context, arg InsertSubmissionPara
 	return i, err
 }
 
+const listAcceptanceDue = `-- name: ListAcceptanceDue :many
+SELECT id, due_at::timestamptz AS due_at FROM bounties
+WHERE status = 'pending_acceptance' AND due_at <= $1::timestamptz
+  AND (due_at, id) > ($2::timestamptz, $3::bpchar)
+ORDER BY due_at, id
+LIMIT $4
+`
+
+type ListAcceptanceDueParams struct {
+	Now      time.Time
+	AfterDue time.Time
+	AfterID  string
+	Lim      int32
+}
+
+type ListAcceptanceDueRow struct {
+	ID    string
+	DueAt time.Time
+}
+
+// Candidates of the B10 auto-accept scan (FR-BT-6, E55): pending_acceptance with due_at <= now (idx_bounties_scan_due).
+// Read without a lock; each candidate is then locked in its own transaction with LockAcceptanceDue. Keyset paging on
+// (due_at, id), as ListDeadlineDue.
+func (q *Queries) ListAcceptanceDue(ctx context.Context, arg ListAcceptanceDueParams) ([]ListAcceptanceDueRow, error) {
+	rows, err := q.db.Query(ctx, listAcceptanceDue,
+		arg.Now,
+		arg.AfterDue,
+		arg.AfterID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAcceptanceDueRow
+	for rows.Next() {
+		var i ListAcceptanceDueRow
+		if err := rows.Scan(&i.ID, &i.DueAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDeadlineDue = `-- name: ListDeadlineDue :many
 SELECT id, deadline FROM bounties
 WHERE status IN ('open', 'in_progress') AND deadline <= $1::timestamptz
@@ -238,6 +286,64 @@ func (q *Queries) ListDeadlineDue(ctx context.Context, arg ListDeadlineDueParams
 	for rows.Next() {
 		var i ListDeadlineDueRow
 		if err := rows.Scan(&i.ID, &i.Deadline); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockAcceptanceDue = `-- name: LockAcceptanceDue :many
+SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at FROM bounties
+WHERE id = $1 AND status = 'pending_acceptance' AND due_at <= $2::timestamptz
+FOR UPDATE SKIP LOCKED
+`
+
+type LockAcceptanceDueParams struct {
+	ID  string
+	Now time.Time
+}
+
+// Locks one auto-accept candidate if it is still pending and due and nobody else holds it: a poster's accept or
+// reject in flight keeps the row, SKIP LOCKED leaves it to the next tick, and the re-checked condition then no longer
+// matches (E55: the first one wins, the other writes nothing).
+func (q *Queries) LockAcceptanceDue(ctx context.Context, arg LockAcceptanceDueParams) ([]Bounty, error) {
+	rows, err := q.db.Query(ctx, lockAcceptanceDue, arg.ID, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Bounty
+	for rows.Next() {
+		var i Bounty
+		if err := rows.Scan(
+			&i.ID,
+			&i.ClaimID,
+			&i.PosterID,
+			&i.TakerID,
+			&i.Mode,
+			&i.Reward,
+			&i.Fee,
+			&i.CompensationHold,
+			&i.HoldState,
+			&i.AcceptanceCriteria,
+			&i.MinReputation,
+			&i.Status,
+			&i.Deadline,
+			&i.DueAt,
+			&i.PreCheckCount,
+			&i.SubmissionCount,
+			&i.RejectReason,
+			&i.ExcludedTakerIds,
+			&i.AiPrecheckSkipped,
+			&i.ResultPublicAt,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -385,28 +491,40 @@ func (q *Queries) SetSubmissionCount(ctx context.Context, arg SetSubmissionCount
 
 const transitionBounty = `-- name: TransitionBounty :one
 UPDATE bounties
-SET status = $1, hold_state = $2, taker_id = $3, version = version + 1
-WHERE id = $4 AND status = $5 AND version = $6
+SET status = $1, hold_state = $2, taker_id = $3,
+    due_at = $4::timestamptz, reject_reason = $5::text,
+    result_public_at = $6::timestamptz, ai_precheck_skipped = $7,
+    version = version + 1
+WHERE id = $8 AND status = $9 AND version = $10
 RETURNING id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at
 `
 
 type TransitionBountyParams struct {
-	ToStatus   string
-	HoldState  string
-	TakerID    *string
-	ID         string
-	FromStatus string
-	Version    int32
+	ToStatus          string
+	HoldState         string
+	TakerID           *string
+	DueAt             *time.Time
+	RejectReason      *string
+	ResultPublicAt    *time.Time
+	AiPrecheckSkipped bool
+	ID                string
+	FromStatus        string
+	Version           int32
 }
 
 // docs/state-machines.md §0 rule 2: conditional on the status and version that were read; 0 rows → 409.
 // updated_at is set by the trg_bounties_touch trigger.
-// taker_id is passed through unchanged except by B2 (take), which sets it.
+// taker_id is passed through unchanged except by B2 (take), which sets it. due_at, reject_reason, result_public_at
+// and ai_precheck_skipped are computed by Apply from the rule (B9, B9b, B10, B11) and passed through otherwise.
 func (q *Queries) TransitionBounty(ctx context.Context, arg TransitionBountyParams) (Bounty, error) {
 	row := q.db.QueryRow(ctx, transitionBounty,
 		arg.ToStatus,
 		arg.HoldState,
 		arg.TakerID,
+		arg.DueAt,
+		arg.RejectReason,
+		arg.ResultPublicAt,
+		arg.AiPrecheckSkipped,
 		arg.ID,
 		arg.FromStatus,
 		arg.Version,

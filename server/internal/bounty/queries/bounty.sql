@@ -28,9 +28,13 @@ SELECT * FROM bounties WHERE id = $1 FOR UPDATE;
 -- name: TransitionBounty :one
 -- docs/state-machines.md §0 rule 2: conditional on the status and version that were read; 0 rows → 409.
 -- updated_at is set by the trg_bounties_touch trigger.
--- taker_id is passed through unchanged except by B2 (take), which sets it.
+-- taker_id is passed through unchanged except by B2 (take), which sets it. due_at, reject_reason, result_public_at
+-- and ai_precheck_skipped are computed by Apply from the rule (B9, B9b, B10, B11) and passed through otherwise.
 UPDATE bounties
-SET status = @to_status, hold_state = @hold_state, taker_id = @taker_id, version = version + 1
+SET status = @to_status, hold_state = @hold_state, taker_id = @taker_id,
+    due_at = sqlc.narg(due_at)::timestamptz, reject_reason = sqlc.narg(reject_reason)::text,
+    result_public_at = sqlc.narg(result_public_at)::timestamptz, ai_precheck_skipped = @ai_precheck_skipped,
+    version = version + 1
 WHERE id = @id AND status = @from_status AND version = @version
 RETURNING *;
 
@@ -73,4 +77,22 @@ LIMIT @lim;
 -- leaves a busy row to the next tick, and the re-checked condition makes a second run a no-op.
 SELECT * FROM bounties
 WHERE id = @id AND status IN ('open', 'in_progress') AND deadline <= @now::timestamptz
+FOR UPDATE SKIP LOCKED;
+
+-- name: ListAcceptanceDue :many
+-- Candidates of the B10 auto-accept scan (FR-BT-6, E55): pending_acceptance with due_at <= now (idx_bounties_scan_due).
+-- Read without a lock; each candidate is then locked in its own transaction with LockAcceptanceDue. Keyset paging on
+-- (due_at, id), as ListDeadlineDue.
+SELECT id, due_at::timestamptz AS due_at FROM bounties
+WHERE status = 'pending_acceptance' AND due_at <= @now::timestamptz
+  AND (due_at, id) > (@after_due::timestamptz, @after_id::bpchar)
+ORDER BY due_at, id
+LIMIT @lim;
+
+-- name: LockAcceptanceDue :many
+-- Locks one auto-accept candidate if it is still pending and due and nobody else holds it: a poster's accept or
+-- reject in flight keeps the row, SKIP LOCKED leaves it to the next tick, and the re-checked condition then no longer
+-- matches (E55: the first one wins, the other writes nothing).
+SELECT * FROM bounties
+WHERE id = @id AND status = 'pending_acceptance' AND due_at <= @now::timestamptz
 FOR UPDATE SKIP LOCKED;

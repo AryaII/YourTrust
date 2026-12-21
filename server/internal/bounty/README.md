@@ -105,9 +105,41 @@ transaction per bounty keeps the request lock order (bounty row, then its accoun
 several posters' accounts could deadlock with a settle. A bounty whose transition fails is reported in the returned
 error and the others go on. `ai_precheck`, `pending_acceptance` and `rejected` are not touched by this scan.
 
+## Accept and reject, B10 and B11 (FR-BT-6, E55) — `POST /api/v1/bounties/{bounty_id}/accept`, `/reject`
+
+`accept.go`. `Timing` (`bounty.acceptance_timeout_hours`, `bounty.taker_response_hours`, `bounty.result_public_days`)
+is read before the transaction opens and passed to `ApplyWith`, which sets the columns some rules own: B9 and B9b
+start the 48 h acceptance timer (`due_at`, B9b also `ai_precheck_skipped`), B10 sets `result_public_at = now + 30 d`,
+B11 stores `reject_reason` and starts the 48 h response timer of FR-BT-7. `due_at` is NULL in every state except
+`pending_acceptance` and `rejected`, so leaving them clears it. A rule that needs timing (or B11 without a reason)
+refuses to run. `Apply` is `ApplyWith` without effects.
+
+- **Accept** (poster only): lock the row (404) → not the poster (the taker included) → 403 `FORBIDDEN` → `ApplyWith(TrigAccept)`:
+  only from `pending_acceptance` (else 409 `ILLEGAL_STATE_TRANSITION`), `completed`, `P-SETTLE` (reward to the
+  taker) + `P-RELEASE` (hold back; skipped for `mode=ai`), fee kept. Allowed after `due_at` until the scan has moved
+  the bounty: the money is the same as the auto-accept.
+- **Reject** (poster only): `ParseReject` (reason 10–500 characters after trimming, no control characters except line
+  breaks and tabs; 400 `reason`) → lock → 403 → status not `pending_acceptance` → 409 → `now >= due_at` → 409
+  `ILLEGAL_STATE_TRANSITION` "验收期已过，系统已视为验收通过" (deemed accepted; CI-A-005) → `ApplyWith(TrigReject)`: `rejected`, no posting.
+- **Auto-accept scan** `AutoAccept(ctx, pool, limit)`, job `bounty-acceptance-scan` every 30 s in `cmd/worker/bounty_jobs.go`:
+  the same shape as the deadline scan (both now use `scanEach`): unlocked candidate list paged on `(due_at, id)`
+  (`idx_bounties_scan_due`), then one transaction per bounty with `FOR UPDATE SKIP LOCKED` re-checking `status` and
+  `due_at <= now`, then `ApplyWith(TrigAutoAccept)` (actor `system`, reason `auto_accepted`).
+- **E55**: a poster's accept holds the row lock, so the scan skips the row and the next run no longer matches it; a
+  scan that holds the row makes the accept wait and then answer 409. One settlement either way.
+
+FR-BT-6 tests: accept (exact balances, event, outbox payload, `due_at` cleared, `result_public_at`), accept of a
+`mode=ai` bounty (no release), reject (reason trimmed and stored, `due_at = now + 48 h`, no money moves, not touched by
+the scan), 9 invalid bodies (400, nothing written), 403 for taker and stranger, 401/400/404, 409 from all 8 other
+states, replay with and without Redis, 12 concurrent accepts (1 × 200 + 11 × 409), 10 rounds of accept racing reject,
+the scan (`due_at == now` due, a second later not, second run a no-op), B9b then scan, E55 deterministic both ways,
+E55 race 20 rounds (one winner each), reject one second before and exactly at `due_at`, accept after `due_at`, 4
+concurrent scans, 12 calls plus a scan on a 2-connection pool. Unit: `ParseReject` (14 cases), `ruleColumns`, and the
+timing/reason guards of `ApplyWith`.
+
 ## Auth
 
-`Deps.Gates` (`auth.Gates`, built by `cmd/api/gates.go`). Every write (publish, cancel, take, submit) is behind `Gates.Active()`: a banned account gets 403 `ACCOUNT_BANNED` before any idempotency, transaction or money work (CI-B-001, CI-A-002); `cmd/api/banned_integration_test.go` checks each route. Module tests use `authtest.Gates(&authtest.Accounts{})`.
+`Deps.Gates` (`auth.Gates`, built by `cmd/api/gates.go`). Every write (publish, cancel, take, submit, accept, reject) is behind `Gates.Active()`: a banned account gets 403 `ACCOUNT_BANNED` before any idempotency, transaction or money work (CI-B-001, CI-A-002); `cmd/api/banned_integration_test.go` checks each route. Module tests use `authtest.Gates(&authtest.Accounts{})`.
 
 ## Cross-module data
 
@@ -127,6 +159,8 @@ go test -tags integration -race -run FR_BT_3 ./internal/bounty/ ./cmd/api/      
 make test-fr FR=FR-BT-3
 go test -tags integration -race -run FR_BT_4 ./internal/bounty/                    # submit, deadline scan
 make test-fr FR=FR-BT-4
+go test -tags integration -race -run FR_BT_6 ./internal/bounty/                    # accept, reject, auto-accept scan, E55
+make test-fr FR=FR-BT-6
 ```
 
 FR-BT-4 tests: a submit (exact submission row, event, both outbox payloads, no money moves), E52 in the parser (27

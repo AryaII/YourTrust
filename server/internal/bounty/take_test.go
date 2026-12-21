@@ -18,7 +18,7 @@ func TestFR_BT_3_ApplyTakeNeedsTaker(t *testing.T) {
 	s := &Service{}
 	b := bountydb.Bounty{ID: ids.NewULID(), PosterID: ids.NewULID(), Status: string(StatusOpen), Mode: ModeHuman,
 		Reward: 10, CompensationHold: 2, HoldState: HoldHeld, Version: 1}
-	_, err := s.apply(context.Background(), nil, b, TrigTake, nil, time.Now())
+	_, err := s.apply(context.Background(), nil, b, TrigTake, nil, time.Now(), Effects{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "take without a taker")
 }
@@ -30,7 +30,7 @@ func TestFR_BT_3_ApplyRefusesReopenUntilFRBT5(t *testing.T) {
 	taker := ids.NewULID()
 	b := bountydb.Bounty{ID: ids.NewULID(), PosterID: ids.NewULID(), TakerID: &taker, Status: string(StatusAIPrecheck),
 		Mode: ModeHuman, Reward: 10, CompensationHold: 2, HoldState: HoldHeld, Version: 3}
-	_, err := s.apply(context.Background(), nil, b, TrigPrecheckFailedFinal, nil, time.Now())
+	_, err := s.apply(context.Background(), nil, b, TrigPrecheckFailedFinal, nil, time.Now(), Effects{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not implemented before FR-BT-5")
 }

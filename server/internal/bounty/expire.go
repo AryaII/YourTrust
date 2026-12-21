@@ -28,23 +28,48 @@ import (
 // whose transition fails is reported once in the returned error and the scan goes on with the others; a skipped or
 // failed bounty is retried on the next run. It returns how many bounties it moved.
 func (s *Service) ExpireDeadlines(ctx context.Context, pool *pgxpool.Pool, limit int32) (int, error) {
+	cur := bountydb.ListDeadlineDueParams{Now: s.Clock.Now(), AfterDeadline: scanStart, AfterID: "", Lim: limit}
+	return scanEach(ctx, limit,
+		func(ctx context.Context) ([]string, error) {
+			rows, err := bountydb.New(pool).ListDeadlineDue(ctx, cur)
+			if err != nil {
+				return nil, fmt.Errorf("deadline scan: %w", err)
+			}
+			out := make([]string, len(rows))
+			for i, r := range rows {
+				out[i] = r.ID
+			}
+			if len(rows) > 0 {
+				last := rows[len(rows)-1]
+				cur.AfterDeadline, cur.AfterID = last.Deadline, last.ID
+			}
+			return out, nil
+		},
+		func(ctx context.Context, id string) (bool, error) { return s.expireOne(ctx, pool, id) },
+		"expire bounty")
+}
+
+// scanEach is the loop of the timeout scans. next returns the ids of the following page of candidates (at most
+// limit, ordered, read without a lock; it advances its own keyset cursor); one handles a single candidate in its own transaction and reports whether it
+// moved it. The run's horizon is fixed when next's cursor is built; the cursor walks forward, so every due row is
+// tried at most once per run and a block of busy or failing rows cannot starve the rows behind it. A failing
+// candidate is reported once (prefixed with label) and the others go on.
+func scanEach(ctx context.Context, limit int32, next func(context.Context) ([]string, error),
+	one func(context.Context, string) (bool, error), label string) (int, error) {
 	total := 0
 	var errs []error
-	// The run's horizon is fixed at its start; the cursor walks (deadline, id) forward, so every due row is tried
-	// at most once per run and a block of busy or failing rows cannot starve the rows behind it.
-	cur := bountydb.ListDeadlineDueParams{Now: s.Clock.Now(), AfterDeadline: scanStart, AfterID: "", Lim: limit}
 	for {
-		cands, err := bountydb.New(pool).ListDeadlineDue(ctx, cur)
+		cands, err := next(ctx)
 		if err != nil {
-			return total, errors.Join(append(errs, fmt.Errorf("deadline scan: %w", err))...)
+			return total, errors.Join(append(errs, err)...)
 		}
-		for _, c := range cands {
+		for _, id := range cands {
 			if ctx.Err() != nil {
 				return total, errors.Join(append(errs, ctx.Err())...)
 			}
-			ok, err := s.expireOne(ctx, pool, c.ID)
+			ok, err := one(ctx, id)
 			if err != nil {
-				errs = append(errs, fmt.Errorf("expire bounty %s: %w", c.ID, err))
+				errs = append(errs, fmt.Errorf("%s %s: %w", label, id, err))
 				continue
 			}
 			if ok {
@@ -54,8 +79,6 @@ func (s *Service) ExpireDeadlines(ctx context.Context, pool *pgxpool.Pool, limit
 		if len(cands) < int(limit) {
 			return total, errors.Join(errs...)
 		}
-		last := cands[len(cands)-1]
-		cur.AfterDeadline, cur.AfterID = last.Deadline, last.ID
 	}
 }
 

@@ -15,24 +15,41 @@ import (
 // a submit is refused by its own deadline check (E53).
 const bountyDeadlineScanEvery = 30 * time.Second
 
+// bountyAcceptanceScanEvery is how often pending_acceptance bounties past their 48 h due_at are auto-accepted (B10;
+// FR-BT-6). Until the scan reaches one, the poster may still accept it (same money result) but no longer reject it.
+const bountyAcceptanceScanEvery = 30 * time.Second
+
 // bountyScanBatch is the number of candidates per pass; each candidate gets its own short transaction.
 const bountyScanBatch = 200
 
 func init() {
-	register(Job{Name: "bounty-deadline-scan", Run: runBountyDeadlineScan})
+	register(Job{Name: "bounty-deadline-scan", Run: func(ctx context.Context, d Deps) error {
+		return runBountyScan(ctx, d, bountyDeadlineScanEvery, "bounty deadline scan", "bounties refunded after deadline",
+			func(ctx context.Context, svc *bounty.Service) (int, error) {
+				return svc.ExpireDeadlines(ctx, d.Pool, bountyScanBatch)
+			})
+	}})
+	register(Job{Name: "bounty-acceptance-scan", Run: func(ctx context.Context, d Deps) error {
+		return runBountyScan(ctx, d, bountyAcceptanceScanEvery, "bounty acceptance scan", "bounties auto-accepted",
+			func(ctx context.Context, svc *bounty.Service) (int, error) {
+				return svc.AutoAccept(ctx, d.Pool, bountyScanBatch)
+			})
+	}})
 }
 
-func runBountyDeadlineScan(ctx context.Context, d Deps) error {
+// runBountyScan runs scan every period until ctx ends. A failed run is logged and retried on the next tick.
+func runBountyScan(ctx context.Context, d Deps, every time.Duration, name, movedMsg string,
+	scan func(context.Context, *bounty.Service) (int, error)) error {
 	svc := bounty.NewService(bounty.Deps{Pool: d.Pool, Clock: clock.Real{}})
-	t := time.NewTicker(bountyDeadlineScanEvery)
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		n, err := svc.ExpireDeadlines(ctx, d.Pool, bountyScanBatch)
+		n, err := scan(ctx, svc)
 		if err != nil && ctx.Err() == nil {
-			d.Log.ErrorContext(ctx, "bounty deadline scan failed", "err", err.Error())
+			d.Log.ErrorContext(ctx, name+" failed", "err", err.Error())
 		}
 		if n > 0 {
-			d.Log.InfoContext(ctx, "bounties refunded after deadline", "count", n)
+			d.Log.InfoContext(ctx, movedMsg, "count", n)
 		}
 		select {
 		case <-ctx.Done():

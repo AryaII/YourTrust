@@ -226,7 +226,7 @@ func TestFR_BT_2_E2_CancelIllegalStates_Integration(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					_, err = h.svc.Apply(context.Background(), tx, b, trig, &poster, h.clk.Now())
+					_, err = h.svc.ApplyWith(context.Background(), tx, b, trig, &poster, h.clk.Now(), testEffects)
 					return err
 				}))
 			}
@@ -393,7 +393,7 @@ func TestFR_BT_2_FeeNeverRefundedAnyTerminal_Integration(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					_, err = h.svc.Apply(context.Background(), tx, b, r.Trigger, &poster, h.clk.Now())
+					_, err = h.svc.ApplyWith(context.Background(), tx, b, r.Trigger, &poster, h.clk.Now(), testEffects)
 					return err
 				})
 				require.ErrorContains(t, err, "settle without a taker")
@@ -419,7 +419,7 @@ func TestFR_BT_2_FeeNeverRefundedAnyTerminal_Integration(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				got, err = h.svc.Apply(context.Background(), tx, b, r.Trigger, actor, h.clk.Now())
+				got, err = h.svc.ApplyWith(context.Background(), tx, b, r.Trigger, actor, h.clk.Now(), testEffects)
 				return err
 			}))
 			assert.Equal(t, string(r.To), got.Status)
@@ -460,7 +460,7 @@ func TestFR_BT_2_FeeNeverRefundedAnyTerminal_Integration(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					_, err = h.svc.Apply(context.Background(), tx, b, trig, actor, h.clk.Now())
+					_, err = h.svc.ApplyWith(context.Background(), tx, b, trig, actor, h.clk.Now(), testEffects)
 					return err
 				})
 				require.ErrorIs(t, err, yterr.ErrIllegalState, trig)
