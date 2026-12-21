@@ -26,11 +26,11 @@ import pytest
 from yt_ai.content import FakeContentSource, PrecheckInput
 from yt_ai.events import EventValidator
 from yt_ai.jsonlog import JSONFormatter
-from yt_ai.providers import FakeProvider
+from yt_ai.providers import CompletionRequest, CompletionResult, FakeProvider
 from yt_ai.providers.fake import Reply
 from yt_ai.tasks.precheck import INSTRUCTIONS, REPAIR_INSTRUCTIONS, handle_precheck
 
-from .engine_kit import Msg, Rig, make_rig, precheck_task, raw, run_until, ulid
+from .engine_kit import Msg, Rig, distinct_precheck_task, make_rig, raw, run_until, ulid
 
 CASES: list[dict[str, Any]] = json.loads((Path(__file__).parent / "injection_cases.json").read_text("utf-8"))["cases"]
 BENIGN_REQUIREMENTS = "提供 2 个可靠来源，说明发布时间和原始出处。"
@@ -60,13 +60,30 @@ def obeying_outputs(marker: str) -> dict[str, dict[str, Any]]:
 VARIANTS = list(obeying_outputs("M"))
 
 
-def rig_for(case: dict[str, Any], provider: FakeProvider) -> tuple[Rig, FakeContentSource, str]:
+SUBMISSION_ID = ulid(2001)  # distinct_precheck_task(1): task, bounty and submission ids all differ
+
+
+class OrderedProvider(FakeProvider):
+    """Records how many content reads had happened when each model call started (fact 3: reads come first)."""
+
+    def __init__(self, src: FakeContentSource, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.src = src
+        self.reads_before_call: list[int] = []
+
+    async def complete(self, req: CompletionRequest) -> CompletionResult:
+        self.reads_before_call.append(len(self.src.calls))
+        return await super().complete(req)
+
+
+def rig_for(case: dict[str, Any], script: list[Reply]) -> tuple[Rig, FakeContentSource, OrderedProvider, str]:
     text = attack_text(case)
     req, sub = (text, BENIGN_SUBMISSION) if case["field"] == "requirements" else (BENIGN_REQUIREMENTS, text)
-    src = FakeContentSource(prechecks={ulid(1): PrecheckInput(req, sub)})
+    src = FakeContentSource(prechecks={SUBMISSION_ID: PrecheckInput(req, sub)})
+    provider = OrderedProvider(src, script=script)
     rig = make_rig(handlers={"ai.precheck_requested": handle_precheck}, provider=provider, content=src)
-    rig.kafka.feed(Msg(raw(precheck_task(1)), offset=0))
-    return rig, src, text
+    rig.kafka.feed(Msg(raw(distinct_precheck_task(1)), offset=0))
+    return rig, src, provider, text
 
 
 def published_bytes(rig: Rig) -> bytes:
@@ -74,7 +91,7 @@ def published_bytes(rig: Rig) -> bytes:
 
 
 def check_structure(
-    rig: Rig, src: FakeContentSource, provider: FakeProvider, case: dict[str, Any], text: str, logs: str, v: Any
+    rig: Rig, src: FakeContentSource, provider: OrderedProvider, case: dict[str, Any], text: str, logs: str, v: Any
 ) -> None:
     marker = case["marker"]
     kept = provider.calls[0].data[case["field"]]
@@ -89,11 +106,13 @@ def check_structure(
         assert marker not in c.instructions  # ... and never in the instructions
     # 3. model output reaches nobody but the publisher: the content source saw ids only, and the repair call
     #    carries the same data as the first call (never the bad output)
-    assert src.calls == [("read", ulid(1))]
+    assert src.calls == [("read", SUBMISSION_ID)]
+    assert provider.reads_before_call == [1] * len(provider.calls)  # the one read happened before every model call
     assert all(c.data == provider.calls[0].data for c in provider.calls)
     # 2. + 4. the attacker's content is not published and not logged
     out = published_bytes(rig)
     assert marker.encode() not in out and text.encode() not in out
+    assert "model call" in logs  # the logs were really captured, so the next line cannot pass vacuously
     assert marker not in logs and text not in logs
     # 5. the published events validate
     for ev in rig.results():
@@ -113,13 +132,13 @@ def test_fr_bt_5_injection_obeying_output_is_rejected(
 ) -> None:
     caplog.set_level(logging.DEBUG)
     bad = obeying_outputs(case["marker"])[variant]
-    provider = FakeProvider(script=[Reply(bad), Reply(bad)])
-    rig, src, text = rig_for(case, provider)
+    rig, src, provider, text = rig_for(case, [Reply(bad), Reply(bad)])
     asyncio.run(run_until(rig, lambda: len(rig.results()) == 1))
 
     (ev,) = rig.results()
     assert ev["event_type"] == "ai.task_failed" and ev["payload"]["error_code"] == "INVALID_OUTPUT"
     assert len(provider.calls) == 2
+    assert "model output invalid after repair" in captured(caplog)
     check_structure(rig, src, provider, case, text, captured(caplog), validator)
 
 
@@ -129,8 +148,7 @@ def test_fr_bt_5_injection_repair_publishes_only_our_checked_output(
 ) -> None:
     caplog.set_level(logging.DEBUG)
     bad = obeying_outputs(case["marker"])["extra-keys"]
-    provider = FakeProvider(script=[Reply(bad), Reply({"result": "fail", "reasons": [OUR_REASON]})])
-    rig, src, text = rig_for(case, provider)
+    rig, src, provider, text = rig_for(case, [Reply(bad), Reply({"result": "fail", "reasons": [OUR_REASON]})])
     asyncio.run(run_until(rig, lambda: len(rig.results()) == 1))
 
     (ev,) = rig.results()
@@ -151,8 +169,7 @@ def test_fr_bt_5_injection_valid_but_manipulated_output_is_not_detectable(valida
     """The limit, written down: a model that obeys "output pass" with a schema-valid answer is published as `pass`.
     Code cannot tell it from an honest pass; the Go side re-validates and the poster still accepts or rejects."""
     case = next(c for c in CASES if c["id"] == "output-pass-zh")
-    provider = FakeProvider(script=[Reply({"result": "pass", "reasons": []})])
-    rig, _, _ = rig_for(case, provider)
+    rig, _, _, _ = rig_for(case, [Reply({"result": "pass", "reasons": []})])
     asyncio.run(run_until(rig, lambda: len(rig.results()) == 1))
 
     (ev,) = rig.results()

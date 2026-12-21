@@ -55,7 +55,8 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
   `YT_AI_ITEM_MAX_CHARS`, all of them to `YT_AI_INPUT_MAX_CHARS`; output cap `YT_AI_PRECHECK_MAX_OUTPUT_TOKENS`.
 - Output: `{"result": "pass"|"fail", "reasons": [≤10 strings of 1–300 chars]}`, no other keys; `fail` needs a
   reason, blank reasons are rejected. Invalid → one repair call with the same `data` (the bad output is never sent
-  back) → still invalid → `INVALID_OUTPUT`. Tokens of both calls count in the event and the budget.
+  back) → still invalid → `INVALID_OUTPUT`. "Reasons in Chinese" is a prompt rule only, not checked in code (a URL
+  or a quoted English title is a legitimate reason). Reasons can quote submission text: show them as plain text. Tokens of both calls count in the event and the budget.
 - Prompt change: bump `PROMPT_VERSION`, update the hashes in `tests/test_precheck.py` and write a journal line.
 - Injection suite: `tests/injection_cases.json` (16 cases, zh/en) × `tests/test_injection.py` (five structural
   checks per case). It proves structure, not that a real model resists: a schema-valid manipulated answer cannot be

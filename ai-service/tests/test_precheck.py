@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from yt_ai.content import FakeContentSource, PrecheckInput
+from yt_ai.engine import event_id
 from yt_ai.events import EventValidator
 from yt_ai.main import HANDLERS
 from yt_ai.providers import FakeProvider
@@ -23,7 +24,18 @@ from yt_ai.tasks import precheck
 from yt_ai.tasks.common import OutputCheck, cap_texts
 from yt_ai.tasks.precheck import INSTRUCTIONS, PROMPT_VERSION, REPAIR_INSTRUCTIONS, RESPONSE_SCHEMA, handle_precheck
 
-from .engine_kit import DLQ, FakeClock, Msg, Rig, make_rig, precheck_task, raw, run_until, ulid
+from .engine_kit import (
+    DLQ,
+    FakeClock,
+    Msg,
+    Rig,
+    distinct_precheck_task,
+    make_rig,
+    precheck_task,
+    raw,
+    run_until,
+    ulid,
+)
 
 REQUIREMENTS = "提供 2 个可靠来源，说明发布时间和原始出处。"
 SUBMISSION = "来源一：某市政府官网 2026-12-01 通告；来源二：新华社 2026-12-02 报道。两者都写明了原始出处。"
@@ -87,18 +99,22 @@ def test_fr_bt_5_handler_is_registered_in_the_app() -> None:
 # ── happy path ──────────────────────────────────────────────────────────────────────────────────────────────────────
 def test_fr_bt_5_precheck_pass_published(validator: EventValidator) -> None:
     provider = FakeProvider(model="model-from-config", script=[Reply(PASS, tokens_in=120, tokens_out=8)])
-    rig = rig_for(provider, clock=FakeClock(step=timedelta(milliseconds=250)))
-    feed(rig, precheck_task(1, round_=2))
+    src = FakeContentSource(prechecks={ulid(2001): PrecheckInput(REQUIREMENTS, SUBMISSION)})
+    rig = rig_for(provider, src, clock=FakeClock(step=timedelta(milliseconds=250)))
+    feed(rig, distinct_precheck_task(1, round_=2))  # task, bounty and submission ids all differ
     run(run_until(rig, lambda: len(rig.results()) == 1))
 
+    assert src.calls == [("read", ulid(2001))]  # read by submission id
     (ev,) = rig.results()
     assert ev["event_type"] == "ai.precheck_completed" and ev["aggregate_type"] == "bounty"
-    assert ev["aggregate_id"] == ulid(1)
+    assert ev["aggregate_id"] == ulid(1001)  # aggregate and Kafka key are the bounty, not the task
+    assert rig.pub.on("ai.results")[0].key == ulid(1001).encode()
+    assert ev["event_id"] == event_id("ai.precheck_completed", ulid(1))
     p = ev["payload"]
     assert p == {
         "task_id": ulid(1),
-        "bounty_id": ulid(1),
-        "submission_id": ulid(1),
+        "bounty_id": ulid(1001),
+        "submission_id": ulid(2001),
         "round": 2,
         "result": "pass",
         "reasons": [],

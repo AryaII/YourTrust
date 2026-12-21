@@ -95,9 +95,9 @@ async def _round_trip(brokers: list[str], ns_name: str, validator: EventValidato
     s = Settings(ns=ns_name, kafka_brokers=brokers, schema_dir=SCHEMAS)
     task = precheck_task(1)
     tid = _ulid()
-    task["aggregate_id"] = tid
-    sid = tid
-    task["payload"].update(task_id=tid, bounty_id=tid, submission_id=sid)
+    bid, sid = _ulid(), _ulid()  # three distinct ids, so a swapped id is caught
+    task["aggregate_id"] = bid
+    task["payload"].update(task_id=tid, bounty_id=bid, submission_id=sid)
 
     reader = AIOKafkaConsumer(bootstrap_servers=",".join(brokers), enable_auto_commit=False)
     await reader.start()
@@ -114,7 +114,7 @@ async def _round_trip(brokers: list[str], ns_name: str, validator: EventValidato
         producer = AIOKafkaProducer(bootstrap_servers=",".join(brokers))
         await producer.start()
         try:
-            await producer.send_and_wait(ns.topic("ai.tasks"), json.dumps(task).encode(), key=tid.encode())
+            await producer.send_and_wait(ns.topic("ai.tasks"), json.dumps(task).encode(), key=bid.encode())
         finally:
             await producer.stop()
 
@@ -126,7 +126,7 @@ async def _round_trip(brokers: list[str], ns_name: str, validator: EventValidato
                 enable_auto_commit=False,
                 auto_offset_reset="earliest",  # no race with the produce above; foreign messages are filtered out
             )
-            return _OnlyKey(inner, tid.encode())
+            return _OnlyKey(inner, bid.encode())
 
         engine = TaskEngine(
             s,
@@ -149,7 +149,7 @@ async def _round_trip(brokers: list[str], ns_name: str, validator: EventValidato
                             ev = json.loads(m.value)
                             if ev.get("payload", {}).get("task_id") == tid:
                                 found = ev
-                                assert m.key == tid.encode()
+                                assert m.key == bid.encode()  # results are keyed by aggregate_id (the bounty)
         finally:
             stop.set()
             await asyncio.wait_for(run, 15)
@@ -158,7 +158,9 @@ async def _round_trip(brokers: list[str], ns_name: str, validator: EventValidato
 
     assert found is not None
     assert found["event_type"] == "ai.precheck_completed" and found["producer"] == "ai-service"
-    assert found["payload"]["result"] == "pass" and found["payload"]["submission_id"] == sid
+    assert found["payload"]["result"] == "pass"
+    assert (found["payload"]["bounty_id"], found["payload"]["submission_id"]) == (bid, sid)
+    assert found["aggregate_id"] == bid
     assert found["event_id"] == event_id("ai.precheck_completed", tid)
     assert validator.errors(found) == []
     assert engine.fatal is None
