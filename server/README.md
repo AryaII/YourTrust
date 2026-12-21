@@ -19,6 +19,9 @@ Go 1.23 · Gin · pgx v5 + sqlc · golang-migrate · go-redis v9 · slog JSON lo
 | `internal/platform/params` | `config_params` reader (`Int` strict integers, `JSON` structured values), 30 s cache |
 | `internal/platform/jsonx` | strict JSON field helpers (`IntLiteral` rejects 10.5, "10", 1e1; `Object`, `String`) |
 | `internal/platform/testenv` | integration-test infrastructure from `YT_TEST_*` (build tag `integration`) |
+| `internal/account` | register, login, tokens, getMe (FR-AC-1); `api.go`: `Directory` (nickname on the caller's transaction); see its README |
+| `internal/claim` | keyword search (pg_trgm + substring, `Searcher` with fallback, E36) and createClaim (FR-CL-2); `api.go`: `UserDirectory`; see its README |
+| `internal/lookup` | `api.go`: `NormalizeURL` (testdata/url_normalize.json, CI-035); routes come with FR-PL-1/5; see its README |
 | `internal/bounty` | bounty state machine table B1–B17 (`state.go`), publish B1 (FR-BT-1); `api.go`: `Directory` (claims and nicknames from B, temporary adapter `cmd/api/directory.go`, CI-040); see its README |
 | `internal/ledger` | points ledger core (`api.go`: `Poster`, postings `P-TOPUP/PUBLISH/SETTLE/REFUND/RELEASE`), top-up, wallet, ledger list (FR-AC-3); see its README |
 | `internal/platform/oapi` | **generated** types from `api/openapi.yaml` (`make gen`; oapi-codegen reads a 3.0 copy made by `tools/openapi30`) |

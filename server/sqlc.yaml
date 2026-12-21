@@ -75,3 +75,11 @@ sql:
         <<: *gogen
         package: accountdb
         out: internal/account/accountdb
+  - engine: postgresql
+    schema: ../db/migrations
+    queries: internal/claim/queries
+    gen:
+      go:
+        <<: *gogen
+        package: claimdb
+        out: internal/claim/claimdb
