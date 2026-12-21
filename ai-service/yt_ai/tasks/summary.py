@@ -12,7 +12,8 @@ Rules enforced in code, not left to the model:
 - Fewer than `FEW_ITEMS` (3) items: still generated, and the code puts `count_note(n)` in front, so the count is
   stated whatever the model writes (PRD chapter 13, "AI 总结" row).
 - Zero items: no model call; the fixed neutral `NO_EVIDENCE_SUMMARY`, `model` "" and zero tokens (our design,
-  journal 20261221-1740-d-ai-summary-count-in-code).
+  journal 20261221-1740-d-ai-summary-count-in-code). Items that all have empty text: the same, with
+  `no_text_summary(n)`, which states the count.
 - `claim_id` and `evidence_hash` are echoed unchanged. ai-service never computes the hash; the content source serves
   exactly the snapshot it names or raises ContentChanged (-> `INPUT_UNAVAILABLE`, not retryable).
 
@@ -36,6 +37,11 @@ FEW_ITEMS = 3
 NO_EVIDENCE_SUMMARY = "目前还没有证据，暂无可整理的内容。"
 
 
+def no_text_summary(n: int) -> str:
+    """Fixed sentence when n >= 1 items exist but none has any text: no model call (nothing to organise)."""
+    return f"目前共 {n} 条证据，但都没有可整理的文字内容。"
+
+
 def count_note(n: int) -> str:
     """Put in front of the model's summary when 1 <= n < FEW_ITEMS, so the count is always stated."""
     return f"（目前共 {n} 条证据，不足 {FEW_ITEMS} 条）"
@@ -43,6 +49,7 @@ def count_note(n: int) -> str:
 
 assert all(len(count_note(n)) + MAX_MODEL_CHARS <= MAX_SUMMARY_CHARS for n in range(1, FEW_ITEMS))
 assert len(NO_EVIDENCE_SUMMARY) <= MAX_SUMMARY_CHARS
+assert len(no_text_summary(10**9)) <= MAX_SUMMARY_CHARS
 
 INSTRUCTIONS = """\
 你是一个事实核查社区的证据整理助手。你的任务是把用户针对同一条说法提交的证据整理成一段简短的中文总结。
@@ -111,10 +118,13 @@ async def handle_summary(task: Task, ctx: TaskContext) -> Result:
     claim_id, evidence_hash = str(p["claim_id"]), str(p["evidence_hash"])
     src = ctx.content
     items = await ctx.read(lambda: src.evidence(claim_id, evidence_hash))
+    req = build_request(ctx, items)
     if not items:
         summary = NO_EVIDENCE_SUMMARY  # no model call, no budget spent
+    elif not req.data["items"]:  # items exist, but every text is empty: never ask the model to organise nothing
+        summary = no_text_summary(len(items))
     else:
-        res = await complete_checked(ctx, build_request(ctx, items), CHECK, REPAIR_INSTRUCTIONS)
+        res = await complete_checked(ctx, req, CHECK, REPAIR_INSTRUCTIONS)
         summary = res.output["summary"].strip()
         if len(items) < FEW_ITEMS:
             summary = count_note(len(items)) + summary

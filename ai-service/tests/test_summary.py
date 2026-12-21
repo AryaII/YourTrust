@@ -34,6 +34,7 @@ from yt_ai.tasks.summary import (
     RESPONSE_SCHEMA,
     count_note,
     handle_summary,
+    no_text_summary,
 )
 
 from .engine_kit import DLQ, Msg, Rig, make_rig, raw, run_until, ulid
@@ -78,8 +79,20 @@ def summary_task(n: int = 1, evidence_hash: str = HASH, request_id: str | None =
     }
 
 
-def source(items: list[EvidenceItem] | None = None, **kw: Any) -> FakeContentSource:
-    return FakeContentSource(evidence={HASH: list(ITEMS if items is None else items)}, **kw)
+class ClaimRecordingSource(FakeContentSource):
+    """Also records the claim id each evidence read receives (the base fake keys on the hash only)."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.claims: list[str] = []
+
+    async def evidence(self, claim_id: str, evidence_hash: str) -> list[EvidenceItem]:
+        self.claims.append(claim_id)
+        return await super().evidence(claim_id, evidence_hash)
+
+
+def source(items: list[EvidenceItem] | None = None, **kw: Any) -> ClaimRecordingSource:
+    return ClaimRecordingSource(evidence={HASH: list(ITEMS if items is None else items)}, **kw)
 
 
 def rig_for(provider: FakeProvider, src: FakeContentSource | None = None, **settings: Any) -> Rig:
@@ -141,6 +154,7 @@ def test_fr_pl_3_summary_published_with_ids_echoed(validator: EventValidator) ->
     run(run_until(rig, lambda: len(rig.results()) == 1))
 
     assert src.calls == [("read", HASH)]  # exactly the snapshot named by evidence_hash
+    assert src.claims == [ulid(1001)]  # the claim id from the payload, not the task id
     (ev,) = rig.results()
     assert ev["event_type"] == "ai.summary_completed" and ev["aggregate_type"] == "claim"
     assert ev["aggregate_id"] == ulid(1001)  # aggregate and Kafka key are the claim, not the task
@@ -183,7 +197,7 @@ def test_fr_pl_3_request_separates_instructions_and_data() -> None:
 
 def test_fr_pl_3_evidence_hash_echoed_unchanged_per_task(validator: EventValidator) -> None:
     """Two tasks for different snapshots: each result carries its own hash; ai-service never recomputes it."""
-    src = FakeContentSource(evidence={HASH: ITEMS, OTHER_HASH: ITEMS[:2] + [ITEMS[2]]})
+    src = ClaimRecordingSource(evidence={HASH: ITEMS, OTHER_HASH: ITEMS[:2] + [ITEMS[2]]})
     provider = FakeProvider(script=[Reply({"summary": SUMMARY}), Reply({"summary": SUMMARY})])
     rig = rig_for(provider, src, workers=1)
     feed(rig, summary_task(1, HASH), summary_task(2, OTHER_HASH))
@@ -192,6 +206,7 @@ def test_fr_pl_3_evidence_hash_echoed_unchanged_per_task(validator: EventValidat
     got = {e["payload"]["task_id"]: (e["payload"]["claim_id"], e["payload"]["evidence_hash"]) for e in rig.results()}
     assert got == {ulid(1): (ulid(1001), HASH), ulid(2): (ulid(1002), OTHER_HASH)}
     assert src.calls == [("read", HASH), ("read", OTHER_HASH)]
+    assert src.claims == [ulid(1001), ulid(1002)]
     assert_valid(rig, validator)
 
 
@@ -234,6 +249,20 @@ def test_fr_pl_3_zero_items_fixed_sentence_without_model_call(validator: EventVa
     assert ev["payload"]["summary"] == NO_EVIDENCE_SUMMARY
     assert (ev["payload"]["model"], ev["payload"]["tokens_in"], ev["payload"]["tokens_out"]) == ("", 0, 0)
     assert rig.engine.budget.spent("summary") == 0
+    assert_valid(rig, validator)
+
+
+def test_fr_pl_3_items_without_text_fixed_sentence_without_model_call(validator: EventValidator) -> None:
+    items = [EvidenceItem(ulid(3001), "support", ""), EvidenceItem(ulid(3002), "refute", "")]
+    provider = FakeProvider(script=[Reply({"summary": SUMMARY})])
+    rig = rig_for(provider, source(items))
+    feed(rig, summary_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+
+    assert provider.calls == []
+    (ev,) = rig.results()
+    assert ev["payload"]["summary"] == no_text_summary(2) and "2 条证据" in ev["payload"]["summary"]
+    assert (ev["payload"]["model"], ev["payload"]["tokens_in"], ev["payload"]["tokens_out"]) == ("", 0, 0)
     assert_valid(rig, validator)
 
 
@@ -303,9 +332,10 @@ def test_fr_pl_3_invalid_output_repaired_once_with_same_data(bad: dict[str, Any]
 
 
 def test_fr_pl_3_over_length_twice_is_invalid_output_without_dlq(validator: EventValidator) -> None:
-    long = {"summary": "长" * (MAX_SUMMARY_CHARS + 1)}
+    """281 characters: under the event's 2000 and the PRD's 300, but with the count note it would pass 300."""
+    long = {"summary": "长" * (MAX_MODEL_CHARS + 1)}
     provider = FakeProvider(script=[Reply(long), Reply(long), Reply({"summary": SUMMARY})])
-    rig = rig_for(provider)
+    rig = rig_for(provider, source(ITEMS[:2]))
     feed(rig, summary_task(1))
     run(run_until(rig, lambda: len(rig.results()) == 1))
 

@@ -75,7 +75,9 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
   cannot detect a verdict in prose (see the injection suite).
 - Count in code: 1–2 items → `count_note(n)` (for example `（目前共 2 条证据，不足 3 条）`) is put in front, so the
   published summary is ≤ 300 chars (PRD) and always states the count. 0 items → no model call, the fixed
-  `NO_EVIDENCE_SUMMARY`, `model` = `""`, tokens 0.
+  `NO_EVIDENCE_SUMMARY`, `model` = `""`, tokens 0; items that all have empty text → the same with `no_text_summary(n)`.
+- Caching "by (claim_id, evidence_hash)" (contract description of `ai.summary_requested`) is Go's: it decides
+  whether to request a summary. ai-service dedupes only by `task_id` (in-process cache plus UUIDv5 `event_id`).
 - No HTTP route returns a summary (E58 is Go's 403); E57 (model down) → `MODEL_UNAVAILABLE` + DLQ like E54.
 - Prompt change: bump `PROMPT_VERSION`, update the hashes in `tests/test_summary.py` and write a journal line.
 
