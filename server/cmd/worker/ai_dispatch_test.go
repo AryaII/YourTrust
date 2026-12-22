@@ -12,7 +12,7 @@ import (
 
 // Unit cases that never reach the database (Pool is nil: touching it would panic).
 
-const evID = `"event_id":"0b1c3c58-62c4-4a7e-9a52-0d6c8f4d2b11"`
+const evID = `"event_id":"0b1c3c58-62c4-4a7e-9a52-0d6c8f4d2b11","event_version":1`
 
 func TestFR_BT_5_DispatchIgnoresOtherBountyEvents(t *testing.T) {
 	d := &aiDispatcher{Clock: clock.Real{}}
@@ -43,6 +43,8 @@ func TestFR_BT_5_DispatchMalformedMessageIsPermanent(t *testing.T) {
 		"published no id":   pub + `,"payload":{"mode":"ai"}}`,
 		"published mode":    pub + `,"payload":{"bounty_id":"01JFQ0000000000000000000AA","mode":"robot"}}`,
 		"published payload": pub + `,"payload":[1]}`,
+		"version 2": `{"event_id":"0b1c3c58-62c4-4a7e-9a52-0d6c8f4d2b11","event_version":2,"event_type":"bounty.submitted",` +
+			`"payload":{"bounty_id":"01JFQ0000000000000000000AA","submission_id":"01JFQ0000000000000000000AB","seq":1}}`,
 	} {
 		err := d.Handle(context.Background(), kafka.Record{Value: []byte(v)})
 		assert.True(t, kafka.IsPermanent(err), "%s: %v", name, err)

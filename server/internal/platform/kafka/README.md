@@ -35,9 +35,11 @@ Jobs that use it (`cmd/worker`, registered from `init`): `outbox-relay` (`relay_
 ## Limits (see CI-D-002)
 
 - Plain pgx SQL, not sqlc (`sqlc.yaml` is not this package's file; no `sqlc` binary in the sandbox).
-- Rows written in one transaction share `created_at`; the relay orders them by `created_at, ctid`, which is the
-  insert order in practice but not by guarantee. A sequence column would make it exact.
-- A single row over 900 KiB would fail every pass and block the relay (all payloads today are ids and numbers).
+- Order is `created_at, ctid`. `created_at` is the writing transaction's start, so rows of one transaction tie, and
+  two transactions on one aggregate that commit in the opposite order to how they began can be relayed reversed if
+  both are pending together. A sequence column would make it exact (CI-D-002 (7)).
+- A single row over 900 KiB is never claimed (ERROR log, left pending); a row whose headers do not decode fails
+  alone. Neither stalls the other rows. A metadata error for one topic still fails the whole batch.
 - `outbox_events` rows marked `sent` are never deleted yet (index `idx_outbox_sent_cleanup` is ready for a cleanup job).
 - No Prometheus metrics yet (`outbox_pending`, `kafka_consumer_lag`); the relay logs counts.
 
@@ -46,3 +48,8 @@ Jobs that use it (`cmd/worker`, registered from `init`): `outbox-relay` (`relay_
 `go test ./internal/platform/kafka ./cmd/worker` (unit, fakes) and `make test-int` (PostgreSQL; the
 `RealKafka` and `EndToEnd` cases also use the namespace's Kafka through `YT_TEST_KAFKA_BROKERS`). Every test that
 drives a relay holds a test-only advisory lock, so parallel test packages do not send each other's rows.
+
+**Test database must not be a database a real relay serves.** The relay tests' fake producers mark every pending
+row in the database `sent` without publishing it. In the agent sandbox `YT_TEST_PG_DSN` is the namespace's own
+database, so do not expect dev events written there before a test run to reach Kafka; in CI the database is
+throw-away.

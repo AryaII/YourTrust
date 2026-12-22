@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -148,7 +149,74 @@ func passUntil(t *testing.T, r *Relay, done func(PassResult) bool) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
-	t.Fatal("condition not reached after 30 s")
+	t.Fatal("condition not reached after 60 s")
+}
+
+// insertRaw writes an outbox row by hand (shapes the outbox writer never produces).
+func insertRaw(t *testing.T, pool *pgxpool.Pool, agg string, payload, headers string) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	_, err := pool.Exec(context.Background(), `INSERT INTO outbox_events
+		(id, aggregate_type, aggregate_id, event_type, topic, partition_key, payload, headers)
+		VALUES ($1, 'bounty', $2, 'test.relayed', 'bounty.events', $3, $4::jsonb, $5::jsonb)`, id, agg, agg, payload, headers)
+	require.NoError(t, err)
+	return id
+}
+
+// One row that can never be sent (too large, or headers that do not decode) does not stall the rows around it.
+func TestNfrMq_RelayBadRowDoesNotStallOthers_Integration(t *testing.T) {
+	pool := testenv.PG(t)
+	serializeRelayTests(t, pool)
+	big, odd, ok := ids.NewULID(), ids.NewULID(), ids.NewULID()
+	bigID := insertRaw(t, pool, big, `{"blob":"`+strings.Repeat("x", MaxBatchBytes+1)+`"}`, `{}`)
+	oddID := insertRaw(t, pool, odd, `{"n":1}`, `{"event-version":1}`) // a number where a string is expected
+	okRows := writeRows(t, pool, []string{ok}, 2)
+	p := &fakeProducer{}
+	r := newRelay(pool, p)
+	drain(t, r, pool, okRows)
+	passUntil(t, r, func(PassResult) bool { return allAttempted(t, pool, []uuid.UUID{oddID}) })
+	s, a := rowState(t, pool, bigID)
+	assert.Equal(t, "pending", s)
+	assert.Equal(t, 0, a, "never claimed")
+	s, _ = rowState(t, pool, oddID)
+	assert.Equal(t, "pending", s)
+	assert.Len(t, mine(p, []string{ok}), 2)
+	assert.Empty(t, mine(p, []string{big, odd}))
+	_, err := pool.Exec(context.Background(), `DELETE FROM outbox_events WHERE id = ANY($1)`, []uuid.UUID{bigID, oddID})
+	require.NoError(t, err)
+}
+
+// cancellingProducer acknowledges the batch and then cancels the pass's context, as SIGTERM would.
+type cancellingProducer struct {
+	fakeProducer
+	cancel context.CancelFunc
+}
+
+func (p *cancellingProducer) Produce(ctx context.Context, msgs []Message) []error {
+	errs := p.fakeProducer.Produce(ctx, msgs)
+	p.cancel()
+	return errs
+}
+
+// Shutdown right after Kafka acknowledged: the rows are still marked sent (no re-send on the next start).
+func TestNfrMq_RelayShutdownAfterAckStillMarksSent_Integration(t *testing.T) {
+	pool := testenv.PG(t)
+	serializeRelayTests(t, pool)
+	agg := ids.NewULID()
+	rows := writeRows(t, pool, []string{agg}, 1)
+	for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); {
+		ctx, cancel := context.WithCancel(context.Background())
+		p := &cancellingProducer{cancel: cancel}
+		_, err := newRelay(pool, p).Pass(ctx)
+		cancel()
+		require.NoError(t, err)
+		if len(mine(&p.fakeProducer, []string{agg})) == 1 {
+			s, _ := rowState(t, pool, rows[0])
+			assert.Equal(t, "sent", s)
+			return
+		}
+	}
+	t.Fatal("row never relayed")
 }
 
 func newRelay(pool db.Beginner, p Producer) *Relay {

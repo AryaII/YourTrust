@@ -67,6 +67,7 @@ type aiDispatcher struct {
 type envelopeIn struct {
 	EventID   uuid.UUID       `json:"event_id"`
 	EventType string          `json:"event_type"`
+	Version   int             `json:"event_version"`
 	RequestID *string         `json:"request_id"`
 	Payload   json.RawMessage `json:"payload"`
 }
@@ -110,6 +111,10 @@ func (a *aiDispatcher) Handle(ctx context.Context, r kafka.Record) error {
 	}
 	if env.EventID == uuid.Nil || env.EventType == "" {
 		return malformed("envelope without event_id or event_type")
+	}
+	// events/README.md rule 5: a new event_version needs code here first; until then it is not guessed at.
+	if (env.EventType == eventBountySubmitted || env.EventType == eventBountyPublished) && env.Version != 1 {
+		return malformed("unsupported event_version")
 	}
 	var task outbox.Event
 	switch env.EventType {

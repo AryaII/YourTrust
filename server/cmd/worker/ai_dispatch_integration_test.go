@@ -382,6 +382,9 @@ func TestFR_BT_5_DispatchEndToEndRestartAndOutage_Integration(t *testing.T) {
 			mine = append(mine, m)
 		}
 	}
+	// Strict on purpose: this path has no crash between ack and commit, so even the Kafka record count is one. The
+	// only allowed duplicate (same event_id after such a crash) is proven by
+	// TestNfrMq_RelayRestartAfterAckResendsIdenticalBytes_Integration.
 	require.Len(t, mine, 1, "exactly one message on ai.tasks")
 	typ, _, eid := bountyOf(mine[0].Value)
 	assert.Equal(t, eventPrecheckRequest, typ)

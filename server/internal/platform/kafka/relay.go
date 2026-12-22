@@ -107,34 +107,51 @@ func (r *Relay) Pass(ctx context.Context) (PassResult, error) {
 	if batch <= 0 || batch > MaxBatchMessages {
 		batch = MaxBatchMessages
 	}
-	err := db.InTx(ctx, r.Pool, func(tx pgx.Tx) error {
+	if err := ctx.Err(); err != nil {
+		return PassResult{}, err
+	}
+	// The transaction ignores cancellation (with its own deadline): when SIGTERM arrives after Kafka acknowledged a
+	// batch, the rows are still marked sent and committed instead of being rolled back and sent again on the next
+	// start. Only the produce call follows ctx.
+	txCtx, txCancel := context.WithTimeout(context.WithoutCancel(ctx), produceTimeout+15*time.Second)
+	defer txCancel()
+	err := db.InTx(txCtx, r.Pool, func(tx pgx.Tx) error {
 		res = PassResult{}
-		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1)`, relayLockKey).Scan(&res.Leader); err != nil {
+		if err := tx.QueryRow(txCtx, `SELECT pg_try_advisory_xact_lock($1)`, relayLockKey).Scan(&res.Leader); err != nil {
 			return fmt.Errorf("relay lock: %w", err)
 		}
 		if !res.Leader {
 			return nil
 		}
-		rows, err := claim(ctx, tx, batch)
+		rows, err := claim(txCtx, tx, batch, r.Log)
 		if err != nil {
 			return err
 		}
 		if len(rows) == 0 {
 			return nil
 		}
-		msgs := make([]Message, len(rows))
+		// A row whose headers do not decode is not sent (it fails alone, the rest of the batch goes on).
+		errs := make([]error, len(rows))
+		var msgs []Message
+		var idx []int
 		for i, row := range rows {
 			var h map[string]string
 			if len(row.headers) > 0 {
 				if err := json.Unmarshal(row.headers, &h); err != nil {
-					return fmt.Errorf("outbox %s headers: %w", row.id, err)
+					errs[i] = fmt.Errorf("headers do not decode: %w", err)
+					continue
 				}
 			}
-			msgs[i] = Message{Topic: r.NS.Topic(row.topic), Key: row.key, Value: row.payload, Headers: h}
+			msgs = append(msgs, Message{Topic: r.NS.Topic(row.topic), Key: row.key, Value: row.payload, Headers: h})
+			idx = append(idx, i)
 		}
-		pctx, cancel := context.WithTimeout(ctx, produceTimeout)
-		errs := r.Producer.Produce(pctx, msgs)
-		cancel()
+		if len(msgs) > 0 {
+			pctx, cancel := context.WithTimeout(ctx, produceTimeout)
+			for j, e := range r.Producer.Produce(pctx, msgs) {
+				errs[idx[j]] = e
+			}
+			cancel()
+		}
 		var sent, failed []uuid.UUID
 		for i, e := range errs {
 			if e == nil {
@@ -144,12 +161,12 @@ func (r *Relay) Pass(ctx context.Context) (PassResult, error) {
 			}
 		}
 		if len(sent) > 0 {
-			if _, err := tx.Exec(ctx, `UPDATE outbox_events SET status = 'sent', sent_at = now() WHERE id = ANY($1)`, sent); err != nil {
+			if _, err := tx.Exec(txCtx, `UPDATE outbox_events SET status = 'sent', sent_at = now() WHERE id = ANY($1)`, sent); err != nil {
 				return fmt.Errorf("mark sent: %w", err)
 			}
 		}
 		if len(failed) > 0 {
-			if _, err := tx.Exec(ctx, `UPDATE outbox_events SET attempts = attempts + 1 WHERE id = ANY($1)`, failed); err != nil {
+			if _, err := tx.Exec(txCtx, `UPDATE outbox_events SET attempts = attempts + 1 WHERE id = ANY($1)`, failed); err != nil {
 				return fmt.Errorf("count attempt: %w", err)
 			}
 			for i, e := range errs {
@@ -169,10 +186,14 @@ func (r *Relay) Pass(ctx context.Context) (PassResult, error) {
 	return res, nil
 }
 
-// claim locks the oldest pending rows. It stops at MaxBatchBytes (always at least one row) so the batch fits one
-// produce request per partition. Rows written in one transaction share created_at; ctid keeps their insert order in
-// practice but not by guarantee (CI-D-002 (7) asks for a sequence column).
-func claim(ctx context.Context, tx pgx.Tx, limit int) ([]outboxRow, error) {
+// claim locks the oldest pending rows. It stops at MaxBatchBytes so the batch fits one produce request per
+// partition. A single row larger than MaxBatchBytes can never be sent: it is left pending and logged at ERROR, so it
+// does not stall every other row behind it.
+//
+// Order: created_at is now() of the writing transaction, i.e. its START, and ctid only orders rows of one transaction
+// in practice. Two transactions on one aggregate that commit in the other order than they began can therefore be
+// relayed in the wrong order if both rows are pending together (CI-D-002 (7) asks for a sequence column).
+func claim(ctx context.Context, tx pgx.Tx, limit int, log *slog.Logger) ([]outboxRow, error) {
 	q, err := tx.Query(ctx, `
 		SELECT id, topic, partition_key, payload, headers
 		FROM outbox_events
@@ -192,7 +213,12 @@ func claim(ctx context.Context, tx pgx.Tx, limit int) ([]outboxRow, error) {
 			return nil, fmt.Errorf("claim outbox: %w", err)
 		}
 		size := len(row.payload) + len(row.key) + len(row.headers)
-		if len(out) > 0 && bytes+size > MaxBatchBytes {
+		if size > MaxBatchBytes {
+			log.ErrorContext(ctx, "outbox row too large to relay; left pending", "outbox_id", row.id.String(),
+				"topic", row.topic, "bytes", size)
+			continue
+		}
+		if bytes+size > MaxBatchBytes {
 			break
 		}
 		bytes += size
