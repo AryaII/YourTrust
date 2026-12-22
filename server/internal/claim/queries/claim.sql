@@ -117,10 +117,17 @@ WHERE evidence_id = ANY(@evidence_ids::text[])
 ORDER BY evidence_id, created_at, id;
 
 -- name: BoundClaimIDs :many
--- lookupClaims (FR-PL-1) exact match: the claims bound to one normalised URL (idx_claim_sources_url_hash), oldest
--- binding first. Folded claims are filtered later by ClaimSummariesByIDs, so this list can be cached in Redis: it
--- changes only when a binding is added.
-SELECT claim_id FROM claim_sources WHERE url_hash = @url_hash ORDER BY created_at, id LIMIT @lim;
+-- lookupClaims (FR-PL-1) exact match: the claims bound to one normalised URL (idx_claim_sources_url_hash). Folded
+-- claims stay in the list (ClaimSummariesByIDs filters them on every lookup, E26), so the list can be cached in Redis
+-- and changes only when a binding is added; a claim folded or restored later shows correctly at once. The cap only
+-- matters for a URL with more than @lim bindings: unfolded claims come first, hottest first, so the 3 shown are
+-- never cut off by older or folded ones.
+SELECT cs.claim_id
+FROM claim_sources cs
+JOIN claims c ON c.id = cs.claim_id
+WHERE cs.url_hash = @url_hash
+ORDER BY (c.status = 'normal') DESC, c.hot_score DESC, cs.created_at DESC, cs.claim_id DESC
+LIMIT @lim;
 
 -- name: ClaimSummariesByIDs :many
 -- lookupClaims exact match: the normal (not folded, E26) claims among ids, hottest first (spec 13.1 result_type).

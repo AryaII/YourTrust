@@ -1,6 +1,7 @@
 package lookup
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,7 +59,7 @@ func ParseLookup(body []byte, strip []string) (Input, error) {
 	if len(body) > maxBody {
 		return Input{}, yterr.Validation("请求内容过长", yterr.FieldError{Field: "body", Rule: "max_bytes", Message: "请求内容过长"})
 	}
-	if err := json.Unmarshal(body, &req); err != nil || body[0] != '{' {
+	if err := json.Unmarshal(body, &req); err != nil || !bytes.HasPrefix(bytes.TrimLeft(body, " \t\r\n"), []byte("{")) {
 		return Input{}, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON 对象"})
 	}
 	var in Input

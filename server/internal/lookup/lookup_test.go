@@ -397,6 +397,7 @@ func TestFR_PL_1_Validation(t *testing.T) {
 	}
 	ok := `{"domain_hash":"0123456789abcdef","title":"` + strings.Repeat("标", MaxTitle) + `","snippet":"` + strings.Repeat("文", MaxSnippet) + `"}`
 	require.Equal(t, http.StatusOK, h.post(ok, "").Code, "the limits themselves are allowed")
+	require.Equal(t, http.StatusOK, h.post(" \n\t"+ok, "").Code, "white space before the object is valid JSON")
 }
 
 // TestFR_PL_1_SnippetNeverLogged: the snippet and title appear in no log line and no error body, also when the

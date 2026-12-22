@@ -31,10 +31,15 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
   per sentence-sized chunk uses the index: about 90 ms on the same data in the worst case. At most 4 title chunks
   (the whole title and its parts between ` - `, `|`, `_`) and 12 snippet chunks (sentences; long sentences cut at
   commas, then into 40-character windows).
-- **Cache.** Only the list of bound claim ids is cached (10 min, an empty list 60 s, ±10% jitter): it changes only
-  when a binding is written, and every writer of `claim_sources` calls `ForgetURL` after its commit (`createClaim`
-  now; `bindClaimSource`, FR-PL-5, next). Folded state, counters and hot score are read from PostgreSQL on every
-  lookup. Redis down or slow (200 ms per call) → PostgreSQL only. No singleflight yet (NFR-CACHE).
+- **Cache.** Only the list of bound claim ids is cached (10 min, an empty list 60 s, ±10% jitter; at most 100 ids,
+  unfolded and hottest first): it changes only when a binding is written. Every writer of `claim_sources` calls
+  `ForgetURL` after its commit and before it answers (`createClaim` now; `bindClaimSource`, FR-PL-5, next).
+  `ForgetURL` increments the generation `yt:lookup:gen:<url_hash>` (TTL 1 h) and deletes the entry in one MULTI; a
+  lookup reads entry and generation in one `MGET` and writes its PostgreSQL result back with a Lua compare-and-set
+  that stores it only if the generation has not moved. So a lookup that read the bindings just before a commit
+  cannot put the old list back (`TestFR_PL_1_CacheRaceKeepsNewBinding_Integration`). Folded state, counters and hot
+  score are read from PostgreSQL on every lookup. Redis down or slow (200 ms per call) → PostgreSQL only. No
+  singleflight yet (NFR-CACHE).
 - **Errors.** 400 `VALIDATION_FAILED` per field (`domain_hash` pattern, `url` over 2048 characters or not http(s),
   `title` over 200, `snippet` over 500 characters). A URL whose normalised form grows past 2048 characters is treated
   as not sent (E24). A database or config error, or the 2 s lookup timeout, is 503 `SERVICE_UNAVAILABLE` (E13).
@@ -49,7 +54,8 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
   `_RedisDownFallsBackToPostgreSQL`, `_GuestAndToken`, `_Validation`, `_SnippetNeverLogged`, `_Chunks`.
 - Integration (`cmd/api/lookup_integration_test.go`, production wiring): `TestFR_PL_1_ExactMatch_Integration`,
   `_E26_AllFoldedIsMiss_`, `_RelatedByTitleAndSnippet_`, `_E29_BelowThresholdIsNone_`, `_E25_URLOnly_`,
-  `_CacheAndNewBinding_`, `_E13_RedisDown_`, `_E13_DatabaseDown_`, `_PoolOfTwo_Integration`.
+  `_E26_ManyFoldedBindings_`, `_CacheAndNewBinding_`, `_E13_RedisDown_`, `_E13_DatabaseDown_`,
+  `_PoolOfTwo_Integration`; `internal/lookup/cache_integration_test.go`: `TestFR_PL_1_CacheRaceKeepsNewBinding_Integration`.
 - URL normalisation: `TestFR_PL_1_URLNormalizeSharedCases` runs every case of `testdata/url_normalize.json` and checks
   that normalising twice changes nothing; `TestFR_PL_1_URLNormalizeWHATWG` has 35 inputs with the browser's result;
   34 of them are in the shared file too (CI-B-002), the 35th (`https://\xff.com`, invalid UTF-8) cannot be written in

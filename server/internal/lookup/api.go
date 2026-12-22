@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"time"
 
 	goredis "github.com/redis/go-redis/v9"
 
@@ -97,12 +98,28 @@ type Claims interface {
 // CacheKey is the Redis key of the claim ids bound to urlHash (conventions §9: yt:lookup:<url_hash>).
 func CacheKey(n ns.NS, urlHash string) string { return n.RedisKey("lookup", urlHash) }
 
-// ForgetURL deletes the cached bindings of urlHash. Every writer of claim_sources calls it after its transaction
-// commits (architecture 9.6 step 5), so the next lookup reads the new binding from PostgreSQL. A nil client is a
-// no-op; on an error the entry may stay stale until its TTL ends (at most 60 s for an empty result).
+// GenKey is the Redis key of the binding generation of urlHash (yt:lookup:gen:<url_hash>). ForgetURL increments it;
+// a lookup writes its PostgreSQL result back only while the generation is still the one it saw before reading, so
+// a lookup that read the bindings before a commit cannot put the old list back after the writer's delete.
+func GenKey(n ns.NS, urlHash string) string { return n.RedisKey("lookup", "gen", urlHash) }
+
+// GenTTL is the lifetime of a generation key: far longer than any lookup (DefaultTimeout), so a writer's increment
+// is still there when a lookup that started before it tries to write back.
+const GenTTL = time.Hour
+
+// ForgetURL invalidates the cached bindings of urlHash: it increments the generation and deletes the entry in one
+// MULTI. Every writer of claim_sources calls it after its transaction commits (architecture 9.6 step 5), before it
+// answers, so the next lookup reads the new binding from PostgreSQL. A nil client is a no-op. On an error the entry
+// may stay stale until its TTL ends (10 min ±10% for a non-empty list, 60 s for an empty one); callers log it.
 func ForgetURL(ctx context.Context, rdb *goredis.Client, n ns.NS, urlHash string) error {
 	if rdb == nil {
 		return nil
 	}
-	return rdb.Del(ctx, CacheKey(n, urlHash)).Err()
+	_, err := rdb.TxPipelined(ctx, func(p goredis.Pipeliner) error {
+		p.Incr(ctx, GenKey(n, urlHash))
+		p.Expire(ctx, GenKey(n, urlHash), GenTTL)
+		p.Del(ctx, CacheKey(n, urlHash))
+		return nil
+	})
+	return err
 }

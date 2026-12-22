@@ -3,7 +3,6 @@ package lookup
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -177,24 +176,31 @@ func unavailable(err error) error {
 // boundIDs returns the claim ids bound to urlHash: from Redis when cached, else from PostgreSQL, then cached.
 // PostgreSQL stays the truth for everything that changes without a binding (folded state, counters, hot score):
 // those are read fresh by Summaries on every lookup.
+//
+// Cache-aside race: a lookup that read PostgreSQL before a binding committed must not write the old list back after
+// the writer's ForgetURL. The lookup reads the generation together with the entry (one MGET) and writes back with
+// setIfGen, which stores the list only if the generation has not moved since.
 func (s *Service) boundIDs(ctx context.Context, urlHash string) ([]string, error) {
-	key := CacheKey(s.NS, urlHash)
-	cacheUp := s.Redis != nil
+	key, genKey := CacheKey(s.NS, urlHash), GenKey(s.NS, urlHash)
+	cacheUp, gen := s.Redis != nil, ""
 	if cacheUp {
 		rctx, cancel := context.WithTimeout(ctx, redisTimeout)
-		raw, err := s.Redis.Get(rctx, key).Bytes()
+		vals, err := s.Redis.MGet(rctx, key, genKey).Result()
 		cancel()
-		switch {
-		case err == nil:
-			var ids []string
-			if json.Unmarshal(raw, &ids) == nil {
-				return ids, nil
-			}
-			s.warn(ctx, "lookup cache: unreadable entry, reading PostgreSQL", nil)
-		case errors.Is(err, goredis.Nil):
-		default:
-			cacheUp = false // Redis down: do not wait for it a second time on SET
+		if err != nil {
+			cacheUp = false // Redis down: do not wait for it a second time on the write-back
 			s.warn(ctx, "lookup cache unavailable, reading PostgreSQL", err)
+		} else {
+			if g, ok := vals[1].(string); ok {
+				gen = g
+			}
+			if raw, ok := vals[0].(string); ok {
+				var ids []string
+				if json.Unmarshal([]byte(raw), &ids) == nil {
+					return ids, nil
+				}
+				s.warn(ctx, "lookup cache: unreadable entry, reading PostgreSQL", nil)
+			}
 		}
 	}
 	ids, err := s.Claims.BoundClaimIDs(ctx, urlHash)
@@ -211,13 +217,22 @@ func (s *Service) boundIDs(ctx context.Context, urlHash string) ([]string, error
 			ttl = emptyTTL
 		}
 		rctx, cancel := context.WithTimeout(ctx, redisTimeout)
-		if err := s.Redis.Set(rctx, key, raw, jitter(ttl)).Err(); err != nil {
+		err := setIfGen.Run(rctx, s.Redis, []string{key, genKey}, gen, raw, jitter(ttl).Milliseconds()).Err()
+		cancel()
+		if err != nil {
 			s.warn(ctx, "lookup cache: write failed", err)
 		}
-		cancel()
 	}
 	return ids, nil
 }
+
+// setIfGen stores ARGV[2] at KEYS[1] for ARGV[3] ms only while KEYS[2] (the generation) still equals ARGV[1] ("" for
+// a missing key). Returns 1 when stored, 0 when a writer invalidated the URL in between.
+var setIfGen = goredis.NewScript(`
+local g = redis.call("GET", KEYS[2]) or ""
+if g ~= ARGV[1] then return 0 end
+redis.call("SET", KEYS[1], ARGV[2], "PX", ARGV[3])
+return 1`)
 
 // jitter spreads d by ±10% (conventions §9, avalanche guard).
 func jitter(d time.Duration) time.Duration {

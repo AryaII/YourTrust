@@ -143,6 +143,22 @@ func TestFR_PL_1_ExactMatch_Integration(t *testing.T) {
 	require.Equal(t, n.URLHash, *r.UrlHash)
 }
 
+// TestFR_PL_1_E26_ManyFoldedBindings_Integration: a URL with more bindings than lookup.MaxBoundIDs, the oldest
+// MaxBoundIDs of them folded, still finds its unfolded claim (the capped id list puts unfolded, hot claims first).
+func TestFR_PL_1_E26_ManyFoldedBindings_Integration(t *testing.T) {
+	l := newLookupEnv(t, nil)
+	m := marker()
+	page := "https://news.example.com/many/" + m
+	for i := range lookup.MaxBoundIDs {
+		l.bind(l.claim(fmt.Sprintf("折叠 %d %s", i, m), 100, true), page)
+	}
+	normal := l.claim("仍可见 "+m, 0, false)
+	l.bind(normal, page)
+	r := l.lookup(map[string]any{"url": page})
+	require.Equal(t, oapi.LookupResponseResultTypeExact, r.ResultType)
+	require.Equal(t, []string{normal}, claimIDs(r.Exact))
+}
+
 // TestFR_PL_1_E26_AllFoldedIsMiss_Integration: when every claim bound to the URL is folded, the lookup is a miss and
 // the similar step runs; the folded claim is not among the candidates even though its title matches best.
 func TestFR_PL_1_E26_AllFoldedIsMiss_Integration(t *testing.T) {
