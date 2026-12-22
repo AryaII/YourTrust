@@ -19,6 +19,9 @@ import {
 } from '../test/fakeApi';
 import { memoryStore } from '../lib/storage';
 import type { Evidence } from '../api/types';
+import { getAnonId } from '../lib/telemetry';
+
+const CLOSE = new RegExp('close|关闭', 'i');
 
 /** Ant Design puts a space between two Chinese characters in a button: 「登 录」. */
 const LOGIN = /^登\s?录$/;
@@ -470,5 +473,139 @@ describe('FR-AC-8', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: LOGIN }));
     expect(await within(dialog).findByText('账号或密码错误')).toBeInTheDocument();
     expect(await t.local.get('yt.refresh_token')).toBeNull();
+  });
+});
+
+describe('review fixes', () => {
+  it('FR-PL-1 E13 a stored session whose refresh hangs still ends in the 3-second message', async () => {
+    const t = setup({
+      signedIn: true,
+      routes: {
+        'POST /api/v1/auth/refresh': () => new Promise<Response>(() => undefined),
+        [LOOKUP]: () => json(200, lookup({})),
+      },
+    });
+    render(<App deps={t.deps} />);
+    expect(
+      await screen.findByText('暂时无法查询，请稍后重试', undefined, { timeout: 5000 }),
+    ).toBeInTheDocument();
+  }, 10_000);
+
+  it('FR-AC-8 a signed-in user whose refresh is slower than the page read sends no anon_id', async () => {
+    let release!: () => void;
+    const slow = new Promise<void>((r) => (release = r));
+    const t = setup({
+      signedIn: true,
+      routes: {
+        'POST /api/v1/auth/refresh': async () => {
+          await slow;
+          return json(200, tokenPair(2));
+        },
+        [LOOKUP]: () => json(200, lookup({})),
+      },
+    });
+    render(<App deps={t.deps} />);
+    await new Promise((r) => setTimeout(r, 50)); // the page read and panel_opened happen while the refresh waits
+    await act(async () => release());
+    await screen.findByText('暂无说法');
+    await waitFor(() => expect(events(t.calls)).toHaveLength(2));
+    expect(events(t.calls).every((e) => e.anon_id === undefined)).toBe(true);
+    expect(t.calls.filter((c) => c.path === '/api/v1/events').every((c) => c.auth === 'Bearer at2')).toBe(
+      true,
+    );
+  });
+
+  it('FR-AC-8 logging in starts a new telemetry session_id, so guest and user events are not linked', async () => {
+    const t = setup({
+      routes: {
+        [LOOKUP]: () => json(200, lookup({})),
+        'POST /api/v1/auth/login': () => json(200, tokenPair(5)),
+      },
+    });
+    render(<App deps={t.deps} />);
+    await screen.findByText('暂无说法');
+    await waitFor(() => expect(events(t.calls)).toHaveLength(2));
+    fireEvent.click(screen.getByRole('button', { name: LOGIN }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('邮箱或手机号'), { target: { value: 'a@b.cn' } });
+    fireEvent.change(within(dialog).getByLabelText('密码'), { target: { value: 'pw' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: LOGIN }));
+    await screen.findByText('小明');
+    // the next event of the same panel, now as a user (the reused lookup result would send none)
+    t.deps.telemetry.track({ name: 'login_prompted', props: { trigger: 'other' } });
+    await waitFor(() => expect(events(t.calls)).toHaveLength(4)); // + login_prompted(profile) as a guest
+    const all = t.calls
+      .filter((c) => c.path === '/api/v1/events')
+      .flatMap((c) => (c.body as { events: { session_id: string; anon_id?: string }[] }).events);
+    const guestIds = new Set(all.filter((e) => e.anon_id).map((e) => e.session_id));
+    const userIds = new Set(all.filter((e) => !e.anon_id).map((e) => e.session_id));
+    expect(guestIds.size).toBe(1);
+    expect(userIds.size).toBe(1);
+    for (const id of userIds) expect(guestIds.has(id)).toBe(false);
+  });
+
+  it('FR-AC-8 the header 「登录」 shows the same prompt and reports trigger profile', async () => {
+    const t = setup({ routes: { [LOOKUP]: () => json(200, lookup({})) } });
+    render(<App deps={t.deps} />);
+    await screen.findByText('暂无说法');
+    fireEvent.click(screen.getByRole('button', { name: LOGIN }));
+    expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
+    await waitFor(() => expect(events(t.calls, 'login_prompted')[0]?.props).toEqual({ trigger: 'profile' }));
+  });
+
+  it('FR-AC-8 a 401 LOGIN_REQUIRED from the server opens the prompt and is counted', async () => {
+    const candidates = [{ claim: claim(), similarity: 0.8, rank: 1, basis: 'title' as const }];
+    const t = setup({
+      signedIn: true,
+      routes: {
+        [LOOKUP]: () => json(200, lookup({ result_type: 'related', candidates })),
+        [SOURCES]: () => err(401, 'LOGIN_REQUIRED', '完整功能请登录'),
+      },
+    });
+    render(<App deps={t.deps} />);
+    fireEvent.click(await screen.findByRole('button', { name: '就是这条' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    await waitFor(() => expect(events(t.calls, 'login_prompted')[0]?.props).toEqual({ trigger: 'other' }));
+    expect(screen.getByRole('button', { name: '就是这条' })).toBeEnabled();
+  });
+
+  it('FR-AC-8 reopening the dialog does not show the last error', async () => {
+    const t = setup({
+      routes: {
+        [LOOKUP]: () => json(200, lookup({})),
+        'POST /api/v1/auth/login': () => err(401, 'INVALID_CREDENTIALS', '账号或密码错误'),
+      },
+    });
+    render(<App deps={t.deps} />);
+    await screen.findByText('暂无说法');
+    fireEvent.click(screen.getByRole('button', { name: LOGIN }));
+    let dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('邮箱或手机号'), { target: { value: 'a@b.cn' } });
+    fireEvent.change(within(dialog).getByLabelText('密码'), { target: { value: 'nope' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: LOGIN }));
+    await within(dialog).findByText('账号或密码错误');
+    fireEvent.click(within(dialog).getByRole('button', { name: CLOSE }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: LOGIN }));
+    dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByText('账号或密码错误')).toBeNull();
+  });
+
+  it('FR-PL-1 「重新查询」 looks up again but is not another panel_opened', async () => {
+    const t = setup({ routes: { [LOOKUP]: () => json(200, lookup({})) } });
+    render(<App deps={t.deps} />);
+    await screen.findByText('暂无说法');
+    fireEvent.click(screen.getByRole('button', { name: '重新查询' }));
+    await waitFor(() => expect(t.read).toHaveBeenCalledTimes(2));
+    await screen.findByText('暂无说法');
+    await waitFor(() => expect(events(t.calls, 'lookup_result').length).toBeGreaterThanOrEqual(1));
+    expect(events(t.calls, 'panel_opened')).toHaveLength(1);
+  });
+
+  it('FR-AC-8 parallel first calls of getAnonId give one id', async () => {
+    const store = memoryStore();
+    const ids = await Promise.all([getAnonId(store), getAnonId(store), getAnonId(store)]);
+    expect(new Set(ids).size).toBe(1);
+    expect(await store.get('yt.anon_id')).toBe(ids[0]);
   });
 });

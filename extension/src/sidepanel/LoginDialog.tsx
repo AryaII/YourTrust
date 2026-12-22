@@ -22,6 +22,12 @@ export function LoginDialog({
   const [form] = Form.useForm<{ account: string; password: string }>();
   const [error, setError] = useState<UiError | null>(null);
   const [busy, setBusy] = useState(false);
+  // Every opening starts clean: no message from the last attempt (review 7).
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) setError(null);
+  }
 
   async function submit(v: { account: string; password: string }) {
     setBusy(true);

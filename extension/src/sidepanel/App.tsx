@@ -44,6 +44,7 @@ export default function App({ deps }: { deps: PanelDeps }) {
   const [login, setLogin] = useState<{ open: boolean; prompted: boolean }>({ open: false, prompted: false });
   const [anonShort, setAnonShort] = useState('');
   const started = useRef(false);
+  const opened = useRef(false);
 
   const prompt = useCallback(
     (trigger: LoginTrigger) => {
@@ -68,7 +69,10 @@ export default function App({ deps }: { deps: PanelDeps }) {
       setPhase({ kind: 'unsupported' }); // E23: no request
       return;
     }
-    telemetry.track({ name: 'panel_opened', props: { domain_hash: prep.request.domain_hash } });
+    if (!opened.current) {
+      opened.current = true; // 「重新查询」 is not another opening (review 8)
+      telemetry.track({ name: 'panel_opened', props: { domain_hash: prep.request.domain_hash } });
+    }
     const done = (data: LookupResponse) =>
       setPhase({
         kind: 'done',
@@ -84,7 +88,8 @@ export default function App({ deps }: { deps: PanelDeps }) {
       return;
     }
     setPhase({ kind: 'loading' });
-    await session.init(); // a stored refresh token is used before the lookup goes out (CI-044)
+    // `session.fetch` restores a stored session (CI-044) inside the 3-second limit of runLookup, so a refresh that
+    // hangs is E13 too (review 1).
     const r = await runLookup(api, prep.request);
     if ('error' in r) {
       setPhase({ kind: 'error' });
@@ -110,7 +115,7 @@ export default function App({ deps }: { deps: PanelDeps }) {
     void run();
   }, [run, session]);
 
-  useEffect(() => session.onLoginRequired(() => setLogin({ open: true, prompted: true })), [session]);
+  useEffect(() => session.onLoginRequired(() => prompt('other')), [session, prompt]);
 
   useEffect(() => {
     if (auth.status !== 'guest') return;
@@ -119,6 +124,7 @@ export default function App({ deps }: { deps: PanelDeps }) {
 
   async function bind(c: LookupCandidate) {
     if (phase.kind !== 'done' || !phase.bindUrl) return;
+    await session.init(); // a reused result can be on screen before the session is restored (review 5)
     if (session.getState().status !== 'user') {
       prompt('bind_confirm'); // E14: nothing is sent
       return;
@@ -146,8 +152,11 @@ export default function App({ deps }: { deps: PanelDeps }) {
     });
   }
 
-  function startClaim() {
+  async function startClaim() {
     if (phase.kind !== 'done') return;
+    // Wait only while the session is still being restored: an await before window.open can lose the click's user
+    // gesture and the new tab would be blocked.
+    if (session.getState().status === 'loading') await session.init();
     if (session.getState().status !== 'user') {
       prompt('create_claim');
       return;
@@ -156,7 +165,9 @@ export default function App({ deps }: { deps: PanelDeps }) {
   }
 
   const startEntry =
-    phase.kind === 'done' && phase.data.can_create ? <Button onClick={startClaim}>发起核实</Button> : null;
+    phase.kind === 'done' && phase.data.can_create ? (
+      <Button onClick={() => void startClaim()}>发起核实</Button>
+    ) : null;
 
   return (
     <ConfigProvider theme={theme} locale={zhCN}>
@@ -175,7 +186,7 @@ export default function App({ deps }: { deps: PanelDeps }) {
           ) : auth.status === 'guest' ? (
             <Space size={4}>
               {anonShort && <Typography.Text type="secondary">访客 {anonShort}</Typography.Text>}
-              <Button size="small" type="link" onClick={() => setLogin({ open: true, prompted: false })}>
+              <Button size="small" type="link" onClick={() => prompt('profile')}>
                 登录
               </Button>
             </Space>

@@ -13,7 +13,7 @@ import type { KeyValueStore } from './storage';
  */
 export const ANON_ID_KEY = 'yt.anon_id';
 
-export type LoginTrigger = 'bind_confirm' | 'create_claim' | 'other';
+export type LoginTrigger = 'bind_confirm' | 'create_claim' | 'profile' | 'other';
 
 export type PluginEvent =
   | { name: 'panel_opened'; props: { domain_hash: string } }
@@ -28,12 +28,23 @@ function uuidV4(): string {
   return crypto.randomUUID();
 }
 
-export async function getAnonId(store: KeyValueStore): Promise<string> {
-  const v = await store.get(ANON_ID_KEY);
-  if (v && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v)) return v;
-  const id = uuidV4();
-  await store.set(ANON_ID_KEY, id);
-  return id;
+/** Single-flight per store: the header and the first guest event ask at the same time on first open (review 3). */
+const anonIds = new WeakMap<KeyValueStore, Promise<string>>();
+
+export function getAnonId(store: KeyValueStore): Promise<string> {
+  let p = anonIds.get(store);
+  if (!p) {
+    p = (async () => {
+      const v = await store.get(ANON_ID_KEY);
+      if (v && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v)) return v;
+      const id = uuidV4();
+      await store.set(ANON_ID_KEY, id);
+      return id;
+    })();
+    anonIds.set(store, p);
+    p.catch(() => anonIds.delete(store));
+  }
+  return p;
 }
 
 export interface Telemetry {
@@ -48,11 +59,20 @@ export function makeTelemetry(deps: {
   tokenless: Api;
   store: KeyValueStore;
 }): Telemetry {
-  const sessionId = uuidV4(); // one panel = one session
+  // One panel = one session, but never across a guest/user change: a shared session_id would link the anon_id to
+  // the account (12.4, review 2).
+  let current: { guest: boolean; id: string } | null = null;
+  const sessionIdFor = (guest: boolean) => {
+    if (!current || current.guest !== guest) current = { guest, id: uuidV4() };
+    return current.id;
+  };
   return {
     track(e) {
       void (async () => {
+        // Who the user is is known only after the stored refresh token was tried; `loading` is not a guest.
+        await deps.session.init();
         const guest = deps.session.getState().status !== 'user';
+        const sessionId = sessionIdFor(guest);
         const anon = guest ? await getAnonId(deps.store) : null;
         await (guest ? deps.tokenless : deps.api).POST('/api/v1/events', {
           body: {
