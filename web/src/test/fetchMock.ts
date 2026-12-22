@@ -40,7 +40,8 @@ export function mockFetch(handlers: Record<string, Handler | Handler[]>) {
       auth: req.headers.get('Authorization'),
       query: url.searchParams,
       headers: req.headers,
-      body: text ? JSON.parse(text) : undefined,
+      // JSON bodies are parsed; anything else (a file PUT to the object store) is kept as text.
+      body: !text ? undefined : req.headers.get('Content-Type')?.includes('json') ? JSON.parse(text) : text,
     };
     calls.push(call);
     const q = queues.get(`${req.method} ${url.pathname}`);

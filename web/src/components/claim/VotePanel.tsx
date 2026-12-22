@@ -1,0 +1,126 @@
+import { Alert, Button, Space, Typography } from 'antd';
+import { useQueryClient } from '@tanstack/react-query';
+import { useRef, useState } from 'react';
+import { api } from '../../api/client';
+import { errorText, networkError, toUiError } from '../../api/errors';
+import type { components } from '../../api/schema';
+import { useRequireLogin, useSession } from '../../auth/useSession';
+import { useIntentKey } from '../../lib/intentKey';
+
+type ClaimDetail = components['schemas']['ClaimDetail'];
+type MyVotes = components['schemas']['MyVotes'];
+type Intent = 'credible' | 'not_credible' | 'like' | 'unlike';
+
+/**
+ * Like and credibility votes (FR-CL-4, spec 13.2): one vote of each kind, completely separate. A credibility vote
+ * can be changed to the other value; a like can be withdrawn (`removeLike`). Every button is disabled from the
+ * click until the response (spec 13.2), and a second click while a request is in flight sends nothing, so a
+ * double click is one request (E33). Clicking the value already chosen sends nothing either.
+ *
+ * After a vote the claim is read again at once, so the bars appear or move well within the 5 s of FR-CL-4.
+ * The creator cannot cast a credibility vote on their own claim (CI-B-003 (1), 403), only like it.
+ * A guest gets the login prompt (trigger `vote`, FR-AC-8) and nothing is sent.
+ */
+export function VotePanel({ claimId, detail }: { claimId: string; detail: ClaimDetail }) {
+  const { status, user } = useSession();
+  const guard = useRequireLogin();
+  const qc = useQueryClient();
+  const keys = useIntentKey();
+  const inFlight = useRef(false);
+  const [busy, setBusy] = useState<Intent | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const guest = status !== 'user';
+  if (!guest && !(detail.allowed_actions ?? []).includes('vote')) return null;
+  const mine: MyVotes = detail.my_votes ?? { like: false, credibility: null };
+  const creator = !guest && user?.id === detail.creator.id;
+  const detailKey = ['claims', claimId, 'detail'];
+  const path = { claim_id: claimId };
+
+  const send = async (intent: Intent) => {
+    if (inFlight.current) return;
+    if (intent === mine.credibility) return;
+    inFlight.current = true;
+    setBusy(intent);
+    setError(null);
+    try {
+      const r =
+        intent === 'unlike'
+          ? await api.DELETE('/api/v1/claims/{claim_id}/votes/like', { params: { path } })
+          : await (() => {
+              const body =
+                intent === 'like'
+                  ? ({ kind: 'like', value: 'like' } as const)
+                  : ({ kind: 'credibility', value: intent } as const);
+              return api.POST('/api/v1/claims/{claim_id}/votes', {
+                params: { path, header: { 'Idempotency-Key': keys.keyFor(body) } },
+                body,
+              });
+            })();
+      if (r.data) {
+        keys.done();
+        const votes = r.data;
+        qc.setQueryData<ClaimDetail>(detailKey, (old) => (old ? { ...old, my_votes: votes } : old));
+        await qc.invalidateQueries({ queryKey: detailKey });
+        return;
+      }
+      const e = toUiError(r.error, r.response);
+      setError(errorText(e));
+      // E34: the claim was folded meanwhile; read it again so the page shows its current state.
+      if (e.code === 'CLAIM_FOLDED' || e.code === 'NOT_FOUND')
+        void qc.invalidateQueries({ queryKey: detailKey });
+    } catch {
+      setError(networkError().message);
+    } finally {
+      inFlight.current = false;
+      setBusy(null);
+    }
+  };
+
+  const click = (intent: Intent) => guard('vote', () => void send(intent));
+  const disabled = busy !== null;
+
+  return (
+    <Space direction="vertical" data-testid="vote-buttons">
+      {!creator && !mine.credibility && (
+        <Typography.Text type="secondary">投了可信度票后才能看到统计和 AI 总结</Typography.Text>
+      )}
+      <Space wrap>
+        {!creator && (
+          <>
+            <Button
+              type={mine.credibility === 'credible' ? 'primary' : 'default'}
+              aria-pressed={mine.credibility === 'credible'}
+              loading={busy === 'credible'}
+              disabled={disabled && busy !== 'credible'}
+              onClick={() => click('credible')}
+            >
+              可信
+            </Button>
+            <Button
+              type={mine.credibility === 'not_credible' ? 'primary' : 'default'}
+              danger={mine.credibility === 'not_credible'}
+              aria-pressed={mine.credibility === 'not_credible'}
+              loading={busy === 'not_credible'}
+              disabled={disabled && busy !== 'not_credible'}
+              onClick={() => click('not_credible')}
+            >
+              不可信
+            </Button>
+          </>
+        )}
+        <Button
+          type={mine.like ? 'primary' : 'default'}
+          aria-pressed={mine.like}
+          loading={busy === 'like' || busy === 'unlike'}
+          disabled={disabled && busy !== 'like' && busy !== 'unlike'}
+          onClick={() => click(mine.like ? 'unlike' : 'like')}
+        >
+          {mine.like ? '已喜欢' : '喜欢'}
+        </Button>
+      </Space>
+      {creator && <Typography.Text type="secondary">发起人不能给自己的说法投可信度票</Typography.Text>}
+      {error && <Alert type="error" showIcon message={error} data-testid="vote-error" />}
+    </Space>
+  );
+}

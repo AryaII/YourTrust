@@ -1,0 +1,630 @@
+import { configure, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { CLAIM_ID, comment, detail, evidence, page } from '../test/claims';
+import { apiError, json, mockFetch, tokenPair, USER, type Call, type Handler } from '../test/fetchMock';
+import { renderApp, resetAll } from '../test/renderApp';
+
+beforeEach(resetAll);
+
+// Ant Design forms validate asynchronously and are slow under jsdom: async queries wait up to 5 s.
+configure({ asyncUtilTimeout: 5000 });
+
+const DETAIL = `GET /api/v1/claims/${CLAIM_ID}`;
+const EVIDENCES = `GET /api/v1/claims/${CLAIM_ID}/evidences`;
+const COMMENTS = `GET /api/v1/claims/${CLAIM_ID}/comments`;
+const VOTE = `POST /api/v1/claims/${CLAIM_ID}/votes`;
+const UNLIKE = `DELETE /api/v1/claims/${CLAIM_ID}/votes/like`;
+const ADD_EVIDENCE = `POST /api/v1/claims/${CLAIM_ID}/evidences`;
+const ADD_COMMENT = `POST /api/v1/claims/${CLAIM_ID}/comments`;
+const PRESIGN = 'POST /api/v1/uploads/presign';
+const SUMMARY = `GET /api/v1/claims/${CLAIM_ID}/ai-summary`;
+const PATH = `/claims/${CLAIM_ID}`;
+const KEY = /^[0-9a-f-]{36}$/;
+
+const ALL = ['vote', 'comment', 'add_evidence', 'create_bounty'];
+const NOT_VOTED = detail({ my_votes: { like: false, credibility: null }, allowed_actions: ALL });
+const STATS = { credible_count: 31, not_credible_count: 19, like_count: 12 };
+const VOTED = detail({
+  stats: STATS,
+  my_votes: { like: false, credibility: 'credible' },
+  allowed_actions: ALL,
+});
+const SUMMARY_BODY = {
+  claim_id: CLAIM_ID,
+  summary: '支持方引用了两项研究；反驳方指出样本量较小。',
+  generated_at: '2026-12-22T08:00:00Z',
+  evidence_count: 2,
+  model: 'fake',
+};
+
+function claimPage(d: ReturnType<typeof detail>, extra: Record<string, Handler | Handler[]> = {}) {
+  return {
+    [DETAIL]: () => json(200, d),
+    [EVIDENCES]: () => json(200, page([evidence(1)], 1, false, 1)),
+    [COMMENTS]: () => json(200, page([comment(1)], 1, false, 1)),
+    [SUMMARY]: () => json(200, SUMMARY_BODY),
+    'POST /api/v1/events': () => json(202, { accepted: 1 }),
+    ...extra,
+  };
+}
+
+function signedIn(handlers: Record<string, Handler | Handler[]>) {
+  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  return mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)), ...handlers });
+}
+
+function loginPrompts(calls: Call[]) {
+  return calls
+    .filter((c) => c.path === '/api/v1/events')
+    .flatMap((c) => (c.body as { events: Record<string, unknown>[] }).events)
+    .filter((e) => e.event_name === 'login_prompted');
+}
+
+async function voteBox() {
+  const box = await screen.findByTestId('vote-buttons');
+  // Wait for the session to be restored (the user entry shows the nickname).
+  await screen.findByTestId('user-entry');
+  return box;
+}
+
+const btn = (box: HTMLElement, name: RegExp | string) => within(box).getByRole('button', { name });
+const CREDIBLE = /^可\s*信$/;
+const NOT_CREDIBLE = /^不可信$/;
+const LIKE = /^喜\s*欢$/;
+
+/** A promise the test resolves by hand, to hold a request in flight. */
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
+  it('a credibility vote is sent with a token and an Idempotency-Key, and the bars appear at once', async () => {
+    const m = signedIn(
+      claimPage(NOT_VOTED, {
+        [DETAIL]: [() => json(200, NOT_VOTED), () => json(200, VOTED)],
+        [VOTE]: () => json(200, { like: false, credibility: 'credible' }),
+      }),
+    );
+    renderApp(PATH);
+    const box = await voteBox();
+    expect(screen.queryByTestId('claim-stats')).toBeNull();
+    fireEvent.click(btn(box, CREDIBLE));
+    expect(await screen.findByTestId('credibility-bar')).toHaveTextContent('可信 62%（31 票）');
+    const sent = m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.body).toEqual({ kind: 'credibility', value: 'credible' });
+    expect(sent[0]!.auth).toBe('Bearer access-2');
+    expect(sent[0]!.headers.get('Idempotency-Key')).toMatch(KEY);
+    // The claim was read again right after the vote (stats within 5 s, FR-CL-4).
+    expect(m.to('GET', `/api/v1/claims/${CLAIM_ID}`).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('the credibility vote can be changed; clicking the value already chosen sends nothing', async () => {
+    const m = signedIn(
+      claimPage(VOTED, {
+        [DETAIL]: [
+          () => json(200, VOTED),
+          () => json(200, { ...VOTED, my_votes: { like: false, credibility: 'not_credible' } }),
+        ],
+        [VOTE]: () => json(200, { like: false, credibility: 'not_credible' }),
+      }),
+    );
+    renderApp(PATH);
+    const box = await voteBox();
+    fireEvent.click(btn(box, CREDIBLE));
+    fireEvent.click(btn(box, NOT_CREDIBLE));
+    await waitFor(() => expect(btn(box, NOT_CREDIBLE)).toHaveAttribute('aria-pressed', 'true'));
+    expect(btn(box, CREDIBLE)).toHaveAttribute('aria-pressed', 'false');
+    const sent = m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`);
+    expect(sent.map((c) => c.body)).toEqual([{ kind: 'credibility', value: 'not_credible' }]);
+  });
+
+  it('like and unlike: a like is a vote of its own kind, and a second click withdraws it', async () => {
+    const liked = { ...NOT_VOTED, my_votes: { like: true, credibility: null } };
+    const m = signedIn(
+      claimPage(NOT_VOTED, {
+        [DETAIL]: [() => json(200, NOT_VOTED), () => json(200, liked), () => json(200, NOT_VOTED)],
+        [VOTE]: () => json(200, { like: true, credibility: null }),
+        [UNLIKE]: () => json(200, { like: false, credibility: null }),
+      }),
+    );
+    renderApp(PATH);
+    const box = await voteBox();
+    fireEvent.click(btn(box, LIKE));
+    await waitFor(() => expect(btn(box, '已喜欢')).toHaveAttribute('aria-pressed', 'true'));
+    expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`)[0]!.body).toEqual({
+      kind: 'like',
+      value: 'like',
+    });
+    // A like alone shows no statistics: only a credibility vote does (spec 13.2).
+    expect(screen.queryByTestId('claim-stats')).toBeNull();
+    fireEvent.click(btn(box, '已喜欢'));
+    await waitFor(() => expect(btn(box, LIKE)).toHaveAttribute('aria-pressed', 'false'));
+    expect(m.to('DELETE', `/api/v1/claims/${CLAIM_ID}/votes/like`)).toHaveLength(1);
+  });
+
+  it('E33 a double click is one request: every vote button is disabled until the response', async () => {
+    const hold = deferred<Response>();
+    const m = signedIn(
+      claimPage(NOT_VOTED, {
+        [DETAIL]: [() => json(200, NOT_VOTED), () => json(200, VOTED)],
+        [VOTE]: () => hold.promise,
+      }),
+    );
+    renderApp(PATH);
+    const box = await voteBox();
+    const credible = btn(box, CREDIBLE);
+    fireEvent.click(credible);
+    fireEvent.click(credible);
+    await waitFor(() => expect(btn(box, NOT_CREDIBLE)).toBeDisabled());
+    expect(btn(box, LIKE)).toBeDisabled();
+    fireEvent.click(btn(box, NOT_CREDIBLE));
+    fireEvent.click(btn(box, LIKE));
+    hold.resolve(json(200, { like: false, credibility: 'credible' }));
+    await screen.findByTestId('credibility-bar');
+    expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`)).toHaveLength(1);
+  });
+
+  it('a retry after a network error reuses the Idempotency-Key; the next intent gets a new one', async () => {
+    const m = signedIn(
+      claimPage(NOT_VOTED, {
+        [DETAIL]: [() => json(200, NOT_VOTED), () => json(200, VOTED)],
+        [VOTE]: [
+          () => Promise.reject(new TypeError('Failed to fetch')),
+          () => json(200, { like: false, credibility: 'credible' }),
+          () => json(200, { like: false, credibility: 'not_credible' }),
+        ],
+      }),
+    );
+    renderApp(PATH);
+    const box = await voteBox();
+    fireEvent.click(btn(box, CREDIBLE));
+    expect(await screen.findByTestId('vote-error')).toHaveTextContent('网络连接失败');
+    fireEvent.click(btn(box, CREDIBLE));
+    await screen.findByTestId('credibility-bar');
+    fireEvent.click(btn(box, NOT_CREDIBLE));
+    await waitFor(() => expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`)).toHaveLength(3));
+    const keys = m
+      .to('POST', `/api/v1/claims/${CLAIM_ID}/votes`)
+      .map((c) => c.headers.get('Idempotency-Key'));
+    expect(keys[0]).toBe(keys[1]);
+    expect(keys[2]).not.toBe(keys[1]);
+  });
+
+  it('the creator has no credibility buttons on their own claim, only the like (CI-B-003 (1))', async () => {
+    signedIn(
+      claimPage(
+        detail({
+          creator: { id: USER.id, nickname: USER.nickname },
+          stats: { credible_count: 0, not_credible_count: 0, like_count: 0 },
+          my_votes: { like: false, credibility: null },
+          allowed_actions: ALL,
+        }),
+      ),
+    );
+    renderApp(PATH);
+    const box = await voteBox();
+    await waitFor(() => expect(within(box).queryByRole('button', { name: CREDIBLE })).toBeNull());
+    expect(within(box).queryByRole('button', { name: NOT_CREDIBLE })).toBeNull();
+    expect(btn(box, LIKE)).toBeInTheDocument();
+    expect(box).toHaveTextContent('发起人不能给自己的说法投可信度票');
+  });
+
+  it('E34 a vote on a claim folded meanwhile shows 该说法已折叠 and reads the claim again', async () => {
+    const m = signedIn(
+      claimPage(NOT_VOTED, {
+        [VOTE]: () => apiError(409, 'CLAIM_FOLDED', '该说法已折叠'),
+      }),
+    );
+    renderApp(PATH);
+    const box = await voteBox();
+    const before = m.to('GET', `/api/v1/claims/${CLAIM_ID}`).length;
+    fireEvent.click(btn(box, CREDIBLE));
+    expect(await screen.findByTestId('vote-error')).toHaveTextContent('该说法已折叠');
+    await waitFor(() => expect(m.to('GET', `/api/v1/claims/${CLAIM_ID}`).length).toBeGreaterThan(before));
+    expect(screen.queryByTestId('claim-stats')).toBeNull();
+  });
+
+  it('a refused vote (403) shows the server message and no statistics', async () => {
+    signedIn(claimPage(NOT_VOTED, { [VOTE]: () => apiError(403, 'FORBIDDEN', 'AI 账号不能投票') }));
+    renderApp(PATH);
+    const box = await voteBox();
+    fireEvent.click(btn(box, NOT_CREDIBLE));
+    expect(await screen.findByTestId('vote-error')).toHaveTextContent('AI 账号不能投票');
+    expect(screen.queryByTestId('claim-stats')).toBeNull();
+  });
+
+  it('E14 a guest clicking like gets the login prompt (trigger vote); no vote is sent', async () => {
+    const m = mockFetch(claimPage(detail()));
+    renderApp(PATH);
+    const box = await screen.findByTestId('vote-buttons');
+    fireEvent.click(btn(box, LIKE));
+    expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
+    await waitFor(() => expect(loginPrompts(m.calls)).toHaveLength(1));
+    expect(loginPrompts(m.calls)[0]).toMatchObject({ props: { trigger: 'vote' } });
+    expect(m.calls.filter((c) => c.path.includes('/votes'))).toHaveLength(0);
+  });
+});
+
+async function openEvidenceForm() {
+  await screen.findByTestId('user-entry');
+  const section = await screen.findByTestId('evidence-section');
+  fireEvent.click(within(section).getByRole('button', { name: '提交证据' }));
+  return screen.findByTestId('evidence-form');
+}
+
+function fill(form: HTMLElement, v: { stance?: '支持' | '反驳'; body?: string; url?: string }) {
+  if (v.stance) fireEvent.click(within(form).getByLabelText(v.stance));
+  if (v.body !== undefined)
+    fireEvent.change(within(form).getByPlaceholderText('写清这条证据说明了什么'), {
+      target: { value: v.body },
+    });
+  if (v.url !== undefined)
+    fireEvent.change(within(form).getByPlaceholderText('https://...'), { target: { value: v.url } });
+}
+
+/**
+ * Picks files and waits until the upload list shows them: Ant Design's Upload reports the change after its async
+ * `beforeUpload`, and a submit during that would be discarded by the form as out of date.
+ */
+async function choose(form: HTMLElement, ...files: File[]) {
+  const input = form.querySelector('input[type="file"]') as HTMLInputElement;
+  fireEvent.change(input, { target: { files } });
+  for (const f of files) await within(form).findByText(f.name);
+}
+
+function file(name: string, type: string, size = 100): File {
+  const f = new File(['x'], name, { type });
+  Object.defineProperty(f, 'size', { value: size });
+  return f;
+}
+
+const submit = (form: HTMLElement) =>
+  fireEvent.click(within(form).getByRole('button', { name: /^提\s*交$/ }));
+
+const CREATED = evidence(9, { body: '新证据', source_url: 'https://example.com/new' });
+
+describe('FR-CL-5 evidence and comments on the claim page', { timeout: 20_000 }, () => {
+  it('E31 neither a source link nor a material: refused next to the source field, nothing sent', async () => {
+    const m = signedIn(claimPage(NOT_VOTED));
+    renderApp(PATH);
+    const form = await openEvidenceForm();
+    fill(form, { stance: '支持', body: '一项研究' });
+    submit(form);
+    expect(await within(form).findByText('请填写来源链接或上传材料')).toBeInTheDocument();
+    expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/evidences`)).toHaveLength(0);
+  });
+
+  it('E31 a link that is not http(s) is refused; stance and explanation are required', async () => {
+    const m = signedIn(claimPage(NOT_VOTED));
+    renderApp(PATH);
+    const form = await openEvidenceForm();
+    fill(form, { url: 'ftp://example.com/a' });
+    submit(form);
+    expect(await within(form).findByText('来源链接必须以 http:// 或 https:// 开头')).toBeInTheDocument();
+    expect(within(form).getByText('请选择支持或反驳')).toBeInTheDocument();
+    expect(within(form).getByText('请填写证据说明')).toBeInTheDocument();
+    expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/evidences`)).toHaveLength(0);
+  });
+
+  it('evidence with a link: sent once with a key, the list and counts are read again (E32: never fetched)', async () => {
+    const m = signedIn(
+      claimPage(NOT_VOTED, {
+        [EVIDENCES]: [
+          () => json(200, page([evidence(1)], 1, false, 1)),
+          () => json(200, page([CREATED, evidence(1)], 1, false, 2)),
+        ],
+        [ADD_EVIDENCE]: () => json(201, CREATED),
+      }),
+    );
+    renderApp(PATH);
+    const form = await openEvidenceForm();
+    fill(form, { stance: '反驳', body: '  新证据  ', url: ' HTTPS://example.com/new ' });
+    submit(form);
+    expect(await screen.findByTestId('evidence-done')).toHaveTextContent('证据已提交');
+    expect(await screen.findByText('新证据')).toBeInTheDocument();
+    const sent = m.to('POST', `/api/v1/claims/${CLAIM_ID}/evidences`);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.body).toEqual({
+      stance: 'refute',
+      body: '新证据',
+      source_url: 'https://example.com/new',
+    });
+    expect(sent[0]!.headers.get('Idempotency-Key')).toMatch(KEY);
+    // Only the API is called: the source link itself is never requested (E32).
+    expect(m.calls.every((c) => c.path.startsWith('/api/v1/'))).toBe(true);
+  });
+
+  it('evidence with materials: presign, PUT to the object store without the bearer token, then the keys', async () => {
+    let n = 0;
+    const m = signedIn(
+      claimPage(NOT_VOTED, {
+        [PRESIGN]: () => {
+          n += 1;
+          return json(200, {
+            object_key: `evidence/${USER.id}/OBJ${n}`,
+            upload_url: `https://minio.test/yt-materials/evidence/OBJ${n}?X-Amz-Signature=abc`,
+            method: 'PUT',
+            headers: { 'Content-Type': 'image/png', 'If-None-Match': '*' },
+            expires_in: 900,
+          });
+        },
+        'PUT /yt-materials/evidence/OBJ1': () => new Response(null, { status: 200 }),
+        'PUT /yt-materials/evidence/OBJ2': () => new Response(null, { status: 200 }),
+        [ADD_EVIDENCE]: () => json(201, CREATED),
+      }),
+    );
+    renderApp(PATH);
+    const form = await openEvidenceForm();
+    fill(form, { stance: '支持', body: '截图和报告' });
+    await choose(form, file('shot.png', 'image/png', 2048), file('report.pdf', 'application/pdf', 4096));
+    submit(form);
+    expect(await screen.findByTestId('evidence-done')).toBeInTheDocument();
+    const presigns = m.to('POST', '/api/v1/uploads/presign');
+    expect(presigns.map((c) => c.body)).toEqual([
+      { filename: 'shot.png', mime: 'image/png', size_bytes: 2048 },
+      { filename: 'report.pdf', mime: 'application/pdf', size_bytes: 4096 },
+    ]);
+    const puts = m.calls.filter((c) => c.method === 'PUT');
+    expect(puts).toHaveLength(2);
+    expect(puts.every((c) => c.auth === null)).toBe(true);
+    expect(puts[0]!.headers.get('If-None-Match')).toBe('*');
+    expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/evidences`)[0]!.body).toEqual({
+      stance: 'support',
+      body: '截图和报告',
+      material_keys: [`evidence/${USER.id}/OBJ1`, `evidence/${USER.id}/OBJ2`],
+    });
+  });
+
+  it('a retry after a failed submit uploads nothing again and reuses the Idempotency-Key', async () => {
+    const m = signedIn(
+      claimPage(NOT_VOTED, {
+        [PRESIGN]: () =>
+          json(200, {
+            object_key: `evidence/${USER.id}/OBJ1`,
+            upload_url: 'https://minio.test/b/OBJ1',
+            method: 'PUT',
+            headers: {},
+            expires_in: 900,
+          }),
+        'PUT /b/OBJ1': () => new Response(null, { status: 200 }),
+        [ADD_EVIDENCE]: [
+          () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用，请稍后再试'),
+          () => json(201, CREATED),
+        ],
+      }),
+    );
+    renderApp(PATH);
+    const form = await openEvidenceForm();
+    fill(form, { stance: '支持', body: '截图' });
+    await choose(form, file('a.webp', 'image/webp'));
+    submit(form);
+    expect(await within(form).findByTestId('evidence-alert')).toHaveTextContent('服务暂时不可用');
+    submit(form);
+    expect(await screen.findByTestId('evidence-done')).toBeInTheDocument();
+    expect(m.to('POST', '/api/v1/uploads/presign')).toHaveLength(1);
+    expect(m.calls.filter((c) => c.method === 'PUT')).toHaveLength(1);
+    const keys = m
+      .to('POST', `/api/v1/claims/${CLAIM_ID}/evidences`)
+      .map((c) => c.headers.get('Idempotency-Key'));
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+  });
+
+  it('a file of the wrong type or over 10 MB is refused before any upload', async () => {
+    const m = signedIn(claimPage(NOT_VOTED));
+    renderApp(PATH);
+    const form = await openEvidenceForm();
+    fill(form, { stance: '支持', body: '材料' });
+    await choose(form, file('a.gif', 'image/gif'));
+    submit(form);
+    expect(await within(form).findByText('只能上传 JPG、PNG、WebP 图片或 PDF')).toBeInTheDocument();
+    expect(m.to('POST', '/api/v1/uploads/presign')).toHaveLength(0);
+  });
+
+  it('a file over 10 MB is refused', async () => {
+    const m = signedIn(claimPage(NOT_VOTED));
+    renderApp(PATH);
+    const form = await openEvidenceForm();
+    fill(form, { stance: '支持', body: '材料' });
+    await choose(form, file('big.pdf', 'application/pdf', 10 * 1024 * 1024 + 1));
+    submit(form);
+    expect(await within(form).findByText('每个文件不能超过 10 MB')).toBeInTheDocument();
+    expect(m.to('POST', '/api/v1/uploads/presign')).toHaveLength(0);
+  });
+
+  it('an upload refused by the server (429) is shown next to the materials; no evidence is sent', async () => {
+    const m = signedIn(
+      claimPage(NOT_VOTED, {
+        [PRESIGN]: () => apiError(429, 'RATE_LIMITED', '请求过于频繁，请稍后再试', {}),
+      }),
+    );
+    renderApp(PATH);
+    const form = await openEvidenceForm();
+    fill(form, { stance: '支持', body: '材料' });
+    await choose(form, file('a.png', 'image/png'));
+    submit(form);
+    expect(await within(form).findByText('请求过于频繁，请稍后再试')).toBeInTheDocument();
+    expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/evidences`)).toHaveLength(0);
+  });
+
+  it('E31 a field error from the server is shown next to its field', async () => {
+    signedIn(
+      claimPage(NOT_VOTED, {
+        [ADD_EVIDENCE]: () =>
+          apiError(400, 'VALIDATION_FAILED', '填写的内容不符合要求', {
+            details: { fields: [{ field: 'source_url', message: '来源链接格式不正确' }] },
+          }),
+      }),
+    );
+    renderApp(PATH);
+    const form = await openEvidenceForm();
+    fill(form, { stance: '支持', body: '说明', url: 'https://example.com/x' });
+    submit(form);
+    expect(await within(form).findByText('来源链接格式不正确')).toBeInTheDocument();
+    expect(within(form).queryByTestId('evidence-alert')).toBeNull();
+  });
+
+  it('E34 evidence on a claim folded meanwhile shows 该说法已折叠', async () => {
+    signedIn(claimPage(NOT_VOTED, { [ADD_EVIDENCE]: () => apiError(409, 'CLAIM_FOLDED', '该说法已折叠') }));
+    renderApp(PATH);
+    const form = await openEvidenceForm();
+    fill(form, { stance: '支持', body: '说明', url: 'https://example.com/x' });
+    submit(form);
+    expect(await within(form).findByTestId('evidence-alert')).toHaveTextContent('该说法已折叠');
+  });
+
+  it('a comment is posted trimmed with a key, into the comment list only', async () => {
+    const posted = comment(7, { body: '我也看到过' });
+    const m = signedIn(
+      claimPage(NOT_VOTED, {
+        [COMMENTS]: [
+          () => json(200, page([comment(1)], 1, false, 1)),
+          () => json(200, page([posted, comment(1)], 1, false, 2)),
+        ],
+        [ADD_COMMENT]: () => json(201, posted),
+      }),
+    );
+    renderApp(PATH);
+    await screen.findByTestId('user-entry');
+    const form = await screen.findByTestId('comment-form');
+    fireEvent.change(within(form).getByLabelText('评论内容'), { target: { value: '  我也看到过 ' } });
+    fireEvent.click(within(form).getByRole('button', { name: '发表评论' }));
+    const cm = screen.getByTestId('comment-section');
+    // Look in the list items, not the text area (React mirrors a text area's value as its text).
+    await waitFor(() =>
+      expect(
+        within(cm)
+          .getAllByTestId('comment')
+          .map((c) => c.textContent),
+      ).toEqual([expect.stringContaining('我也看到过'), expect.stringContaining('评论内容 1')]),
+    );
+    expect(within(screen.getByTestId('evidence-section')).queryByText('我也看到过')).toBeNull();
+    const sent = m.to('POST', `/api/v1/claims/${CLAIM_ID}/comments`);
+    expect(sent.map((c) => c.body)).toEqual([{ body: '我也看到过' }]);
+    expect(sent[0]!.headers.get('Idempotency-Key')).toMatch(KEY);
+    expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/evidences`)).toHaveLength(0);
+  });
+
+  it('an empty comment is refused without a request', async () => {
+    const m = signedIn(claimPage(NOT_VOTED));
+    renderApp(PATH);
+    await screen.findByTestId('user-entry');
+    const form = await screen.findByTestId('comment-form');
+    fireEvent.change(within(form).getByLabelText('评论内容'), { target: { value: '   ' } });
+    fireEvent.click(within(form).getByRole('button', { name: '发表评论' }));
+    expect(await within(form).findByText('请填写评论内容')).toBeInTheDocument();
+    expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/comments`)).toHaveLength(0);
+  });
+
+  it('E34 a comment on a claim folded meanwhile shows 该说法已折叠', async () => {
+    signedIn(claimPage(NOT_VOTED, { [ADD_COMMENT]: () => apiError(409, 'CLAIM_FOLDED', '该说法已折叠') }));
+    renderApp(PATH);
+    await screen.findByTestId('user-entry');
+    const form = await screen.findByTestId('comment-form');
+    fireEvent.change(within(form).getByLabelText('评论内容'), { target: { value: '评论' } });
+    fireEvent.click(within(form).getByRole('button', { name: '发表评论' }));
+    expect(await within(form).findByTestId('comment-alert')).toHaveTextContent('该说法已折叠');
+  });
+
+  it('no forms when the server does not allow them (banned user, folded claim)', async () => {
+    signedIn(claimPage(detail({ my_votes: { like: false, credibility: null }, allowed_actions: [] })));
+    renderApp(PATH);
+    await screen.findByTestId('user-entry');
+    await screen.findByText('评论内容 1');
+    expect(screen.queryByRole('button', { name: '提交证据' })).toBeNull();
+    expect(screen.queryByTestId('comment-form')).toBeNull();
+  });
+
+  it('E14 a guest clicking 提交证据 gets the login prompt (trigger other); no form opens, nothing is sent', async () => {
+    const m = mockFetch(claimPage(detail()));
+    renderApp(PATH);
+    const ev = await screen.findByTestId('evidence-section');
+    fireEvent.click(within(ev).getByRole('button', { name: '提交证据' }));
+    expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
+    await waitFor(() => expect(loginPrompts(m.calls)).toHaveLength(1));
+    expect(loginPrompts(m.calls)[0]).toMatchObject({ props: { trigger: 'other' } });
+    expect(screen.queryByTestId('evidence-form')).toBeNull();
+    expect(m.calls.filter((c) => c.method === 'POST' && c.path !== '/api/v1/events')).toHaveLength(0);
+  });
+
+  it('E14 a guest clicking 发表评论 gets the login prompt (trigger comment); nothing is sent', async () => {
+    const m = mockFetch(claimPage(detail()));
+    renderApp(PATH);
+    const cm = await screen.findByTestId('comment-section');
+    expect(within(cm).queryByTestId('comment-form')).toBeNull();
+    fireEvent.click(within(cm).getByRole('button', { name: '发表评论' }));
+    expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
+    await waitFor(() => expect(loginPrompts(m.calls)).toHaveLength(1));
+    expect(loginPrompts(m.calls)[0]).toMatchObject({ props: { trigger: 'comment' } });
+    expect(m.calls.filter((c) => c.method === 'POST' && c.path !== '/api/v1/events')).toHaveLength(0);
+  });
+});
+
+describe('FR-PL-3 AI summary only after a credibility vote', { timeout: 20_000 }, () => {
+  it('E58 before a credibility vote nothing is requested and nothing is shown', async () => {
+    const m = signedIn(claimPage({ ...NOT_VOTED, my_votes: { like: true, credibility: null } }));
+    renderApp(PATH);
+    await voteBox();
+    await screen.findByText('评论内容 1');
+    expect(screen.queryByTestId('ai-summary')).toBeNull();
+    expect(m.to('GET', `/api/v1/claims/${CLAIM_ID}/ai-summary`)).toHaveLength(0);
+  });
+
+  it('E58 a guest never requests the summary', async () => {
+    const m = mockFetch(claimPage(detail({ ai_summary_available: true })));
+    renderApp(PATH);
+    await screen.findByText('评论内容 1');
+    expect(screen.queryByTestId('ai-summary')).toBeNull();
+    expect(m.to('GET', `/api/v1/claims/${CLAIM_ID}/ai-summary`)).toHaveLength(0);
+  });
+
+  it('after a credibility vote: the summary as plain text, its evidence count, and no true/false judgement', async () => {
+    const evil = '<img src=x onerror="window.__ai=1">整理';
+    signedIn(claimPage(VOTED, { [SUMMARY]: () => json(200, { ...SUMMARY_BODY, summary: evil }) }));
+    renderApp(PATH);
+    const card = await screen.findByTestId('ai-summary');
+    expect(await within(card).findByText(evil)).toBeInTheDocument();
+    expect(card.querySelector('img')).toBeNull();
+    expect(card).toHaveTextContent('根据 2 条证据整理（证据较少，仅供参考）');
+    expect(card).toHaveTextContent('AI 只整理证据，不判断说法真假。');
+  });
+
+  it('voting makes the summary appear', async () => {
+    const m = signedIn(
+      claimPage(NOT_VOTED, {
+        [DETAIL]: [() => json(200, NOT_VOTED), () => json(200, VOTED)],
+        [VOTE]: () => json(200, { like: false, credibility: 'credible' }),
+      }),
+    );
+    renderApp(PATH);
+    const box = await voteBox();
+    expect(m.to('GET', `/api/v1/claims/${CLAIM_ID}/ai-summary`)).toHaveLength(0);
+    fireEvent.click(btn(box, CREDIBLE));
+    expect(await screen.findByText(SUMMARY_BODY.summary)).toBeInTheDocument();
+  });
+
+  it('E58 a 403 from the server shows nothing', async () => {
+    signedIn(
+      claimPage(VOTED, {
+        [SUMMARY]: () => apiError(403, 'VOTE_REQUIRED_FOR_SUMMARY', '投票后才能查看 AI 摘要'),
+      }),
+    );
+    renderApp(PATH);
+    await screen.findByTestId('credibility-bar');
+    await waitFor(() => expect(screen.queryByTestId('ai-summary')).toBeNull());
+    expect(document.body.textContent).not.toContain('投票后才能查看 AI 摘要');
+  });
+
+  it('E57 AI unavailable (503): 「AI 暂不可用」, and the claim, evidence and votes work as usual', async () => {
+    signedIn(claimPage(VOTED, { [SUMMARY]: () => apiError(503, 'AI_UNAVAILABLE', 'AI 暂时不可用') }));
+    renderApp(PATH);
+    expect(await screen.findByTestId('ai-unavailable')).toHaveTextContent('AI 暂不可用');
+    expect(screen.getByTestId('credibility-bar')).toBeInTheDocument();
+    expect(await screen.findByText('证据说明 1')).toBeInTheDocument();
+    expect(btn(screen.getByTestId('vote-buttons'), NOT_CREDIBLE)).toBeEnabled();
+  });
+});
