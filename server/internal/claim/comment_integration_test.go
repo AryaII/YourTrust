@@ -137,17 +137,17 @@ func TestFR_CL_3_TwoIndependentBars_Integration(t *testing.T) {
 
 	h.vote(c, u, "credibility", "credible")
 	d = h.detail(u, c)
-	require.Equal(t, &oapi.ClaimStats{LikeCount: 2, CredibleCount: 1, NotCredibleCount: 1}, d.Stats)
+	require.Equal(t, &oapi.ClaimStats{LikeCount: 2, CredibleCount: 1, NotCredibleCount: 1, ParticipantCount: 2}, d.Stats)
 	require.Equal(t, &oapi.MyVotes{Like: true, Credibility: cred("credible")}, d.MyVotes)
 	require.Equal(t, 4, d.Claim.VoteCount)
 
 	h.vote(c, u, "credibility", "not_credible")
 	d = h.detail(u, c)
-	require.Equal(t, &oapi.ClaimStats{LikeCount: 2, CredibleCount: 0, NotCredibleCount: 2}, d.Stats, "changing credibility leaves likes alone")
+	require.Equal(t, &oapi.ClaimStats{LikeCount: 2, CredibleCount: 0, NotCredibleCount: 2, ParticipantCount: 2}, d.Stats, "changing credibility leaves likes alone")
 
 	h.vote(c, u, "like", "")
 	d = h.detail(u, c)
-	require.Equal(t, &oapi.ClaimStats{LikeCount: 1, CredibleCount: 0, NotCredibleCount: 2}, d.Stats, "removing the like leaves credibility alone")
+	require.Equal(t, &oapi.ClaimStats{LikeCount: 1, CredibleCount: 0, NotCredibleCount: 2, ParticipantCount: 2}, d.Stats, "removing the like leaves credibility alone")
 	require.Equal(t, &oapi.MyVotes{Like: false, Credibility: cred("not_credible")}, d.MyVotes)
 
 	require.NotNil(t, h.detail(other, c).Stats, "another voter sees the same stats")
@@ -168,7 +168,7 @@ func TestFR_CL_3_CreatorSeesStats_Integration(t *testing.T) {
 
 	h.vote(c, voter, "like", "like")
 	h.vote(c, voter, "credibility", "not_credible")
-	want := &oapi.ClaimStats{LikeCount: 1, NotCredibleCount: 1}
+	want := &oapi.ClaimStats{LikeCount: 1, NotCredibleCount: 1, ParticipantCount: 1}
 	require.Equal(t, want, h.detail(creator, c).Stats)
 	require.Nil(t, h.detail(unvoted, c).Stats, "an unvoted user who is not the creator still sees no stats")
 	require.Nil(t, h.detail("", c).Stats, "guests still see none")

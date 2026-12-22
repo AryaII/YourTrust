@@ -201,6 +201,7 @@ func TestFR_PL_1_E26_FoldedExactOmitted(t *testing.T) {
 	require.Equal(t, oapi.LookupResponseResultTypeRelated, r.ResultType, "all folded → miss → similar step")
 	require.Empty(t, r.Exact)
 	require.Equal(t, cand.Id, r.Candidates[0].Claim.Id)
+	require.Equal(t, oapi.Title, r.Candidates[0].Basis)
 }
 
 // TestFR_PL_1_Related: a miss with a title and snippet returns the candidates with rank 1..n, at most
@@ -218,6 +219,7 @@ func TestFR_PL_1_Related(t *testing.T) {
 	require.Len(t, r.Candidates, 4)
 	for i, c := range r.Candidates {
 		require.Equal(t, i+1, c.Rank)
+		require.Equal(t, oapi.Snippet, c.Basis, "basis is passed through (CI-B-008 (1))")
 	}
 	require.True(t, r.CanCreate)
 	require.Contains(t, f.lastQ.TitleChunks, "接种疫苗会导致自闭症？")

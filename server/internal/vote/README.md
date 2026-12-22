@@ -23,7 +23,8 @@ Open questions: `docs/contract-issues.md` CI-B-003.
   waits for the vote, and a vote after the fold sees `folded`.
 - **Events.** Every change writes `vote.cast` (`claim_id`, `user_id`, `kind`, `removed`) to the outbox in the same
   transaction. The value is never in the event or in a log line.
-- **Stats (FR-CL-4: within 5 s).** `Reader.Stats` counts the rows (`count(*) FILTER …` on the `claim_id` prefix of
+- **Stats (FR-CL-4: within 5 s).** `Reader.Stats` counts the rows, including `participant_count` (distinct users with
+  any vote; the like bar is `like_count ÷ participant_count`, CI-C-002 (1)) (`count(*) FILTER …` on the `claim_id` prefix of
   `uq_votes`), so a change is visible as soon as it commits. `Reader.Mine` gives a user's `MyVotes`. Both are in
   `api.go` for `getClaim` (FR-CL-3). The vote does not update the `claims` row (no hot row under concurrent votes);
   `claims.vote_count` (both kinds) is rebuilt every minute by the hot-list job (FR-CL-1), so `ClaimSummary.vote_count`

@@ -42,7 +42,8 @@ func (Reader) Stats(ctx context.Context, q votedb.DBTX, claimID string) (oapi.Cl
 	if err != nil {
 		return oapi.ClaimStats{}, fmt.Errorf("vote stats %s: %w", claimID, err)
 	}
-	return oapi.ClaimStats{LikeCount: int(r.LikeCount), CredibleCount: int(r.CredibleCount), NotCredibleCount: int(r.NotCredibleCount)}, nil
+	return oapi.ClaimStats{LikeCount: int(r.LikeCount), CredibleCount: int(r.CredibleCount), NotCredibleCount: int(r.NotCredibleCount),
+		ParticipantCount: int(r.ParticipantCount)}, nil
 }
 
 // Mine returns userID's votes on claimID (like false and credibility null when there are none).

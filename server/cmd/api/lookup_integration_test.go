@@ -193,13 +193,17 @@ func TestFR_PL_1_RelatedByTitleAndSnippet_Integration(t *testing.T) {
 	require.Contains(t, got, byTitle)
 	require.Contains(t, got, bySnippet)
 	require.LessOrEqual(t, len(r.Candidates), lookup.MaxCandidates)
+	basis := map[string]oapi.LookupCandidateBasis{}
 	for i, c := range r.Candidates {
 		require.Equal(t, i+1, c.Rank)
 		require.GreaterOrEqual(t, c.Similarity, float32(0.3))
 		if i > 0 {
 			require.LessOrEqual(t, c.Similarity, r.Candidates[i-1].Similarity)
 		}
+		basis[c.Claim.Id] = c.Basis
 	}
+	require.Equal(t, oapi.Title, basis[byTitle], "basis: the part the best similarity came from (CI-B-008 (1))")
+	require.Equal(t, oapi.Snippet, basis[bySnippet])
 }
 
 // TestFR_PL_1_E29_BelowThresholdIsNone_Integration: a page whose title shares too little with every claim is none,

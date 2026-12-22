@@ -160,7 +160,8 @@ func (s *Service) Lookup(ctx context.Context, cfg Config, in Input) (oapi.Lookup
 		if i == cfg.MaxCandidates || c.Similarity < cfg.Threshold { // defence in depth: E29 never shows a low score
 			break
 		}
-		res.Candidates = append(res.Candidates, oapi.LookupCandidate{Claim: c.Claim, Similarity: float32(c.Similarity), Rank: i + 1})
+		res.Candidates = append(res.Candidates, oapi.LookupCandidate{Claim: c.Claim, Similarity: float32(c.Similarity), Rank: i + 1,
+			Basis: oapi.LookupCandidateBasis(c.Basis)}) // the part the best similarity came from (CI-B-008 (1), required)
 	}
 	if len(res.Candidates) > 0 {
 		res.ResultType = oapi.LookupResponseResultTypeRelated

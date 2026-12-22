@@ -19,10 +19,12 @@ SELECT kind, value FROM votes WHERE claim_id = @claim_id AND user_id = @user_id;
 
 -- name: VoteStats :one
 -- ClaimStats from the rows (PostgreSQL is the truth; a Redis counter may cache it later, NFR-CACHE). Uses the
--- claim_id prefix of uq_votes.
+-- claim_id prefix of uq_votes. participant_count: distinct users with any vote, a like or a credibility vote
+-- (CI-C-002 (1); the like bar is like_count ÷ participant_count).
 SELECT count(*) FILTER (WHERE kind = 'like')::bigint                                AS like_count,
        count(*) FILTER (WHERE kind = 'credibility' AND value = 'credible')::bigint     AS credible_count,
-       count(*) FILTER (WHERE kind = 'credibility' AND value = 'not_credible')::bigint AS not_credible_count
+       count(*) FILTER (WHERE kind = 'credibility' AND value = 'not_credible')::bigint AS not_credible_count,
+       count(DISTINCT user_id)::bigint                                                 AS participant_count
 FROM votes
 WHERE claim_id = @claim_id;
 
