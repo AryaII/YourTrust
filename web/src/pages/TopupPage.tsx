@@ -35,7 +35,9 @@ function OrderStatus({ orderId, onNew }: { orderId: string; onNew: () => void })
   const order = useQuery({
     queryKey: ['topup', orderId],
     queryFn: () => unwrap(api.GET('/api/v1/topup/{order_id}', { params: { path: { order_id: orderId } } })),
-    refetchInterval: (q) => (q.state.data?.status === 'pending' ? TOPUP_POLL_MS : false),
+    // Only while pending, and not after a failed read (the page then shows the error and a retry button).
+    refetchInterval: (q) =>
+      q.state.status !== 'error' && q.state.data?.status === 'pending' ? TOPUP_POLL_MS : false,
     // The user pays in the gateway tab, so this tab is in the background exactly while it must keep reading.
     refetchIntervalInBackground: true,
   });

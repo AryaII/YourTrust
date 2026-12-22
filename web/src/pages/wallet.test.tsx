@@ -167,13 +167,18 @@ describe('FR-AC-3 top-up', { timeout: 20_000 }, () => {
       expect(topupAmountError(bad)).toBe('充值金额须为 10 到 5000 元之间的整数');
   });
 
-  it('E43 paid: 「已到账」 once, and the wallet is read again', async () => {
+  it('E43 paid: 「已到账」 once, and the cached wallet is read again', async () => {
     const m = signedIn({
+      [TOPUP]: () => json(201, topupOrder()),
       [ORDER]: [() => json(200, topupOrder()), () => json(200, topupOrder({ status: 'paid' }))],
-      [WALLET]: () => json(200, BALANCE),
+      [WALLET]: [() => json(200, BALANCE), () => json(200, { ...BALANCE, available: 2234 })],
       [LEDGER]: () => json(200, page([])),
     });
-    renderApp(`/wallet/topup?order=${ORDER_ID}`);
+    // The wallet is in the cache (and fresh) before the top-up.
+    renderApp('/wallet');
+    expect(await screen.findByTestId('available')).toHaveTextContent('1234');
+    fireEvent.click(screen.getByRole('button', { name: /充\s*值/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '确认支付' }));
     expect(await screen.findByTestId('topup-pending')).toBeInTheDocument();
     // Read again while pending, every few seconds.
     expect(await screen.findByTestId('topup-paid', {}, { timeout: 8000 })).toHaveTextContent(
@@ -184,7 +189,22 @@ describe('FR-AC-3 top-up', { timeout: 20_000 }, () => {
     // Polling stops once the order is paid.
     expect(m.to('GET', `/api/v1/topup/${ORDER_ID}`)).toHaveLength(reads);
     fireEvent.click(screen.getByRole('button', { name: '去钱包' }));
-    expect(await screen.findByTestId('available')).toHaveTextContent('1234');
+    // Without the invalidation the cached 1234 (younger than 30 s) would be shown and not read again.
+    await waitFor(() => expect(screen.getByTestId('available')).toHaveTextContent('2234'));
+    expect(m.to('GET', '/api/v1/wallet')).toHaveLength(2);
+  });
+
+  it('a failed read stops the polling and offers a retry', async () => {
+    const m = signedIn({
+      [ORDER]: [() => json(200, topupOrder()), () => apiError(404, 'NOT_FOUND', '内容不存在')],
+    });
+    renderApp(`/wallet/topup?order=${ORDER_ID}`);
+    expect(await screen.findByTestId('topup-pending')).toBeInTheDocument();
+    expect(await screen.findByText('内容不存在', {}, { timeout: 8000 })).toBeInTheDocument();
+    const reads = m.to('GET', `/api/v1/topup/${ORDER_ID}`).length;
+    await new Promise((r) => setTimeout(r, 3500));
+    expect(m.to('GET', `/api/v1/topup/${ORDER_ID}`)).toHaveLength(reads);
+    expect(screen.getByRole('button', { name: /重\s*试/ })).toBeInTheDocument();
   });
 
   it('E44 an order not paid in time is closed: nothing credited, a new order can be made', async () => {

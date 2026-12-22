@@ -36,14 +36,27 @@ function signedIn(handlers: Record<string, Handler | Handler[]>) {
 }
 
 describe('FR-BT-1 bounty hall', () => {
-  it('a guest reads the hall without a token: 「待接单」 only by default, newest first, 20 per page', async () => {
+  it('?status= that is not a state (even a prototype name) falls back to 「待接单」', async () => {
+    const m = mockFetch({ [LIST]: () => json(200, page([bounty(1)])) });
+    renderApp('/bounties?status=toString&domain=constructor');
+    await screen.findByTestId('bounty-card');
+    const q = m.to('GET', '/api/v1/bounties')[0]!.query;
+    expect(q.get('status')).toBe('open');
+    expect(q.has('domain')).toBe(false);
+  });
+
+  it('a guest reads the hall without a token: 「待接单」 only by default, in the server order, 20 per page', async () => {
     const m = mockFetch({
       [LIST]: () => json(200, page([bounty(1), bounty(2, { mode: 'ai', min_reputation: 0 })])),
       'POST /api/v1/events': () => json(202, { accepted: 1 }),
     });
     renderApp('/bounties');
     const cards = await screen.findAllByTestId('bounty-card');
-    expect(cards).toHaveLength(2);
+    // Shown exactly in the order the server sends (the server sorts newest first).
+    expect(cards.map((c) => within(c).getByTestId('bounty-reward').textContent)).toEqual([
+      '100 积分',
+      '200 积分',
+    ]);
     expect(cards[0]).toHaveTextContent('悬赏说法第 1 条');
     expect(cards[0]).toHaveTextContent('100 积分');
     expect(cards[0]).toHaveTextContent('待接单');
@@ -214,19 +227,47 @@ describe('FR-BT-1 publish a bounty', { timeout: 20_000 }, () => {
     expect(sent[0]!.headers.get('Idempotency-Key')).toMatch(KEY);
   });
 
-  it('E1 the reward does not fit the balance: refused next to the reward, nothing sent; AI mode fits', async () => {
-    const created = bounty(1, { id: BOUNTY_ID, reward: 200, mode: 'ai' });
-    const m = publishPage(240, { [CREATE]: () => json(201, bountyDetail(created)) });
+  it('E1 a cost above the balance is a warning; the server decides (the fee and hold are server parameters)', async () => {
+    const m = publishPage(240, {
+      [CREATE]: () =>
+        apiError(409, 'INSUFFICIENT_BALANCE', '积分不足', { details: { required: 241, available: 240 } }),
+    });
     renderApp(PUBLISH);
     const f = await form();
     fill(f, { criteria: CRITERIA, reward: '200' });
-    publish(f);
-    expect(await within(f).findByText('余额不足：需要 241 积分，可用 240 积分')).toBeInTheDocument();
-    expect(m.to('POST', '/api/v1/bounties')).toHaveLength(0);
+    expect(await screen.findByTestId('balance-warning')).toHaveTextContent(
+      '余额可能不足：需要 241 积分，可用 240 积分',
+    );
+    // UTrust AI has no hold: 201 fits in 240, so the warning goes.
     fill(f, { mode: 'ai' });
+    await waitFor(() => expect(screen.queryByTestId('balance-warning')).toBeNull());
+    fill(f, { mode: 'human' });
+    await screen.findByTestId('balance-warning');
     publish(f);
-    await waitFor(() => expect(m.to('POST', '/api/v1/bounties')).toHaveLength(1));
-    expect(m.to('POST', '/api/v1/bounties')[0]!.body).toMatchObject({ mode: 'ai', reward: 200 });
+    expect(await screen.findByTestId('publish-alert')).toHaveTextContent(
+      '余额不足：需要 241 积分，可用 240 积分',
+    );
+    expect(m.to('POST', '/api/v1/bounties')).toHaveLength(1);
+    expect(screen.getByTestId('location')).toHaveTextContent('/bounties/new');
+  });
+
+  it('the balance is read fresh on the publish page, and a failed read says so', async () => {
+    const m = publishPage(5000, {
+      [WALLET]: [
+        () => json(200, { available: 10, frozen: 0, updated_at: '2026-12-22T09:00:00Z' }),
+        () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用，请稍后再试'),
+      ],
+    });
+    renderApp(PUBLISH);
+    const f = await form();
+    const reads = m.to('GET', '/api/v1/wallet').length;
+    // Leave for the top-up page and come back, within the same query cache (a top-up in between).
+    fireEvent.click(within(f).getByRole('link', { name: '充值' }));
+    await screen.findByRole('button', { name: '确认支付' });
+    fireEvent.click(screen.getByTestId('history-back'));
+    await screen.findByTestId('publish-form');
+    await waitFor(() => expect(m.to('GET', '/api/v1/wallet').length).toBeGreaterThan(reads));
+    expect(await screen.findByText('服务暂时不可用，请稍后再试', {}, { timeout: 8000 })).toBeInTheDocument();
   });
 
   it('E1 E48 the server refuses for balance (another publish took it): its numbers and a top-up link', async () => {

@@ -14,7 +14,7 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
 | `src/components/claim/`                           | claim page writes: `VotePanel`, `EvidenceForm`, `CommentForm`, `AiSummaryCard` (see below)                                             |
 | `src/lib/evidenceRules.ts`, `src/lib/upload.ts`   | evidence and comment field rules (E31); material upload (presign, then PUT to the object store)                                        |
 | `src/lib/intentKey.ts`                            | `useIntentKey()`: one `Idempotency-Key` per request body until it succeeds                                                             |
-| `src/lib/points.ts`, `src/lib/bountyLabels.ts`    | top-up and publish rules (E42, E45, E46, E1 cost with the 20 % hold); bounty state and mode labels                                     |
+| `src/lib/points.ts`, `src/lib/bountyLabels.ts`    | top-up and publish rules (E42, E45, E46, E1 cost shown with the 20 % hold); bounty state and mode labels                               |
 | `src/components/AppLayout.tsx`                    | site shell: top navigation, personal entry (「访客 xxxxxx」 for a guest, nickname menu with logout for a user)                         |
 | `src/api/schema.d.ts`                             | **generated** by `npm run gen:api` (`make gen`); do not edit                                                                           |
 | `src/api/client.ts`                               | `api` (typed client with the session's fetch), `session`, `makeClient`, error-body guard                                               |
@@ -113,7 +113,8 @@ so the value stays as typed and the field rule refuses it.
   Acceptance criteria 10 to 500, reward 10 to 10000 (E45), deadline 24 h to 30 days ahead, default 72 h (E46,
   `datetime-local` in the browser's time zone, sent as UTC), mode human (default) or UTrust AI, optional threshold
   0 to 100 (empty → the server's tier). The cost line shows reward + 1 fee + floor(reward × 20 / 100) hold (human
-  only, CI-022) against `available`; a reward that does not fit is refused next to the field (E1). The server's
+  only, CI-022) against `available` (read fresh); a cost above it is only a warning, because the fee and the hold
+  rate are server parameters mirrored here for display (CI-C-004 (4)): the server alone decides E1. The server's
   409 `INSUFFICIENT_BALANCE` (E1, E48) shows its `required` and `available` with a top-up link; 429
   `DAILY_PUBLISH_LIMIT` (E47) its message. One `Idempotency-Key` per content. Records `bounty_form_opened` with
   `entry` from `?from=` (`claim_page`, `hall`, `wallet`, else `direct`). On success it opens the new bounty.

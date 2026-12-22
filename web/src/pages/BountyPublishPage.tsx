@@ -126,8 +126,9 @@ function ClaimPicker({ onPick }: { onPick: (id: string) => void }) {
  * reputation threshold 0 to 100 (empty → the server's tier for the reward).
  *
  * The cost shown is reward + 1 point fee + the compensation hold floor(reward × 20 / 100) for a human bounty
- * (CI-022), against the current available points; if it does not fit, the reward field says so (E1). The server
- * still decides: 409 `INSUFFICIENT_BALANCE` shows its numbers (E1, E48: two publishes racing for one balance),
+ * (CI-022), against the current available points; if it does not fit, a warning says so but the form can still be
+ * sent, because the fee and the percentage are server parameters (CI-C-004 (4)). The server decides E1:
+ * 409 `INSUFFICIENT_BALANCE` shows its numbers (E1, E48: two publishes racing for one balance),
  * 429 `DAILY_PUBLISH_LIMIT` its message (E47). One `Idempotency-Key` per content; the button is disabled until
  * the answer, so a double click publishes once. Records `bounty_form_opened` with the entry (`?from=`).
  */
@@ -155,13 +156,21 @@ export default function BountyPublishPage() {
     queryFn: () => unwrap(api.GET('/api/v1/claims/{claim_id}', { params: { path: { claim_id: claimId! } } })),
     enabled: claimId !== null,
   });
-  const wallet = useQuery({ queryKey: ['wallet'], queryFn: () => unwrap(api.GET('/api/v1/wallet')) });
+  // Always read the balance fresh here: a top-up in another tab must show at once (no 30 s cache).
+  const wallet = useQuery({
+    queryKey: ['wallet'],
+    queryFn: () => unwrap(api.GET('/api/v1/wallet')),
+    staleTime: 0,
+  });
 
   const reward = Form.useWatch('reward', form);
   const mode = Form.useWatch('mode', form) ?? 'human';
   const rewardOk = typeof reward === 'number' && rewardError(reward) === null;
   const cost = rewardOk ? publishCost(reward, mode) : null;
   const available = wallet.data?.available;
+  // E1 is decided by the server: the fee and the hold percentage are server parameters (`config_params`), and
+  // the client's copy may be out of date. So a cost above the balance is a warning, never a block.
+  const short = cost !== null && available !== undefined && cost.total > available;
 
   const onFinish = async (v: PublishForm) => {
     if (inFlight.current || !claimId) return;
@@ -285,19 +294,7 @@ export default function BountyPublishPage() {
         <Form.Item
           label="赏金（积分）"
           name="reward"
-          dependencies={['mode']}
-          rules={[
-            {
-              validator: (_, v: number | null | undefined) => {
-                const r = rewardError(v);
-                if (r) return check(r);
-                const need = publishCost(v!, form.getFieldValue('mode') ?? 'human').total;
-                if (available !== undefined && need > available)
-                  return check(`余额不足：需要 ${need} 积分，可用 ${available} 积分`);
-                return check(null);
-              },
-            },
-          ]}
+          rules={[{ validator: (_, v: number | null | undefined) => check(rewardError(v)) }]}
         >
           {/* No min, max or precision: InputNumber would silently change the value on blur; the rule refuses it (E45). */}
           <InputNumber style={{ width: 200 }} aria-label="赏金" />
@@ -358,11 +355,20 @@ export default function BountyPublishPage() {
             <Typography.Text type="secondary">填写赏金后显示需要的积分</Typography.Text>
           )}
           <div>
-            <Typography.Text data-testid="available-points">
-              {available === undefined ? '可用积分读取中' : `可用积分 ${available}`}
-            </Typography.Text>{' '}
+            {wallet.isError ? (
+              <QueryError error={wallet.error} onRetry={() => void wallet.refetch()} />
+            ) : (
+              <Typography.Text data-testid="available-points">
+                {available === undefined ? '可用积分读取中' : `可用积分 ${available}`}
+              </Typography.Text>
+            )}{' '}
             <Link to="/wallet/topup">充值</Link>
           </div>
+          {short && (
+            <Typography.Text type="warning" data-testid="balance-warning">
+              {`余额可能不足：需要 ${cost!.total} 积分，可用 ${available} 积分`}
+            </Typography.Text>
+          )}
         </Card>
 
         {alert && (

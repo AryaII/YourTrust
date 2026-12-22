@@ -23,11 +23,13 @@ const PAGE_SIZE = 20;
 /** `?status=all` lists every state; no `status` means the default, 「待接单」 only (spec 13.4 悬赏广场). */
 const ALL = 'all';
 
+/** Own keys only: `?status=toString` must not pass through the prototype chain. */
+const own = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 function isStatus(s: string | null): s is BountyStatus {
-  return s !== null && s in BOUNTY_STATUS_LABEL;
+  return s !== null && own(BOUNTY_STATUS_LABEL, s);
 }
 function isDomain(s: string | null): s is Domain {
-  return s !== null && s in DOMAIN_LABEL;
+  return s !== null && own(DOMAIN_LABEL, s);
 }
 
 /**
