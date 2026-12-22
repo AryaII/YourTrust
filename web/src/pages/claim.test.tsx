@@ -29,7 +29,7 @@ function signedIn(handlers: Record<string, Handler | Handler[]>) {
 }
 
 const VOTED = detail({
-  stats: { credible_count: 31, not_credible_count: 19, like_count: 12 },
+  stats: { credible_count: 31, not_credible_count: 19, like_count: 12, participant_count: 50 },
   my_votes: { like: true, credibility: 'credible' },
   allowed_actions: ['vote', 'comment', 'add_evidence', 'create_bounty'],
 });
@@ -98,21 +98,36 @@ describe('FR-CL-3 claim page', () => {
   });
 
   it('the bars are independent: likes never move the credibility bar, and the other way round', () => {
-    const a = credibilityPercent({ credible_count: 31, not_credible_count: 19, like_count: 0 });
-    const b = credibilityPercent({ credible_count: 31, not_credible_count: 19, like_count: 5000 });
+    const a = credibilityPercent({
+      credible_count: 31,
+      not_credible_count: 19,
+      like_count: 0,
+      participant_count: 50,
+    });
+    const b = credibilityPercent({
+      credible_count: 31,
+      not_credible_count: 19,
+      like_count: 5000,
+      participant_count: 50,
+    });
     expect(a).toEqual(b);
     expect(a).toEqual({ credible: 62, notCredible: 38, total: 50 });
     // Rounded halves always add up to 100.
-    expect(credibilityPercent({ credible_count: 1, not_credible_count: 2, like_count: 0 })).toEqual({
+    expect(
+      credibilityPercent({ credible_count: 1, not_credible_count: 2, like_count: 0, participant_count: 3 }),
+    ).toEqual({
       credible: 33,
       notCredible: 67,
       total: 3,
     });
-    expect(credibilityPercent({ credible_count: 0, not_credible_count: 0, like_count: 9 }).total).toBe(0);
+    expect(
+      credibilityPercent({ credible_count: 0, not_credible_count: 0, like_count: 9, participant_count: 0 })
+        .total,
+    ).toBe(0);
   });
 
   it('a like-only change leaves the credibility bar as it was', async () => {
-    const before = { credible_count: 3, not_credible_count: 1, like_count: 0 };
+    const before = { credible_count: 3, not_credible_count: 1, like_count: 0, participant_count: 4 };
     const after = { ...before, like_count: 7 };
     signedIn(
       claimPage(VOTED, {
@@ -133,7 +148,7 @@ describe('FR-CL-3 claim page', () => {
       claimPage(
         detail({
           creator: { id: USER.id, nickname: USER.nickname },
-          stats: { credible_count: 0, not_credible_count: 0, like_count: 0 },
+          stats: { credible_count: 0, not_credible_count: 0, like_count: 0, participant_count: 0 },
           my_votes: { like: false, credibility: null },
           allowed_actions: ['vote', 'comment', 'add_evidence', 'create_bounty'],
         }),

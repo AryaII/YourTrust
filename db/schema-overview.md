@@ -41,7 +41,7 @@ Generated from `db/migrations/0001_init.up.sql` + `0002_seed_config.up.sql` afte
 | `ledger_entries` | P0 | A 账本与悬赏 | 8 | 复式分录，只追加，同 txn 借贷平衡 |
 | `ledger_txns` | P0 | A 账本与悬赏 | 6 | 一笔业务记账，biz_key 唯一保证重复请求不重复入账 |
 | `notifications` | P2 | B 内容与社区 | 7 | 站内通知 |
-| `outbox_events` | P0 | A 账本与悬赏 | 13 | 事务发件箱，worker 中继到 Kafka |
+| `outbox_events` | P0 | A 账本与悬赏 | 14 | 事务发件箱，worker 中继到 Kafka |
 | `penalties` | P1 | B 内容与社区 | 7 | 处罚执行记录（处罚表 FR-MD-4） |
 | `processed_events` | P0 | A 账本与悬赏 | 3 | 消费者幂等表 |
 | `reports` | P1 | B 内容与社区 | 10 | 举报明细（对被举报方匿名），同对象合并到同一工单 |

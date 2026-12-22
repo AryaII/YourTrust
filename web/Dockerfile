@@ -5,6 +5,9 @@ WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY api /src/api
+# `tsc` in `npm run build` also checks web/src/lib/urlInput.test.ts, which imports ../../../testdata/url_normalize.json
+# (the table shared with the extension and the Go server). Without this line the image build fails with TS2307.
+COPY testdata /src/testdata
 COPY web ./
 RUN npm run gen:api && npm run build
 

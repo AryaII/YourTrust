@@ -216,8 +216,8 @@ describe('FR-CL-2 URL query', () => {
           result_type: 'related',
           exact: [],
           candidates: [
-            { claim: claim(2), similarity: 0.61, rank: 2 },
-            { claim: claim(1), similarity: 0.83, rank: 1 },
+            { claim: claim(2), similarity: 0.61, rank: 2, basis: 'title' },
+            { claim: claim(1), similarity: 0.83, rank: 1, basis: 'snippet' },
           ],
           can_create: true,
           url_hash: 'x',

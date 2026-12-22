@@ -404,6 +404,12 @@ const (
 	LedgerEntryViewDirectionDebit  LedgerEntryViewDirection = "debit"
 )
 
+// Defines values for LookupCandidateBasis.
+const (
+	Snippet LookupCandidateBasis = "snippet"
+	Title   LookupCandidateBasis = "title"
+)
+
 // Defines values for LookupResponseResultType.
 const (
 	LookupResponseResultTypeExact        LookupResponseResultType = "exact"
@@ -1260,11 +1266,12 @@ type ClaimRef struct {
 	Title string `json:"title"`
 }
 
-// ClaimStats Only returned to a user who has already voted credibility (spec 8.1)
+// ClaimStats Only returned to a user who has already voted credibility (spec 8.1). participant_count is the number of people who cast any vote on the claim (a like or a credibility vote) and the like percentage is like_count divided by participant_count (CI-C-002)
 type ClaimStats struct {
 	CredibleCount    int `json:"credible_count"`
 	LikeCount        int `json:"like_count"`
 	NotCredibleCount int `json:"not_credible_count"`
+	ParticipantCount int `json:"participant_count"`
 }
 
 // ClaimSummary defines model for ClaimSummary.
@@ -1581,10 +1588,14 @@ type LoginRequest struct {
 
 // LookupCandidate defines model for LookupCandidate.
 type LookupCandidate struct {
-	Claim      ClaimSummary `json:"claim"`
-	Rank       int          `json:"rank"`
-	Similarity float32      `json:"similarity"`
+	Basis      LookupCandidateBasis `json:"basis"`
+	Claim      ClaimSummary         `json:"claim"`
+	Rank       int                  `json:"rank"`
+	Similarity float32              `json:"similarity"`
 }
+
+// LookupCandidateBasis defines model for LookupCandidate.Basis.
+type LookupCandidateBasis string
 
 // LookupRequest url omitted when the user disabled full-URL lookup (E12) or the URL exceeds 2048 chars (E24); then only domain_hash/title/snippet are sent
 type LookupRequest struct {
