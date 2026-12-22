@@ -1260,11 +1260,12 @@ type ClaimRef struct {
 	Title string `json:"title"`
 }
 
-// ClaimStats Only returned to a user who has already voted credibility (spec 8.1)
+// ClaimStats Only returned to a user who has already voted credibility (spec 8.1). participant_count is the number of people who cast any vote on the claim (a like or a credibility vote) and the like percentage is like_count divided by participant_count (CI-C-002)
 type ClaimStats struct {
 	CredibleCount    int `json:"credible_count"`
 	LikeCount        int `json:"like_count"`
 	NotCredibleCount int `json:"not_credible_count"`
+	ParticipantCount int `json:"participant_count"`
 }
 
 // ClaimSummary defines model for ClaimSummary.

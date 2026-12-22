@@ -8,6 +8,9 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-22): the like bar (CI-C-002 (1))
+The contract gets `ClaimStats.participant_count`. When a2 returns it, show like % = `like_count` ÷ `participant_count` (and nothing when it is 0). Until then keep "N 人喜欢". `vote_count` stays hidden in every client (CI-C-002 (3)).
+
 ## What exists today
 - `web/`: every route in `src/routes.tsx` with an empty placeholder page, a typed `openapi-fetch` client generated
   from the contract, the Ant Design theme, `anonId`.

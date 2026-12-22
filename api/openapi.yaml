@@ -4553,11 +4553,14 @@ components:
           type: integer
         like_count:
           type: integer
+        participant_count:
+          type: integer
       required:
       - credible_count
       - not_credible_count
       - like_count
-      description: Only returned to a user who has already voted credibility (spec 8.1)
+      - participant_count
+      description: Only returned to a user who has already voted credibility (spec 8.1). participant_count is the number of people who cast any vote on the claim (a like or a credibility vote) and the like percentage is like_count divided by participant_count (CI-C-002)
     MyVotes:
       type: object
       properties:

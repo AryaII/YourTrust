@@ -55,7 +55,7 @@ topics:
         events: [topup.completed, ledger.reconciled]
   - name: ai.tasks
     partition_key: aggregate_id    # bounty_id / claim_id / ticket_id
-    producers: [server]
+    producers: [server, worker]    # worker: the ai-task-dispatcher writes the outbox row (CI-D-002)
     envelope: domain
     events: [ai.precheck_requested, ai.summary_requested, ai.verify_requested, ai.screen_requested]
     consumers:

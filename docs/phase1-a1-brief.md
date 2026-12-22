@@ -4,6 +4,15 @@ You are **agent a1** (role **A** in `AGENTS.md`). The contracts (OpenAPI, SQL mi
 
 Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §6 definition of done, §8, §9, §10), `docs/conventions.md`, `docs/journal/README.md`, `db/schema-overview.md`, `events/README.md`, `docs/state-machines.md` (bounty machine B1–B17, postings `P-*`, invariants), and in `docs/spec/prd-v1.4.md`: 3.4, FR-AC-3 in 3.7, 5.1, 6, 8.1, 9, 13.3, 13.4. Also `docs/spec/milestone-plan.md` §3 (row M1) and §4 items 3 and 5; its header lists two rules that are stale. Where documents disagree, follow `AGENTS.md` §0; the contract files and CI-022 rank above PRD and plan text. One known case: the PRD E1 row in 11.1 says "balance below reward + 1", which is only the `mode=ai` case; B1 says `mode=human` needs `available ≥ reward + 1 + floor(reward×20/100)`.
 
+## Update (owner, 2026-12-22): your M1 list is finished; next are NFR-GW, then NFR-SKEL
+Every feature in the table below is merged. NFR-CONS stays `passes: false` until a2 adds a `TestNfrCons_*` test (CI-A-008 (1)); do not flip it before that.
+
+Next, in this order, one PR each:
+1. **NFR-GW** (M0, P0): Nginx reverse proxy, static files, rate limit with 429, HTTPS termination. `infra/nginx/nginx.conf` and `infra/nginx/gen-cert.sh` exist from phase 0: read PRD section 9 (gateway) and find what is still missing. Docker is blocked for you, so write tests that run without it (for example parse the config and check the rate-limit zone, the 429 status, the TLS directives and the upstreams), named `TestNfrGw...`. The real run is the `compose-smoke` job. You may not edit `.github/`; if the smoke job needs a new check, file `CI-A-009`.
+2. **NFR-SKEL** (M0, P0): same method. Write `TestNfrSkel...` for what can be checked without Docker (the compose file is consistent, every service has a health check), and list in the PR what only `compose-smoke` proves. Flip `passes` only when the rule in `docs/features.json` (`rules`) and `AGENTS.md` allows it.
+
+Stop after NFR-SKEL. The next batch (M5: FR-CL-6, FR-AD-6, the A part of NFR-MQ; then M7) comes in a later Update.
+
 ## Update (owner, 2026-12-22): CI-A-006 is decided
 
 - `ClaimBountyIDs` lists every bounty that has not ended, plus those that ended in the last 30 days, newest first, at most 50. Make this its own small PR after your current one.
