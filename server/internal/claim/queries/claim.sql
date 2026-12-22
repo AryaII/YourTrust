@@ -12,6 +12,10 @@ INSERT INTO claim_sources (id, claim_id, url_hash, url, bound_by, created_at, up
 VALUES (@id, @claim_id, @url_hash, @url, @bound_by, @now, @now)
 ON CONFLICT ON CONSTRAINT uq_claim_sources DO NOTHING;
 
+-- name: ClaimSourceExists :one
+-- bindClaimSource: a confirm of an existing pair is answered without using quota (E27; uq_claim_sources index).
+SELECT EXISTS (SELECT 1 FROM claim_sources WHERE url_hash = @url_hash AND claim_id = @claim_id);
+
 -- name: CountClaimSources :one
 SELECT count(*) FROM claim_sources WHERE claim_id = @claim_id;
 

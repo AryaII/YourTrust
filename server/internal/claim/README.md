@@ -98,12 +98,13 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   gone is refused and not counted). The slot is taken before signing. The limiter is generic (`Allow(action, subject, limit, window)`); CI-B-007 proposes moving it to `platform/`
   so votes and page binding use the same one.
 - **Page binding** (`bind.go`, FR-PL-5, architecture 9.6 step 5): body → config (`lookup.strip_params`,
-  `lookup.bind_per_hour`, read before anything else) → claim check on a pool read (404/409 use no quota) → `Limiter`
+  `lookup.bind_per_hour`, read before anything else) → claim check and "pair already bound?" on pool reads (404/409
+  use no quota; an existing pair answers 200 at once, without quota, so a repeat is never a 429) → `Limiter`
   (`bind`, per user, 1 h; Redis down: half, 10 per instance) → one transaction: `claims` row `FOR SHARE` (a racing
   fold waits; checked again), `INSERT … ON CONFLICT ON CONSTRAINT uq_claim_sources DO NOTHING`, and only when a row
   was inserted the `claim.source_bound` outbox row. Repeats and races of the same pair (same user or not) all answer
-  the same 200; the first confirmer stays `bound_by`. A repeat counts towards the hourly limit (a plain bound on write
-  attempts). After every successful confirm, inserted or not, `lookup.ForgetURL` runs: a racing confirm waits on the
+  the same 200; the first confirmer stays `bound_by`. E28 limits new bindings; a confirm that passed the limiter keeps
+  its unit even if the transaction then fails (rare: a fold in between, a 500). After every successful confirm, inserted or not, `lookup.ForgetURL` runs: a racing confirm waits on the
   unique index for the first commit and may answer before the first caller's delete, so each caller deletes for
   itself, and whoever got 200 sees the binding in their next lookup.
 - **One object, one evidence item** (CI-B-006 (5), migration `0003`): `uq_evidence_materials_object_key`. A second
@@ -144,9 +145,10 @@ same link is 412 and the first file stays), refusals (disguised HTML, SVG, empty
 
 `make test-fr FR=FR-PL-5`: `TestFR_PL_5_*` (unit: `ParseBind` accepted and refused bodies, the folded rule;
 integration: bind with row, event and schema, E27 repeat by the same and another user and E27 20-way race (one row,
-one event), E28 21st confirm refused with `Retry-After` and the window moving on, E28 50 parallel confirms → exactly
-20, E28 refused requests not counted, E28 Redis down → in-process limit 10, E34 folded claim and a fold racing the
-bind, E14 guest and banned, pool of 2 with 12 confirms, cache invalidation also on a repeat). `cmd/api`:
+one event), E28 21st new confirm refused with `Retry-After` while repeats stay 200 and free, and the window moving on,
+E28 50 parallel confirms → exactly 20, E28 refused requests not counted, E28 Redis down → in-process limit 10, E34
+folded claim, a fold after the pre-check, and a fold blocked by an open bind until it commits, E14 guest
+(`LOGIN_REQUIRED`) and banned, pool of 2 with 12 confirms, cache invalidation also on a repeat). `cmd/api`:
 `TestFR_PL_5_BindThenLookup_Integration` (a cached miss turns into an exact match right after the confirm),
 `TestFR_PL_5_E27_RaceThenLookup_Integration` (8 users racing; each one's next lookup is exact) and `bindClaimSource`
 in `TestCI_B_001_BannedWritesRefused_Integration`.

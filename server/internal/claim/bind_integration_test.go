@@ -159,7 +159,8 @@ func TestFR_PL_5_E27_ConcurrentConfirms_Integration(t *testing.T) {
 }
 
 // TestFR_PL_5_E28_TwentyFirstBindRefused_Integration: with lookup.bind_per_hour = 20 (seed), a user's 21st confirm
-// within an hour is 429 BIND_RATE_LIMITED with Retry-After and binds nothing; repeats count too; another user is not
+// within an hour is 429 BIND_RATE_LIMITED with Retry-After and binds nothing. Repeats of an existing binding use no
+// quota and still answer 200 at the limit (E27 wins: "repeated confirms all return 200"). Another user is not
 // affected; an hour later (fake clock) the user may bind again.
 func TestFR_PL_5_E28_TwentyFirstBindRefused_Integration(t *testing.T) {
 	needRedis(t)
@@ -169,15 +170,21 @@ func TestFR_PL_5_E28_TwentyFirstBindRefused_Integration(t *testing.T) {
 	repeat := pageURL()
 	for i := range 20 {
 		page := pageURL()
-		if i%5 == 0 {
-			page = repeat // a repeat of an existing binding counts
+		if i == 0 {
+			page = repeat
 		}
 		w := h.bind(u, c, bindBody(page))
 		require.Equal(t, http.StatusOK, w.Code, "bind %d: %s", i+1, w.Body.String())
+		if i%5 == 0 {
+			w = h.bind(u, c, bindBody(repeat)) // a repeat of an existing binding is free
+			require.Equal(t, http.StatusOK, w.Code, "repeat after bind %d: %s", i+1, w.Body.String())
+		}
 	}
 	before := h.sources(c)
-	require.Equal(t, 17, before, "16 new pages and one page bound once, confirmed 4 times")
-	w := h.bind(u, c, bindBody(pageURL()))
+	require.Equal(t, 20, before)
+	w := h.bind(u, c, bindBody(repeat))
+	require.Equal(t, http.StatusOK, w.Code, "a repeat at the limit is still 200 (E27): %s", w.Body.String())
+	w = h.bind(u, c, bindBody(pageURL()))
 	require.Equal(t, http.StatusTooManyRequests, w.Code, w.Body.String())
 	e := errorOf(t, w)
 	require.Equal(t, "BIND_RATE_LIMITED", e.Code)
@@ -284,23 +291,63 @@ func TestFR_PL_5_E34_FoldedClaim_Integration(t *testing.T) {
 	require.Empty(t, h.boundEvents(folded))
 }
 
-// TestFR_PL_5_E34_FoldDuringBind_Integration: a fold that commits between the pre-check and the transaction is seen
-// under the FOR SHARE lock: the author gets 409 and nothing is bound.
-func TestFR_PL_5_E34_FoldDuringBind_Integration(t *testing.T) {
+// TestFR_PL_5_E34_FoldAfterPreCheck_Integration: a fold that commits between the pre-check and the transaction is
+// seen again inside the transaction: the author gets 409 and nothing is bound.
+func TestFR_PL_5_E34_FoldAfterPreCheck_Integration(t *testing.T) {
 	h := newHarness(t, 0, nil)
+	ctx := context.Background()
 	author := h.user()
 	c := testenv.NewClaim(t, h.pool, author, false).ID
 	svc := NewService(Deps{Pool: h.pool, Clock: h.clk, Users: account.Directory{}})
-	require.NoError(t, svc.bindable(context.Background(), c, author), "not folded yet")
-	_, err := h.pool.Exec(context.Background(), `UPDATE claims SET status = 'folded' WHERE id = $1`, c)
-	require.NoError(t, err)
 	n, err := lookup.NormalizeURL(pageURL(), nil)
 	require.NoError(t, err)
-	tx, err := h.pool.Begin(context.Background())
+	bound, err := svc.bindable(ctx, c, author, n.URLHash)
+	require.NoError(t, err, "not folded yet")
+	require.False(t, bound)
+	_, err = h.pool.Exec(ctx, `UPDATE claims SET status = 'folded' WHERE id = $1`, c)
 	require.NoError(t, err)
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	_, err = svc.Bind(context.Background(), tx, c, author, n, h.clk.Now())
+	tx, err := h.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = svc.Bind(ctx, tx, c, author, n, h.clk.Now())
 	require.ErrorIs(t, err, errClaimFolded)
+}
+
+// TestFR_PL_5_E34_FoldWaitsForBind_Integration: while a bind's transaction is open (claims row FOR SHARE), a fold of
+// that claim blocks; it completes only after the bind commits, so a binding is never added to an already folded claim.
+func TestFR_PL_5_E34_FoldWaitsForBind_Integration(t *testing.T) {
+	h := newHarness(t, 0, nil)
+	ctx := context.Background()
+	author := h.user()
+	c := testenv.NewClaim(t, h.pool, author, false).ID
+	svc := NewService(Deps{Pool: h.pool, Clock: h.clk, Users: account.Directory{}})
+	n, err := lookup.NormalizeURL(pageURL(), nil)
+	require.NoError(t, err)
+	tx, err := h.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	inserted, err := svc.Bind(ctx, tx, c, author, n, h.clk.Now())
+	require.NoError(t, err)
+	require.True(t, inserted)
+
+	folded := make(chan error, 1)
+	go func() {
+		_, err := h.pool.Exec(ctx, `UPDATE claims SET status = 'folded' WHERE id = $1`, c)
+		folded <- err
+	}()
+	select {
+	case err := <-folded:
+		t.Fatalf("the fold did not wait for the open bind (err %v)", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	require.NoError(t, tx.Commit(ctx))
+	select {
+	case err := <-folded:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the fold did not finish after the bind committed")
+	}
+	require.Equal(t, 1, h.sources(c), "the binding committed before the fold")
 }
 
 // TestFR_PL_5_E14_GuestAndBannedRefused_Integration: without a token the confirm is 401 and binds nothing (E14: the
@@ -310,7 +357,7 @@ func TestFR_PL_5_E14_GuestAndBannedRefused_Integration(t *testing.T) {
 	c := testenv.NewClaim(t, h.pool, h.user(), false).ID
 	w := h.bind("", c, bindBody(pageURL()))
 	require.Equal(t, http.StatusUnauthorized, w.Code, w.Body.String())
-	errorOf(t, w)
+	require.Equal(t, "LOGIN_REQUIRED", errorOf(t, w).Code, "E14: the client shows the login prompt")
 	banned := h.user()
 	h.accts.Ban(banned)
 	w = h.bind(banned, c, bindBody(pageURL()))

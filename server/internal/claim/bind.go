@@ -111,17 +111,27 @@ func ParseBind(strip []string, body []byte) (lookup.NormalizedURL, error) {
 
 // bindable checks, on a pool connection and outside any transaction, that userID may bind to claimID: unknown → 404;
 // folded → 409 CLAIM_FOLDED (E34) for its author and 404 for anyone else (a folded claim exists only for its author,
-// CI-B-004 (3)). It runs before the rate limiter, so a request that could never bind uses no quota. Bind checks again
-// under the row lock.
-func (s *Service) bindable(ctx context.Context, claimID, userID string) error {
-	row, err := claimdb.New(s.Pool).GetClaim(ctx, claimID)
+// CI-B-004 (3)). It also reports whether urlHash is already bound to the claim: such a confirm changes nothing and is
+// answered 200 at once (E27, "repeated or concurrent confirms all return 200"), without the rate limiter, because E28
+// limits new bindings ("绑定第 21 次"). It runs before the rate limiter, so a request that could never bind uses no
+// quota. Bind checks again under the row lock.
+func (s *Service) bindable(ctx context.Context, claimID, userID, urlHash string) (bound bool, err error) {
+	q := claimdb.New(s.Pool)
+	row, err := q.GetClaim(ctx, claimID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return errNotFound
+		return false, errNotFound
 	}
 	if err != nil {
-		return fmt.Errorf("get claim: %w", err)
+		return false, fmt.Errorf("get claim: %w", err)
 	}
-	return foldedRule(row.Status == "folded", row.CreatorID, userID)
+	if err := foldedRule(row.Status == "folded", row.CreatorID, userID); err != nil {
+		return false, err
+	}
+	bound, err = q.ClaimSourceExists(ctx, claimdb.ClaimSourceExistsParams{UrlHash: urlHash, ClaimID: claimID})
+	if err != nil {
+		return false, fmt.Errorf("claim source exists: %w", err)
+	}
+	return bound, nil
 }
 
 func foldedRule(folded bool, creatorID, userID string) error {
@@ -171,11 +181,13 @@ func (s *Service) Bind(ctx context.Context, tx pgx.Tx, claimID, userID string, u
 // bindClaimSource: POST /claims/{claim_id}/sources → 200 BindSourceResponse. Active: a guest gets 401 (E14, the
 // client shows the login prompt and binds nothing), a banned account 403 ACCOUNT_BANNED. Not an Idempotency-Key
 // endpoint: the natural key (url_hash, claim_id) makes it idempotent (E27). Order: body → config → claim check (404,
-// 409) → rate limit (E28, lookup.bind_per_hour per user per hour, 429 BIND_RATE_LIMITED with Retry-After) → one
-// transaction → lookup cache invalidation.
+// 409) and "already bound?" → rate limit (E28, lookup.bind_per_hour per user per hour, 429 BIND_RATE_LIMITED with
+// Retry-After) → one transaction → lookup cache invalidation.
 //
-// Every confirm that reaches the transaction counts towards the limit, a repeat of an existing binding included: a
-// repeat is cheap, but counting it keeps the limit a plain bound on write attempts (architecture 9.6: 恶意批量错绑).
+// A confirm of a pair that is already bound answers 200 without using quota, so a repeat never turns into a 429
+// (E27). A confirm that passes the limiter uses one unit even if the transaction then fails (a fold between the check
+// and the transaction → 409, or a 500): giving it back could let parallel requests pass the limit, and both are rare.
+// Two parallel first confirms of one pair both pass "already bound?" and both use a unit; only one inserts.
 func (h *handlers) bindClaimSource(c *gin.Context) {
 	p, _ := auth.FromContext(c.Request.Context())
 	claimID := c.Param("claim_id")
@@ -203,8 +215,14 @@ func (h *handlers) bindClaimSource(c *gin.Context) {
 		httpx.WriteError(c, err)
 		return
 	}
-	if err := h.svc.bindable(ctx, claimID, p.UserID); err != nil {
+	bound, err := h.svc.bindable(ctx, claimID, p.UserID, u.URLHash)
+	if err != nil {
 		httpx.WriteError(c, err)
+		return
+	}
+	if bound {
+		h.forgetSource(ctx, "bindClaimSource", u.URLHash) // as below: this caller's next lookup must see the binding
+		c.JSON(http.StatusOK, oapi.BindSourceResponse{ClaimId: claimID, UrlHash: u.URLHash, Bound: true})
 		return
 	}
 	if ok, wait := h.limit.Allow(ctx, "bind", p.UserID, cfg.PerHour, BindWindow); !ok {
