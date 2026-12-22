@@ -1,0 +1,48 @@
+# internal/platform/kafka: outbox relay, consumer loop, kafka-go adapters
+
+Written by agent D (a3) on 2026-12-22, when the owner pulled the relay and `ai-task-dispatcher` forward from M5. The
+open questions are in `docs/contract-issues.md` CI-D-002. `kafka.go` (the `Ping` readiness check) belongs to A and
+is unchanged.
+
+| File | What |
+|---|---|
+| `message.go` | `Message`, `Record`, the `Producer` and `Fetcher` interfaces, `Permanent`, `RetryDelays` (1 s, 5 s, 30 s), `Sleep` |
+| `client.go` | `Writer` (kafka-go, acks=all, murmur2 = the same partition as aiokafka, no auto-create) and `Reader` (group reader, manual commit, new group starts at the earliest offset) |
+| `relay.go` | `Relay`: `outbox_events` → Kafka |
+| `consumer.go` | `Consumer`: fetch → handler → commit; retry transient errors; log and skip a message that can never be applied |
+
+Jobs that use it (`cmd/worker`, registered from `init`): `outbox-relay` (`relay_job.go`) and `ai-task-dispatcher`
+(`ai_dispatch_job.go`: `bounty.submitted` → one `ai.precheck_requested`; `bounty.published` with `mode=ai` → one
+`ai.verify_requested`).
+
+## Guarantees
+
+- **Relay.** One pass = one transaction: `pg_try_advisory_xact_lock` (one active relay; a second worker is a hot
+  standby, so two relays never send one key out of order), claim the oldest pending rows `FOR UPDATE`, produce,
+  mark the acknowledged rows `sent` and count `attempts` on the others, commit. A batch stays under 100 rows and
+  900 KiB, so kafka-go sends one produce request per partition: one key's rows succeed or fail together.
+  Kafka down → rows stay `pending` and are sent once Kafka is back (nothing lost). Crash after the broker's ack and
+  before the commit → the row is sent again, byte for byte (same `event_id`); consumers dedupe on `event_id`.
+- **Consumer.** One message at a time; the offset is committed only after the handler's transaction committed. A
+  transient error is retried after 1 s, 5 s and 30 s, then every 30 s, without a commit (nothing lost; the partition
+  waits). `Permanent(err)` (the message can never be applied) is logged at ERROR with its position, never its value,
+  and committed, so it does not block the partition. The dead-letter queue stays in M5 (CI-D-002 (8)). A shutdown
+  never commits a message it did not finish.
+- **Dispatcher.** `processed_events (ai-task-dispatcher, event_id)` and the task's outbox row are written in one
+  transaction, so a redelivered source event writes nothing. `round` = the submission's `seq`. `bounty.published`
+  with `mode=ai` gives `ai.verify_requested` (unused until the AI-agent batch); other events write nothing.
+
+## Limits (see CI-D-002)
+
+- Plain pgx SQL, not sqlc (`sqlc.yaml` is not this package's file; no `sqlc` binary in the sandbox).
+- Rows written in one transaction share `created_at`; the relay orders them by `created_at, ctid`, which is the
+  insert order in practice but not by guarantee. A sequence column would make it exact.
+- A single row over 900 KiB would fail every pass and block the relay (all payloads today are ids and numbers).
+- `outbox_events` rows marked `sent` are never deleted yet (index `idx_outbox_sent_cleanup` is ready for a cleanup job).
+- No Prometheus metrics yet (`outbox_pending`, `kafka_consumer_lag`); the relay logs counts.
+
+## Tests
+
+`go test ./internal/platform/kafka ./cmd/worker` (unit, fakes) and `make test-int` (PostgreSQL; the
+`RealKafka` and `EndToEnd` cases also use the namespace's Kafka through `YT_TEST_KAFKA_BROKERS`). Every test that
+drives a relay holds a test-only advisory lock, so parallel test packages do not send each other's rows.
