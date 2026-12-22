@@ -25,6 +25,9 @@ export default defineConfig(({ mode }) => {
     test: {
       environment: 'jsdom',
       globals: true,
+      // Heavy full-page tests (whole app + Ant Design under jsdom) need more than 5 s on a 2-core CI runner.
+      testTimeout: 20000,
+      hookTimeout: 20000,
       setupFiles: ['src/test/setup.ts'],
       include: ['src/**/*.test.{ts,tsx}'],
       // Node's Request needs an absolute URL; tests mock fetch at this origin.

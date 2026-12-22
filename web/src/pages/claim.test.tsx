@@ -91,7 +91,10 @@ describe('FR-CL-3 claim page', () => {
     expect(cred).toHaveTextContent('不可信 38%（19 票）');
     expect(screen.getByTestId('like-bar')).toHaveTextContent('12 人喜欢');
     expect(screen.getByText('你投了：可信；你喜欢这条说法')).toBeInTheDocument();
-    expect(screen.queryByTestId('vote-buttons')).toBeNull();
+    // The buttons stay, so the vote can be changed (FR-CL-4); the chosen ones are marked.
+    const box = screen.getByTestId('vote-buttons');
+    expect(within(box).getByRole('button', { name: /^可\s*信$/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(box).getByRole('button', { name: '已喜欢' })).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('the bars are independent: likes never move the credibility bar, and the other way round', () => {
@@ -139,14 +142,6 @@ describe('FR-CL-3 claim page', () => {
     renderApp(PATH);
     expect(await screen.findByTestId('claim-stats')).toBeInTheDocument();
     expect(screen.getByText('还没有可信度投票')).toBeInTheDocument();
-    expect(screen.queryByTestId('vote-buttons')).toBeNull();
-  });
-
-  it('a signed-in user may not vote yet in this release: the buttons are shown but disabled', async () => {
-    signedIn(claimPage({ ...VOTED, stats: null, my_votes: { like: false, credibility: null } }));
-    renderApp(PATH);
-    const box = await screen.findByTestId('vote-buttons');
-    await waitFor(() => expect(within(box).getByRole('button', { name: /^可\s*信$/ })).toBeDisabled());
   });
 
   it('no vote buttons when the server does not allow voting (banned user)', async () => {

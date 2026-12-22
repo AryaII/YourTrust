@@ -11,6 +11,9 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
 | `src/lib/urlInput.ts`                             | URL query box check (「请输入完整网址」), `domain_hash`, `safeHref` (only http(s) becomes a link)                                      |
 | `src/lib/claimLabels.ts`, `src/lib/claimRules.ts` | domain and verdict labels; paging, credibility percentages, create-claim field rules                                                   |
 | `src/components/ClaimCard.tsx`                    | one claim in a list: evidence and comment counts, never vote numbers                                                                   |
+| `src/components/claim/`                           | claim page writes: `VotePanel`, `EvidenceForm`, `CommentForm`, `AiSummaryCard` (see below)                                             |
+| `src/lib/evidenceRules.ts`, `src/lib/upload.ts`   | evidence and comment field rules (E31); material upload (presign, then PUT to the object store)                                        |
+| `src/lib/intentKey.ts`                            | `useIntentKey()`: one `Idempotency-Key` per request body until it succeeds                                                             |
 | `src/components/AppLayout.tsx`                    | site shell: top navigation, personal entry (「访客 xxxxxx」 for a guest, nickname menu with logout for a user)                         |
 | `src/api/schema.d.ts`                             | **generated** by `npm run gen:api` (`make gen`); do not edit                                                                           |
 | `src/api/client.ts`                               | `api` (typed client with the session's fetch), `session`, `makeClient`, error-body guard                                               |
@@ -53,11 +56,36 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
   `Idempotency-Key` per content; a retry of the same content reuses it.
 - `/claims/:id`: the claim, then the two bars only when the server sends `stats` (after a credibility vote, or for
   the creator). Credibility bar = 可信 / 不可信 split; like bar = like count only (no base for a percentage:
-  CI-C-002). Before that: vote buttons and no number anywhere (casting votes comes in web PR 3; a guest gets the
-  login prompt). Evidence and comments are separate lists with separate counts and 「加载更多」. All text is plain
-  text; an evidence source or material is a link only when it is http(s), opened with `rel="noopener noreferrer"`.
-  404 (missing, or folded and not yours) → 「说法不存在」; the author of a folded claim sees a notice.
+  CI-C-002). Before that: the vote buttons and no number anywhere. Evidence and comments are separate lists with
+  separate counts and 「加载更多」. All text is plain text; an evidence source or material is a link only when it is
+  http(s), opened with `rel="noopener noreferrer"`. 404 (missing, or folded and not yours) → 「说法不存在」; the
+  author of a folded claim sees a notice.
 - Lists never show vote numbers (spec 13.2: no statistics before voting).
+
+## Claim page writes (FR-CL-4, FR-CL-5, FR-PL-3)
+
+Components in `src/components/claim/`. Each write is shown only when `allowed_actions` has it (`vote`, `comment`,
+`add_evidence`); a guest sees the buttons and gets the login prompt (`vote`, `comment`, and `other` for evidence:
+the telemetry enum has no evidence trigger, CI-C-003). Every POST carries an `Idempotency-Key` from
+`src/lib/intentKey.ts`: the same body keeps its key until it succeeds, so a retry never acts twice.
+
+- `VotePanel` (`castVote`, `removeLike`): 可信 / 不可信 / 喜欢, completely separate. The credibility vote can be
+  changed; the chosen value is marked (`aria-pressed`) and clicking it again sends nothing. 喜欢 toggles (a second
+  click is `removeLike`). All buttons are disabled from the click to the response, and a second click while a
+  request is in flight sends nothing (E33). After a vote the claim is read again at once (stats within 5 s). The
+  creator gets no credibility buttons on their own claim (CI-B-003 (1)). 409 `CLAIM_FOLDED` (E34) shows the
+  message and re-reads the claim.
+- `EvidenceForm` (`createEvidence`, `presignUpload`): stance, explanation (1 to 1000), source link and up to 5
+  materials (JPEG, PNG, WebP or PDF, 10 MB each). Link or material is required, and a link must start with
+  `http://` or `https://` (E31, shown next to the source field); the link is never fetched (E32). Materials are
+  uploaded on submit by `src/lib/upload.ts`: presign, then a PUT with the signed headers straight to the object
+  store, without the bearer token. An uploaded file keeps its `object_key`, so a retry does not upload it again.
+  Server field errors go next to their fields.
+- `CommentForm` (`createComment`): 1 to 500 characters, trimmed; comments never go into the evidence list.
+- `AiSummaryCard` (`getAiSummary`): requested only for a signed-in user who has cast a credibility vote (or when
+  the server sets `ai_summary_available`); before that nothing is requested or shown (E58), and a 403 is treated
+  the same way. Any failure shows 「AI 暂不可用」 while the rest of the page works (E57). Plain text, with the
+  evidence count and the note 「AI 只整理证据，不判断说法真假。」
 
 ## Guest gate (FR-AC-8)
 
