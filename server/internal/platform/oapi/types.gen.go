@@ -406,8 +406,8 @@ const (
 
 // Defines values for LookupCandidateBasis.
 const (
-	LookupCandidateBasisSnippet LookupCandidateBasis = "snippet"
-	LookupCandidateBasisTitle   LookupCandidateBasis = "title"
+	Snippet LookupCandidateBasis = "snippet"
+	Title   LookupCandidateBasis = "title"
 )
 
 // Defines values for LookupResponseResultType.
