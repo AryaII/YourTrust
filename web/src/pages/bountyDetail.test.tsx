@@ -80,6 +80,22 @@ describe('FR-BT-3 take a bounty', { timeout: 20_000 }, () => {
     expect(m.to('GET', `/api/v1/bounties/${BOUNTY_ID}`)).toHaveLength(2);
   });
 
+  it('E49 back in the hall after 「已被接走」: the hall is read again, not shown from the cache', async () => {
+    const m = signedIn({
+      'GET /api/v1/bounties': () =>
+        json(200, { items: [OPEN_OTHER.bounty], page: 1, page_size: 20, has_more: false }),
+      [DETAIL]: [() => json(200, OPEN_OTHER), () => json(200, TAKEN_OTHER)],
+      [post('take')]: () => apiError(409, 'BOUNTY_ALREADY_TAKEN', '已被接走'),
+    });
+    renderApp('/bounties');
+    fireEvent.click(await screen.findByTestId('bounty-card'));
+    await confirm('接单');
+    expect(await alertText()).toBe('已被接走');
+    fireEvent.click(screen.getByTestId('history-back'));
+    await screen.findByTestId('bounty-card');
+    await waitFor(() => expect(m.to('GET', '/api/v1/bounties')).toHaveLength(2));
+  });
+
   it('E50 reputation below the threshold: how many points are missing', async () => {
     signedIn({
       [DETAIL]: () => json(200, OPEN_OTHER),
@@ -237,6 +253,23 @@ describe('FR-BT-4 cancel, submit before the deadline', { timeout: 20_000 }, () =
     );
     await waitFor(() => expect(screen.getByTestId('bounty-status')).toHaveTextContent('已取消'));
     expect(screen.getByTestId('compensation-hold')).toHaveTextContent('已退回');
+  });
+
+  it('E2 a UTrust AI bounty has no compensation hold: the cancel texts do not mention one', async () => {
+    signedIn({
+      [DETAIL]: () =>
+        json(
+          200,
+          viewOf('open', 'poster', ['cancel'], { hold_state: 'none', compensation_hold: 0 }, { mode: 'ai' }),
+        ),
+      [post('cancel')]: result('cancelled'),
+    });
+    renderApp(PATH);
+    fireEvent.click(await screen.findByRole('button', { name: name('取消悬赏') }));
+    expect(await screen.findByText('取消后赏金退回，发布费不退。确定取消？')).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole('tooltip')).getByRole('button', { name: name('确定') }));
+    expect(await alertText()).toBe('悬赏已取消，赏金已退回');
+    expect(screen.queryByTestId('compensation-hold')).toBeNull();
   });
 
   it('「再想想」 sends nothing', async () => {
@@ -443,6 +476,8 @@ describe('FR-BT-6 the poster accepts or rejects', { timeout: 20_000 }, () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]!.body).toEqual({ reason: '样本量没有写明，不符合标准' });
     expect(rejectReasonError('一'.repeat(501))).toBe('不通过原因最长 500 个字');
+    // Counted in characters like the server: an emoji is one, and 500 of them are accepted, not cut.
+    expect(rejectReasonError('😀'.repeat(500))).toBeNull();
   });
 
   it('E55 the 48-hour job settled first: the 409 is shown and the page shows 已完成', async () => {
@@ -459,6 +494,9 @@ describe('FR-BT-6 the poster accepts or rejects', { timeout: 20_000 }, () => {
     expect(await alertText()).toBe('状态已变化，请刷新后重试');
     await waitFor(() => expect(screen.getByTestId('bounty-status')).toHaveTextContent('已完成'));
     expect(screen.queryByRole('button', { name: '验收不通过' })).toBeNull();
+    // The open reason form goes too: the server no longer allows a reject.
+    expect(screen.queryByTestId('reject-form')).toBeNull();
+    expect(screen.queryByRole('button', { name: '提交不通过' })).toBeNull();
     expect(m.to('GET', `/api/v1/bounties/${BOUNTY_ID}`)).toHaveLength(2);
   });
 

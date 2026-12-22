@@ -92,7 +92,8 @@ export function useBountyAction(bountyId: string) {
         const error = toUiError(r.error, r.response);
         const status = r.response.status;
         if (status < 500 && error.code !== 'REQUEST_IN_PROGRESS') keys.done();
-        if (status === 409 || status === 404) void qc.invalidateQueries({ queryKey: bountyKey(bountyId) });
+        // The hall lists too (`['bounties']` covers `bountyKey`): a 409 means this bounty's state changed.
+        if (status === 409 || status === 404) void qc.invalidateQueries({ queryKey: ['bounties'] });
         const details = (r.error as { details?: unknown } | undefined)?.details;
         const text =
           (error.code === 'REPUTATION_TOO_LOW' ? reputationShortfall(details) : null) ?? errorText(error);

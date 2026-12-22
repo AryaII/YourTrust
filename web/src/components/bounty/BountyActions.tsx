@@ -8,6 +8,7 @@ import {
   rejectReasonLength,
   submissionsLeft,
 } from '../../lib/bountyRules';
+import { charLength } from '../../lib/claimRules';
 import { formatTime } from '../../lib/time';
 import { BountySubmitForm } from './BountySubmitForm';
 import { useBountyAction, type ActionKind, type BountyAction } from './useBountyAction';
@@ -45,12 +46,17 @@ export function BountyActions({ detail }: { detail: BountyDetail }) {
   const [reason, setReason] = useState('');
   const [rejecting, setRejecting] = useState(false);
   const can = (a: Allowed) => detail.allowed_actions.includes(a);
+  /** A UTrust AI bounty has no compensation hold (`hold_state` none). */
+  const hasHold = detail.hold_state !== 'none';
 
   const act = async (a: BountyAction) => {
     setAlert(null);
     const r = await run(a);
     if (r.ok) {
-      setAlert({ type: 'success', text: DONE_TEXT[a.kind] });
+      setAlert({
+        type: 'success',
+        text: a.kind === 'cancel' && !hasHold ? '悬赏已取消，赏金已退回' : DONE_TEXT[a.kind],
+      });
       if (a.kind === 'reject') {
         setReason('');
         setRejecting(false);
@@ -88,7 +94,15 @@ export function BountyActions({ detail }: { detail: BountyDetail }) {
     <Space wrap>
       {can('take') && confirmButton('take', '接单', '接单后请在截止时间前提交证据，确定接单？', true)}
       {can('cancel') &&
-        confirmButton('cancel', '取消悬赏', '取消后赏金和补偿金退回，发布费不退。确定取消？', false, true)}
+        confirmButton(
+          'cancel',
+          '取消悬赏',
+          hasHold
+            ? '取消后赏金和补偿金退回，发布费不退。确定取消？'
+            : '取消后赏金退回，发布费不退。确定取消？',
+          false,
+          true,
+        )}
       {can('accept') && confirmButton('accept', '验收通过', '验收通过后赏金结算给接单人，确定通过？', true)}
       {can('reject') && !rejecting && (
         <Button danger disabled={busy !== null} onClick={() => setRejecting(true)}>
@@ -123,12 +137,13 @@ export function BountyActions({ detail }: { detail: BountyDetail }) {
         </Typography.Text>
       )}
       {hasButtons && buttons}
-      {rejecting && (
+      {/* Gone once the server no longer allows it (E55: the 48-hour job came first). */}
+      {rejecting && can('reject') && (
         <Card size="small" title="验收不通过" data-testid="reject-form">
           <Input.TextArea
             aria-label="不通过原因"
             autoSize={{ minRows: 3 }}
-            maxLength={REJECT_REASON_MAX}
+            count={{ max: REJECT_REASON_MAX, strategy: charLength }}
             value={reason}
             placeholder={`写明证据哪里不符合验收标准（${REJECT_REASON_MIN} 到 ${REJECT_REASON_MAX} 字）`}
             onChange={(e) => setReason(e.target.value)}

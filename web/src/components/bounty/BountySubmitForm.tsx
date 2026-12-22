@@ -178,7 +178,10 @@ export function BountySubmitForm({
                     name={[field.name, 'body']}
                     rules={[{ validator: (_, val: string | undefined) => check(evidenceBodyError(val)) }]}
                   >
-                    <Input.TextArea autoSize={{ minRows: 2 }} maxLength={EVIDENCE_BODY_MAX} showCount />
+                    <Input.TextArea
+                      autoSize={{ minRows: 2 }}
+                      count={{ show: true, max: EVIDENCE_BODY_MAX, strategy: charLength }}
+                    />
                   </Form.Item>
                   <Form.Item
                     label="来源链接"
@@ -245,7 +248,10 @@ export function BountySubmitForm({
             },
           ]}
         >
-          <Input.TextArea autoSize={{ minRows: 2 }} maxLength={SUBMIT_NOTE_MAX} showCount />
+          <Input.TextArea
+            autoSize={{ minRows: 2 }}
+            count={{ show: true, max: SUBMIT_NOTE_MAX, strategy: charLength }}
+          />
         </Form.Item>
         {alert && (
           <Alert
