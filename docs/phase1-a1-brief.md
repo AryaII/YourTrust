@@ -61,7 +61,7 @@ Postings you implement: `P-TOPUP`, `P-PUBLISH`, `P-SETTLE`, `P-REFUND`, `P-RELEA
 - AI pre-check outcomes B7, B8, B9, B9b and E4, E54, E61: FR-BT-5 is M3 (owner D). Because B5 leaves a bounty in `ai_precheck`, you may add the pure domain transition functions for B7–B9b (same locking code, unit tests only). Do not write the `ai.precheck.completed` consumer and do not flip FR-BT-5. Until M3, tests drive those transitions by calling the domain function.
 - `mode=ai` publishing returns `AI_UNAVAILABLE` (`docs/features.json` rule 5).
 - Arbitration, mediation, compensation payout, force end: B13–B17, `P-MEDIATE`, `P-COMPENSATE`, `requestArbitration` (M7). Do not register `requestArbitration`.
-- Reconcile job and admin endpoints (`adminReconcile`, `adminAdjust`), `P-TIP`, `P-SHOP`, `P-ADJUST`, `rateBounty`, and the Kafka relay of the outbox (M5). You write outbox rows in the same transaction as the state change; you do not publish them.
+- Reconcile job and admin endpoints (`adminReconcile`, `adminAdjust`), `P-TIP`, `P-SHOP`, `P-ADJUST`, `rateBounty`, and the rest of M5 messaging (dead-letter queue, offsets). The Kafka relay and the ai-task-dispatcher are agent D's (a3) since 2026-12-22, not yours. You write outbox rows in the same transaction as the state change; you do not publish them.
 
 ## How to build it
 
