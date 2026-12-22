@@ -20,6 +20,19 @@ export function credibilityPercent(s: ClaimStats): { credible: number; notCredib
   return { credible, notCredible: 100 - credible, total };
 }
 
+/** Length in characters (code points), as JSON Schema `maxLength` counts. */
+export function charLength(s: string): number {
+  return Array.from(s).length;
+}
+
+/** `searchClaims` `q` is at most 100 characters (api/openapi.yaml). */
+export const MAX_KEYWORD_LENGTH = 100;
+
+/** The first `max` characters (code points, so a surrogate pair is never split). */
+export function firstChars(s: string, max: number): string {
+  return Array.from(s).slice(0, max).join('');
+}
+
 export const TITLE_MIN = 5;
 export const TITLE_MAX = 120;
 

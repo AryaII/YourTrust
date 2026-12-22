@@ -8,8 +8,7 @@ import { networkError, toUiError } from '../api/errors';
 import { newIdempotencyKey } from '../api/query';
 import { applyFieldErrors } from '../auth/formErrors';
 import { DOMAIN_LABEL, verdictText, type ClaimSummary, type Domain } from '../lib/claimLabels';
-import { sourceUrlError, titleError, TITLE_MAX } from '../lib/claimRules';
-import { MAX_URL_LENGTH } from '../lib/urlInput';
+import { firstChars, MAX_KEYWORD_LENGTH, sourceUrlError, titleError, TITLE_MAX } from '../lib/claimRules';
 
 type CreateClaimRequest = components['schemas']['CreateClaimRequest'];
 
@@ -51,13 +50,15 @@ export default function CreateClaimPage() {
   const [similar, setSimilar] = useState<{ title: string; items: ClaimSummary[] } | null>(null);
   const intent = useRef<{ body: string; key: string } | null>(null);
 
-  const initialTitle = (params.get('title') ?? '').trim().slice(0, TITLE_MAX);
-  const initialUrl = (params.get('source_url') ?? '').trim().slice(0, MAX_URL_LENGTH);
+  const initialTitle = firstChars((params.get('title') ?? '').trim(), TITLE_MAX);
+  // Never cut a URL: a cut URL is another URL. An over-long one is refused by the field rule.
+  const initialUrl = (params.get('source_url') ?? '').trim();
 
   const findSimilar = async (title: string): Promise<ClaimSummary[]> => {
     try {
       const { data } = await api.GET('/api/v1/claims', {
-        params: { query: { q: title, page: 1, page_size: SIMILAR_SHOWN } },
+        // `q` is at most 100 characters; a longer title (up to 120) is searched by its first 100.
+        params: { query: { q: firstChars(title, MAX_KEYWORD_LENGTH), page: 1, page_size: SIMILAR_SHOWN } },
       });
       return data?.items.filter((c) => c.status === 'normal') ?? [];
     } catch {
@@ -129,7 +130,7 @@ export default function CreateClaimPage() {
           />
         </Form.Item>
         <Form.Item label="网址（可选）" name="source_url" rules={[rule(sourceUrlError)]}>
-          <Input maxLength={MAX_URL_LENGTH} placeholder="https://..." />
+          <Input placeholder="https://..." />
         </Form.Item>
 
         {shownSimilar && (

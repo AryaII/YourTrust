@@ -1,6 +1,6 @@
 /* eslint-disable react-refresh/only-export-components -- test helper, never hot-reloaded */
 import { render } from '@testing-library/react';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { vi } from 'vitest';
 import { AppRoutes, Providers } from '../App';
 import { session } from '../api/client';
@@ -9,7 +9,14 @@ import { routerFuture } from '../routes';
 /** Current router location, for assertions (`screen.getByTestId('location')`). */
 function LocationProbe() {
   const loc = useLocation();
-  return <div data-testid="location">{`${loc.pathname}${loc.search}`}</div>;
+  const navigate = useNavigate();
+  return (
+    <>
+      <div data-testid="location">{`${loc.pathname}${loc.search}`}</div>
+      {/* The browser's Back button, for MemoryRouter. */}
+      <button type="button" data-testid="history-back" hidden onClick={() => navigate(-1)} />
+    </>
+  );
 }
 
 /** Fresh session and storage, then the whole site at `path`. */

@@ -8,31 +8,52 @@ import { ClaimCard } from '../components/ClaimCard';
 import { QueryError } from '../components/QueryError';
 import { StartClaimEntry } from '../components/StartClaimEntry';
 import { track } from '../lib/telemetry';
-import { checkUrlInput, domainHash, MAX_URL_LENGTH } from '../lib/urlInput';
-import { pageParam } from '../lib/claimRules';
+import { checkUrlInput, domainHash } from '../lib/urlInput';
+import { charLength, MAX_KEYWORD_LENGTH, pageParam } from '../lib/claimRules';
 
-/** Keyword search: 1 to 100 characters after trimming; an empty keyword sends nothing (spec 13.2 说法搜索). */
-export const MAX_KEYWORD_LENGTH = 100;
+/*
+ * Keyword search: 1 to 100 characters after trimming; an empty keyword sends nothing (spec 13.2 说法搜索).
+ * Neither box has a native maxLength: it would cut a pasted text silently (a cut URL is another URL), so an
+ * over-long input is refused with a message instead.
+ */
 const PAGE_SIZE = 20;
 export const LOOKUP_UNAVAILABLE = '暂时无法查询，请稍后重试';
 
-function KeywordResults({ q, page, onPage }: { q: string; page: number; onPage: (p: number) => void }) {
+/** A keyword submit from the box; `seq` makes a repeated submit of the same keyword a new one. */
+export interface Submit {
+  q: string;
+  seq: number;
+}
+
+function KeywordResults({
+  q,
+  page,
+  submit,
+  onPage,
+}: {
+  q: string;
+  page: number;
+  submit: Submit | null;
+  onPage: (p: number) => void;
+}) {
   const query = useQuery({
     queryKey: ['claims', 'search', q, page],
     queryFn: () =>
       unwrap(api.GET('/api/v1/claims', { params: { query: { q, page, page_size: PAGE_SIZE } } })),
   });
 
-  // search_submitted (spec 12.2): keyword length and result count only, never the keyword itself (12.4).
-  const tracked = useRef<string | null>(null);
+  // search_submitted (spec 12.2): once per submit from the box (not for paging, a reload or an opened link),
+  // with keyword length and result count only, never the keyword itself (12.4). `total` is null when the
+  // source cannot count cheaply; then the count is that of the first page (at most 20).
+  const tracked = useRef<number | null>(null);
   useEffect(() => {
-    if (!query.data || page !== 1 || tracked.current === q) return;
-    tracked.current = q;
+    if (!submit || submit.q !== q || page !== 1 || !query.data || tracked.current === submit.seq) return;
+    tracked.current = submit.seq;
     track('search_submitted', {
-      keyword_length: q.length,
+      keyword_length: charLength(q),
       result_count: query.data.total ?? query.data.items.length,
     });
-  }, [query.data, q, page]);
+  }, [query.data, q, page, submit]);
 
   if (query.isPending) return <Spin />;
   if (query.isError) return <QueryError error={query.error} onRetry={() => void query.refetch()} />;
@@ -176,6 +197,11 @@ export default function SearchPage() {
   const [urlText, setUrlText] = useState(url);
   const [keywordError, setKeywordError] = useState<string | null>(null);
   const [urlError, setUrlError] = useState<string | null>(null);
+  const [submit, setSubmit] = useState<Submit | null>(null);
+
+  // The boxes follow the address (browser Back and Forward, a link to another search).
+  useEffect(() => setKeyword(q), [q]);
+  useEffect(() => setUrlText(url), [url]);
 
   const submitKeyword = () => {
     const k = keyword.trim();
@@ -184,11 +210,12 @@ export default function SearchPage() {
       setKeywordError('请输入关键词');
       return;
     }
-    if (k.length > MAX_KEYWORD_LENGTH) {
+    if (charLength(k) > MAX_KEYWORD_LENGTH) {
       setKeywordError(`关键词最多 ${MAX_KEYWORD_LENGTH} 个字`);
       return;
     }
     setKeywordError(null);
+    setSubmit((s) => ({ q: k, seq: (s?.seq ?? 0) + 1 }));
     setParams({ q: k });
   };
 
@@ -217,7 +244,6 @@ export default function SearchPage() {
                 aria-label="搜索说法"
                 placeholder="输入关键词，例如：疫苗"
                 value={keyword}
-                maxLength={MAX_KEYWORD_LENGTH}
                 enterButton="搜索"
                 onChange={(e) => setKeyword(e.target.value)}
                 onSearch={submitKeyword}
@@ -236,7 +262,6 @@ export default function SearchPage() {
                 aria-label="网址查询"
                 placeholder="粘贴完整网址，以 http:// 或 https:// 开头"
                 value={urlText}
-                maxLength={MAX_URL_LENGTH}
                 enterButton="查询"
                 onChange={(e) => setUrlText(e.target.value)}
                 onSearch={submitUrl}
@@ -246,10 +271,15 @@ export default function SearchPage() {
         </Col>
       </Row>
       {q ? (
-        q.length > MAX_KEYWORD_LENGTH ? (
+        charLength(q) > MAX_KEYWORD_LENGTH ? (
           <Typography.Text type="danger">{`关键词最多 ${MAX_KEYWORD_LENGTH} 个字`}</Typography.Text>
         ) : (
-          <KeywordResults q={q} page={page} onPage={(p) => setParams({ q, page: String(p) })} />
+          <KeywordResults
+            q={q}
+            page={page}
+            submit={submit}
+            onPage={(p) => setParams({ q, page: String(p) })}
+          />
         )
       ) : url ? (
         urlCheck.ok ? (

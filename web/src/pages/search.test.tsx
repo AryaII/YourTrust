@@ -81,13 +81,53 @@ describe('FR-CL-2 keyword search', () => {
     expect(await screen.findByText('说法标题第 2 条')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /下一页/ })).toBeDisabled();
     expect(m.to('GET', '/api/v1/claims').map((c) => c.query.get('page'))).toEqual(['1', '2']);
-    // One search, one event: paging is not a new search.
-    expect(events(m.calls, 'search_submitted')).toHaveLength(1);
+    // Opening a link and paging are not submits: no search_submitted.
+    expect(events(m.calls, 'search_submitted')).toHaveLength(0);
+  });
+
+  it('every submit records one search_submitted, also the same keyword again', async () => {
+    const m = mockFetch({ [SEARCH]: () => json(200, page([claim(1)], 1, false, 1)), [EVENTS]: accepted });
+    renderApp('/search');
+    fireEvent.change(await keywordBox(), { target: { value: '疫苗' } });
+    fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
+    await waitFor(() => expect(events(m.calls, 'search_submitted')).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
+    await waitFor(() => expect(events(m.calls, 'search_submitted')).toHaveLength(2));
+  });
+
+  it('refuses a keyword over 100 characters with a message instead of cutting it', async () => {
+    const m = mockFetch({});
+    renderApp('/search');
+    const box = await keywordBox();
+    expect(box).not.toHaveAttribute('maxlength');
+    fireEvent.change(box, { target: { value: '字'.repeat(101) } });
+    fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
+    expect(await screen.findByText('关键词最多 100 个字')).toBeInTheDocument();
+    expect(m.to('GET', '/api/v1/claims')).toHaveLength(0);
+  });
+
+  it('the boxes follow the address on browser Back', async () => {
+    mockFetch({
+      [SEARCH]: (c) => json(200, page([claim(c.query.get('q') === 'A词' ? 1 : 2)])),
+      [EVENTS]: accepted,
+    });
+    renderApp('/search');
+    fireEvent.change(await keywordBox(), { target: { value: 'A词' } });
+    fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
+    await screen.findByText('说法标题第 1 条');
+    fireEvent.change(await keywordBox(), { target: { value: 'B词' } });
+    fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
+    await screen.findByText('说法标题第 2 条');
+    fireEvent.click(screen.getByTestId('history-back'));
+    expect(await screen.findByText('说法标题第 1 条')).toBeInTheDocument();
+    expect(await keywordBox()).toHaveValue('A词');
   });
 
   it('no result: 没有找到相关说法, and the entry to start a verification; a guest gets the login prompt', async () => {
     const m = mockFetch({ [SEARCH]: () => json(200, page([], 1, false, 0)), [EVENTS]: accepted });
-    renderApp('/search?q=%E6%B2%A1%E6%9C%89');
+    renderApp('/search');
+    fireEvent.change(await keywordBox(), { target: { value: '没有' } });
+    fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
     expect(await screen.findByText('没有找到相关说法')).toBeInTheDocument();
     fireEvent.click(within(screen.getByTestId('start-claim')).getByRole('button', { name: '发起核实' }));
     expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
@@ -130,6 +170,18 @@ describe('FR-CL-2 URL query', () => {
     fireEvent.change(await urlBox(), { target: { value: 'example.com/news/1' } });
     fireEvent.click(screen.getByRole('button', { name: /查\s*询/ }));
     expect(await screen.findByText('请输入完整网址')).toBeInTheDocument();
+    expect(m.to('POST', '/api/v1/claims/lookup')).toHaveLength(0);
+  });
+
+  it('refuses a pasted URL over 2048 characters with a message instead of cutting it', async () => {
+    const m = mockFetch({});
+    renderApp('/search');
+    const box = await urlBox();
+    // A native maxlength would cut the paste silently, and a cut URL is another URL.
+    expect(box).not.toHaveAttribute('maxlength');
+    fireEvent.change(box, { target: { value: `https://example.com/${'a'.repeat(2100)}` } });
+    fireEvent.click(screen.getByRole('button', { name: /查\s*询/ }));
+    expect(await screen.findByText('网址最长 2048 个字符')).toBeInTheDocument();
     expect(m.to('POST', '/api/v1/claims/lookup')).toHaveLength(0);
   });
 
@@ -283,6 +335,30 @@ describe('FR-CL-2 create a claim', { timeout: 20_000 }, () => {
     await waitFor(() => expect(m.to('POST', '/api/v1/claims')).toHaveLength(1));
     // The same title is not searched twice.
     expect(m.to('GET', '/api/v1/claims')).toHaveLength(1);
+  });
+
+  it('E30 a title of 101 to 120 characters is checked by its first 100 (the q limit)', async () => {
+    const m = signedIn({ [SEARCH]: () => json(200, page([claim(1)])), [CREATE]: created });
+    renderApp('/claims/new');
+    const title = '长'.repeat(110);
+    await fill(title);
+    fireEvent.click(screen.getByRole('button', { name: /发\s*起/ }));
+    expect(await screen.findByTestId('similar-claims')).toBeInTheDocument();
+    expect(m.to('GET', '/api/v1/claims')[0]!.query.get('q')).toBe('长'.repeat(100));
+    expect(m.to('POST', '/api/v1/claims')).toHaveLength(0);
+  });
+
+  it('a carried-over URL over 2048 characters is not cut: the field refuses it', async () => {
+    const m = signedIn({});
+    const long = `https://example.com/${'a'.repeat(2100)}`;
+    renderApp(`/claims/new?source_url=${encodeURIComponent(long)}`);
+    const box = await screen.findByRole('textbox', { name: '网址（可选）' });
+    expect(box).toHaveValue(long);
+    expect(box).not.toHaveAttribute('maxlength');
+    await fill('新的说法标题');
+    fireEvent.click(screen.getByRole('button', { name: /发\s*起/ }));
+    expect(await screen.findByText('网址最长 2048 个字符')).toBeInTheDocument();
+    expect(m.to('POST', '/api/v1/claims')).toHaveLength(0);
   });
 
   it('E30 changing the title after the warning checks the new title again', async () => {
