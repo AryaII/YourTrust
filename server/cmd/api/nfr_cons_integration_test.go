@@ -312,8 +312,19 @@ func pathNamed(name string) consPath {
 	panic("no path " + name)
 }
 
-// Rewards chosen so floor(reward×20/100) truncates in most of them (17 → 3, 33 → 6, 99 → 19, 101 → 20, 13 → 2).
+// Rewards chosen so floor(reward×20/100) truncates in most of them, with the hold each must freeze written out by
+// hand (docs/state-machines.md §7, conventions §3: floor), so the model does not reuse ledger.CompensationHold.
 var consRewards = []int64{10, 17, 33, 99, 101, 250, 12, 55, 77, 13}
+
+var consHolds = map[int64]int64{10: 2, 17: 3, 33: 6, 99: 19, 101: 20, 250: 50, 12: 2, 55: 11, 77: 15, 13: 2}
+
+func consHold(reward int64) int64 {
+	h, ok := consHolds[reward]
+	if !ok {
+		panic(fmt.Sprintf("no expected hold for reward %d", reward))
+	}
+	return h
+}
 
 var (
 	consSubmission = mustJSON(map[string]any{
@@ -501,21 +512,29 @@ func (c *consHarness) scans(t *testing.T) {
 // consSnap is everything a replay or a repeated scan must leave untouched for the test's users and objects.
 type consSnap struct {
 	balances                       map[string]string // "user.kind" → "balance/v<version>"
+	business                       map[string]string // bounty id → "status/hold_state/v<version>", order id → "status"
 	txns, entries, events, outboxN int64
 }
 
 func (c *consHarness) snapshot(users, objects []string) consSnap {
 	c.t.Helper()
-	s := consSnap{balances: map[string]string{}}
-	rows, err := c.pool.Query(context.Background(), `SELECT owner_id::text || '.' || kind, balance::text || '/v' || version::text
-		FROM ledger_accounts WHERE owner_type = 'user' AND owner_id::text = ANY($1::text[])`, users)
-	require.NoError(c.t, err)
-	for rows.Next() {
-		var k, v string
-		require.NoError(c.t, rows.Scan(&k, &v))
-		s.balances[k] = v
+	s := consSnap{balances: map[string]string{}, business: map[string]string{}}
+	pairs := func(into map[string]string, sql string, arg []string) {
+		rows, err := c.pool.Query(context.Background(), sql, arg)
+		require.NoError(c.t, err)
+		defer rows.Close()
+		for rows.Next() {
+			var k, v string
+			require.NoError(c.t, rows.Scan(&k, &v))
+			into[k] = v
+		}
+		require.NoError(c.t, rows.Err())
 	}
-	require.NoError(c.t, rows.Err())
+	pairs(s.balances, `SELECT owner_id::text || '.' || kind, balance::text || '/v' || version::text
+		FROM ledger_accounts WHERE owner_type = 'user' AND owner_id::text = ANY($1::text[])`, users)
+	pairs(s.business, `SELECT id::text, status || '/' || hold_state || '/v' || version::text
+		FROM bounties WHERE id::text = ANY($1::text[])`, objects)
+	pairs(s.business, `SELECT id::text, status FROM topup_orders WHERE id::text = ANY($1::text[])`, objects)
 	s.txns = c.count(`SELECT count(*) FROM ledger_txns WHERE ref_id::text = ANY($1::text[])`, objects)
 	s.entries = c.count(`SELECT count(*) FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id
 		WHERE a.owner_type = 'user' AND a.owner_id::text = ANY($1::text[])`, users)
@@ -632,11 +651,15 @@ CROSS JOIN LATERAL (
 WHERE o.user_id::text = ANY($1::text[])
   AND ((o.status = 'paid') <> (x.n = 1) OR x.n > 1 OR (o.status = 'paid' AND o.txn_id IS DISTINCT FROM x.tid))`
 
-// reconcileScopeSQL: a bounty this reconciliation cannot judge (arbitration postings, M7).
+// reconcileScopeSQL: a bounty this reconciliation cannot judge: arbitration postings (M7), or mode=ai (no hold, so no
+// hold_release; publishing it answers AI_UNAVAILABLE until M3). The checks above cover mode=human bounties and the M1
+// postings only; P-TIP, P-SHOP and P-ADJUST (later milestones) would show up as balance differences, so the M5
+// reconcile job must extend them before reusing this SQL (CI-A-008).
 const reconcileScopeSQL = `
-SELECT b.id::text FROM bounties b
+SELECT b.id::text, CASE WHEN b.mode = 'ai' THEN 'mode=ai' ELSE 'arbitration' END FROM bounties b
 WHERE b.poster_id::text = ANY($1::text[])
-  AND (b.hold_state = 'consumed' OR EXISTS (SELECT 1 FROM bounty_events e WHERE e.bounty_id = b.id AND e.to_status = 'arbitrating'))`
+  AND (b.mode = 'ai' OR b.hold_state = 'consumed'
+       OR EXISTS (SELECT 1 FROM bounty_events e WHERE e.bounty_id = b.id AND e.to_status = 'arbitrating'))`
 
 // reconcile runs every check for users and returns the rebuilt balances and one line per difference.
 func reconcile(ctx context.Context, q querier, users []string) ([]reconRow, []string, error) {
@@ -694,11 +717,11 @@ func reconcile(ctx context.Context, q querier, users []string) ([]reconRow, []st
 			return nil
 		}},
 		{reconcileScopeSQL, func(r pgx.Rows) error {
-			var id string
-			if err := r.Scan(&id); err != nil {
+			var id, why string
+			if err := r.Scan(&id, &why); err != nil {
 				return err
 			}
-			probs = append(probs, fmt.Sprintf("scope %s: arbitration postings are not reconciled before M7", id))
+			probs = append(probs, fmt.Sprintf("scope %s: %s is outside this reconciliation", id, why))
 			return nil
 		}},
 	}
@@ -731,7 +754,7 @@ func consModel(bs []*consBounty, posters, takers []string, posterPoints, takerPo
 		m[u] = [2]int64{takerPoints, 0}
 	}
 	for _, b := range bs {
-		r, hold := b.reward, ledger.CompensationHold(b.reward, 20)
+		r, hold := b.reward, consHold(b.reward)
 		p := m[b.poster]
 		p[0]-- // the fee, never returned
 		switch {
@@ -925,7 +948,7 @@ func TestNfrCons_MixedLoadReconciles_Integration(t *testing.T) {
 	}
 	for _, b := range bs {
 		if !b.path.final.Terminal() {
-			live += b.reward + ledger.CompensationHold(b.reward, 20)
+			live += b.reward + consHold(b.reward)
 		}
 	}
 	assert.Positive(t, live)
@@ -998,7 +1021,7 @@ func TestNfrCons_ReconcileCatchesDrift_Integration(t *testing.T) {
 		{"hold consumed by arbitration (M7)", func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `UPDATE bounties SET hold_state = 'consumed' WHERE id = $1`, completed)
 			return err
-		}, []string{"scope " + completed}},
+		}, []string{"scope " + completed, "postings " + completed}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1011,6 +1034,7 @@ func TestNfrCons_ReconcileCatchesDrift_Integration(t *testing.T) {
 			for _, w := range tc.want {
 				assert.True(t, hasLinePrefix(probs, w), "want a %q line, got %q", w, probs)
 			}
+			assert.Len(t, probs, len(tc.want), "exactly the named checks fire, nothing else: %q", probs)
 		})
 	}
 	_, probs, err = reconcile(ctx, c.pool, users)
