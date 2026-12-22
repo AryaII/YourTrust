@@ -115,11 +115,16 @@ func ForgetURL(ctx context.Context, rdb *goredis.Client, n ns.NS, urlHash string
 	if rdb == nil {
 		return nil
 	}
-	_, err := rdb.TxPipelined(ctx, func(p goredis.Pipeliner) error {
-		p.Incr(ctx, GenKey(n, urlHash))
-		p.Expire(ctx, GenKey(n, urlHash), GenTTL)
-		p.Del(ctx, CacheKey(n, urlHash))
-		return nil
+	return boundedRedis(ctx, forgetTimeout, func(ctx context.Context) error { // a slow Redis must not hold the writer's answer
+		_, err := rdb.TxPipelined(ctx, func(p goredis.Pipeliner) error {
+			p.Incr(ctx, GenKey(n, urlHash))
+			p.Expire(ctx, GenKey(n, urlHash), GenTTL)
+			p.Del(ctx, CacheKey(n, urlHash))
+			return nil
+		})
+		return err
 	})
-	return err
 }
+
+// forgetTimeout bounds one ForgetURL.
+const forgetTimeout = 500 * time.Millisecond

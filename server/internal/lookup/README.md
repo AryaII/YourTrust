@@ -39,8 +39,10 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
   lookup reads entry and generation in one `MGET` and writes its PostgreSQL result back with a Lua compare-and-set
   that stores it only if the generation has not moved. So a lookup that read the bindings just before a commit
   cannot put the old list back (`TestFR_PL_1_CacheRaceKeepsNewBinding_Integration`). Folded state, counters and hot
-  score are read from PostgreSQL on every lookup. Redis down or slow (200 ms per call) → PostgreSQL only. No
-  singleflight yet (NFR-CACHE).
+  score are read from PostgreSQL on every lookup. Redis down or slow → PostgreSQL only: each cache call is bounded by
+  `boundedRedis` (200 ms; `ForgetURL` 500 ms), because the platform client ignores context deadlines on the socket
+  (before NFR-CACHE a hanging Redis held a lookup for the client's 3 s read timeout, then 503). No single flight here:
+  a miss costs one index read (`BoundClaimIDs`) next to the uncached `Summaries`, so sharing it would save little.
 - **Errors.** 400 `VALIDATION_FAILED` per field (`domain_hash` pattern, `url` over 2048 characters or not http(s),
   `title` over 200, `snippet` over 500 characters). A URL whose normalised form grows past 2048 characters is treated
   as not sent (E24). A database or config error, or the 2 s lookup timeout, is 503 `SERVICE_UNAVAILABLE` (E13).
@@ -53,7 +55,8 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
 
 - Unit (`lookup_test.go`, fake `Claims`): `TestFR_PL_1_ExactMatch`, `_E26_FoldedExactOmitted`, `_Related`,
   `_E29_BelowThresholdIsNone`, `_E24_NoURL`, `_E25_NoTitleNoSnippet`, `_E56_Unverifiable`, `_E13_DatabaseFails503`,
-  `_RedisDownFallsBackToPostgreSQL`, `_GuestAndToken`, `_Validation`, `_SnippetNeverLogged`, `_Chunks`.
+  `_RedisDownFallsBackToPostgreSQL`, `_GuestAndToken`, `_Validation`, `_SnippetNeverLogged`, `_Chunks`;
+  `bounded_test.go`: `TestNfrCache_LookupBoundedRedisNeverTimesOutAFinishedCall`, `TestNfrCache_E35_LookupSlowRedisFallsBack`.
 - Integration (`cmd/api/lookup_integration_test.go`, production wiring): `TestFR_PL_1_ExactMatch_Integration`,
   `_E26_AllFoldedIsMiss_`, `_RelatedByTitleAndSnippet_`, `_E29_BelowThresholdIsNone_`, `_E25_URLOnly_`,
   `_E26_ManyFoldedBindings_`, `_CacheAndNewBinding_`, `_E13_RedisDown_`, `_E13_DatabaseDown_`,

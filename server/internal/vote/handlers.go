@@ -21,9 +21,10 @@ import (
 const maxBody = 1 << 10
 
 type handlers struct {
-	svc  *Service
-	pool *pgxpool.Pool
-	idem *idempotency.Service
+	svc   *Service
+	pool  *pgxpool.Pool
+	idem  *idempotency.Service
+	pages ClaimPages // drops the cached claim page after a committed vote change
 }
 
 func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
@@ -63,13 +64,36 @@ func (h *handlers) castVote(c *gin.Context) {
 		httpx.WriteError(c, err)
 		return
 	}
-	h.idem.Handle(c, p.UserID, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+	// idempotency.Run rather than Handle: the cached claim page must be dropped after the commit and before the answer,
+	// so the voter's next getClaim shows the new vote (FR-CL-4, NFR-CACHE).
+	key := c.GetHeader(idempotency.HeaderKey)
+	if !idempotency.ValidKey(key) {
+		httpx.WriteError(c, idempotency.ErrKeyRequired)
+		return
+	}
+	hash, err := idempotency.RequestHash(c.Request.Method, c.Request.URL.Path, body)
+	if err != nil {
+		httpx.WriteError(c, badBody("请求格式不正确"))
+		return
+	}
+	ctx := c.Request.Context()
+	resp, err := h.idem.Run(ctx, idempotency.Request{UserID: p.UserID, Key: key, Hash: hash}, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
 		m, err := h.svc.Cast(ctx, tx, claimID, p.UserID, req, h.svc.Clock.Now())
 		if err != nil {
 			return 0, nil, err
 		}
 		return http.StatusOK, m, nil
 	})
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	// Also on a replay: the first attempt may have committed and then died before its Forget; the retry heals it.
+	h.pages.Forget(ctx, claimID)
+	if resp.Replayed {
+		c.Header(idempotency.HeaderReplayed, "true")
+	}
+	c.Data(resp.Status, "application/json; charset=utf-8", resp.Body)
 }
 
 // removeLike: DELETE /claims/{claim_id}/votes/like → 200 MyVotes. Not x-idempotent (no key): deleting twice leaves
@@ -91,5 +115,6 @@ func (h *handlers) removeLike(c *gin.Context) {
 		httpx.WriteError(c, err)
 		return
 	}
+	h.pages.Forget(c.Request.Context(), claimID) // also when nothing was deleted: one cheap MULTI, no stale page left
 	c.JSON(http.StatusOK, m)
 }

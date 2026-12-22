@@ -2,13 +2,11 @@ package claim
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/AryaII/yourtrust/server/internal/claim/claimdb"
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
@@ -72,71 +70,37 @@ func (s *Service) readTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
 // credibility): one kind's rows never change the other's. stats are returned only to a caller who has cast a
 // credibility vote (spec 8.1: an unvoted user first sees the vote buttons) and to the claim's creator, who may not
 // cast one but sees the stats of their own claim (CI-B-004 (7)); guests get stats and my_votes null.
-// The vote, evidence and comment counts of the summary are counted from the rows in the same snapshot, so the page
-// agrees with itself; the columns on claims are the hot-list job's copies for lists (CI-B-003 (5)).
+//
+// The part every viewer sees alike (claim, creator, stats, counts) comes from the claim-page cache (cache.go,
+// NFR-CACHE), read from one PostgreSQL snapshot on a miss. The viewer's own votes are one short read on the pool
+// (no transaction is open); a guest's page needs no PostgreSQL read on a hit.
 func (s *Service) Detail(ctx context.Context, v Viewer, claimID string) (oapi.ClaimDetail, error) {
 	var d oapi.ClaimDetail
-	err := s.readTx(ctx, func(tx pgx.Tx) error {
-		db := claimdb.New(tx)
-		row, err := db.GetClaim(ctx, claimID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errNotFound
-		}
-		if err != nil {
-			return fmt.Errorf("get claim: %w", err)
-		}
-		if !visible(v, row.Status, row.CreatorID) {
-			return errNotFound
-		}
-		stats, err := s.Votes.Stats(ctx, tx, claimID)
-		if err != nil {
-			return err
-		}
-		comments, err := db.CountVisibleComments(ctx, claimID)
-		if err != nil {
-			return fmt.Errorf("count comments: %w", err)
-		}
-		evidences, err := db.CountActiveEvidences(ctx, claimID)
-		if err != nil {
-			return fmt.Errorf("count evidences: %w", err)
-		}
-		sources, err := db.CountClaimSources(ctx, claimID)
-		if err != nil {
-			return fmt.Errorf("count sources: %w", err)
-		}
-		nick, err := s.Users.Nickname(ctx, tx, row.CreatorID)
-		if err != nil {
-			return fmt.Errorf("creator nickname: %w", err)
-		}
-
-		r := claimdb.InsertClaimRow{
-			ID: row.ID, Title: row.Title, Domain: row.Domain, Status: row.Status, VerdictState: row.VerdictState,
-			Verdict: row.Verdict, VoteCount: row.VoteCount, EvidenceCount: row.EvidenceCount, CommentCount: row.CommentCount,
-			HotScore: row.HotScore, LastActivityAt: row.LastActivityAt, CreatedAt: row.CreatedAt,
-		}
-		d.Claim = summary(r)
-		d.Claim.VoteCount = stats.LikeCount + stats.CredibleCount + stats.NotCredibleCount
-		d.Claim.CommentCount = int(comments)
-		d.Claim.EvidenceCount = int(evidences)
-		d.Creator.Id, d.Creator.Nickname = row.CreatorID, nick
-		n := int(sources)
-		d.SourcesCount = &n
-		actions := AllowedActions(v, row.Status == "folded")
-		d.AllowedActions = &actions
-		d.AiSummaryAvailable = false // the AI summary (getAiSummary) is built in M3 by agent D
-
-		if !v.LoggedIn {
-			return nil // guests: stats null, my_votes null
-		}
-		mine, err := s.Votes.Mine(ctx, tx, claimID, v.UserID)
-		if err != nil {
-			return err
-		}
-		d.MyVotes = &mine
-		if mine.Credibility != nil || v.UserID == row.CreatorID {
-			d.Stats = &stats
-		}
-		return nil
-	})
-	return d, err
+	e, err := s.page(ctx, claimID)
+	if err != nil {
+		return d, err
+	}
+	if e.Missing || !visible(v, string(e.Claim.Status), e.CreatorID) {
+		return d, errNotFound
+	}
+	d.Claim = e.Claim
+	d.Creator.Id, d.Creator.Nickname = e.CreatorID, e.CreatorNickname
+	n := e.SourcesCount
+	d.SourcesCount = &n
+	actions := AllowedActions(v, e.Claim.Status == "folded")
+	d.AllowedActions = &actions
+	d.AiSummaryAvailable = false // the AI summary (getAiSummary) is built in M3 by agent D
+	if !v.LoggedIn {
+		return d, nil // guests: stats null, my_votes null
+	}
+	mine, err := s.Votes.Mine(ctx, s.Pool, claimID, v.UserID)
+	if err != nil {
+		return d, err
+	}
+	d.MyVotes = &mine
+	if mine.Credibility != nil || v.UserID == e.CreatorID {
+		stats := e.Stats
+		d.Stats = &stats
+	}
+	return d, nil
 }

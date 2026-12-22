@@ -222,6 +222,7 @@ func (h *handlers) bindClaimSource(c *gin.Context) {
 	}
 	if bound {
 		h.forgetSource(ctx, "bindClaimSource", u.URLHash) // as below: this caller's next lookup must see the binding
+		h.pages().Forget(ctx, claimID)
 		c.JSON(http.StatusOK, oapi.BindSourceResponse{ClaimId: claimID, UrlHash: u.URLHash, Bound: true})
 		return
 	}
@@ -241,5 +242,6 @@ func (h *handlers) bindClaimSource(c *gin.Context) {
 	// unique index for the first insert's commit and may answer before the first caller has deleted the cache entry;
 	// deleting here too means that whoever got 200 sees the binding in their next lookup (architecture 9.6 step 5).
 	h.forgetSource(ctx, "bindClaimSource", u.URLHash)
+	h.pages().Forget(ctx, claimID) // sources_count of the claim page (NFR-CACHE)
 	c.JSON(http.StatusOK, oapi.BindSourceResponse{ClaimId: claimID, UrlHash: u.URLHash, Bound: true})
 }

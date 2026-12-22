@@ -1,6 +1,7 @@
 package vote
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,7 +23,8 @@ type Deps struct {
 	Clock  clock.Clock
 	Gates  auth.Gates // castVote, removeLike: Active (a banned account gets 403 ACCOUNT_BANNED)
 	Log    *slog.Logger
-	Claims Claims // claim.Directory in production, adapted in cmd/api
+	Claims Claims     // claim.Directory in production, adapted in cmd/api
+	Pages  ClaimPages // claim.PageCache in production, adapted in cmd/api; nil = no claim-page cache to drop
 }
 
 // NewService builds the vote service from deps.
@@ -32,10 +34,20 @@ func NewService(d Deps) *Service {
 
 // Module returns the registration of this module; cmd/api mounts it.
 func Module(d Deps) httpx.Module {
+	pages := d.Pages
+	if pages == nil {
+		pages = noPages{}
+	}
 	h := &handlers{
-		svc:  NewService(d),
-		pool: d.Pool,
-		idem: &idempotency.Service{Pool: d.Pool, Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
+		svc:   NewService(d),
+		pool:  d.Pool,
+		idem:  &idempotency.Service{Pool: d.Pool, Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
+		pages: pages,
 	}
 	return httpx.Module{Name: "vote", Register: func(r *httpx.Routes) { h.routes(r, d.Gates) }}
 }
+
+// noPages is ClaimPages when no claim-page cache is wired (module tests without one).
+type noPages struct{}
+
+func (noPages) Forget(context.Context, string) {}
