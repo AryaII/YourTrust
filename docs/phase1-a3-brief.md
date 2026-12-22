@@ -6,6 +6,17 @@ Why you start now: M3 needs only the frozen contracts in `events/` and `api/`, p
 
 Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-3, E4, E54, E57, E58, E61, the §9 AI row), `docs/spec/architecture.md` §10, `docs/spec/milestone-plan.md` (M3), `events/topics.yaml`, `events/schemas/envelope.v1.json`, `events/schemas/domain-events.v1.json`, `events/examples/domain.examples.json`, `api/ai-service.openapi.yaml`, and the existing code: `ai-service/README.md`, `ai-service/yt_ai/consumer.py`, `ai-service/yt_ai/events.py`, `ai-service/yt_ai/config.py`, `ai-service/yt_ai/providers/base.py`, `ai-service/yt_ai/providers/fake.py`, `ai-service/tests/test_consumer.py`.
 
+## Update (owner, 2026-12-22): you now also build the Kafka relay and the ai-task-dispatcher
+
+This overrides "you own ai-service/ and nothing else" for these files only. Pulled forward from M5, because FR-BT-5 and FR-PL-3 cannot pass end to end without them.
+
+- You may add **new** files under `server/cmd/worker/` (the relay and the dispatcher, registered with `register`) and `server/internal/platform/kafka/`. Do not edit files owned by A or B; if you need a change there, file a contract entry.
+- Relay: read unpublished rows from the outbox, publish to the topic named in `events/topics.yaml`, mark them published only after Kafka confirms.
+- Dispatcher (consumer group `ai-task-dispatcher`): `bounty.submitted` becomes `ai.precheck_requested`; `bounty.published` with `mode=ai` becomes `ai.verify_requested` (it may stay unused until the AI agent batch).
+- Tests (integration, with the real Kafka of your namespace): one `bounty.submitted` outbox row ends as exactly one `ai.precheck_requested`; a worker restart or a Kafka outage neither loses nor duplicates a message.
+- First write a short design note in your journal (why this shape, what can still go wrong), then code. File a contract entry first if `events/topics.yaml` needs a change.
+- The dead-letter queue and the rest of M5 stay in M5.
+
 ## Update (owner, 2026-12-22): CI-D-001 is decided
 See `docs/contract-issues.md`. Keep the fake content source until the internal API is in the contract.
 
