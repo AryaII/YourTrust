@@ -48,6 +48,7 @@ func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.GET("/claims/:claim_id/evidences", g.Optional(), h.listEvidences)
 	r.API.POST("/claims/:claim_id/evidences", g.Active(), h.createEvidence)
 	r.API.POST("/uploads/presign", g.Active(), h.presignUpload)
+	r.API.POST("/claims/:claim_id/sources", g.Active(), h.bindClaimSource) // contract tag lookup; claim owns claim_sources
 }
 
 // viewer builds the caller of a guest-callable read. A logged-in caller's ban state is read from PostgreSQL (never
@@ -433,7 +434,7 @@ func (h *handlers) createClaim(c *gin.Context) {
 		return
 	}
 	if source != nil { // only a fresh, committed run binds; a replay wrote nothing
-		h.forgetSource(ctx, source.URLHash)
+		h.forgetSource(ctx, "createClaim", source.URLHash)
 	}
 	if resp.Replayed {
 		c.Header(idempotency.HeaderReplayed, "true")
@@ -441,16 +442,17 @@ func (h *handlers) createClaim(c *gin.Context) {
 	c.Data(resp.Status, "application/json; charset=utf-8", resp.Body)
 }
 
-// forgetSourceTimeout bounds the cache delete after createClaim; it runs on a context the client cannot cancel.
+// forgetSourceTimeout bounds the cache delete after createClaim or bindClaimSource; it runs on a context the client
+// cannot cancel.
 const forgetSourceTimeout = 500 * time.Millisecond
 
-// forgetSource invalidates the lookup cache of the new claim's source_url once the claim is committed (architecture
-// 9.6 step 5), so the side panel finds the claim at once instead of after the cached list expires. It runs even when
-// the client has gone away (context.WithoutCancel). A Redis failure is logged and left to the TTL.
-func (h *handlers) forgetSource(ctx context.Context, urlHash string) {
+// forgetSource invalidates the lookup cache of urlHash once a binding is committed (architecture 9.6 step 5), so the
+// side panel finds the claim at once instead of after the cached list expires. It runs even when the client has gone
+// away (context.WithoutCancel). A Redis failure is logged (op names the operation) and left to the TTL.
+func (h *handlers) forgetSource(ctx context.Context, op, urlHash string) {
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), forgetSourceTimeout)
 	defer cancel()
 	if err := lookup.ForgetURL(fctx, h.rdb, h.ns, urlHash); err != nil && h.svc.Log != nil {
-		h.svc.Log.WarnContext(ctx, "createClaim: lookup cache invalidation failed", "err", err.Error())
+		h.svc.Log.WarnContext(ctx, "lookup cache invalidation failed", "op", op, "err", err.Error())
 	}
 }

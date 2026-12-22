@@ -158,8 +158,31 @@
         "python": "test_fr_pl_5",
         "ts": "describe('FR-PL-5'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "ccc8cfc19ed0c2c3ae254bb924f763cc9f9771fd",
+        "tests": [
+          "TestFR_PL_5_Bind_Integration",
+          "TestFR_PL_5_E27_RepeatChangesNothing_Integration",
+          "TestFR_PL_5_E27_ConcurrentConfirms_Integration",
+          "TestFR_PL_5_E28_TwentyFirstBindRefused_Integration",
+          "TestFR_PL_5_E28_ParallelAtTheLimit_Integration",
+          "TestFR_PL_5_E28_RefusalsNotCounted_Integration",
+          "TestFR_PL_5_E28_RedisDown_Integration",
+          "TestFR_PL_5_E34_FoldedClaim_Integration",
+          "TestFR_PL_5_E34_FoldAfterPreCheck_Integration",
+          "TestFR_PL_5_E34_FoldWaitsForBind_Integration",
+          "TestFR_PL_5_E14_GuestAndBannedRefused_Integration",
+          "TestFR_PL_5_PoolOfTwo_Integration",
+          "TestFR_PL_5_InvalidatesLookupCache_Integration",
+          "TestFR_PL_5_ParseBind",
+          "TestFR_PL_5_ParseBindRefused",
+          "TestFR_PL_5_E34_FoldedRule",
+          "TestFR_PL_5_BindThenLookup_Integration",
+          "TestFR_PL_5_E27_RaceThenLookup_Integration"
+        ],
+        "journal": "docs/journal/entries/20261222-1358-b-content-bind-idempotent.md"
+      }
     },
     {
       "id": "FR-PL-6",

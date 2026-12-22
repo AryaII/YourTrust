@@ -18,7 +18,7 @@ import (
 
 // bWrites are the user writes of module B mounted so far. Each is behind auth.RequireActive (CI-B-001); logout is
 // exempt (a banned user must be able to leave).
-var bWrites = []string{"createClaim", "castVote", "removeLike", "createComment", "createEvidence", "presignUpload"}
+var bWrites = []string{"createClaim", "castVote", "removeLike", "createComment", "createEvidence", "presignUpload", "bindClaimSource"}
 
 // TestCI_B_001_BannedWritesRefused_Integration: on the production wiring, a banned account with a still-valid access
 // token gets 403 ACCOUNT_BANNED "账号已被封禁" on every write of module B, and nothing is stored (no idempotency key,
@@ -59,7 +59,7 @@ func TestCI_B_001_BannedWritesRefused_Integration(t *testing.T) {
 			require.NoError(t, pool.QueryRow(ctx, `
 SELECT (SELECT count(*) FROM idempotency_keys WHERE user_id = $1) + (SELECT count(*) FROM claims WHERE creator_id = $1)
      + (SELECT count(*) FROM votes WHERE user_id = $1) + (SELECT count(*) FROM comments WHERE user_id = $1)
-     + (SELECT count(*) FROM evidences WHERE author_id = $1)`, banned).Scan(&stored))
+     + (SELECT count(*) FROM evidences WHERE author_id = $1) + (SELECT count(*) FROM claim_sources WHERE bound_by = $1)`, banned).Scan(&stored))
 			require.Zero(t, stored, "%s: nothing stored for the banned account", id)
 
 			active := testenv.NewUser(t, pool, "human")

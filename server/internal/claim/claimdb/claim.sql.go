@@ -49,6 +49,23 @@ func (q *Queries) BoundClaimIDs(ctx context.Context, arg BoundClaimIDsParams) ([
 	return items, nil
 }
 
+const claimSourceExists = `-- name: ClaimSourceExists :one
+SELECT EXISTS (SELECT 1 FROM claim_sources WHERE url_hash = $1 AND claim_id = $2)
+`
+
+type ClaimSourceExistsParams struct {
+	UrlHash string
+	ClaimID string
+}
+
+// bindClaimSource: a confirm of an existing pair is answered without using quota (E27; uq_claim_sources index).
+func (q *Queries) ClaimSourceExists(ctx context.Context, arg ClaimSourceExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, claimSourceExists, arg.UrlHash, arg.ClaimID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const claimSummariesByIDs = `-- name: ClaimSummariesByIDs :many
 SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count, comment_count,
        hot_score, last_activity_at, created_at
