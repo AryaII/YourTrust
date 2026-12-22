@@ -7,16 +7,20 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
+	goredis "github.com/redis/go-redis/v9"
 
+	"github.com/AryaII/yourtrust/server/internal/lookup"
 	"github.com/AryaII/yourtrust/server/internal/platform/auth"
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
 	"github.com/AryaII/yourtrust/server/internal/platform/idempotency"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
+	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
 
@@ -31,6 +35,8 @@ type handlers struct {
 	idem     *idempotency.Service
 	accounts auth.AccountStatus // ban state for allowed_actions on guest-callable reads
 	limit    *Limiter           // per-user write limits (presignUpload, CI-B-007 (4))
+	rdb      *goredis.Client    // lookup cache of source bindings (lookup.ForgetURL after createClaim); may be nil
+	ns       ns.NS
 }
 
 func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
@@ -396,7 +402,21 @@ func (h *handlers) createClaim(c *gin.Context) {
 		httpx.WriteError(c, err)
 		return
 	}
-	h.idem.Handle(c, p.UserID, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+	// idempotency.Run rather than Handle: the lookup cache entry of source_url must be dropped after the commit and
+	// before the 201 is written, so a client that looks the page up right after the 201 finds the claim (FR-PL-1).
+	key := c.GetHeader(idempotency.HeaderKey)
+	if !idempotency.ValidKey(key) {
+		httpx.WriteError(c, idempotency.ErrKeyRequired)
+		return
+	}
+	hash, err := idempotency.RequestHash(c.Request.Method, c.Request.URL.Path, body)
+	if err != nil {
+		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON"}))
+		return
+	}
+	ctx := c.Request.Context()
+	var source *lookup.NormalizedURL
+	resp, err := h.idem.Run(ctx, idempotency.Request{UserID: p.UserID, Key: key, Hash: hash}, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
 		in, err := ParseCreate(cfg, body)
 		if err != nil {
 			return 0, nil, err
@@ -405,6 +425,32 @@ func (h *handlers) createClaim(c *gin.Context) {
 		if err != nil {
 			return 0, nil, err
 		}
+		source = in.Source
 		return http.StatusCreated, d, nil
 	})
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	if source != nil { // only a fresh, committed run binds; a replay wrote nothing
+		h.forgetSource(ctx, source.URLHash)
+	}
+	if resp.Replayed {
+		c.Header(idempotency.HeaderReplayed, "true")
+	}
+	c.Data(resp.Status, "application/json; charset=utf-8", resp.Body)
+}
+
+// forgetSourceTimeout bounds the cache delete after createClaim; it runs on a context the client cannot cancel.
+const forgetSourceTimeout = 500 * time.Millisecond
+
+// forgetSource invalidates the lookup cache of the new claim's source_url once the claim is committed (architecture
+// 9.6 step 5), so the side panel finds the claim at once instead of after the cached list expires. It runs even when
+// the client has gone away (context.WithoutCancel). A Redis failure is logged and left to the TTL.
+func (h *handlers) forgetSource(ctx context.Context, urlHash string) {
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), forgetSourceTimeout)
+	defer cancel()
+	if err := lookup.ForgetURL(fctx, h.rdb, h.ns, urlHash); err != nil && h.svc.Log != nil {
+		h.svc.Log.WarnContext(ctx, "createClaim: lookup cache invalidation failed", "err", err.Error())
+	}
 }

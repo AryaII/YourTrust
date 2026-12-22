@@ -1,12 +1,21 @@
 package lookup
 
 // api.go is the only part of this package other modules may use (make lint-deps): URL normalisation, shared with
-// the claim module (createClaim binds source_url) and, later, lookupClaims and bindClaimSource (FR-PL-1, FR-PL-5).
+// the claim module (createClaim binds source_url); what lookupClaims (FR-PL-1) needs from the claim module (Claims,
+// implemented by claim.LookupReader and wired in cmd/api); and the lookup cache key, which every writer of
+// claim_sources must forget after its commit (ForgetURL).
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"time"
+
+	goredis "github.com/redis/go-redis/v9"
+
+	"github.com/AryaII/yourtrust/server/internal/platform/ns"
+	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
 
 // MaxURLLength is the longest normalised URL that is accepted (spec 13.1, conventions §9).
@@ -44,4 +53,73 @@ func NormalizeURL(raw string, strip []string) (NormalizedURL, error) {
 	uh := sha256.Sum256([]byte(u))
 	dh := sha256.Sum256([]byte(host))
 	return NormalizedURL{URL: u, Host: host, URLHash: hex.EncodeToString(uh[:]), DomainHash: hex.EncodeToString(dh[:])[:16]}, nil
+}
+
+// Basis says which part of the page a similar claim matched (spec 13.1 候选列表: 标题相似或片段相似).
+type Basis string
+
+// The two bases of a candidate.
+const (
+	BasisTitle   Basis = "title"
+	BasisSnippet Basis = "snippet"
+)
+
+// MaxBoundIDs is the most claim ids read (and cached) for one URL; the exact result shows the hottest 3 of them.
+const MaxBoundIDs = 100
+
+// SimilarQuery is the similar-claim step of lookupClaims: short pieces of the page title and sentences of the snippet
+// (chunks.go), each matched against claim titles with pg_trgm. The snippet is used only for this query and is never
+// stored or logged (spec 13.1).
+type SimilarQuery struct {
+	TitleChunks   []string
+	SnippetChunks []string
+	Threshold     float64 // config_params lookup.similarity_threshold; lower scores are never returned (E29)
+	Limit         int     // 1 to 5 (config_params lookup.max_candidates)
+}
+
+// Candidate is one similar claim: its best similarity over all chunks and the basis of that chunk.
+type Candidate struct {
+	Claim      oapi.ClaimSummary
+	Similarity float64
+	Basis      Basis
+}
+
+// Claims are the reads lookupClaims needs from module claim, which owns the claims and claim_sources tables. Each
+// call stands alone (lookupClaims opens no transaction of its own, so it never holds one while taking a connection).
+type Claims interface {
+	// BoundClaimIDs returns the ids of the claims bound to urlHash, folded ones included, at most MaxBoundIDs.
+	BoundClaimIDs(ctx context.Context, urlHash string) ([]string, error)
+	// Summaries returns the claims among ids that are not folded (E26), hottest first, at most limit.
+	Summaries(ctx context.Context, ids []string, limit int) ([]oapi.ClaimSummary, error)
+	// Similar returns the unfolded claims whose title is at least q.Threshold similar to a chunk, best first.
+	Similar(ctx context.Context, q SimilarQuery) ([]Candidate, error)
+}
+
+// CacheKey is the Redis key of the claim ids bound to urlHash (conventions §9: yt:lookup:<url_hash>).
+func CacheKey(n ns.NS, urlHash string) string { return n.RedisKey("lookup", urlHash) }
+
+// GenKey is the Redis key of the binding generation of urlHash (yt:lookup:gen:<url_hash>). ForgetURL increments it;
+// a lookup writes its PostgreSQL result back only while the generation is still the one it saw before reading, so
+// a lookup that read the bindings before a commit cannot put the old list back after the writer's delete.
+func GenKey(n ns.NS, urlHash string) string { return n.RedisKey("lookup", "gen", urlHash) }
+
+// GenTTL is the lifetime of a generation key: far longer than any lookup (DefaultTimeout), so a writer's increment
+// is still there when a lookup that started before it tries to write back.
+const GenTTL = time.Hour
+
+// ForgetURL invalidates the cached bindings of urlHash: it increments the generation and deletes the entry in one
+// MULTI. Every writer of claim_sources calls it after its transaction commits (architecture 9.6 step 5), before it
+// answers, so the next lookup reads the new binding from PostgreSQL. A nil client is a no-op. On an error the entry
+// may stay stale until its TTL ends (10 min ±10% for a non-empty list, 60 s for an empty one); callers log it.
+func ForgetURL(ctx context.Context, rdb *goredis.Client, n ns.NS, urlHash string) error {
+	if rdb == nil {
+		return nil
+	}
+	_, err := rdb.TxPipelined(ctx, func(p goredis.Pipeliner) error {
+		p.Incr(ctx, GenKey(n, urlHash))
+		p.Expire(ctx, GenKey(n, urlHash), GenTTL)
+		p.Del(ctx, CacheKey(n, urlHash))
+		return nil
+	})
+	return err
 }
