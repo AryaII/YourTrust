@@ -206,7 +206,31 @@ make test-fr FR=FR-BT-4
 go test -tags integration -race -run FR_BT_6 ./internal/bounty/                    # accept, reject, auto-accept scan, E55
 make test-fr FR=FR-BT-6
 go test -tags integration -race -run TestNfrConc ./internal/bounty/                # NFR-CONC suite (not reachable by make test-fr, CI-A-007)
+go test -tags integration -race -run TestNfrCons ./cmd/api/                       # NFR-CONS part (a): reconcile + replay (CI-A-008)
 ```
+
+NFR-CONS tests (`cmd/api/nfr_cons_integration_test.go`, PRD 9 一致性, part (a) only: points strongly consistent, call
+replay, zero-difference reconciliation; part (b), hot list and stats within 5 s, is B's, CI-A-008). They live in
+`cmd/api` because they cross modules (`make lint-deps` lets only `cmd/` use the ledger module's handlers): the ledger
+module and the bounty module with the production `sqlDirectory` are mounted on one engine, pool and fake clock; B9
+goes through `bountydb.LockBounty` and `Service.ApplyWith`, as the FR-BT-5 consumer will. `TestNfrCons_MixedLoadReconciles_Integration`:
+8 posters and 19 takers (8-connection pool) top up through `createTopup` and signed callbacks (every create sent
+twice under one key, every callback three times at once, E43; a second order per poster is never paid and its late
+callback races the close scan, E44); then every poster runs all 10 M1 paths at once (B3, B4, B6, B10 by hand and by
+scan, B12 by hand and by scan, open, in_progress and ai_precheck left in flight; rewards chosen so the hold
+truncates), every HTTP step twice under one key and B9 twice; the clock moves 50 h and the four timeout scans drain
+with two workers each. Then all ~320 recorded calls are replayed in order: same status and body (without
+`request_id`), `Idempotent-Replayed: true` on keyed calls, and no balance, account version, posting, entry, event or
+outbox row changes; the scans run again and change nothing. Finally the reconciliation (SQL in the test) rebuilds each
+user's available and frozen from paid `topup_orders` and bounty statuses only, and must equal both the ledger and an
+independent Go model of the paths; per bounty the postings must match the status (live: publish; completed: publish,
+settle, hold_release; refunded or cancelled: publish, refund, hold_release) with the hold `held` or `released`; the fee
+is credited once and never debited; only paid orders have exactly one credit; Σ frozen of the test's users = Σ (reward
++ hold) of their live bounties; the global invariants hold. Mutation checks by hand: settle paying `reward − 1`, and a
+refund that also returns the fee, both fail it. `TestNfrCons_ReconcileCatchesDrift_Integration` proves the
+reconciliation detects drift: six kinds written in a rolled-back transaction (cached balance edited, fee returned,
+settle posted twice under another key, status completed without postings, order paid without a credit, hold consumed
+by arbitration, which is out of M1 scope) are each reported by the check named in the case.
 
 NFR-CONC tests (`nfr_conc_integration_test.go`, PRD 9 并发): `TestNfrConc_100Takes_Integration` is the acceptance
 check (100 users take one bounty at once on a 10-connection pool, with and without Redis: 1 × 200, 99 × 409
