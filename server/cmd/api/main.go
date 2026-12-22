@@ -46,9 +46,9 @@ import (
 )
 
 // modules is the one list of everything mounted on the API.
-func modules(ad account.Deps, cd claim.Deps, vd vote.Deps, ld ledger.Deps, bd bounty.Deps) []httpx.Module {
+func modules(ad account.Deps, cd claim.Deps, vd vote.Deps, lkd lookup.Deps, ld ledger.Deps, bd bounty.Deps) []httpx.Module {
 	return []httpx.Module{
-		account.Module(ad), claim.Module(cd), vote.Module(vd), lookup.Module(),
+		account.Module(ad), claim.Module(cd), vote.Module(vd), lookup.Module(lkd),
 		bounty.Module(bd), ledger.Module(ld), arbitration.Module(),
 		review.Module(), moderation.Module(), admin.Module(), notification.Module(), ai.Module(),
 	}
@@ -69,6 +69,8 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 		Materials: mats, Uploads: uploads,
 	}, vote.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Claims: voteClaims{},
+	}, lookup.Deps{
+		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Claims: claim.LookupReader{Pool: pool},
 	}, ledger.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log,
 		GatewaySecret: []byte(cfg.GatewaySecret), PayURL: cfg.MockGatewayURL,

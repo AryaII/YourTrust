@@ -10,6 +10,101 @@ import (
 	"time"
 )
 
+const boundClaimIDs = `-- name: BoundClaimIDs :many
+SELECT claim_id FROM claim_sources WHERE url_hash = $1 ORDER BY created_at, id LIMIT $2
+`
+
+type BoundClaimIDsParams struct {
+	UrlHash string
+	Lim     int32
+}
+
+// lookupClaims (FR-PL-1) exact match: the claims bound to one normalised URL (idx_claim_sources_url_hash), oldest
+// binding first. Folded claims are filtered later by ClaimSummariesByIDs, so this list can be cached in Redis: it
+// changes only when a binding is added.
+func (q *Queries) BoundClaimIDs(ctx context.Context, arg BoundClaimIDsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, boundClaimIDs, arg.UrlHash, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var claim_id string
+		if err := rows.Scan(&claim_id); err != nil {
+			return nil, err
+		}
+		items = append(items, claim_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimSummariesByIDs = `-- name: ClaimSummariesByIDs :many
+SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count, comment_count,
+       hot_score, last_activity_at, created_at
+FROM claims
+WHERE id = ANY($1::text[]) AND status = 'normal'
+ORDER BY hot_score DESC, created_at DESC, id DESC
+LIMIT $2
+`
+
+type ClaimSummariesByIDsParams struct {
+	Ids []string
+	Lim int32
+}
+
+type ClaimSummariesByIDsRow struct {
+	ID             string
+	Title          string
+	Domain         string
+	Status         string
+	VerdictState   string
+	Verdict        *string
+	VoteCount      int32
+	EvidenceCount  int32
+	CommentCount   int32
+	HotScore       float64
+	LastActivityAt time.Time
+	CreatedAt      time.Time
+}
+
+// lookupClaims exact match: the normal (not folded, E26) claims among ids, hottest first (spec 13.1 result_type).
+func (q *Queries) ClaimSummariesByIDs(ctx context.Context, arg ClaimSummariesByIDsParams) ([]ClaimSummariesByIDsRow, error) {
+	rows, err := q.db.Query(ctx, claimSummariesByIDs, arg.Ids, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ClaimSummariesByIDsRow
+	for rows.Next() {
+		var i ClaimSummariesByIDsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Domain,
+			&i.Status,
+			&i.VerdictState,
+			&i.Verdict,
+			&i.VoteCount,
+			&i.EvidenceCount,
+			&i.CommentCount,
+			&i.HotScore,
+			&i.LastActivityAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countActiveEvidences = `-- name: CountActiveEvidences :one
 SELECT count(*) FROM evidences WHERE claim_id = $1 AND status = 'active'
 `
@@ -658,4 +753,84 @@ SELECT set_config('pg_trgm.similarity_threshold', $1::text, true)
 func (q *Queries) SetSimilarityThreshold(ctx context.Context, threshold string) error {
 	_, err := q.db.Exec(ctx, setSimilarityThreshold, threshold)
 	return err
+}
+
+const similarClaims = `-- name: SimilarClaims :many
+SELECT c.id, c.title, c.domain::text AS domain, c.status, c.verdict_state, c.verdict, c.vote_count, c.evidence_count,
+       c.comment_count, c.hot_score, c.last_activity_at, c.created_at, m.sim::float8 AS similarity,
+       (m.ord <= $1::bigint)::boolean AS by_title
+FROM (
+  SELECT DISTINCT ON (t.id) t.id, similarity(t.title, p.txt) AS sim, p.ord
+  FROM unnest($2::text[]) WITH ORDINALITY AS p(txt, ord)
+  CROSS JOIN LATERAL (
+    SELECT cl.id, cl.title FROM claims cl WHERE cl.status = 'normal' AND cl.title % p.txt
+  ) t
+  ORDER BY t.id, similarity(t.title, p.txt) DESC, p.ord
+) m
+JOIN claims c ON c.id = m.id
+ORDER BY m.sim DESC, c.hot_score DESC, c.created_at DESC, c.id DESC
+LIMIT $3
+`
+
+type SimilarClaimsParams struct {
+	TitleChunks int64
+	Texts       []string
+	Lim         int32
+}
+
+type SimilarClaimsRow struct {
+	ID             string
+	Title          string
+	Domain         string
+	Status         string
+	VerdictState   string
+	Verdict        *string
+	VoteCount      int32
+	EvidenceCount  int32
+	CommentCount   int32
+	HotScore       float64
+	LastActivityAt time.Time
+	CreatedAt      time.Time
+	Similarity     float64
+	ByTitle        bool
+}
+
+// lookupClaims similar step (FR-PL-1, E29): every page chunk (a piece of the title or a sentence of the snippet) is
+// matched with `%`, which uses idx_claims_title_trgm (the threshold is set by SetSimilarityThreshold in the same
+// transaction). The first @title_chunks texts come from the page title, the rest from the snippet. A claim matched by
+// several chunks keeps its best score; on a tie the earlier chunk wins, so the title basis beats the snippet.
+// Order: similarity, then hot_score, then newest.
+func (q *Queries) SimilarClaims(ctx context.Context, arg SimilarClaimsParams) ([]SimilarClaimsRow, error) {
+	rows, err := q.db.Query(ctx, similarClaims, arg.TitleChunks, arg.Texts, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SimilarClaimsRow
+	for rows.Next() {
+		var i SimilarClaimsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Domain,
+			&i.Status,
+			&i.VerdictState,
+			&i.Verdict,
+			&i.VoteCount,
+			&i.EvidenceCount,
+			&i.CommentCount,
+			&i.HotScore,
+			&i.LastActivityAt,
+			&i.CreatedAt,
+			&i.Similarity,
+			&i.ByTitle,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

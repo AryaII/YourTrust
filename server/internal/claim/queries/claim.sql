@@ -115,3 +115,39 @@ SELECT id, evidence_id, object_key, mime, size_bytes
 FROM evidence_materials
 WHERE evidence_id = ANY(@evidence_ids::text[])
 ORDER BY evidence_id, created_at, id;
+
+-- name: BoundClaimIDs :many
+-- lookupClaims (FR-PL-1) exact match: the claims bound to one normalised URL (idx_claim_sources_url_hash), oldest
+-- binding first. Folded claims are filtered later by ClaimSummariesByIDs, so this list can be cached in Redis: it
+-- changes only when a binding is added.
+SELECT claim_id FROM claim_sources WHERE url_hash = @url_hash ORDER BY created_at, id LIMIT @lim;
+
+-- name: ClaimSummariesByIDs :many
+-- lookupClaims exact match: the normal (not folded, E26) claims among ids, hottest first (spec 13.1 result_type).
+SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count, comment_count,
+       hot_score, last_activity_at, created_at
+FROM claims
+WHERE id = ANY(@ids::text[]) AND status = 'normal'
+ORDER BY hot_score DESC, created_at DESC, id DESC
+LIMIT @lim;
+
+-- name: SimilarClaims :many
+-- lookupClaims similar step (FR-PL-1, E29): every page chunk (a piece of the title or a sentence of the snippet) is
+-- matched with `%`, which uses idx_claims_title_trgm (the threshold is set by SetSimilarityThreshold in the same
+-- transaction). The first @title_chunks texts come from the page title, the rest from the snippet. A claim matched by
+-- several chunks keeps its best score; on a tie the earlier chunk wins, so the title basis beats the snippet.
+-- Order: similarity, then hot_score, then newest.
+SELECT c.id, c.title, c.domain::text AS domain, c.status, c.verdict_state, c.verdict, c.vote_count, c.evidence_count,
+       c.comment_count, c.hot_score, c.last_activity_at, c.created_at, m.sim::float8 AS similarity,
+       (m.ord <= @title_chunks::bigint)::boolean AS by_title
+FROM (
+  SELECT DISTINCT ON (t.id) t.id, similarity(t.title, p.txt) AS sim, p.ord
+  FROM unnest(@texts::text[]) WITH ORDINALITY AS p(txt, ord)
+  CROSS JOIN LATERAL (
+    SELECT cl.id, cl.title FROM claims cl WHERE cl.status = 'normal' AND cl.title % p.txt
+  ) t
+  ORDER BY t.id, similarity(t.title, p.txt) DESC, p.ord
+) m
+JOIN claims c ON c.id = m.id
+ORDER BY m.sim DESC, c.hot_score DESC, c.created_at DESC, c.id DESC
+LIMIT @lim;

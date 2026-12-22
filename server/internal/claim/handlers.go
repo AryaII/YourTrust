@@ -11,12 +11,15 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
+	goredis "github.com/redis/go-redis/v9"
 
+	"github.com/AryaII/yourtrust/server/internal/lookup"
 	"github.com/AryaII/yourtrust/server/internal/platform/auth"
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
 	"github.com/AryaII/yourtrust/server/internal/platform/idempotency"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
+	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
 
@@ -31,6 +34,8 @@ type handlers struct {
 	idem     *idempotency.Service
 	accounts auth.AccountStatus // ban state for allowed_actions on guest-callable reads
 	limit    *Limiter           // per-user write limits (presignUpload, CI-B-007 (4))
+	rdb      *goredis.Client    // lookup cache of source bindings (lookup.ForgetURL after createClaim); may be nil
+	ns       ns.NS
 }
 
 func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
@@ -407,4 +412,20 @@ func (h *handlers) createClaim(c *gin.Context) {
 		}
 		return http.StatusCreated, d, nil
 	})
+	if c.Writer.Status() == http.StatusCreated {
+		h.forgetSource(c.Request.Context(), cfg, body)
+	}
+}
+
+// forgetSource drops the lookup cache entry of the new claim's source_url once the claim is committed (architecture
+// 9.6 step 5), so the side panel finds the claim at once instead of after the 60 s an empty result is cached. A
+// replay deletes it again, which is harmless. A Redis failure is logged and left to the TTL.
+func (h *handlers) forgetSource(ctx context.Context, cfg CreateConfig, body []byte) {
+	in, err := ParseCreate(cfg, body)
+	if err != nil || in.Source == nil {
+		return
+	}
+	if err := lookup.ForgetURL(ctx, h.rdb, h.ns, in.Source.URLHash); err != nil && h.svc.Log != nil {
+		h.svc.Log.WarnContext(ctx, "createClaim: lookup cache delete failed", "err", err.Error())
+	}
 }
