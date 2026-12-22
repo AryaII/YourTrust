@@ -1,0 +1,49 @@
+import type { components } from '../api/schema';
+import { checkUrlInput } from './urlInput';
+
+type ClaimStats = components['schemas']['ClaimStats'];
+
+/** The hot list holds the top 100 claims, 20 per page, so at most 5 pages (spec 13.2 热点首页). */
+export const HOT_MAX_PAGE = 5;
+
+/** `?page=` of a list: a positive integer, else 1; capped at `max`. */
+export function pageParam(raw: string | null, max = Number.MAX_SAFE_INTEGER): number {
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 ? Math.min(n, max) : 1;
+}
+
+/** Percentages of the credibility bar, rounded so the two halves add up to 100. Likes are not part of it. */
+export function credibilityPercent(s: ClaimStats): { credible: number; notCredible: number; total: number } {
+  const total = s.credible_count + s.not_credible_count;
+  if (total === 0) return { credible: 0, notCredible: 0, total };
+  const credible = Math.round((s.credible_count * 100) / total);
+  return { credible, notCredible: 100 - credible, total };
+}
+
+export const TITLE_MIN = 5;
+export const TITLE_MAX = 120;
+
+/** Spec 13.2 说法标题: 5 to 120 characters after trimming. */
+export function titleError(raw: string): string | null {
+  const t = raw.trim();
+  if (!t) return '请填写说法标题';
+  if (t.length < TITLE_MIN || t.length > TITLE_MAX) return `标题需要 ${TITLE_MIN} 到 ${TITLE_MAX} 个字`;
+  return null;
+}
+
+/** Spec 13.2 网址（可选）: empty, or http/https and at most 2048 characters. */
+export function sourceUrlError(raw: string): string | null {
+  const t = raw.trim();
+  if (!t) return null;
+  const c = checkUrlInput(t);
+  return c.ok ? null : c.message;
+}
+
+/** Link to the create-claim page, with the draft title and URL carried over. */
+export function createClaimHref(draft: { title?: string; sourceUrl?: string } = {}): string {
+  const p = new URLSearchParams();
+  if (draft.title) p.set('title', draft.title);
+  if (draft.sourceUrl) p.set('source_url', draft.sourceUrl);
+  const q = p.toString();
+  return q ? `/claims/new?${q}` : '/claims/new';
+}

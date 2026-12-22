@@ -35,6 +35,15 @@ export const routes: AppRoute[] = [
     component: lazy(() => import('./pages/SearchPage')),
   },
   {
+    path: '/claims/new',
+    name: 'CreateClaimPage',
+    title: '发起核实',
+    area: 'site',
+    access: 'user',
+    trigger: 'create_claim',
+    component: lazy(() => import('./pages/CreateClaimPage')),
+  },
+  {
     path: '/claims/:claimId',
     name: 'ClaimDetailPage',
     title: '说法详情',

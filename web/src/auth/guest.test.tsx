@@ -67,7 +67,8 @@ describe('FR-AC-8 guest mode', () => {
     ['/', '热榜'],
     ['/search', '搜索'],
     ['/bounties', '悬赏大厅'],
-    ['/claims/01HZ8K3M5Q7R9T1V3X5Z7B9D2F', '说法详情'],
+    // No handler: the page itself renders (here its 404 state), not the login gate. claim.test.tsx reads a claim.
+    ['/claims/01HZ8K3M5Q7R9T1V3X5Z7B9D2F', '说法不存在'],
   ])('a guest can open the read-only page %s', async (path, title) => {
     mockFetch({});
     renderApp(path);
@@ -144,19 +145,21 @@ describe('FR-AC-8 guest mode', () => {
   it('anon_id never travels with a token, even while a stored session could not be restored', async () => {
     localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
     const m = mockFetch({
-      'POST /api/v1/auth/refresh': [
-        () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用'),
-        () => json(200, tokenPair(2)),
-      ],
+      'POST /api/v1/auth/refresh': () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用'),
+      'GET /api/v1/claims/hot': () => json(200, { items: [], page: 1, page_size: 20, has_more: false }),
       'POST /api/v1/events': () => json(202, { accepted: 1 }),
     });
     renderApp('/');
+    // The hot list loaded (its request also tried to restore the session, and failed again).
+    expect(await screen.findByText('暂时没有热点')).toBeInTheDocument();
+    const refreshes = m.to('POST', '/api/v1/auth/refresh').length;
     fireEvent.click(await screen.findByTestId('guest-entry'));
     await waitFor(() => expect(m.to('POST', '/api/v1/events')).toHaveLength(1));
     const call = m.to('POST', '/api/v1/events')[0]!;
     expect(call.auth).toBeNull();
     expect((call.body as { events: Record<string, unknown>[] }).events[0]).toMatchObject({ anon_id: ANON });
-    expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(1); // the event did not trigger a refresh
+    // The event did not trigger a refresh.
+    expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(refreshes);
   });
 
   it('E14 several LOGIN_REQUIRED answers from one action record one login_prompted', async () => {
