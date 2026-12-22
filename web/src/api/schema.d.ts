@@ -1756,11 +1756,12 @@ export interface components {
             total?: number | null;
             has_more: boolean;
         };
-        /** @description Only returned to a user who has already voted credibility (spec 8.1) */
+        /** @description Only returned to a user who has already voted credibility (spec 8.1). participant_count is the number of people who cast any vote on the claim (a like or a credibility vote) and the like percentage is like_count divided by participant_count (CI-C-002) */
         ClaimStats: {
             credible_count: number;
             not_credible_count: number;
             like_count: number;
+            participant_count: number;
         };
         MyVotes: {
             like: boolean;
@@ -1907,6 +1908,8 @@ export interface components {
             claim: components["schemas"]["ClaimSummary"];
             similarity: number;
             rank: number;
+            /** @enum {string} */
+            basis: "title" | "snippet";
         };
         LookupResponse: {
             /** @enum {string} */

@@ -6,6 +6,9 @@ Why you start now: M3 needs only the frozen contracts in `events/` and `api/`, p
 
 Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-3, E4, E54, E57, E58, E61, the §9 AI row), `docs/spec/architecture.md` §10, `docs/spec/milestone-plan.md` (M3), `events/topics.yaml`, `events/schemas/envelope.v1.json`, `events/schemas/domain-events.v1.json`, `events/examples/domain.examples.json`, `api/ai-service.openapi.yaml`, and the existing code: `ai-service/README.md`, `ai-service/yt_ai/consumer.py`, `ai-service/yt_ai/events.py`, `ai-service/yt_ai/config.py`, `ai-service/yt_ai/providers/base.py`, `ai-service/yt_ai/providers/fake.py`, `ai-service/tests/test_consumer.py`.
 
+## Update (owner, 2026-12-22): order the relay by `seq` (CI-D-002 (7))
+Migration `0004_outbox_seq` adds `outbox_events.seq` (an increasing number taken at INSERT). After it is merged, make the relay claim by `ORDER BY seq` instead of `created_at, ctid` (the new partial index is `idx_outbox_pending_seq`), update the README and the comment on `claim`, and add a test where the later-started transaction writes its row first. Also, in the same PR: a bad row must not slow the whole relay (the back-off applies only when the broker call itself fails, not when a single row fails), and the log line for a row that is too large must not repeat every pass. The dead-letter queue stays in M5.
+
 ## Update (owner, 2026-12-22): you now also build the Kafka relay and the ai-task-dispatcher
 
 This overrides "you own ai-service/ and nothing else" for these files only. Pulled forward from M5, because FR-BT-5 and FR-PL-3 cannot pass end to end without them.

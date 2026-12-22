@@ -21,7 +21,7 @@ const KEY = /^[0-9a-f-]{36}$/;
 
 const ALL = ['vote', 'comment', 'add_evidence', 'create_bounty'];
 const NOT_VOTED = detail({ my_votes: { like: false, credibility: null }, allowed_actions: ALL });
-const STATS = { credible_count: 31, not_credible_count: 19, like_count: 12 };
+const STATS = { credible_count: 31, not_credible_count: 19, like_count: 12, participant_count: 50 };
 const VOTED = detail({
   stats: STATS,
   my_votes: { like: false, credibility: 'credible' },
@@ -196,7 +196,7 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
       claimPage(
         detail({
           creator: { id: USER.id, nickname: USER.nickname },
-          stats: { credible_count: 0, not_credible_count: 0, like_count: 0 },
+          stats: { credible_count: 0, not_credible_count: 0, like_count: 0, participant_count: 0 },
           my_votes: { like: false, credibility: null },
           allowed_actions: ALL,
         }),
@@ -213,7 +213,7 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
   it('the creator may like their own claim', async () => {
     const mine = detail({
       creator: { id: USER.id, nickname: USER.nickname },
-      stats: { credible_count: 0, not_credible_count: 0, like_count: 0 },
+      stats: { credible_count: 0, not_credible_count: 0, like_count: 0, participant_count: 0 },
       my_votes: { like: false, credibility: null },
       allowed_actions: ALL,
     });
