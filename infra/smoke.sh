@@ -36,10 +36,13 @@ fi
 
 # 2b. gateway behaviour (NFR-GW; the config itself is checked by TestNfrGw_* in server/internal/platform/gateway)
 GW="https://localhost:${HTTPS_PORT}"
-loc=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "http://localhost:${NGINX_HTTP_PORT:-80}/healthz" || true)
+# port 80 is published as 127.0.0.1:80 in docker-compose.override.yml
+loc=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "http://localhost:80/healthz" || true)
 [[ "$loc" == "301 https://localhost/healthz" ]] && pass "nginx: http -> https redirect" || fail "nginx: http redirect got '$loc'"
-rid=$(curl -ks -D - -o /dev/null -H 'X-Request-ID: smoke-req-0001' "$GW/healthz" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-request-id"{print $2}')
-[ "$rid" = smoke-req-0001 ] && pass "nginx: X-Request-ID passed through" || fail "nginx: X-Request-ID came back as '$rid'"
+# exactly one X-Request-ID, the one sent (Nginx hides the server's copy)
+rid=$( (curl -ks -D - -o /dev/null -H 'X-Request-ID: smoke-req-0001' "$GW/healthz" || true) | tr -d '\r' \
+  | awk -F': ' 'tolower($1)=="x-request-id"{print $2}')
+[ "$rid" = smoke-req-0001 ] && pass "nginx: one X-Request-ID, passed through" || fail "nginx: X-Request-ID came back as '$(echo $rid)'"
 # admin allow list admits the docker bridge address the host traffic arrives from: the server answers (404 until the
 # admin routes exist, 401 UNAUTHENTICATED after M7), not the Nginx 403 FORBIDDEN of the allow list
 body=$(curl -ks "$GW/admin/api/v1/me" || true)

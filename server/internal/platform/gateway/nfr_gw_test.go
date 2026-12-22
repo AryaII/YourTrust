@@ -239,7 +239,7 @@ func TestNfrGw_AdminAllowList(t *testing.T) {
 		require.True(t, a.IsLoopback() || a.IsPrivate(), "%s is not loopback or private", cidr)
 	}
 	// user-facing routes stay open
-	for _, uri := range []string{"/", "/claims/" + sampleID, "/api/v1/claims/hot", "/api/v1/auth/login"} {
+	for _, uri := range []string{"/", "/claims/" + sampleID, "/api/v1/claims/hot", "/api/v1/auth/login", "/admin-foo"} {
 		require.Empty(t, g.resolve(t, uri).all("deny"), uri)
 	}
 }
@@ -364,6 +364,8 @@ func TestNfrGw_ProxyHeadersTimeoutsGzip(t *testing.T) {
 		require.Empty(t, loc.all("proxy_set_header"), "%s would drop the http-level proxy headers", loc)
 	}
 	require.Contains(t, args1(g.tls, "add_header"), []string{"X-Request-ID", "$yt_request_id", "always"})
+	// the server sets X-Request-Id as well (httpx.RequestID): without this a proxied response carries it twice
+	require.Contains(t, args1(g.http, "proxy_hide_header"), []string{"X-Request-Id"})
 
 	var idMap *directive
 	for _, m := range g.http.all("map") {
@@ -383,7 +385,8 @@ func TestNfrGw_ProxyHeadersTimeoutsGzip(t *testing.T) {
 	}
 	next := args1(g.http, "proxy_next_upstream")
 	require.Len(t, next, 1)
-	require.NotContains(t, next[0], "non_idempotent", "a POST must never be retried by the gateway")
+	// only a failed connection moves on: never a POST (non_idempotent), never a GET after the full read timeout
+	require.Equal(t, []string{"error"}, next[0])
 
 	require.Equal(t, [][]string{{"on"}}, args1(g.http, "gzip"))
 	types := args1(g.http, "gzip_types")

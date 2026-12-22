@@ -16,5 +16,9 @@ Run: `cd server && go test -run TestNfrGw ./internal/platform/gateway/` (`make t
 `TestNfrGw` naming yet, CI-A-007). The running gateway is checked by `make smoke` section 2b (redirect, request id,
 admin reachable from a private address, a real 429 body), which the CI job `compose-smoke` runs.
 
+Known gap (CI-A-009): a request with any `Authorization` header is outside the guest zone, and the server has no
+general per-user limit yet (`ratelimit.user_per_minute` is unread), so such traffic is only limited on `/events` and
+the login-type routes. Behind the Docker port mapping every client looks like the bridge gateway (172.x).
+
 When you change `nginx.conf`, run the tests: a new location needs a `limit_req` if it proxies the API, its own
 `error_page 429/403/502…` if it sets any `error_page`, and the same allow list if it is under `/admin`.
