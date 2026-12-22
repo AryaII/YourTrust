@@ -61,11 +61,12 @@ func modules(ad account.Deps, cd claim.Deps, vd vote.Deps, ld ledger.Deps, bd bo
 func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS, clk clock.Clock, log *slog.Logger) []httpx.Module {
 	gates := newGates(cfg, pool, rdb, nsp, clk, log)
 	verifier := gates.User
+	mats, uploads := materialStore(nsp, log)
 	return modules(account.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log, JWTSecret: []byte(cfg.JWTSecret),
 	}, claim.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Users: account.Directory{}, Votes: claimVotes{},
-		Materials: claim.NoMaterials{}, // the MinIO verifier replaces it with presignUpload (CI-B-006)
+		Materials: mats, Uploads: uploads,
 	}, vote.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Claims: voteClaims{},
 	}, ledger.Deps{

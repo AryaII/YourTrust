@@ -40,6 +40,7 @@ func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.POST("/claims/:claim_id/comments", g.Active(), h.createComment)
 	r.API.GET("/claims/:claim_id/evidences", g.Optional(), h.listEvidences)
 	r.API.POST("/claims/:claim_id/evidences", g.Active(), h.createEvidence)
+	r.API.POST("/uploads/presign", g.Active(), h.presignUpload)
 }
 
 // viewer builds the caller of a guest-callable read. A logged-in caller's ban state is read from PostgreSQL (never
@@ -256,6 +257,10 @@ func (h *handlers) createEvidence(c *gin.Context) {
 		var mats []Material
 		if len(in.Keys) > 0 {
 			if mats, err = h.svc.Materials.Verify(ctx, p.UserID, in.Keys); err != nil {
+				if errors.Is(err, ErrMaterialsUnavailable) && h.svc.Log != nil {
+					// The client sees only a 400; keep the store's cause for the operator (no keys or bodies logged).
+					h.svc.Log.WarnContext(ctx, "materials: object store unavailable", "err", err.Error())
+				}
 				return 0, nil, MaterialError(err)
 			}
 		}

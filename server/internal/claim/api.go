@@ -64,9 +64,9 @@ var (
 	ErrMaterialsUnavailable = errors.New("materials unavailable")
 )
 
-// NoMaterials is the MaterialVerifier until presignUpload and the MinIO verifier ship (the next PR, owner decision
-// 2026-12-22, CI-B-006): every material is refused as unavailable, so only evidence with a source link can be
-// created. It never accepts a key it cannot check.
+// NoMaterials is the MaterialVerifier when no object store is configured (cmd/api; MinIOMaterials otherwise): every
+// material is refused as unavailable, so only evidence with a source link can be created. It never accepts a key it
+// cannot check.
 type NoMaterials struct{}
 
 // Verify always fails with ErrMaterialsUnavailable.

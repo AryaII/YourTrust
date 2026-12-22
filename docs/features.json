@@ -320,8 +320,46 @@
         "python": "test_fr_cl_5",
         "ts": "describe('FR-CL-5'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "29fd032b122060613f831aa29c52f6b46bd60075",
+        "tests": [
+          "TestFR_CL_5_CreateEvidenceIdempotent_Integration",
+          "TestFR_CL_5_CreateEvidenceWithLink_Integration",
+          "TestFR_CL_5_CreateEvidenceWithMaterials_Integration",
+          "TestFR_CL_5_E31_InvalidSourceRefused_Integration",
+          "TestFR_CL_5_E31_ParseEvidenceSource",
+          "TestFR_CL_5_E32_LinkNotFetched_Integration",
+          "TestFR_CL_5_E34_EvidenceOnFoldedClaim_Integration",
+          "TestFR_CL_5_E34_FoldDuringEvidence_Integration",
+          "TestFR_CL_5_E52_NoSourceNoMaterial_Integration",
+          "TestFR_CL_5_E52_ParseEvidenceMaterials",
+          "TestFR_CL_5_EvidencePoolOfTwo_Integration",
+          "TestFR_CL_5_EvidenceProductionWiring_Integration",
+          "TestFR_CL_5_ListEvidences_Integration",
+          "TestFR_CL_5_MaterialEvidenceEndToEnd_Integration",
+          "TestFR_CL_5_MaterialKey",
+          "TestFR_CL_5_MaterialUsedOnce_Integration",
+          "TestFR_CL_5_MaterialsProductionWiring_Integration",
+          "TestFR_CL_5_MaterialsRefused_Integration",
+          "TestFR_CL_5_Migration0003Duplicates_Integration",
+          "TestFR_CL_5_MinIOConfig",
+          "TestFR_CL_5_MinIOSignedHeaders_Integration",
+          "TestFR_CL_5_MinIOUploadAndVerify_Integration",
+          "TestFR_CL_5_MinIOVerifyRefusals_Integration",
+          "TestFR_CL_5_NoMaterials",
+          "TestFR_CL_5_ParseEvidence",
+          "TestFR_CL_5_ParseEvidenceFields",
+          "TestFR_CL_5_ParsePresign",
+          "TestFR_CL_5_ReplayWithoutObjectStore_Integration",
+          "TestFR_CL_5_SigningIsLocal",
+          "TestFR_CL_5_Sniff",
+          "TestFR_CL_5_SourceType",
+          "TestFR_CL_5_VerifyOffline"
+        ],
+        "output": "go test -tags integration -count=1 -v -run 'TestFR_CL_5_' ./internal/claim/ ./cmd/api/ against the real MinIO of namespace a2 (YT_TEST_MINIO_ENDPOINT set) -> 32 PASS, 0 FAIL, 0 SKIP; ok github.com/AryaII/yourtrust/server/internal/claim 2.195s; ok github.com/AryaII/yourtrust/server/cmd/api 0.137s (without MinIO, as in CI, the 5 MinIO tests skip and the rest pass; frontend tests are agent C's, M4)",
+        "journal": "docs/journal/entries/20261222-0600-b-content-minio-materials.md"
+      }
     },
     {
       "id": "FR-CL-6",

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AryaII/yourtrust/server/internal/claim/claimdb"
+	platformdb "github.com/AryaII/yourtrust/server/internal/platform/db"
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/jsonx"
@@ -184,6 +185,14 @@ func MaterialError(err error) error {
 	return err
 }
 
+// constraintMaterialKey is the unique constraint of migration 0003 (CI-B-006 (5)).
+const constraintMaterialKey = "uq_evidence_materials_object_key"
+
+// errMaterialUsed: a second use of an uploaded object (400 on material_keys, not 500). Two requests racing for the same
+// object both pass Verify; the unique constraint lets exactly one commit.
+var errMaterialUsed = yterr.Validation("该材料已用于其他证据，请重新上传",
+	yterr.FieldError{Field: "material_keys", Rule: "material_used", Message: "该材料已用于其他证据，请重新上传"})
+
 // evidenceSubmitted is the payload of evidence.submitted (events/schemas/domain-events.v1.json). It carries neither
 // the body nor the link (AGENTS.md §8: no evidence bodies in logs or events beyond the schema).
 type evidenceSubmitted struct {
@@ -293,6 +302,9 @@ func (s *Service) CreateEvidence(ctx context.Context, tx pgx.Tx, claimID, userID
 		if err := db.InsertEvidenceMaterial(ctx, claimdb.InsertEvidenceMaterialParams{
 			ID: id, EvidenceID: row.ID, ObjectKey: m.Key, Mime: m.Mime, SizeBytes: m.Size, Now: now,
 		}); err != nil {
+			if platformdb.HasCode(err, platformdb.CodeUniqueViolation) && platformdb.ConstraintName(err) == constraintMaterialKey {
+				return oapi.Evidence{}, errMaterialUsed // the object already backs an evidence item (CI-B-006 (5))
+			}
 			return oapi.Evidence{}, fmt.Errorf("insert evidence material: %w", err)
 		}
 		ref, err := s.materialRef(ctx, id, m.Key, m.Mime, m.Size)
