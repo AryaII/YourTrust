@@ -1843,8 +1843,23 @@
         "python": "test_nfr_gw",
         "ts": "describe('NFR-GW'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "758419c54345c87df76366c7cacf4b3d02baea37",
+        "tests": [
+          "TestNfrGw_RateLimitZones",
+          "TestNfrGw_EveryAPIRouteIsProxiedAndLimited",
+          "TestNfrGw_ErrorBodies",
+          "TestNfrGw_AdminAllowList",
+          "TestNfrGw_TLSTermination",
+          "TestNfrGw_GenCertMakesUsableCertificate",
+          "TestNfrGw_UpstreamsAndStatic",
+          "TestNfrGw_ProxyHeadersTimeoutsGzip",
+          "TestNfrGw_MaintenancePage",
+          "TestNfrGw_ParserReadsNestedQuotedComments"
+        ],
+        "journal": "docs/journal/entries/20261222-1600-a-ledger-nginx-gateway-checks.md"
+      }
     },
     {
       "id": "NFR-MQ",
