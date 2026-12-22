@@ -34,6 +34,27 @@ else
   fail "https://localhost:${HTTPS_PORT}/healthz -> $code"
 fi
 
+# 2b. gateway behaviour (NFR-GW; the config itself is checked by TestNfrGw_* in server/internal/platform/gateway)
+GW="https://localhost:${HTTPS_PORT}"
+loc=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "http://localhost:${NGINX_HTTP_PORT:-80}/healthz" || true)
+[[ "$loc" == "301 https://localhost/healthz" ]] && pass "nginx: http -> https redirect" || fail "nginx: http redirect got '$loc'"
+rid=$(curl -ks -D - -o /dev/null -H 'X-Request-ID: smoke-req-0001' "$GW/healthz" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-request-id"{print $2}')
+[ "$rid" = smoke-req-0001 ] && pass "nginx: X-Request-ID passed through" || fail "nginx: X-Request-ID came back as '$rid'"
+# admin allow list admits the docker bridge address the host traffic arrives from: the server answers (404 until the
+# admin routes exist, 401 UNAUTHENTICATED after M7), not the Nginx 403 FORBIDDEN of the allow list
+body=$(curl -ks "$GW/admin/api/v1/me" || true)
+echo "$body" | grep -qE '"code":"(UNAUTHENTICATED|NOT_FOUND)"' && pass "nginx: admin API reachable from a private address" \
+  || fail "nginx: /admin/api/v1/me -> $body"
+# 429 on the telemetry zone (30/min, burst 10). A dummy Authorization header keeps the guest zone out of it.
+got429=""
+for _ in $(seq 1 20); do
+  out=$(curl -ks -X POST -H 'Authorization: Bearer smoke' -H 'Content-Type: application/json' -d '{}' \
+    -w '\n%{http_code}' "$GW/api/v1/events" || true)
+  if [ "$(echo "$out" | tail -n1)" = 429 ]; then got429=$(echo "$out" | head -n1); break; fi
+done
+echo "$got429" | grep -q '"code":"RATE_LIMITED"' && pass "nginx: rate limit answers 429 RATE_LIMITED" \
+  || fail "nginx: no 429 RATE_LIMITED after 20 rapid POST /api/v1/events"
+
 # 3. PostgreSQL: schema and seed (counts from db/schema-overview.md)
 q() { "${C[@]}" exec -T postgres sh -c 'psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' sh "$1"; }
 tables=$(q "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind in ('r','p') and not c.relispartition")
