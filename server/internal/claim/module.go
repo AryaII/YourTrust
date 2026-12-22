@@ -57,6 +57,8 @@ func Module(d Deps) httpx.Module {
 		idem:     &idempotency.Service{Pool: d.Pool, Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
 		accounts: d.Gates.Accounts,
 		limit:    &Limiter{Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
+		rdb:      d.Redis,
+		ns:       d.NS,
 	}
 	return httpx.Module{Name: "claim", Register: func(r *httpx.Routes) { h.routes(r, d.Gates) }}
 }

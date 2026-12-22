@@ -33,8 +33,40 @@
         "python": "test_fr_pl_1",
         "ts": "describe('FR-PL-1'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "596c4c66d0c276ca8d63a0906cef157cceadfe6d",
+        "tests": [
+          "TestFR_PL_1_ExactMatch_Integration",
+          "TestFR_PL_1_E26_ManyFoldedBindings_Integration",
+          "TestFR_PL_1_E26_AllFoldedIsMiss_Integration",
+          "TestFR_PL_1_RelatedByTitleAndSnippet_Integration",
+          "TestFR_PL_1_E29_BelowThresholdIsNone_Integration",
+          "TestFR_PL_1_E25_URLOnly_Integration",
+          "TestFR_PL_1_CacheAndNewBinding_Integration",
+          "TestFR_PL_1_CacheRaceKeepsNewBinding_Integration",
+          "TestFR_PL_1_E13_RedisDown_Integration",
+          "TestFR_PL_1_E13_DatabaseDown_Integration",
+          "TestFR_PL_1_PoolOfTwo_Integration",
+          "TestFR_PL_1_ExactMatch",
+          "TestFR_PL_1_E26_FoldedExactOmitted",
+          "TestFR_PL_1_Related",
+          "TestFR_PL_1_E29_BelowThresholdIsNone",
+          "TestFR_PL_1_E24_NoURL",
+          "TestFR_PL_1_E25_NoTitleNoSnippet",
+          "TestFR_PL_1_E56_Unverifiable",
+          "TestFR_PL_1_E13_DatabaseFails503",
+          "TestFR_PL_1_RedisDownFallsBackToPostgreSQL",
+          "TestFR_PL_1_GuestAndToken",
+          "TestFR_PL_1_Validation",
+          "TestFR_PL_1_SnippetNeverLogged",
+          "TestFR_PL_1_Chunks",
+          "TestFR_PL_1_URLNormalizeSharedCases",
+          "TestFR_PL_1_URLNormalizeWHATWG",
+          "TestFR_PL_1_URLNormalizeStripList"
+        ],
+        "journal": "docs/journal/entries/20261222-1500-b-content-lookup-trgm-chunks.md"
+      }
     },
     {
       "id": "FR-PL-2",
