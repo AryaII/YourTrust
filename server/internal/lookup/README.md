@@ -1,6 +1,6 @@
 # internal/lookup — URL lookup and page binding (agent B)
 
-Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), `docs/conventions.md` §9 (URL normalisation),
+Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventions.md` §9 (URL normalisation),
 `testdata/url_normalize.json` (CI-035: the rules and 70 cases shared with the extension and the web site).
 
 ## What exists
@@ -8,16 +8,49 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), `docs/conventions.md` §9 (URL n
 - `api.go`: `NormalizeURL(raw, strip)` → `NormalizedURL{URL, Host, URLHash, DomainHash}`, errors `ErrInvalidURL`,
   `ErrUnsupportedScheme`, `ErrTooLong` (their texts are the `error` values of the shared file). `strip` is
   `config_params lookup.strip_params` (nil = `DefaultStripParams`); keys starting with `utm_` are always removed.
-  Used by `claim.createClaim` for `source_url` (FR-CL-2).
+  Used by `claim.createClaim` for `source_url` (FR-CL-2). Also the `Claims` interface lookupClaims needs from module
+  claim (implemented by `claim.LookupReader`, wired in `cmd/api`), and `CacheKey` / `ForgetURL` for the cache below.
 - `urlnorm.go` does **not** use Go's `net/url`: the extension and the web site parse with the browser's WHATWG parser,
   and `url_hash` must be byte-identical on all three. It follows the WHATWG state machine for special schemes
   (any `/` or `\` before the host, `\` as a path separator, `.`/`..` segments, path and special-query percent-encode
   sets, host percent-decoded, numeric hosts as IPv4, IPv6 compressed) and `golang.org/x/net/idna` with the WHATWG
   "domain to ASCII" options (CI-B-002).
-- No routes yet: `lookupClaims` (FR-PL-1) and `bindClaimSource` (FR-PL-5) come in their own PRs.
+- **`lookupClaims`** (FR-PL-1, `POST /claims/lookup`, guests allowed through `auth.Optional`), in this order:
+  1. `lookup.unverifiable_domains` (E56): the domain hash of the page (the server's own hash of `url` when sent, else
+     `domain_hash`) on the list → `unverifiable`, `can_create` false, no database read. List entries are normalised
+     like a page host; a subdomain is not covered (CI-B-008 (2)).
+  2. Exact match (only with `url`): the claim ids bound to `url_hash` come from Redis `yt:lookup:<url_hash>` or from
+     `claim_sources`, then the not-folded claims among them from PostgreSQL, hottest 3 first (E26). All folded → miss.
+  3. Similar claims: the title and snippet are cut into chunks (`chunks.go`) and every chunk is matched against claim
+     titles with pg_trgm `%` (index `idx_claims_title_trgm`), threshold `lookup.similarity_threshold`, at most
+     `lookup.max_candidates` (≤ 5), best similarity first, ranks 1..n → `related`. Nothing at or over the threshold
+     (E29), or no title and no snippet (E25) → `none`.
+- **Why chunks.** `similarity(title, snippet)` of a 20-character claim title and a 500-character snippet is far under
+  any threshold even when the snippet contains the title. `word_similarity` finds it, but `title <% text` cannot use
+  the trigram index (the indexed column is the short side): 1.5 s per lookup on 100 000 claims, measured. One `%`
+  per sentence-sized chunk uses the index: about 90 ms on the same data in the worst case. At most 4 title chunks
+  (the whole title and its parts between ` - `, `|`, `_`) and 12 snippet chunks (sentences; long sentences cut at
+  commas, then into 40-character windows).
+- **Cache.** Only the list of bound claim ids is cached (10 min, an empty list 60 s, ±10% jitter): it changes only
+  when a binding is written, and every writer of `claim_sources` calls `ForgetURL` after its commit (`createClaim`
+  now; `bindClaimSource`, FR-PL-5, next). Folded state, counters and hot score are read from PostgreSQL on every
+  lookup. Redis down or slow (200 ms per call) → PostgreSQL only. No singleflight yet (NFR-CACHE).
+- **Errors.** 400 `VALIDATION_FAILED` per field (`domain_hash` pattern, `url` over 2048 characters or not http(s),
+  `title` over 200, `snippet` over 500 characters). A URL whose normalised form grows past 2048 characters is treated
+  as not sent (E24). A database or config error, or the 2 s lookup timeout, is 503 `SERVICE_UNAVAILABLE` (E13).
+- **Privacy.** The snippet and title are used for this query only: never stored, never logged, never echoed in an
+  error (`TestFR_PL_1_SnippetNeverLogged`).
+- No `bindClaimSource` yet (FR-PL-5, its own PR).
 
 ## Tests
 
-`TestFR_PL_1_URLNormalizeSharedCases` runs every case of `testdata/url_normalize.json` and checks that normalising
-twice changes nothing; `TestFR_PL_1_URLNormalizeWHATWG` has 35 inputs with the browser's result; 34 of them are now
-in the shared file too (CI-B-002), the 35th (`https://\xff.com`, invalid UTF-8) cannot be written in JSON; `TestFR_PL_1_URLNormalizeStripList` a custom strip list.
+- Unit (`lookup_test.go`, fake `Claims`): `TestFR_PL_1_ExactMatch`, `_E26_FoldedExactOmitted`, `_Related`,
+  `_E29_BelowThresholdIsNone`, `_E24_NoURL`, `_E25_NoTitleNoSnippet`, `_E56_Unverifiable`, `_E13_DatabaseFails503`,
+  `_RedisDownFallsBackToPostgreSQL`, `_GuestAndToken`, `_Validation`, `_SnippetNeverLogged`, `_Chunks`.
+- Integration (`cmd/api/lookup_integration_test.go`, production wiring): `TestFR_PL_1_ExactMatch_Integration`,
+  `_E26_AllFoldedIsMiss_`, `_RelatedByTitleAndSnippet_`, `_E29_BelowThresholdIsNone_`, `_E25_URLOnly_`,
+  `_CacheAndNewBinding_`, `_E13_RedisDown_`, `_E13_DatabaseDown_`, `_PoolOfTwo_Integration`.
+- URL normalisation: `TestFR_PL_1_URLNormalizeSharedCases` runs every case of `testdata/url_normalize.json` and checks
+  that normalising twice changes nothing; `TestFR_PL_1_URLNormalizeWHATWG` has 35 inputs with the browser's result;
+  34 of them are in the shared file too (CI-B-002), the 35th (`https://\xff.com`, invalid UTF-8) cannot be written in
+  JSON; `TestFR_PL_1_URLNormalizeStripList` a custom strip list.
