@@ -87,8 +87,24 @@
         "python": "test_fr_pl_2",
         "ts": "describe('FR-PL-2'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "3e3cc63",
+        "tests": [
+          "extension/src/sidepanel/App.test.tsx > FR-PL-2 > before voting the panel shows the evidence list only: no vote count, no percentage, no AI summary",
+          "extension/src/sidepanel/App.test.tsx > FR-PL-2 > asks for 3 evidence items and shows them as plain text",
+          "extension/src/sidepanel/App.test.tsx > FR-PL-2 > fewer than 3 shows what there is; none shows 「暂无证据」 with an entry to add one",
+          "extension/src/sidepanel/App.test.tsx > FR-PL-2 > a source link is offered only for http(s) addresses",
+          "extension/src/sidepanel/App.test.tsx > FR-PL-2 > E23 a browser page (chrome://, new tab) shows 「当前页面不支持查询」 and sends nothing",
+          "extension/src/sidepanel/App.test.tsx > FR-PL-2 > E23 a local file read by the content script is not looked up either",
+          "extension/src/sidepanel/deps.test.ts > FR-PL-2 > E23 a tab whose URL is not http(s) is refused before anything is injected",
+          "extension/src/sidepanel/deps.test.ts > FR-PL-2 > E23 Chrome refusing to inject into a browser page is the same case",
+          "extension/src/sidepanel/deps.test.ts > FR-PL-2 > other injection failures stay ordinary errors",
+          "extension/src/sidepanel/deps.test.ts > FR-PL-2 > an http(s) tab is read through the content script"
+        ],
+        "output": "cd extension && npx vitest run -t 'FR-PL-2' --reporter=verbose -> Tests 10 passed | 127 skipped (137); full suite: Test Files 6 passed (6), Tests 137 passed (137); lint, typecheck and build (check-build: ok) pass. Mocked at the fetch boundary against api/openapi.yaml types; not checked against the real server (CI-C-006: no host_permissions/CORS yet).",
+        "journal": "docs/journal/entries/20261223-0150-c-frontend-sidepanel-lookup.md"
+      }
     },
     {
       "id": "FR-PL-3",
