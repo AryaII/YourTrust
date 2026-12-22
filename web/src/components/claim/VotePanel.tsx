@@ -30,9 +30,14 @@ export function VotePanel({ claimId, detail }: { claimId: string; detail: ClaimD
   const [busy, setBusy] = useState<Intent | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const guest = status !== 'user';
-  if (!guest && !(detail.allowed_actions ?? []).includes('vote')) return null;
+  const guest = status === 'guest';
+  // While the session is being restored nobody is known yet: buttons are disabled, no login prompt.
+  const restoring = status === 'loading';
   const mine: MyVotes = detail.my_votes ?? { like: false, credibility: null };
+  const allowed = (detail.allowed_actions ?? []).includes('vote');
+  // A like on a folded claim can still be withdrawn (CI-B-003 (4)); only its author sees the claim.
+  const unlikeOnly = !guest && !restoring && !allowed && detail.claim.status === 'folded' && mine.like;
+  if (!guest && !restoring && !allowed && !unlikeOnly) return null;
   const creator = !guest && user?.id === detail.creator.id;
   const detailKey = ['claims', claimId, 'detail'];
   const path = { claim_id: claimId };
@@ -61,6 +66,9 @@ export function VotePanel({ claimId, detail }: { claimId: string; detail: ClaimD
         keys.done();
         const votes = r.data;
         qc.setQueryData<ClaimDetail>(detailKey, (old) => (old ? { ...old, my_votes: votes } : old));
+        // A summary request refused before the vote must not stay cached (FR-PL-3).
+        if (intent === 'credible' || intent === 'not_credible')
+          void qc.invalidateQueries({ queryKey: ['claims', claimId, 'ai-summary'] });
         await qc.invalidateQueries({ queryKey: detailKey });
         return;
       }
@@ -78,15 +86,15 @@ export function VotePanel({ claimId, detail }: { claimId: string; detail: ClaimD
   };
 
   const click = (intent: Intent) => guard('vote', () => void send(intent));
-  const disabled = busy !== null;
+  const disabled = busy !== null || restoring;
 
   return (
     <Space direction="vertical" data-testid="vote-buttons">
-      {!creator && !mine.credibility && (
+      {!creator && !unlikeOnly && !mine.credibility && (
         <Typography.Text type="secondary">投了可信度票后才能看到统计和 AI 总结</Typography.Text>
       )}
       <Space wrap>
-        {!creator && (
+        {!creator && !unlikeOnly && (
           <>
             <Button
               type={mine.credibility === 'credible' ? 'primary' : 'default'}

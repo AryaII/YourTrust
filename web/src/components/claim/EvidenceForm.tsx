@@ -53,9 +53,12 @@ export function EvidenceForm({ claimId, allowed }: { claimId: string; allowed: b
   const [done, setDone] = useState(false);
   /** `UploadFile.uid` → `object_key` of a file already uploaded. */
   const uploaded = useRef(new Map<string, string>());
+  /** Set synchronously on submit: Enter in a field submits too, and the button's `loading` does not stop that. */
+  const inFlight = useRef(false);
 
-  const guest = status !== 'user';
-  if (!guest && !allowed) return null;
+  const guest = status === 'guest';
+  const restoring = status === 'loading';
+  if (!guest && !restoring && !allowed) return null;
 
   if (!open) {
     return (
@@ -63,6 +66,7 @@ export function EvidenceForm({ claimId, allowed }: { claimId: string; allowed: b
         {done && <Alert type="success" showIcon message="证据已提交" data-testid="evidence-done" />}
         <Button
           type="primary"
+          disabled={restoring}
           onClick={() =>
             guard('other', () => {
               setDone(false);
@@ -90,6 +94,7 @@ export function EvidenceForm({ claimId, allowed }: { claimId: string; allowed: b
   };
 
   const onFinish = async (v: EvidenceFormValues) => {
+    if (inFlight.current) return;
     setAlert(null);
     // E31: a link or at least one material.
     const missing = evidenceSourceError(v.source_url, v.material_keys?.length ?? 0);
@@ -97,6 +102,7 @@ export function EvidenceForm({ claimId, allowed }: { claimId: string; allowed: b
       form.setFields([{ name: 'source_url', errors: [missing] }]);
       return;
     }
+    inFlight.current = true;
     setSubmitting(true);
     try {
       let materialKeys: string[];
@@ -134,6 +140,7 @@ export function EvidenceForm({ claimId, allowed }: { claimId: string; allowed: b
         setAlert(networkError().message);
       }
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
   };

@@ -1,6 +1,6 @@
 import { Alert, Button, Form, Input, Space } from 'antd';
 import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { api } from '../../api/client';
 import { networkError, toUiError } from '../../api/errors';
 import { applyFieldErrors } from '../../auth/formErrors';
@@ -23,13 +23,22 @@ export function CommentForm({ claimId, allowed }: { claimId: string; allowed: bo
   const [form] = Form.useForm<{ body?: string }>();
   const [submitting, setSubmitting] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
+  /** Set synchronously on submit, so a second submit while one is in flight sends nothing. */
+  const inFlight = useRef(false);
 
   if (status !== 'user') {
-    return <Button onClick={() => guard('comment', () => undefined)}>发表评论</Button>;
+    // While the session is restoring the button is disabled: no login prompt for a user about to be known.
+    return (
+      <Button disabled={status === 'loading'} onClick={() => guard('comment', () => undefined)}>
+        发表评论
+      </Button>
+    );
   }
   if (!allowed) return null;
 
   const onFinish = async (v: { body?: string }) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setAlert(null);
     setSubmitting(true);
     const body = { body: (v.body ?? '').trim() };
@@ -50,6 +59,7 @@ export function CommentForm({ claimId, allowed }: { claimId: string; allowed: bo
     } catch {
       setAlert(networkError().message);
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
   };
