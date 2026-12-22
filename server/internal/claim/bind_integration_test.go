@@ -415,14 +415,16 @@ func TestFR_PL_5_InvalidatesLookupCache_Integration(t *testing.T) {
 	ctx := context.Background()
 	key := lookup.CacheKey(n, norm.URLHash)
 	t.Cleanup(func() { _ = rdb.Del(ctx, key, lookup.GenKey(n, norm.URLHash)).Err() })
+	seen := map[string]bool{}
 	for i := range 2 {
 		require.NoError(t, rdb.Set(ctx, key, "[]", time.Minute).Err())
 		require.Equal(t, http.StatusOK, h.bind(u, c, bindBody(page)).Code)
 		exists, err := rdb.Exists(ctx, key).Result()
 		require.NoError(t, err)
 		require.Zero(t, exists, "confirm %d deleted the cached list", i+1)
-		gen, err := rdb.Get(ctx, lookup.GenKey(n, norm.URLHash)).Int()
+		gen, err := rdb.Get(ctx, lookup.GenKey(n, norm.URLHash)).Result()
 		require.NoError(t, err)
-		require.Equal(t, i+1, gen)
+		require.False(t, seen[gen], "confirm %d set a new generation (a fresh ULID, never a repeat)", i+1)
+		seen[gen] = true
 	}
 }

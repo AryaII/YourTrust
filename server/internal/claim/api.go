@@ -88,7 +88,7 @@ func (NoMaterials) DownloadURL(context.Context, string) (string, error) {
 // PageCacheKey is the Redis key of the cached claim page of claimID (yt:claim:<id>, conventions §9; NFR-CACHE).
 func PageCacheKey(n ns.NS, claimID string) string { return n.RedisKey("claim", claimID) }
 
-// PageGenKey is the Redis key of the page generation of claimID (yt:claim:gen:<id>). ForgetClaim increments it; a
+// PageGenKey is the Redis key of the page generation of claimID (yt:claim:gen:<id>). PageCache.Forget sets it to a fresh ULID; a
 // reader writes its PostgreSQL result back only while the generation is the one it saw before reading.
 func PageGenKey(n ns.NS, claimID string) string { return n.RedisKey("claim", "gen", claimID) }
 
@@ -109,7 +109,7 @@ type PageCache struct {
 // forgetTimeout bounds one invalidation; it runs on a context the client cannot cancel.
 const forgetTimeout = 500 * time.Millisecond
 
-// Forget drops the cached page of claimID (generation increment and delete in one MULTI).
+// Forget drops the cached page of claimID (new generation and delete in one MULTI).
 func (p PageCache) Forget(ctx context.Context, claimID string) {
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), forgetTimeout)
 	defer cancel()

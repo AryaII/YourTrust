@@ -22,6 +22,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 
 	"github.com/AryaII/yourtrust/server/internal/claim/claimdb"
+	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
@@ -195,15 +196,17 @@ if g ~= ARGV[1] then return 0 end
 redis.call("SET", KEYS[1], ARGV[2], "PX", ARGV[3])
 return 1`)
 
-// forgetClaim increments the generation of claimID and deletes its cached page in one MULTI. nil client: no-op.
+// forgetClaim sets the generation of claimID to a fresh ULID and deletes its cached page in one MULTI. nil client:
+// no-op. A fresh ULID, not INCR: after the generation key expired, INCR would start again at "1" and a reader that
+// saw "1" just before the expiry would pass the compare-and-set with a page read before this write (ABA).
 func forgetClaim(ctx context.Context, rdb *goredis.Client, n ns.NS, claimID string) error {
 	if rdb == nil {
 		return nil
 	}
+	gen := ids.NewULID()
 	return boundedRedis(ctx, forgetTimeout, func(ctx context.Context) error {
 		_, err := rdb.TxPipelined(ctx, func(p goredis.Pipeliner) error {
-			p.Incr(ctx, PageGenKey(n, claimID))
-			p.Expire(ctx, PageGenKey(n, claimID), PageGenTTL)
+			p.Set(ctx, PageGenKey(n, claimID), gen, PageGenTTL)
 			p.Del(ctx, PageCacheKey(n, claimID))
 			return nil
 		})
@@ -226,8 +229,9 @@ var errRedisSlow = errors.New("redis did not answer in time")
 //
 // The goroutine sends its result before it cancels, so when the deadline channel is closed the result, if any, is
 // already in done: a finished call is never reported as slow (TestNfrCache_BoundedRedisNeverTimesOutAFinishedCall).
-func boundedRedis(ctx context.Context, d time.Duration, fn func(context.Context) error) error {
-	ctx, cancel := context.WithTimeout(ctx, d)
+// When the caller's own context ended first, its error is returned, not errRedisSlow (Redis is not to blame).
+func boundedRedis(parent context.Context, d time.Duration, fn func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(parent, d)
 	done := make(chan error, 1)
 	go func() {
 		defer cancel()
@@ -241,6 +245,9 @@ func boundedRedis(ctx context.Context, d time.Duration, fn func(context.Context)
 		case err := <-done:
 			return err
 		default:
+			if err := parent.Err(); err != nil {
+				return err
+			}
 			return errRedisSlow
 		}
 	}
@@ -261,37 +268,41 @@ type flightCall[T any] struct {
 	dups int // callers that joined; read by tests
 }
 
-// do runs fn once for key while a call of key is in flight; the others wait for its result.
+// do runs fn once for key while a call of key is in flight; the others wait for its result. fn runs in its own
+// goroutine, so every caller, the first one included, stops waiting when its own context ends while the call goes on
+// for the others (fn bounds itself). A panic in fn becomes an error for every caller instead of a hang.
 func (g *flight[T]) do(ctx context.Context, key string, fn func() (T, error)) (T, error) {
 	g.mu.Lock()
 	if g.calls == nil {
 		g.calls = map[string]*flightCall[T]{}
 	}
-	if c, ok := g.calls[key]; ok {
+	c, ok := g.calls[key]
+	if ok {
 		c.dups++
-		g.mu.Unlock()
-		select {
-		case <-c.done:
-			return c.val, c.err
-		case <-ctx.Done():
-			var zero T
-			return zero, ctx.Err()
-		}
+	} else {
+		c = &flightCall[T]{done: make(chan struct{})}
+		g.calls[key] = c
+		go g.run(key, c, fn)
 	}
-	c := &flightCall[T]{done: make(chan struct{})}
-	g.calls[key] = c
 	g.mu.Unlock()
+	select {
+	case <-c.done:
+		return c.val, c.err
+	case <-ctx.Done():
+		var zero T
+		return zero, ctx.Err()
+	}
+}
 
+func (g *flight[T]) run(key string, c *flightCall[T], fn func() (T, error)) {
 	defer func() {
-		if r := recover(); r != nil { // waiters get an error instead of hanging; the panic goes on
-			c.err = fmt.Errorf("flight %s: panic: %v", key, r)
-			g.finish(key, c)
-			panic(r)
+		if r := recover(); r != nil {
+			var zero T
+			c.val, c.err = zero, fmt.Errorf("flight %s: panic: %v", key, r)
 		}
 		g.finish(key, c)
 	}()
 	c.val, c.err = fn()
-	return c.val, c.err
 }
 
 func (g *flight[T]) finish(key string, c *flightCall[T]) {

@@ -147,12 +147,14 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
     marker, so repeating it does not reach PostgreSQL. No Bloom filter: ids are ULIDs, checked first.
   - *Breakdown*: concurrent misses of one entry in one process share one PostgreSQL read (`flight`, a small
     singleflight; the flight key includes the generation, so a request that starts after an invalidation never joins
-    a read that started before it). The shared read runs on a context no single caller can cancel (2 s bound); a waiter
-    whose request ends stops waiting.
+    a read that started before it). The shared read runs in its own goroutine on a context no single caller can cancel,
+    bounded to 2 s (`pageLoadTimeout`, like lookup's budget; a read that queues longer for a pool connection fails
+    every caller that joined it, with 500); every caller, the first included, stops waiting when its own request ends.
+    A panic in the read becomes an error for all callers.
   - *Invalidation*: every write that changes the page calls `PageCache.Forget` after its commit and before it answers:
     `castVote`, `removeLike` (module vote, through `cmd/api`'s `votePages`), `createComment`, `createEvidence`,
     `bindClaimSource`; a replay forgets too (heals an attempt that committed but died before its delete). Forget
-    increments `yt:claim:gen:<id>` (TTL 1 h) and deletes the entry in one `MULTI`; a reader reads entry and generation
+    sets `yt:claim:gen:<id>` to a fresh ULID (TTL 1 h; not INCR, which restarts at 1 after the key expires: ABA) and deletes the entry in one `MULTI`; a reader reads entry and generation
     in one `MGET` and writes back with a Lua compare-and-set, so a page read before a commit is never stored after it.
     Folding (P1, moderation) must call it too. A failed delete is logged and left to the TTL (CI-B-010 (2)).
   - *Redis down or slow*: every call is bounded to 200 ms by `boundedRedis` (500 ms for Forget); the page is then read
@@ -215,11 +217,13 @@ folded claim, a fold after the pre-check, and a fold blocked by an open bind unt
 in `TestCI_B_001_BannedWritesRefused_Integration`.
 
 `go test -run TestNfrCache ./internal/claim/ ./internal/lookup/` (add `-tags integration` for the PostgreSQL and Redis
-ones): unit: `boundedRedis` never reports a finished call as slow (20 000 runs; the race fixed in this PR), the single
-flight (50 callers one call, keys independent, a waiter leaving on its context, a panic releasing waiters), jitter
-within ±10%, Forget bounded on a hanging Redis, lookup on a hanging Redis answering within its 300 ms budget;
+ones): unit: `boundedRedis` never reports a finished call as slow (20 000 runs; the race fixed in this PR) and returns
+the caller's own context error, the single flight (50 callers one call, keys independent, a waiter and the leader
+leaving on their context, a panic releasing everyone), jitter within ±10%, Forget bounded on a hanging Redis, lookup
+on a hanging Redis answering within its 300 ms budget;
 integration: a guest hit with no PostgreSQL read and a TTL of 60 s ±10%, the viewer's own part not cached, 50 parallel
-misses → 1 load, an unknown id loaded once (marker 30 s ±10%), TTLs spread, a stale write-back refused after a
+misses → 1 load, an unknown id loaded once (marker 30 s ±10%), TTLs spread, the generation a fresh ULID that never
+repeats after the key expires (ABA), a stale write-back refused after a
 concurrent Forget, a folded page from the cache only for its author, E35 with Redis refusing and with Redis hanging,
 the 90% hit rate, comment/evidence/binding invalidating a cached page, pool of 2 with 12 readers and 12 commenters.
 `cmd/api`: `TestNfrCache_VoteInvalidatesCachedPage_Integration` (castVote, its replay and removeLike on a cached page,

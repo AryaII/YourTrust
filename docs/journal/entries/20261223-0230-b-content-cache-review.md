@@ -1,0 +1,10 @@
+# 缓存评审：INCR 代数号过期后会重复（ABA）；单飞领头请求不能随自己的请求退出 / Cache review: an INCR generation repeats after expiry (ABA); the single-flight leader could not leave with its request
+- agent: b-content
+- feature: NFR-CACHE (FR-CL-4 5 s; FR-PL-1 lookup cache)
+- type: bug
+- context（中）：NFR-CACHE PR 的独立评审（AGENTS.md 规则 10），没有阻断或重大问题，2 个次要、4 个细节。/ (EN) The clean-context review of the NFR-CACHE PR (AGENTS.md rule 10): no blockers or majors, 2 minor findings and 4 nits.
+- bug 1（中）：代数键 TTL 1 小时、用 `INCR` 生成；键过期后 `INCR` 又从 "1" 开始，过期前读到 "1" 的读者能通过比较，把旧页写回（最多 60 秒）。lookup 的绑定缓存（FR-PL-1）有同样的问题。改为每次删除时 `SET` 一个新 ULID。/ (EN) The generation key lives 1 h and was made with `INCR`; after it expired, `INCR` restarted at "1", so a reader that saw "1" just before could pass the check and store an old page (up to 60 s). lookup's binding cache (FR-PL-1) had the same flaw. Now each delete `SET`s a fresh ULID.
+- bug 2（中）：领头请求在自己的 goroutine 里执行加载，请求被取消后仍要等满 2 秒。改为加载在独立 goroutine 里跑，所有调用者（包括领头）都可以按自己的 ctx 退出；panic 变成错误，不再让进程崩溃。/ (EN) The leader ran the load on its own goroutine and still waited the full 2 s after its request was cancelled. The load now runs in its own goroutine; every caller, the leader included, leaves on its own ctx; a panic becomes an error instead of crashing the process.
+- 细节（中）：`boundedRedis` 在调用方 ctx 先结束时返回 `ctx.Err()`，不再误报 Redis 慢；`RequestHash` 出错的消息与 `Handle` 一致；CI-B-010 (3) 改正（`flight` 只在 claim）。缓存值不加版本号：键名按 conventions，字段变化最多影响 60 秒。/ (EN) Nits: `boundedRedis` returns `ctx.Err()` when the caller's ctx ended first, so Redis is not blamed; the `RequestHash` error now matches `Handle`; CI-B-010 (3) corrected (`flight` lives in claim only). No version in the cached value: the key follows conventions, and a field change affects at most 60 s.
+- result（中）：新增 `TestNfrCache_GenerationNeverRepeats_Integration`、`_FlightLeaderLeavesOnContextEnd`、`_BoundedRedisParentCancelled`；全部集成测试在 `-race` 下通过。/ (EN) Added `TestNfrCache_GenerationNeverRepeats_Integration`, `_FlightLeaderLeavesOnContextEnd`, `_BoundedRedisParentCancelled`; all integration tests pass under `-race`.
+- follow-up: none

@@ -210,6 +210,45 @@ func TestNfrCache_StaleWriteBackRejected_Integration(t *testing.T) {
 	require.EqualValues(t, 1, e.svc.PageStats().Hits, "cached after a quiet read")
 }
 
+// TestNfrCache_GenerationNeverRepeats_Integration (ABA, review of NFR-CACHE): a reader that saw generation g just
+// before the generation key expired must not pass the write-back check after a later Forget. With INCR the key would
+// restart at "1"; Forget writes a fresh ULID instead, so the stale page is refused.
+func TestNfrCache_GenerationNeverRepeats_Integration(t *testing.T) {
+	e := newCacheEnv(t, nil)
+	c, _ := e.claim(false)
+	ctx := context.Background()
+	pages := PageCache{Redis: e.rdb, NS: e.ns}
+	pages.Forget(ctx, c)
+	seen, err := e.rdb.Get(ctx, PageGenKey(e.ns, c)).Result()
+	require.NoError(t, err)
+	require.True(t, ids.ValidULID(seen), "generation %q is a ULID", seen)
+	ttl, err := e.rdb.TTL(ctx, PageGenKey(e.ns, c)).Result()
+	require.NoError(t, err)
+	require.True(t, ttl > 0 && ttl <= PageGenTTL)
+
+	var once sync.Once
+	e.votes.onStats = func() { // the reader holds generation `seen`; the key expires, then a vote commits and forgets
+		once.Do(func() {
+			require.NoError(t, e.rdb.Del(ctx, PageGenKey(e.ns, c)).Err())
+			e.like(c)
+			pages.Forget(ctx, c)
+		})
+	}
+	// Start the read with the generation `seen` and no entry, as a reader that ran just before the expiry.
+	d, err := e.svc.Detail(ctx, guest, c)
+	require.NoError(t, err)
+	require.Zero(t, d.Claim.VoteCount)
+	now, err := e.rdb.Get(ctx, PageGenKey(e.ns, c)).Result()
+	require.NoError(t, err)
+	require.NotEqual(t, seen, now)
+	n, err := e.rdb.Exists(ctx, PageCacheKey(e.ns, c)).Result()
+	require.NoError(t, err)
+	require.Zero(t, n, "the page read before the vote was not stored")
+	d, err = e.svc.Detail(ctx, guest, c)
+	require.NoError(t, err)
+	require.Equal(t, 1, d.Claim.VoteCount)
+}
+
 // TestNfrCache_FoldedFromCacheOnlyForAuthor_Integration: a folded claim's page is cached like any other, and the
 // visibility rule still runs per viewer: the author sees it, everyone else gets 404 (PRD 13 "仅作者和后台").
 func TestNfrCache_FoldedFromCacheOnlyForAuthor_Integration(t *testing.T) {

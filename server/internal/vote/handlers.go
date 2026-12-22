@@ -72,8 +72,8 @@ func (h *handlers) castVote(c *gin.Context) {
 		return
 	}
 	hash, err := idempotency.RequestHash(c.Request.Method, c.Request.URL.Path, body)
-	if err != nil {
-		httpx.WriteError(c, badBody("请求格式不正确"))
+	if err != nil { // the same error as idempotency.Handle
+		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON"}))
 		return
 	}
 	ctx := c.Request.Context()

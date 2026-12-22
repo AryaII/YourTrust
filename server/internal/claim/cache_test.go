@@ -94,14 +94,57 @@ func TestNfrCache_FlightWaiterLeavesOnContextEnd(t *testing.T) {
 	require.ErrorIs(t, <-leader, boom)
 }
 
-// TestNfrCache_FlightPanicReleasesWaiters: a panic in the shared call reaches the leader, and the waiters get an
-// error instead of hanging forever.
+// TestNfrCache_FlightLeaderLeavesOnContextEnd: the caller that started the call also stops waiting when its own
+// request ends (review of NFR-CACHE); the call goes on and a waiter that joined later still gets its result.
+func TestNfrCache_FlightLeaderLeavesOnContextEnd(t *testing.T) {
+	var g flight[int]
+	release := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	leader := make(chan error, 1)
+	go func() {
+		_, err := g.do(ctx, "k", func() (int, error) { <-release; return 5, nil })
+		leader <- err
+	}()
+	require.Eventually(t, func() bool {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return g.calls["k"] != nil
+	}, time.Second, time.Millisecond)
+	waiter := make(chan int, 1)
+	go func() {
+		v, _ := g.do(context.Background(), "k", func() (int, error) { return 0, nil })
+		waiter <- v
+	}()
+	require.Eventually(t, func() bool { return g.waiting("k") == 1 }, time.Second, time.Millisecond)
+	cancel()
+	select {
+	case err := <-leader:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("the leader waits for the call after its request ended")
+	}
+	close(release)
+	require.Equal(t, 5, <-waiter)
+}
+
+// TestNfrCache_BoundedRedisParentCancelled: a caller whose own context ends gets its context error, not
+// errRedisSlow, so the log does not blame Redis.
+func TestNfrCache_BoundedRedisParentCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := boundedRedis(ctx, time.Second, func(ctx context.Context) error { <-ctx.Done(); time.Sleep(10 * time.Millisecond); return nil })
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+// TestNfrCache_FlightPanicReleasesWaiters: a panic in the shared call becomes an error for every caller, the first
+// one included, instead of a hang or a crash of the process.
 func TestNfrCache_FlightPanicReleasesWaiters(t *testing.T) {
 	var g flight[int]
 	release := make(chan struct{})
+	first := make(chan error, 1)
 	go func() {
-		defer func() { _ = recover() }()
-		_, _ = g.do(context.Background(), "k", func() (int, error) { <-release; panic("load failed") })
+		_, err := g.do(context.Background(), "k", func() (int, error) { <-release; panic("load failed") })
+		first <- err
 	}()
 	require.Eventually(t, func() bool {
 		g.mu.Lock()
@@ -121,6 +164,7 @@ func TestNfrCache_FlightPanicReleasesWaiters(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the waiter hangs")
 	}
+	require.ErrorContains(t, <-first, "panic")
 }
 
 // TestNfrCache_JitterWithinTenPercent: TTLs are spread over ±10% (avalanche guard, conventions §9), so entries

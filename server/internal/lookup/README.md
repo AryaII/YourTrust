@@ -35,7 +35,7 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
 - **Cache.** Only the list of bound claim ids is cached (10 min, an empty list 60 s, ±10% jitter; at most 100 ids,
   unfolded and hottest first): it changes only when a binding is written. Every writer of `claim_sources` calls
   `ForgetURL` after its commit and before it answers (`createClaim` and `bindClaimSource`).
-  `ForgetURL` increments the generation `yt:lookup:gen:<url_hash>` (TTL 1 h) and deletes the entry in one MULTI; a
+  `ForgetURL` sets the generation to a fresh ULID (not INCR, which restarts at 1 after expiry: ABA) `yt:lookup:gen:<url_hash>` (TTL 1 h) and deletes the entry in one MULTI; a
   lookup reads entry and generation in one `MGET` and writes its PostgreSQL result back with a Lua compare-and-set
   that stores it only if the generation has not moved. So a lookup that read the bindings just before a commit
   cannot put the old list back (`TestFR_PL_1_CacheRaceKeepsNewBinding_Integration`). Folded state, counters and hot
