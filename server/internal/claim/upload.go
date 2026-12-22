@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
@@ -95,6 +96,13 @@ func (h *handlers) presignUpload(c *gin.Context) {
 	}
 	if h.svc.Uploads == nil {
 		httpx.WriteError(c, errUploadsUnavailable)
+		return
+	}
+	// CI-B-007 (4): 30 links per user per hour. Only a request that would get a link counts: an invalid body or a
+	// missing object store does not use up the user's quota. The slot is taken before signing, so the rare failed
+	// signing (local, no network) still uses one; giving it back would let parallel requests pass the limit.
+	if ok, wait := h.limit.Allow(c.Request.Context(), "presign", p.UserID, PresignPerHour, time.Hour); !ok {
+		httpx.WriteError(c, yterr.ErrRateLimited.WithHeader("Retry-After", RetryAfter(wait)))
 		return
 	}
 	up, err := h.svc.Uploads.PresignUpload(c.Request.Context(), p.UserID, in.Mime, in.Size)

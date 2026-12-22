@@ -78,6 +78,16 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   `us-east-1`) and path-style lookup, so signing never sends a request. `cmd/api/materials.go` reads the variables
   (`platform/config` holds only the endpoint, CI-B-007); without endpoint and credentials it wires `NoMaterials` and
   no `Uploader`: materials are refused and `presignUpload` answers 503 (degrade, architecture 11.3).
+- **Rate limit on `presignUpload`** (`ratelimit.go`, owner decision on CI-B-007 (4)): 30 links per user in any 60
+  minutes (`PresignPerHour`; no `config_params` key yet). `Limiter` is a sliding window: one Redis Lua script on the
+  ZSET `yt:<ns>:rl:presign:<user_id>` prunes, counts and records atomically, so parallel requests at the limit let
+  exactly N through on every API instance. The TTL is exactly one window, without the ±10% jitter of conventions §10
+  (a shorter TTL would drop requests that still count). Time is the app clock (fake in tests), not Redis `TIME`. Over the limit: 429 `RATE_LIMITED` with `Retry-After` (seconds
+  until the oldest link leaves the window). Only a request that would get a link counts (not a 400 body or a 503 store).
+  Redis absent or failing: an in-process window with half the limit (15, per instance; architecture 11.3, stricter on
+  writes; each entry keeps its own window; the warning is logged at most once a minute; a request whose client has
+  gone is refused and not counted). The slot is taken before signing. The limiter is generic (`Allow(action, subject, limit, window)`); CI-B-007 proposes moving it to `platform/`
+  so votes and page binding use the same one.
 - **One object, one evidence item** (CI-B-006 (5), migration `0003`): `uq_evidence_materials_object_key`. A second
   use, also by two racing requests that both passed `Verify`, is 400 `material_used` on `material_keys`. The
   migration keeps duplicate rows that development databases already hold: the oldest row per key keeps it, the others
@@ -113,3 +123,10 @@ same link is 412 and the first file stays), refusals (disguised HTML, SVG, empty
 `TestFR_CL_5_EvidenceProductionWiring_Integration` (no store: materials refused, presign 503),
 `TestFR_CL_5_MaterialsProductionWiring_Integration` (MinIO from the variables) and `createEvidence`,
 `presignUpload` in `TestCI_B_001_BannedWritesRefused_Integration`.
+
+`go test -run TestNfrSec_PresignRateLimit ./internal/claim/` (CI-B-007 (4)): unit (no Redis): the sliding window at
+the in-process limit, `Retry-After`, a failing Redis falling back to 15 with 429, bad bodies and 503 not counted, 50
+parallel requests → exactly 15, two actions with different windows sharing the in-process map, a cancelled request not
+counted, the outage warning throttled. With `-tags integration` and the real Redis: 50 parallel requests → exactly 30, the rest
+429 with `Retry-After: 3600`, another user unaffected, room again after an hour; two limiters (two instances) share one
+count and the key has a TTL of one window.
