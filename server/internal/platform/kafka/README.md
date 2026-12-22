@@ -35,10 +35,16 @@ Jobs that use it (`cmd/worker`, registered from `init`): `outbox-relay` (`relay_
 ## Limits (see CI-D-002)
 
 - Plain pgx SQL, not sqlc (`sqlc.yaml` is not this package's file; no `sqlc` binary in the sandbox).
-- Order is `seq` (migration 0004, CI-D-002 (7)); before 0004 it was `created_at, ctid`. `seq` is taken at INSERT,
-  after the writer holds the business row lock, so one aggregate's rows are relayed in the order of its changes even
-  when the later transaction began first (`created_at` is that transaction's start). Across different aggregates
-  `seq` order is not commit order, and nothing needs it to be: Kafka orders per key only.
+- Order is `seq` (migration 0004, CI-D-002 (7)); before 0004 it was `created_at, ctid`. `seq` is taken at INSERT.
+  When the writers hold an exclusive lock on the aggregate row (bounty: `FOR UPDATE` or a versioned `UPDATE`), one
+  aggregate's rows are relayed in the order of its changes, even when the later transaction began first
+  (`created_at` is that transaction's start). Writers that only take `FOR SHARE` (`vote.cast`,
+  `evidence.submitted`, `comment.created` on the claims row) do not block each other: their rows go out in commit
+  order, which can differ from `seq` order. Those events do not depend on each other's order.
+- Two cases from before 0004 can still put one key out of order: a row whose headers do not decode stays pending
+  while later rows of its key in the same batch are sent, and an oversize row is skipped while later rows of its key
+  go out. Both are rows the outbox writer never produces; holding back the rest of such a key is left for M5 with
+  the DLQ.
 - A single row over 900 KiB is never claimed (ERROR log, left pending); a row whose headers do not decode fails
   alone. Neither stalls the other rows. A metadata error for one topic still fails the whole batch.
 - `outbox_events` rows marked `sent` are never deleted yet (index `idx_outbox_sent_cleanup` is ready for a cleanup job).

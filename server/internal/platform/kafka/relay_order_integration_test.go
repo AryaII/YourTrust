@@ -43,6 +43,7 @@ func TestNfrMq_RelayOrdersOneAggregateBySeqNotTxStart_Integration(t *testing.T) 
 
 	early, err := pool.Begin(ctx)
 	require.NoError(t, err)
+	defer func() { _ = early.Rollback(ctx) }()
 	firstID, err := w.Write(ctx, early, ev(1))
 	require.NoError(t, err)
 	require.NoError(t, early.Commit(ctx))
