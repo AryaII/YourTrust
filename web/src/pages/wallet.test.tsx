@@ -1,4 +1,4 @@
-import { configure, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
 import { topupAmountError } from '../lib/points';
@@ -8,8 +8,6 @@ import { apiError, json, mockFetch, tokenPair, type Call, type Handler } from '.
 import { renderApp, resetAll } from '../test/renderApp';
 
 beforeEach(resetAll);
-// Full-page tests under jsdom are slow: async queries wait up to 5 s.
-configure({ asyncUtilTimeout: 5000 });
 
 const WALLET = 'GET /api/v1/wallet';
 const LEDGER = 'GET /api/v1/wallet/ledger';
