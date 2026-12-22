@@ -1,4 +1,4 @@
-import { configure, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
 import { CLAIM_ID, comment, detail, evidence, page } from '../test/claims';
@@ -6,9 +6,6 @@ import { apiError, json, mockFetch, tokenPair, USER, type Call, type Handler } f
 import { renderApp, resetAll } from '../test/renderApp';
 
 beforeEach(resetAll);
-
-// Ant Design forms validate asynchronously and are slow under jsdom: async queries wait up to 5 s.
-configure({ asyncUtilTimeout: 5000 });
 
 const DETAIL = `GET /api/v1/claims/${CLAIM_ID}`;
 const EVIDENCES = `GET /api/v1/claims/${CLAIM_ID}/evidences`;

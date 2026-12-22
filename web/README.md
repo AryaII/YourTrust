@@ -14,6 +14,7 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
 | `src/components/claim/`                           | claim page writes: `VotePanel`, `EvidenceForm`, `CommentForm`, `AiSummaryCard` (see below)                                             |
 | `src/lib/evidenceRules.ts`, `src/lib/upload.ts`   | evidence and comment field rules (E31); material upload (presign, then PUT to the object store)                                        |
 | `src/lib/intentKey.ts`                            | `useIntentKey()`: one `Idempotency-Key` per request body until it succeeds                                                             |
+| `src/lib/points.ts`, `src/lib/bountyLabels.ts`    | top-up and publish rules (E42, E45, E46, E1 cost shown with the 20 % hold); bounty state and mode labels                               |
 | `src/components/AppLayout.tsx`                    | site shell: top navigation, personal entry (「访客 xxxxxx」 for a guest, nickname menu with logout for a user)                         |
 | `src/api/schema.d.ts`                             | **generated** by `npm run gen:api` (`make gen`); do not edit                                                                           |
 | `src/api/client.ts`                               | `api` (typed client with the session's fetch), `session`, `makeClient`, error-body guard                                               |
@@ -86,6 +87,37 @@ the telemetry enum has no evidence trigger, CI-C-003). Every POST carries an `Id
   the server sets `ai_summary_available`); before that nothing is requested or shown (E58), and a 403 is treated
   the same way. Any failure shows 「AI 暂不可用」 while the rest of the page works (E57). Plain text, with the
   evidence count and the note 「AI 只整理证据，不判断说法真假。」
+
+## Wallet, top-up and bounties (FR-AC-3, FR-BT-1)
+
+Points are whole numbers everywhere; every amount is integer arithmetic (`src/lib/points.ts`). Number inputs have
+no `min`, `max` or `precision`: Ant Design's `InputNumber` would silently change 9 to 10 or 10.5 to 11 on blur,
+so the value stays as typed and the field rule refuses it.
+
+- `/wallet` (login only): available and frozen points (`getWallet`), entries to top up and to publish, and the
+  ledger (`listLedger`) newest first with 「加载更多」. Accounts are credit-normal (conventions §3): a credit is
+  `+`, a debit `−`; each line says 可用 or 冻结.
+- `/wallet/topup` (login only): quick tiers 10, 50, 100, 500 CNY (default 100) or another whole amount 10 to 5000
+  (E42); 1 CNY = 10 points. 「确认支付」 calls `createTopup` with an `Idempotency-Key` and is disabled until the
+  answer. The order id goes into `?order=`; the page shows 「去支付」 (the order's `pay_url`, resolved against this
+  site, http(s) only, new tab) and reads `getTopup` every 3 s while `pending`, also in a background tab (the user
+  is paying in the gateway tab). `paid` → 「已到账 N 积分」 and the wallet is read again; `closed` → 「订单已关闭」,
+  nothing credited (E44). The website never calls `topupCallback`: it is signed with the gateway secret, which only
+  the server side holds. The gateway page behind `pay_url` does not exist yet (CI-038 (1), CI-C-004).
+- `/bounties` (guests too): 「待接单」 by default, newest first, 20 per page; filter by state (`?status=`, `all` for
+  every state) and domain (`?domain=`). Cards: claim title cut at 40 characters, reward, deadline, domain,
+  threshold, state, mode, poster. A card opens `/bounties/:id` (login only: a guest gets the prompt, trigger
+  `bounty_detail`). No bounty → 「暂无悬赏」 and 「发布悬赏」.
+- `/bounties/new` (login only): the claim from `?claim_id=` (the claim page's 「发悬赏」, shown when
+  `allowed_actions` has `create_bounty`; a guest gets the prompt, trigger `bounty`) or picked by keyword search.
+  Acceptance criteria 10 to 500, reward 10 to 10000 (E45), deadline 24 h to 30 days ahead, default 72 h (E46,
+  `datetime-local` in the browser's time zone, sent as UTC), mode human (default) or UTrust AI, optional threshold
+  0 to 100 (empty → the server's tier). The cost line shows reward + 1 fee + floor(reward × 20 / 100) hold (human
+  only, CI-022) against `available` (read fresh); a cost above it is only a warning, because the fee and the hold
+  rate are server parameters mirrored here for display (CI-C-004 (4)): the server alone decides E1. The server's
+  409 `INSUFFICIENT_BALANCE` (E1, E48) shows its `required` and `available` with a top-up link; 429
+  `DAILY_PUBLISH_LIMIT` (E47) its message. One `Idempotency-Key` per content. Records `bounty_form_opened` with
+  `entry` from `?from=` (`claim_page`, `hall`, `wallet`, else `direct`). On success it opens the new bounty.
 
 ## Guest gate (FR-AC-8)
 

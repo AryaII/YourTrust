@@ -1,6 +1,106 @@
-import { Placeholder } from '../components/Placeholder';
+import { Button, Card, Empty, List, Space, Spin, Statistic, Tag, Typography } from 'antd';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
+import { api } from '../api/client';
+import { unwrap } from '../api/query';
+import type { components } from '../api/schema';
+import { QueryError } from '../components/QueryError';
+import { formatTime } from '../lib/time';
 
-/** Route `/wallet` — empty in Phase 0 (agent C fills it). */
+type LedgerEntry = components['schemas']['LedgerEntryView'];
+
+const PAGE_SIZE = 20;
+
+/**
+ * A ledger line for the user (docs/conventions.md §3): every account is credit-normal, so a credit adds to the
+ * account and a debit takes from it. Amounts are integers; the description is the server's plain text.
+ */
+function LedgerItem({ e }: { e: LedgerEntry }) {
+  const plus = e.direction === 'credit';
+  return (
+    <List.Item data-testid="ledger-entry">
+      <Space direction="vertical" size={0} style={{ flex: 1 }}>
+        <Typography.Text>{e.description}</Typography.Text>
+        <Typography.Text type="secondary">{formatTime(e.created_at)}</Typography.Text>
+      </Space>
+      <Space>
+        <Tag>{e.account_kind === 'frozen' ? '冻结' : '可用'}</Tag>
+        <Typography.Text strong type={plus ? 'success' : 'danger'} data-testid="ledger-amount">
+          {`${plus ? '+' : '−'}${e.amount}`}
+        </Typography.Text>
+      </Space>
+    </List.Item>
+  );
+}
+
+/**
+ * Route `/wallet` (FR-AC-3, login only): available and frozen points, the entries to top up and to publish a
+ * bounty, and the ledger newest first with 「加载更多」. Points are always whole numbers.
+ */
 export default function WalletPage() {
-  return <Placeholder title="钱包" route="/wallet" />;
+  const navigate = useNavigate();
+  const wallet = useQuery({
+    queryKey: ['wallet'],
+    queryFn: () => unwrap(api.GET('/api/v1/wallet')),
+  });
+  const ledger = useInfiniteQuery({
+    queryKey: ['wallet', 'ledger'],
+    queryFn: ({ pageParam }) =>
+      unwrap(
+        api.GET('/api/v1/wallet/ledger', { params: { query: { page: pageParam, page_size: PAGE_SIZE } } }),
+      ),
+    initialPageParam: 1,
+    getNextPageParam: (last) => (last.has_more ? last.page + 1 : undefined),
+  });
+  const entries = ledger.data?.pages.flatMap((p) => p.items) ?? [];
+
+  return (
+    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+      <Card title="我的积分">
+        {wallet.isPending ? (
+          <Spin />
+        ) : wallet.isError ? (
+          <QueryError error={wallet.error} onRetry={() => void wallet.refetch()} />
+        ) : (
+          <Space size="large" wrap>
+            <Statistic
+              title="可用积分"
+              value={wallet.data.available}
+              groupSeparator=""
+              data-testid="available"
+            />
+            <Statistic title="冻结积分" value={wallet.data.frozen} groupSeparator="" data-testid="frozen" />
+            <Space>
+              <Button type="primary" onClick={() => navigate('/wallet/topup')}>
+                充值
+              </Button>
+              <Button onClick={() => navigate('/bounties/new?from=wallet')}>发布悬赏</Button>
+            </Space>
+          </Space>
+        )}
+        <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
+          冻结积分是发布悬赏时冻结的赏金和补偿金，悬赏结束后按结果结算或解冻。
+        </Typography.Paragraph>
+      </Card>
+      <Card title="积分流水" data-testid="ledger">
+        {ledger.isPending ? (
+          <Spin />
+        ) : ledger.isError && entries.length === 0 ? (
+          <QueryError error={ledger.error} onRetry={() => void ledger.refetch()} />
+        ) : entries.length === 0 ? (
+          <Empty description="还没有积分流水" />
+        ) : (
+          <>
+            <List dataSource={entries} rowKey="id" renderItem={(e) => <LedgerItem e={e} />} />
+            {ledger.isError && <QueryError error={ledger.error} />}
+            {ledger.hasNextPage && (
+              <Button loading={ledger.isFetchingNextPage} onClick={() => void ledger.fetchNextPage()}>
+                加载更多
+              </Button>
+            )}
+          </>
+        )}
+      </Card>
+    </Space>
+  );
 }

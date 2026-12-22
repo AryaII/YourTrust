@@ -6,6 +6,7 @@ import type { components } from '../api/schema';
 import { asUiError, unwrap } from '../api/query';
 import { QueryError } from '../components/QueryError';
 import { AiSummaryCard } from '../components/claim/AiSummaryCard';
+import { BountyEntry } from '../components/claim/BountyEntry';
 import { CommentForm } from '../components/claim/CommentForm';
 import { EvidenceForm } from '../components/claim/EvidenceForm';
 import { VotePanel } from '../components/claim/VotePanel';
@@ -263,6 +264,7 @@ export default function ClaimDetailPage() {
           {d.sources_count !== undefined && (
             <Typography.Text type="secondary">关联网址 {d.sources_count}</Typography.Text>
           )}
+          <BountyEntry claimId={claimId} allowed={allowed.includes('create_bounty')} />
         </Space>
       </Card>
       <Card>
