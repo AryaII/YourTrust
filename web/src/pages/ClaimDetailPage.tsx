@@ -4,8 +4,11 @@ import { Link, useParams } from 'react-router-dom';
 import { api } from '../api/client';
 import type { components } from '../api/schema';
 import { asUiError, unwrap } from '../api/query';
-import { useRequireLogin, useSession } from '../auth/useSession';
 import { QueryError } from '../components/QueryError';
+import { AiSummaryCard } from '../components/claim/AiSummaryCard';
+import { CommentForm } from '../components/claim/CommentForm';
+import { EvidenceForm } from '../components/claim/EvidenceForm';
+import { VotePanel } from '../components/claim/VotePanel';
 import { DOMAIN_LABEL, verdictText } from '../lib/claimLabels';
 import { credibilityPercent } from '../lib/claimRules';
 import { formatTime } from '../lib/time';
@@ -55,36 +58,6 @@ function StatsBars({ stats }: { stats: ClaimStats }) {
         <Typography.Text strong>喜爱度</Typography.Text>
         <Typography.Paragraph>{stats.like_count} 人喜欢</Typography.Paragraph>
       </div>
-    </Space>
-  );
-}
-
-/**
- * Without a credibility vote the page shows the vote buttons and no number at all (FR-CL-3, spec 13.2 and 8.1).
- * A guest gets the login prompt (FR-AC-8, trigger `vote`). Casting votes comes with FR-CL-4 (web PR 3); until
- * then the buttons are shown but disabled for a signed-in user.
- */
-function VoteButtons({ detail }: { detail: ClaimDetail }) {
-  const { status } = useSession();
-  const guard = useRequireLogin();
-  const guest = status !== 'user';
-  if (!guest && !(detail.allowed_actions ?? []).includes('vote')) return null;
-  const click = () => guard('vote', () => undefined);
-  return (
-    <Space direction="vertical" data-testid="vote-buttons">
-      <Typography.Text type="secondary">投了可信度票后才能看到统计</Typography.Text>
-      <Space wrap>
-        <Button onClick={click} disabled={!guest}>
-          可信
-        </Button>
-        <Button onClick={click} disabled={!guest}>
-          不可信
-        </Button>
-        <Button onClick={click} disabled={!guest}>
-          喜欢
-        </Button>
-      </Space>
-      {!guest && <Typography.Text type="secondary">投票功能即将开放</Typography.Text>}
     </Space>
   );
 }
@@ -193,6 +166,7 @@ function PagedSection<T extends { id: string }>({
   query,
   empty,
   render,
+  form,
 }: {
   title: string;
   count: number;
@@ -200,10 +174,13 @@ function PagedSection<T extends { id: string }>({
   query: ReturnType<typeof usePaged<T>>;
   empty: string;
   render: (item: T) => JSX.Element;
+  /** The section's write form (evidence or comment), above the list. */
+  form?: JSX.Element;
 }) {
   const items = query.data?.pages.flatMap((p) => p.items) ?? [];
   return (
     <Card title={`${title}（${count}）`} data-testid={testId}>
+      {form && <div style={{ marginBottom: 16 }}>{form}</div>}
       {query.isPending ? (
         <Spin />
       ) : query.isError && items.length === 0 ? (
@@ -266,6 +243,7 @@ export default function ClaimDetailPage() {
 
   const d = detail.data;
   const c = d.claim;
+  const allowed = d.allowed_actions ?? [];
   return (
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
       {c.status === 'folded' && (
@@ -289,10 +267,12 @@ export default function ClaimDetailPage() {
       </Card>
       <Card>
         <Space direction="vertical" style={{ width: '100%' }}>
-          {d.stats ? <StatsBars stats={d.stats} /> : <VoteButtons detail={d} />}
+          {d.stats && <StatsBars stats={d.stats} />}
+          <VotePanel claimId={claimId} detail={d} />
           <MyVotes detail={d} />
         </Space>
       </Card>
+      <AiSummaryCard claimId={claimId} detail={d} />
       <PagedSection<Evidence>
         title="证据"
         count={c.evidence_count}
@@ -300,6 +280,7 @@ export default function ClaimDetailPage() {
         query={evidences}
         empty="暂无证据"
         render={(e) => <EvidenceItem e={e} />}
+        form={<EvidenceForm claimId={claimId} allowed={allowed.includes('add_evidence')} />}
       />
       <PagedSection<Comment>
         title="评论"
@@ -307,6 +288,7 @@ export default function ClaimDetailPage() {
         testId="comment-section"
         query={comments}
         empty="还没有评论"
+        form={<CommentForm claimId={claimId} allowed={allowed.includes('comment')} />}
         render={(x) => (
           <List>
             <CommentItem c={x} />
