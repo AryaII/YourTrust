@@ -85,7 +85,7 @@ Test names follow `test_pattern.go`: `TestFR_PL_1…`, `TestNfrSec…`, `TestNfr
 
 - Operations not listed above: `getUserProfile` (FR-AC-7), `judgeSameClaim` (M6, D), `getAiSummary` and E57, E58 (M3, D), `tipEvidence` (M5, A), `postEvents`, `presignUpload`, favourites, settings, notifications, certifications, and every bounty, wallet, arbitration, review, report, ticket and admin operation.
 - Material upload: no MinIO code and no Elasticsearch client. Evidence may carry material references; validate their shape only (E31, E52). If the contract needs more, record it in `docs/contract-issues.md`.
-- Kafka relay and consumers (M5). Where `events/topics.yaml` defines an event for your state change, write the outbox row in the same transaction through `platform/outbox`; you do not publish it.
+- Kafka consumers (M5). The Kafka relay and the ai-task-dispatcher are agent D's (a3) since 2026-12-22. Where `events/topics.yaml` defines an event for your state change, write the outbox row in the same transaction through `platform/outbox`; you do not publish it.
 
 ## How to build it
 
