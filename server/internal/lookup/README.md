@@ -33,7 +33,7 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
   commas, then into 40-character windows).
 - **Cache.** Only the list of bound claim ids is cached (10 min, an empty list 60 s, ±10% jitter; at most 100 ids,
   unfolded and hottest first): it changes only when a binding is written. Every writer of `claim_sources` calls
-  `ForgetURL` after its commit and before it answers (`createClaim` now; `bindClaimSource`, FR-PL-5, next).
+  `ForgetURL` after its commit and before it answers (`createClaim` and `bindClaimSource`).
   `ForgetURL` increments the generation `yt:lookup:gen:<url_hash>` (TTL 1 h) and deletes the entry in one MULTI; a
   lookup reads entry and generation in one `MGET` and writes its PostgreSQL result back with a Lua compare-and-set
   that stores it only if the generation has not moved. So a lookup that read the bindings just before a commit
@@ -45,7 +45,8 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
   as not sent (E24). A database or config error, or the 2 s lookup timeout, is 503 `SERVICE_UNAVAILABLE` (E13).
 - **Privacy.** The snippet and title are used for this query only: never stored, never logged, never echoed in an
   error (`TestFR_PL_1_SnippetNeverLogged`).
-- No `bindClaimSource` yet (FR-PL-5, its own PR).
+- **Binding** (`bindClaimSource`, FR-PL-5) is served by module `claim`, which owns `claim_sources`; see
+  `internal/claim/README.md`. It normalises with `NormalizeURL` and calls `ForgetURL` after every successful confirm.
 
 ## Tests
 

@@ -13,6 +13,7 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
 | `createClaim` | `POST /api/v1/claims` | `gates.Active()` (banned → 403 `ACCOUNT_BANNED`), `Idempotency-Key`. Title trimmed, 5–120 characters, no control characters; `domain` from the 9 codes; `source_url` optional (normalised with `lookup.NormalizeURL`); `via` optional, default `web` (CI-B-001). 201 `ClaimDetail` |
 | `getClaim` | `GET /api/v1/claims/{claim_id}` | `gates.Optional()`: guests allowed, a token that is sent but bad → 401. Malformed or unknown id → 404. A folded claim is shown to its author only (PRD 13 "仅作者和后台"); others get 404. 200 `ClaimDetail` |
 | `listComments` | `GET /api/v1/claims/{claim_id}/comments` | `gates.Optional()`. Visible comments, newest first (`created_at DESC, id DESC`); `page`, `page_size` (≤ 50), depth ≤ 10 000; folded comments hidden; same 404 rules as `getClaim` |
+| `bindClaimSource` | `POST /api/v1/claims/{claim_id}/sources` | FR-PL-5; contract tag `lookup`, served here because this module owns `claim_sources`. `gates.Active()` (guest → 401, E14; banned → 403). No `Idempotency-Key`: the natural key `(url_hash, claim_id)` makes it idempotent (E27). `url` required, ≤ 2048 characters, http(s), normalised with `lookup.NormalizeURL` and `lookup.strip_params`; `via` `manual`/`ai`; `candidate_rank` optional 1–5 (both checked, not stored). Unknown or malformed claim 404; folded claim 409 `CLAIM_FOLDED` for its author, 404 for others. `lookup.bind_per_hour` (20) confirms per user in any hour, the 21st is 429 `BIND_RATE_LIMITED` + `Retry-After` (E28). 200 `BindSourceResponse` (`bound` always true) |
 | `createComment` | `POST /api/v1/claims/{claim_id}/comments` | `gates.Active()`, `Idempotency-Key`. Body trimmed, 1–500 characters, `\r\n` → `\n`, line break and tab allowed, other control characters and bidi overrides/isolates refused, a body of only white space or invisible format characters (U+200B…) counts as empty. Malformed or unknown claim 404 (conventions §1); folded claim: 409 `CLAIM_FOLDED` (E34) for its author, 404 for anyone else (same as `getClaim`). AI accounts may comment. 201 `Comment` |
 
 ## How it works
@@ -96,6 +97,15 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   writes; each entry keeps its own window; the warning is logged at most once a minute; a request whose client has
   gone is refused and not counted). The slot is taken before signing. The limiter is generic (`Allow(action, subject, limit, window)`); CI-B-007 proposes moving it to `platform/`
   so votes and page binding use the same one.
+- **Page binding** (`bind.go`, FR-PL-5, architecture 9.6 step 5): body → config (`lookup.strip_params`,
+  `lookup.bind_per_hour`, read before anything else) → claim check on a pool read (404/409 use no quota) → `Limiter`
+  (`bind`, per user, 1 h; Redis down: half, 10 per instance) → one transaction: `claims` row `FOR SHARE` (a racing
+  fold waits; checked again), `INSERT … ON CONFLICT ON CONSTRAINT uq_claim_sources DO NOTHING`, and only when a row
+  was inserted the `claim.source_bound` outbox row. Repeats and races of the same pair (same user or not) all answer
+  the same 200; the first confirmer stays `bound_by`. A repeat counts towards the hourly limit (a plain bound on write
+  attempts). After every successful confirm, inserted or not, `lookup.ForgetURL` runs: a racing confirm waits on the
+  unique index for the first commit and may answer before the first caller's delete, so each caller deletes for
+  itself, and whoever got 200 sees the binding in their next lookup.
 - **One object, one evidence item** (CI-B-006 (5), migration `0003`): `uq_evidence_materials_object_key`. A second
   use, also by two racing requests that both passed `Verify`, is 400 `material_used` on `material_keys`. The
   migration keeps duplicate rows that development databases already hold: the oldest row per key keeps it, the others
@@ -131,6 +141,15 @@ same link is 412 and the first file stays), refusals (disguised HTML, SVG, empty
 `TestFR_CL_5_EvidenceProductionWiring_Integration` (no store: materials refused, presign 503),
 `TestFR_CL_5_MaterialsProductionWiring_Integration` (MinIO from the variables) and `createEvidence`,
 `presignUpload` in `TestCI_B_001_BannedWritesRefused_Integration`.
+
+`make test-fr FR=FR-PL-5`: `TestFR_PL_5_*` (unit: `ParseBind` accepted and refused bodies, the folded rule;
+integration: bind with row, event and schema, E27 repeat by the same and another user and E27 20-way race (one row,
+one event), E28 21st confirm refused with `Retry-After` and the window moving on, E28 50 parallel confirms → exactly
+20, E28 refused requests not counted, E28 Redis down → in-process limit 10, E34 folded claim and a fold racing the
+bind, E14 guest and banned, pool of 2 with 12 confirms, cache invalidation also on a repeat). `cmd/api`:
+`TestFR_PL_5_BindThenLookup_Integration` (a cached miss turns into an exact match right after the confirm),
+`TestFR_PL_5_E27_RaceThenLookup_Integration` (8 users racing; each one's next lookup is exact) and `bindClaimSource`
+in `TestCI_B_001_BannedWritesRefused_Integration`.
 
 `go test -run TestNfrSec_PresignRateLimit ./internal/claim/` (CI-B-007 (4)): unit (no Redis): the sliding window at
 the in-process limit, `Retry-After`, a failing Redis falling back to 15 with 429, bad bodies and 503 not counted, 50
