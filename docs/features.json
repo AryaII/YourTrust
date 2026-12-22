@@ -1825,8 +1825,37 @@
         "python": "test_nfr_cache",
         "ts": "describe('NFR-CACHE'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "c4a3ce23a8ed1e7db83df295bb5a82838b06d0e4",
+        "tests": [
+          "TestNfrCache_GuestHitNeedsNoPostgreSQL_Integration",
+          "TestNfrCache_ParallelMissesOneLoad_Integration",
+          "TestNfrCache_MissingIDCachedOnce_Integration",
+          "TestNfrCache_JitteredTTLs_Integration",
+          "TestNfrCache_StaleWriteBackRejected_Integration",
+          "TestNfrCache_GenerationNeverRepeats_Integration",
+          "TestNfrCache_FoldedFromCacheOnlyForAuthor_Integration",
+          "TestNfrCache_E35_RedisDownClaimPage_Integration",
+          "TestNfrCache_HitRate_Integration",
+          "TestNfrCache_WritesInvalidatePage_Integration",
+          "TestNfrCache_PoolOfTwo_Integration",
+          "TestNfrCache_VoteInvalidatesCachedPage_Integration",
+          "TestNfrCache_BoundedRedisNeverTimesOutAFinishedCall",
+          "TestNfrCache_BoundedRedisParentCancelled",
+          "TestNfrCache_FlightSharesOneCall",
+          "TestNfrCache_FlightKeysAreIndependent",
+          "TestNfrCache_FlightWaiterLeavesOnContextEnd",
+          "TestNfrCache_FlightLeaderLeavesOnContextEnd",
+          "TestNfrCache_FlightPanicReleasesWaiters",
+          "TestNfrCache_JitterWithinTenPercent",
+          "TestNfrCache_ForgetIsBounded",
+          "TestNfrCache_LookupBoundedRedisNeverTimesOutAFinishedCall",
+          "TestNfrCache_E35_LookupSlowRedisFallsBack",
+          "TestFR_CL_1_E35_SlowRedisFallsBack_Integration"
+        ],
+        "journal": "docs/journal/entries/20261223-0146-b-content-claim-page-cache.md"
+      }
     },
     {
       "id": "NFR-GW",
