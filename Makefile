@@ -134,7 +134,7 @@ test: ## unit tests, all languages
 	bash infra/test_infra_up.sh
 
 test-int: ## integration tests (YT_TEST_* when set, Testcontainers otherwise)
-	cd server && $(GOENV) $(GO) test -tags integration -run 'Integration|FR_' ./...
+	cd server && $(GOENV) $(GO) test -tags integration -p 1 -run 'Integration|FR_' ./...
 	cd ai-service && .venv/bin/pytest -m integration || test $$? = 5   # 5 = no tests collected yet
 
 test-fr: ## make test-fr FR=FR-BT-1 — tests named after one feature (AGENTS.md §6)
