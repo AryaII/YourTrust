@@ -3,31 +3,32 @@
 React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query · `openapi-fetch` client generated from
 `api/openapi.yaml` · Vitest + Testing Library · Playwright.
 
-| Path                                              | What                                                                                                                                   |
-| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/routes.tsx`                                  | every page with its stable route name (website + `/admin/*`); `access: 'user'` pages are behind the guest gate                         |
-| `src/pages/`                                      | one component per route (built: login, register, hot list, search, claim page, create claim; the rest are placeholders until their PR) |
-| `src/api/query.ts`                                | `unwrap()` for query functions (throws `UiError`), `newIdempotencyKey()`                                                               |
-| `src/lib/urlInput.ts`                             | URL query box check (「请输入完整网址」), `domain_hash`, `safeHref` (only http(s) becomes a link)                                      |
-| `src/lib/claimLabels.ts`, `src/lib/claimRules.ts` | domain and verdict labels; paging, credibility percentages, create-claim field rules                                                   |
-| `src/components/ClaimCard.tsx`                    | one claim in a list: evidence and comment counts, never vote numbers                                                                   |
-| `src/components/claim/`                           | claim page writes: `VotePanel`, `EvidenceForm`, `CommentForm`, `AiSummaryCard` (see below)                                             |
-| `src/lib/evidenceRules.ts`, `src/lib/upload.ts`   | evidence and comment field rules (E31); material upload (presign, then PUT to the object store)                                        |
-| `src/lib/intentKey.ts`                            | `useIntentKey()`: one `Idempotency-Key` per request body until it succeeds                                                             |
-| `src/lib/points.ts`, `src/lib/bountyLabels.ts`    | top-up and publish rules (E42, E45, E46, E1 cost shown with the 20 % hold); bounty state and mode labels                               |
-| `src/components/AppLayout.tsx`                    | site shell: top navigation, personal entry (「访客 xxxxxx」 for a guest, nickname menu with logout for a user)                         |
-| `src/api/schema.d.ts`                             | **generated** by `npm run gen:api` (`make gen`); do not edit                                                                           |
-| `src/api/client.ts`                               | `api` (typed client with the session's fetch), `session`, `makeClient`, error-body guard                                               |
-| `src/api/errors.ts`                               | `toUiError`: error body → message, field errors (`VALIDATION_FAILED`, `EMAIL_TAKEN`…), `Retry-After`                                   |
-| `src/auth/session.ts`                             | tokens and refresh (see below)                                                                                                         |
-| `src/auth/LoginPrompt.tsx`                        | login prompt 「完整功能请登录」 (modal + page gate), records `login_prompted`                                                          |
-| `src/auth/useSession.ts`                          | `useSession()`, `useLoginPrompt()`, `useRequireLogin()` for write buttons                                                              |
-| `src/auth/RequireLogin.tsx`                       | route guard for login-only pages                                                                                                       |
-| `src/lib/anonId.ts`                               | guest id (UUID v4 in localStorage, memory fallback, reset); telemetry only, never auth                                                 |
-| `src/lib/telemetry.ts`                            | `track()` → `POST /api/v1/events`, fire and forget; `anon_id` only while a guest                                                       |
-| `src/theme.ts`                                    | Ant Design theme shared with the extension                                                                                             |
-| `src/test/`                                       | test setup, `mockFetch` (API mocked at the fetch boundary), `renderApp`                                                                |
-| `e2e/`                                            | Playwright tests (`npx playwright install chromium` once, then `npm run e2e`)                                                          |
+| Path                                               | What                                                                                                                                   |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/routes.tsx`                                   | every page with its stable route name (website + `/admin/*`); `access: 'user'` pages are behind the guest gate                         |
+| `src/pages/`                                       | one component per route (built: login, register, hot list, search, claim page, create claim; the rest are placeholders until their PR) |
+| `src/api/query.ts`                                 | `unwrap()` for query functions (throws `UiError`), `newIdempotencyKey()`                                                               |
+| `src/lib/urlInput.ts`                              | URL query box check (「请输入完整网址」), `domain_hash`, `safeHref` (only http(s) becomes a link)                                      |
+| `src/lib/claimLabels.ts`, `src/lib/claimRules.ts`  | domain and verdict labels; paging, credibility percentages, create-claim field rules                                                   |
+| `src/components/ClaimCard.tsx`                     | one claim in a list: evidence and comment counts, never vote numbers                                                                   |
+| `src/components/claim/`                            | claim page writes: `VotePanel`, `EvidenceForm`, `CommentForm`, `AiSummaryCard` (see below)                                             |
+| `src/components/bounty/`, `src/lib/bountyRules.ts` | bounty page actions: `useBountyAction`, `BountyActions`, `BountySubmitForm`; reject reason, submissions left, field paths (see below)  |
+| `src/lib/evidenceRules.ts`, `src/lib/upload.ts`    | evidence and comment field rules (E31); material upload (presign, then PUT to the object store)                                        |
+| `src/lib/intentKey.ts`                             | `useIntentKey()`: one `Idempotency-Key` per request body until it succeeds                                                             |
+| `src/lib/points.ts`, `src/lib/bountyLabels.ts`     | top-up and publish rules (E42, E45, E46, E1 cost shown with the 20 % hold); bounty state and mode labels                               |
+| `src/components/AppLayout.tsx`                     | site shell: top navigation, personal entry (「访客 xxxxxx」 for a guest, nickname menu with logout for a user)                         |
+| `src/api/schema.d.ts`                              | **generated** by `npm run gen:api` (`make gen`); do not edit                                                                           |
+| `src/api/client.ts`                                | `api` (typed client with the session's fetch), `session`, `makeClient`, error-body guard                                               |
+| `src/api/errors.ts`                                | `toUiError`: error body → message, field errors (`VALIDATION_FAILED`, `EMAIL_TAKEN`…), `Retry-After`                                   |
+| `src/auth/session.ts`                              | tokens and refresh (see below)                                                                                                         |
+| `src/auth/LoginPrompt.tsx`                         | login prompt 「完整功能请登录」 (modal + page gate), records `login_prompted`                                                          |
+| `src/auth/useSession.ts`                           | `useSession()`, `useLoginPrompt()`, `useRequireLogin()` for write buttons                                                              |
+| `src/auth/RequireLogin.tsx`                        | route guard for login-only pages                                                                                                       |
+| `src/lib/anonId.ts`                                | guest id (UUID v4 in localStorage, memory fallback, reset); telemetry only, never auth                                                 |
+| `src/lib/telemetry.ts`                             | `track()` → `POST /api/v1/events`, fire and forget; `anon_id` only while a guest                                                       |
+| `src/theme.ts`                                     | Ant Design theme shared with the extension                                                                                             |
+| `src/test/`                                        | test setup, `mockFetch` (API mocked at the fetch boundary), `renderApp`                                                                |
+| `e2e/`                                             | Playwright tests (`npx playwright install chromium` once, then `npm run e2e`)                                                          |
 
 ## Session (FR-AC-1, conventions §7)
 
@@ -118,6 +119,35 @@ so the value stays as typed and the field rule refuses it.
   409 `INSUFFICIENT_BALANCE` (E1, E48) shows its `required` and `available` with a top-up link; 429
   `DAILY_PUBLISH_LIMIT` (E47) its message. One `Idempotency-Key` per content. Records `bounty_form_opened` with
   `entry` from `?from=` (`claim_page`, `hall`, `wallet`, else `direct`). On success it opens the new bounty.
+
+## Bounty page (FR-BT-3, FR-BT-4, FR-BT-6, FR-BT-7)
+
+`/bounties/:id` (login only) reads `getBounty` and shows the card, the acceptance criteria, the poster and taker,
+the compensation hold and its state (to the two parties), the submissions with their AI precheck result and
+reasons, the reject reason and the timeline. All user and AI text is plain text. Components in
+`src/components/bounty/`, rules in `src/lib/bountyRules.ts`.
+
+- Only the actions in `allowed_actions` are shown, so each side sees only its own buttons (the server still
+  answers 403 for the other side's call). Take, cancel, accept, accept result and request arbitration ask first
+  (Popconfirm).
+- `useBountyAction`: one request at a time, an `Idempotency-Key` per intent. The key is kept for a retry only when
+  no definitive answer came (network error, 5xx, `REQUEST_IN_PROGRESS`); after a success or a 4xx the next click
+  gets a new key, so the server never replays an old refusal. A success re-reads `['bounties']` and the wallet; a
+  404 or any 409 re-reads the bounty, so E49 「已被接走」, E53 and E55 (the 48-hour job came first) end on the
+  state that won.
+- Take (FR-BT-3): the server message for E49, E51, E59, E60, `TAKER_EXCLUDED` (E61) and
+  `BOUNTY_DEADLINE_PASSED`; E50 shows how many points are missing from `details {required, current, missing}`.
+- Submit (FR-BT-4, FR-BT-5): 1 to 10 items (the add button stops at 10), each with stance, explanation and a
+  http(s) link or up to 5 materials, at least one (E52, checked on submit from the submitted values), and an
+  optional note up to 1000. Materials are uploaded like claim evidence (`src/lib/upload.ts`). Server field errors
+  such as `evidence[1].source_url` go next to that item. The deadline is the server's (E53). After a failed
+  precheck the taker sees the reasons and 「还可提交 n 次」. Submitted materials are shown as a count only: the
+  contract gives no download URL for them (CI-C-005).
+- Accept / reject (FR-BT-6): the reject reason needs 10 to 500 characters; under 10 the button is disabled and
+  「已输入 n 字」 shows. The due time says that 48 hours without action counts as accepted.
+- Accept result / request arbitration (FR-BT-7): the due time says that 48 hours without a reply counts as
+  accepting; after an arbitration request the page links to `/arbitrations/:id` (its page comes in a later PR).
+- Anyone else sees the card only outside 待接单 (spec 13.4). 404 → 「悬赏不存在」.
 
 ## Guest gate (FR-AC-8)
 
