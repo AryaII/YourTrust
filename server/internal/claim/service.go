@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	goredis "github.com/redis/go-redis/v9"
 
 	"github.com/AryaII/yourtrust/server/internal/claim/claimdb"
 	"github.com/AryaII/yourtrust/server/internal/lookup"
@@ -19,6 +20,7 @@ import (
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/jsonx"
+	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
 	"github.com/AryaII/yourtrust/server/internal/platform/params"
@@ -58,6 +60,8 @@ type Service struct {
 	Search    Searcher
 	Materials MaterialVerifier // createEvidence, listEvidences (FR-CL-5)
 	Uploads   Uploader         // presignUpload; nil = no object store (503)
+	Redis     *goredis.Client  // the hot-list ZSET (getHotClaims); nil = read PostgreSQL (E35)
+	NS        ns.NS
 }
 
 // SearchConfig is read before any transaction opens (AGENTS.md §8: a params cache miss takes a pool connection).

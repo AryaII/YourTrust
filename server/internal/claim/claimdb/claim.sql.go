@@ -152,6 +152,18 @@ func (q *Queries) CountClaimSources(ctx context.Context, claimID string) (int64,
 	return count, err
 }
 
+const countHotClaims = `-- name: CountHotClaims :one
+SELECT count(*) FROM (SELECT 1 FROM claims WHERE status = 'normal' LIMIT $1) t
+`
+
+// total of getHotClaims from PostgreSQL: the normal claims, at most @top (the list holds hot.top_n claims only).
+func (q *Queries) CountHotClaims(ctx context.Context, top int32) (int64, error) {
+	row := q.db.QueryRow(ctx, countHotClaims, top)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countLatestClaims = `-- name: CountLatestClaims :one
 SELECT count(*)
 FROM claims
@@ -267,6 +279,155 @@ func (q *Queries) GetClaimForShare(ctx context.Context, id string) (GetClaimForS
 		&i.Status,
 	)
 	return i, err
+}
+
+const hotClaims = `-- name: HotClaims :many
+SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count, comment_count,
+       hot_score, last_activity_at, created_at
+FROM claims
+WHERE status = 'normal'
+ORDER BY hot_score DESC, created_at DESC, id DESC
+OFFSET $1 LIMIT $2
+`
+
+type HotClaimsParams struct {
+	Off int32
+	Lim int32
+}
+
+type HotClaimsRow struct {
+	ID             string
+	Title          string
+	Domain         string
+	Status         string
+	VerdictState   string
+	Verdict        *string
+	VoteCount      int32
+	EvidenceCount  int32
+	CommentCount   int32
+	HotScore       float64
+	LastActivityAt time.Time
+	CreatedAt      time.Time
+}
+
+// getHotClaims from PostgreSQL (E35: Redis down or the ZSET not built) and the source of the Redis ZSET: normal
+// claims by hot_score, then newest (conventions §5; idx_claims_hot). The caller keeps @off + @lim within hot.top_n.
+func (q *Queries) HotClaims(ctx context.Context, arg HotClaimsParams) ([]HotClaimsRow, error) {
+	rows, err := q.db.Query(ctx, hotClaims, arg.Off, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HotClaimsRow
+	for rows.Next() {
+		var i HotClaimsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Domain,
+			&i.Status,
+			&i.VerdictState,
+			&i.Verdict,
+			&i.VoteCount,
+			&i.EvidenceCount,
+			&i.CommentCount,
+			&i.HotScore,
+			&i.LastActivityAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const hotInputs = `-- name: HotInputs :many
+SELECT c.id, c.status, c.created_at, c.vote_count, c.comment_count, c.evidence_count, c.last_activity_at, c.hot_score,
+       coalesce(cm.total, 0)::bigint  AS comment_total,
+       coalesce(cm.recent, 0)::bigint AS comment_recent,
+       coalesce(cm.last_at, c.created_at)::timestamptz AS comment_last,
+       coalesce(ev.total, 0)::bigint  AS evidence_total,
+       coalesce(ev.recent, 0)::bigint AS evidence_recent,
+       coalesce(ev.last_at, c.created_at)::timestamptz AS evidence_last
+FROM claims c
+LEFT JOIN (SELECT k.claim_id, count(*) AS total, count(*) FILTER (WHERE k.created_at >= $1) AS recent,
+                  max(k.created_at) AS last_at
+           FROM comments k
+           WHERE k.status = 'visible' AND ($2::boolean OR k.claim_id = ANY($3::bpchar[]))
+           GROUP BY k.claim_id) cm ON cm.claim_id = c.id
+LEFT JOIN (SELECT e.claim_id, count(*) AS total, count(*) FILTER (WHERE e.created_at >= $1) AS recent,
+                  max(e.created_at) AS last_at
+           FROM evidences e
+           WHERE e.status = 'active' AND ($2::boolean OR e.claim_id = ANY($3::bpchar[]))
+           GROUP BY e.claim_id) ev ON ev.claim_id = c.id
+WHERE $2::boolean OR c.id = ANY($3::bpchar[])
+ORDER BY c.id
+`
+
+type HotInputsParams struct {
+	Since      time.Time
+	EveryClaim bool
+	ClaimIds   []string
+}
+
+type HotInputsRow struct {
+	ID             string
+	Status         string
+	CreatedAt      time.Time
+	VoteCount      int32
+	CommentCount   int32
+	EvidenceCount  int32
+	LastActivityAt time.Time
+	HotScore       float64
+	CommentTotal   int64
+	CommentRecent  int64
+	CommentLast    time.Time
+	EvidenceTotal  int64
+	EvidenceRecent int64
+	EvidenceLast   time.Time
+}
+
+// Hot-list job (FR-CL-1): every claim (@every_claim) or the claims in @claim_ids, with the stored derived columns and the
+// comment and evidence activity counted from the rows: visible comments and active evidence only, as getClaim counts
+// them; "recent" = created since @since (the window of the hot formula, spec 13.2). Without comments or evidence the
+// "last" columns are the claim's created_at (the floor of last_activity_at).
+func (q *Queries) HotInputs(ctx context.Context, arg HotInputsParams) ([]HotInputsRow, error) {
+	rows, err := q.db.Query(ctx, hotInputs, arg.Since, arg.EveryClaim, arg.ClaimIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HotInputsRow
+	for rows.Next() {
+		var i HotInputsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Status,
+			&i.CreatedAt,
+			&i.VoteCount,
+			&i.CommentCount,
+			&i.EvidenceCount,
+			&i.LastActivityAt,
+			&i.HotScore,
+			&i.CommentTotal,
+			&i.CommentRecent,
+			&i.CommentLast,
+			&i.EvidenceTotal,
+			&i.EvidenceRecent,
+			&i.EvidenceLast,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const insertClaim = `-- name: InsertClaim :one
@@ -857,4 +1018,42 @@ func (q *Queries) SimilarClaims(ctx context.Context, arg SimilarClaimsParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateHotColumns = `-- name: UpdateHotColumns :execrows
+UPDATE claims c
+SET hot_score = u.hot_score, vote_count = u.vote_count, comment_count = u.comment_count,
+    evidence_count = u.evidence_count, last_activity_at = u.last_activity_at
+FROM (SELECT unnest($1::bpchar[]) AS id, unnest($2::float8[]) AS hot_score,
+             unnest($3::int4[]) AS vote_count, unnest($4::int4[]) AS comment_count,
+             unnest($5::int4[]) AS evidence_count,
+             unnest($6::timestamptz[]) AS last_activity_at) u
+WHERE c.id = u.id
+`
+
+type UpdateHotColumnsParams struct {
+	Ids            []string
+	HotScores      []float64
+	VoteCounts     []int32
+	CommentCounts  []int32
+	EvidenceCounts []int32
+	LastActivity   []time.Time
+}
+
+// Writes the recomputed derived columns of a batch of claims (hot_score, the three counters, last_activity_at). Only
+// these columns: status, version and updated_at belong to the claim's own state changes (a fold must not see a
+// version bump from a projection). The caller passes only rows whose values changed.
+func (q *Queries) UpdateHotColumns(ctx context.Context, arg UpdateHotColumnsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateHotColumns,
+		arg.Ids,
+		arg.HotScores,
+		arg.VoteCounts,
+		arg.CommentCounts,
+		arg.EvidenceCounts,
+		arg.LastActivity,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

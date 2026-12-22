@@ -98,6 +98,57 @@ func (q *Queries) UpsertVote(ctx context.Context, arg UpsertVoteParams) (string,
 	return id, err
 }
 
+const voteActivity = `-- name: VoteActivity :many
+SELECT claim_id,
+       count(*)::bigint                                     AS total,
+       count(*) FILTER (WHERE created_at >= $1)::bigint AS recent,
+       max(updated_at)::timestamptz                         AS last_at
+FROM votes
+WHERE $2::boolean OR claim_id = ANY($3::bpchar[])
+GROUP BY claim_id
+`
+
+type VoteActivityParams struct {
+	Since      time.Time
+	EveryClaim bool
+	ClaimIds   []string
+}
+
+type VoteActivityRow struct {
+	ClaimID string
+	Total   int64
+	Recent  int64
+	LastAt  time.Time
+}
+
+// Hot-list job (FR-CL-1): per claim, all vote rows of both kinds (claims.vote_count, CI-B-003 (5)), the rows created
+// since @since (new votes in the window; rows, not vote.cast events, CI-B-003 (6)) and the latest vote write
+// (updated_at: a changed credibility vote is participation too). @every_claim = every claim; otherwise only @claim_ids.
+func (q *Queries) VoteActivity(ctx context.Context, arg VoteActivityParams) ([]VoteActivityRow, error) {
+	rows, err := q.db.Query(ctx, voteActivity, arg.Since, arg.EveryClaim, arg.ClaimIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []VoteActivityRow
+	for rows.Next() {
+		var i VoteActivityRow
+		if err := rows.Scan(
+			&i.ClaimID,
+			&i.Total,
+			&i.Recent,
+			&i.LastAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const voteStats = `-- name: VoteStats :one
 SELECT count(*) FILTER (WHERE kind = 'like')::bigint                                AS like_count,
        count(*) FILTER (WHERE kind = 'credibility' AND value = 'credible')::bigint     AS credible_count,

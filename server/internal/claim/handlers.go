@@ -42,6 +42,7 @@ type handlers struct {
 func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.GET("/claims", h.searchClaims) // security: [{}, bearerAuth] — guests may search (FR-AC-8)
 	r.API.POST("/claims", g.Active(), h.createClaim)
+	r.API.GET("/claims/hot", g.Optional(), h.getHotClaims) // static segment: gin matches it before :claim_id
 	r.API.GET("/claims/:claim_id", g.Optional(), h.getClaim)
 	r.API.GET("/claims/:claim_id/comments", g.Optional(), h.listComments)
 	r.API.POST("/claims/:claim_id/comments", g.Active(), h.createComment)
@@ -377,6 +378,49 @@ func (h *handlers) searchClaims(c *gin.Context) {
 		Items: items, Page: q.Page, PageSize: q.PageSize, Total: &total,
 		HasMore: hasMore(q.Page, q.PageSize, res.Total),
 	})
+}
+
+// getHotClaims: GET /claims/hot → 200 ClaimPage (FR-CL-1). Guests allowed (Optional). hot.page_size claims per page,
+// hot.top_n in all; a page beyond the list answers empty items (conventions §5), not 400. Redis down → PostgreSQL (E35).
+func (h *handlers) getHotClaims(c *gin.Context) {
+	page, err := parseHotPage(c)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	ctx := c.Request.Context()
+	cfg, err := LoadHotConfig(ctx, h.svc.Params) // before the reads (AGENTS.md §8)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	res, err := h.svc.HotPage(ctx, cfg, page)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	total := res.Total
+	c.JSON(http.StatusOK, oapi.ClaimPage{Items: res.Items, Page: page, PageSize: cfg.PageSize, Total: &total, HasMore: res.HasMore})
+}
+
+// maxHotPage bounds the echoed page number; every page past hot.top_n is empty anyway.
+const maxHotPage = 1 << 20
+
+// parseHotPage reads page (default 1). Not a positive integer → 400; a number too large for int is just a page past
+// the end (empty items), like any other page past the list.
+func parseHotPage(c *gin.Context) (int, error) {
+	s, ok := c.GetQuery("page")
+	if !ok {
+		return 1, nil
+	}
+	n, err := strconv.Atoi(s)
+	switch {
+	case err != nil && !isDigits(s), err == nil && n < 1:
+		return 0, yterr.Validation("分页参数不正确", yterr.FieldError{Field: "page", Rule: "min_1", Message: "页码须为正整数"})
+	case err != nil || n > maxHotPage:
+		return maxHotPage, nil
+	}
+	return n, nil
 }
 
 // hasMore: the next page must exist and be reachable (beyond MaxSearchDepth it would answer 400).

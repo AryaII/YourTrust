@@ -18,7 +18,7 @@ import (
 // Deps are the handles the claim module needs; cmd/api builds them.
 type Deps struct {
 	Pool   *pgxpool.Pool
-	Redis  *goredis.Client // optional: in-flight idempotency marks and rate limits (in-process fallback when nil or down)
+	Redis  *goredis.Client // optional: idempotency marks, rate limits, the hot-list ZSET (fallbacks when nil or down)
 	NS     ns.NS
 	Clock  clock.Clock
 	Gates  auth.Gates // writes: Active (a banned account gets 403 ACCOUNT_BANNED, CI-B-001); guest reads: Optional
@@ -40,6 +40,8 @@ func NewService(d Deps) *Service {
 		Search:    FallbackSearcher{Primary: d.Search, Fallback: PGSearcher{Pool: d.Pool}, Log: d.Log},
 		Materials: materials(d.Materials),
 		Uploads:   d.Uploads,
+		Redis:     d.Redis,
+		NS:        d.NS,
 	}
 }
 

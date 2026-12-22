@@ -162,3 +162,56 @@ FROM (
 JOIN claims c ON c.id = m.id
 ORDER BY m.sim DESC, c.hot_score DESC, c.created_at DESC, c.id DESC
 LIMIT @lim;
+
+-- name: HotInputs :many
+-- Hot-list job (FR-CL-1): every claim (@every_claim) or the claims in @claim_ids, with the stored derived columns and the
+-- comment and evidence activity counted from the rows: visible comments and active evidence only, as getClaim counts
+-- them; "recent" = created since @since (the window of the hot formula, spec 13.2). Without comments or evidence the
+-- "last" columns are the claim's created_at (the floor of last_activity_at).
+SELECT c.id, c.status, c.created_at, c.vote_count, c.comment_count, c.evidence_count, c.last_activity_at, c.hot_score,
+       coalesce(cm.total, 0)::bigint  AS comment_total,
+       coalesce(cm.recent, 0)::bigint AS comment_recent,
+       coalesce(cm.last_at, c.created_at)::timestamptz AS comment_last,
+       coalesce(ev.total, 0)::bigint  AS evidence_total,
+       coalesce(ev.recent, 0)::bigint AS evidence_recent,
+       coalesce(ev.last_at, c.created_at)::timestamptz AS evidence_last
+FROM claims c
+LEFT JOIN (SELECT k.claim_id, count(*) AS total, count(*) FILTER (WHERE k.created_at >= @since) AS recent,
+                  max(k.created_at) AS last_at
+           FROM comments k
+           WHERE k.status = 'visible' AND (@every_claim::boolean OR k.claim_id = ANY(@claim_ids::bpchar[]))
+           GROUP BY k.claim_id) cm ON cm.claim_id = c.id
+LEFT JOIN (SELECT e.claim_id, count(*) AS total, count(*) FILTER (WHERE e.created_at >= @since) AS recent,
+                  max(e.created_at) AS last_at
+           FROM evidences e
+           WHERE e.status = 'active' AND (@every_claim::boolean OR e.claim_id = ANY(@claim_ids::bpchar[]))
+           GROUP BY e.claim_id) ev ON ev.claim_id = c.id
+WHERE @every_claim::boolean OR c.id = ANY(@claim_ids::bpchar[])
+ORDER BY c.id;
+
+-- name: UpdateHotColumns :execrows
+-- Writes the recomputed derived columns of a batch of claims (hot_score, the three counters, last_activity_at). Only
+-- these columns: status, version and updated_at belong to the claim's own state changes (a fold must not see a
+-- version bump from a projection). The caller passes only rows whose values changed.
+UPDATE claims c
+SET hot_score = u.hot_score, vote_count = u.vote_count, comment_count = u.comment_count,
+    evidence_count = u.evidence_count, last_activity_at = u.last_activity_at
+FROM (SELECT unnest(@ids::bpchar[]) AS id, unnest(@hot_scores::float8[]) AS hot_score,
+             unnest(@vote_counts::int4[]) AS vote_count, unnest(@comment_counts::int4[]) AS comment_count,
+             unnest(@evidence_counts::int4[]) AS evidence_count,
+             unnest(@last_activity::timestamptz[]) AS last_activity_at) u
+WHERE c.id = u.id;
+
+-- name: HotClaims :many
+-- getHotClaims from PostgreSQL (E35: Redis down or the ZSET not built) and the source of the Redis ZSET: normal
+-- claims by hot_score, then newest (conventions §5; idx_claims_hot). The caller keeps @off + @lim within hot.top_n.
+SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count, comment_count,
+       hot_score, last_activity_at, created_at
+FROM claims
+WHERE status = 'normal'
+ORDER BY hot_score DESC, created_at DESC, id DESC
+OFFSET @off LIMIT @lim;
+
+-- name: CountHotClaims :one
+-- total of getHotClaims from PostgreSQL: the normal claims, at most @top (the list holds hot.top_n claims only).
+SELECT count(*) FROM (SELECT 1 FROM claims WHERE status = 'normal' LIMIT @top) t;

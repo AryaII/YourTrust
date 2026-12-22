@@ -1,6 +1,6 @@
-# internal/claim — claims, claim page, comments, keyword search (agent B)
+# internal/claim — claims, claim page, comments, keyword search, hot list (agent B)
 
-Contracts: PRD 3.2 / 8.1 / 13.2 (FR-CL-2, FR-CL-3, E30, E34, E36), `docs/conventions.md` §5 (paging), §6 (idempotency),
+Contracts: PRD 3.2 / 8.1 / 13.2 (FR-CL-1, FR-CL-2, FR-CL-3, E30, E34, E35, E36), `docs/conventions.md` §5 (paging), §6 (idempotency),
 §7 (guests, bans), `api/openapi.yaml` tag `claims`, `events/schemas/domain-events.v1.json` (`claim.created`,
 `claim.source_bound`, `comment.created`).
 Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/claim.sql` → `claimdb` (sqlc).
@@ -10,6 +10,7 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
 | Operation | Route | Notes |
 |---|---|---|
 | `searchClaims` | `GET /api/v1/claims` | guests allowed. `q` trimmed, ≤ 100 characters; empty → newest. `domain`, `page`, `page_size` (≤ 50), depth `page × page_size` ≤ 10 000. Folded claims never appear |
+| `getHotClaims` | `GET /api/v1/claims/hot` | FR-CL-1. `gates.Optional()`: guests allowed, a token that is sent but bad → 401. `page` (default 1; not a positive integer → 400); `hot.page_size` (20) per page, `hot.top_n` (100) in all, a page past the list is empty (conventions §5). Order `hot_score DESC`, then newest. `total` = claims in the list. Redis ZSET first; Redis down, absent or the ZSET empty → `claims.hot_score` (E35). 200 `ClaimPage` |
 | `createClaim` | `POST /api/v1/claims` | `gates.Active()` (banned → 403 `ACCOUNT_BANNED`), `Idempotency-Key`. Title trimmed, 5–120 characters, no control characters; `domain` from the 9 codes; `source_url` optional (normalised with `lookup.NormalizeURL`); `via` optional, default `web` (CI-B-001). 201 `ClaimDetail` |
 | `getClaim` | `GET /api/v1/claims/{claim_id}` | `gates.Optional()`: guests allowed, a token that is sent but bad → 401. Malformed or unknown id → 404. A folded claim is shown to its author only (PRD 13 "仅作者和后台"); others get 404. 200 `ClaimDetail` |
 | `listComments` | `GET /api/v1/claims/{claim_id}/comments` | `gates.Optional()`. Visible comments, newest first (`created_at DESC, id DESC`); `page`, `page_size` (≤ 50), depth ≤ 10 000; folded comments hidden; same 404 rules as `getClaim` |
@@ -111,10 +112,41 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   use, also by two racing requests that both passed `Verify`, is 400 `material_used` on `material_keys`. The
   migration keeps duplicate rows that development databases already hold: the oldest row per key keeps it, the others
   get `#dup-<id>` (no valid key contains `#`), and the down file restores them.
+- **Hot list** (`hot.go`, FR-CL-1, spec 13.2, architecture 6). `HotJob.Recompute` (run by `cmd/worker/hot_job.go`
+  every `hot.recompute_seconds`, 60): one read-only REPEATABLE READ transaction reads the inputs (`vote.Reader.Activity`
+  through the `HotVotes` adapter on the same `tx`, and `HotInputs` for visible comments and active evidence); Go
+  computes `(new votes × hot.weight_vote + new comments × hot.weight_comment + new evidence × hot.weight_evidence) ×
+  0.5^(hours since last participation ÷ hot.half_life_hours)`, rounded to 2 decimals. "New" = created within
+  `hot.window_hours` (rows, not events, CI-B-003 (6); a changed credibility vote is participation but not a new vote).
+  Last participation = the newest of the claim's creation, a vote write, a visible comment, an active evidence item.
+  The same run rebuilds `vote_count` (both kinds), `comment_count`, `evidence_count` and `last_activity_at`
+  (CI-B-003 (5), CI-B-004 (5)). Only rows whose values changed are written, 500 per `UPDATE` statement (each commits
+  on its own, so no claims row stays locked for a whole run; `status`, `version`, `updated_at` are not touched). Then
+  the ZSET `yt:hot:claims` (no TTL, conventions §10) is replaced in one `MULTI`/`EXEC` from the top `hot.top_n` normal
+  claims of PostgreSQL, so a reader sees the old or the new list, never a mix. A second run at the same instant writes
+  nothing. A Redis failure is logged, not an error: PostgreSQL is already updated and readers fall back.
+  `Recompute(ctx, ids)` recomputes only those claims (the M5 `hot-score-updater` consumer can pass the claims an event
+  touched); the ZSET is rebuilt from PostgreSQL either way.
+- **getHotClaims**: `ZCARD` + `ZREVRANGE` in one pipeline, then the rows by id (`ClaimSummariesByIDs`, normal only, so
+  a claim folded since the last run disappears at once). Redis nil, failing, or the key missing → `HotClaims` +
+  `CountHotClaims` in one read-only snapshot (E35, index `idx_claims_hot`). Ties: PostgreSQL orders them by
+  `created_at DESC, id DESC`; the ZSET by member descending, i.e. by id, the same order because claim ids are ULIDs
+  minted at creation.
 - **Cross-module**: `api.go` declares `UserDirectory` (`cmd/api` passes `account.Directory{}`) and `Votes` (`cmd/api`
-  passes `claimVotes`, an adapter over `vote.Reader`). This module never reads `users` or `votes` itself.
+  passes `claimVotes`, an adapter over `vote.Reader`); `hot.go` declares `HotVotes` (`cmd/worker` passes `hotVotes`,
+  an adapter over `vote.Reader.Activity`). This module never reads `users` or `votes` itself.
 
 ## Tests
+
+`make test-fr FR=FR-CL-1`: `TestFR_CL_1_*` (unit: the formula with decay, rounding and clock skew, parameters not
+constants, `MaxPage`, `page` parsing; integration: formula, counters and `last_activity_at` from the rows, folded
+comments and evidence ignored, a changed vote not new, the window edge included, a second run writes nothing, decay to
+0 after the window; the ZSET (top 100, no TTL, scores) and `getHotClaims` for guests (order with a tie, page size,
+counters, `total`, `has_more`, page 6 empty, bad pages 400, a claim folded after the run hidden and dropped by the
+next run); E35 with a dead Redis, without Redis and with the key deleted, the job still updating PostgreSQL; the
+every-claim scope (read only); pool of 2 with 6 runs and 6 reads). `cmd/worker`:
+`TestFR_CL_1_WorkerVoteAdapter_Integration`. The hot tests recompute only their own claims and reset their scores
+afterwards, because other packages set `hot_score` by hand in the shared database and run in parallel.
 
 `make test-fr FR=FR-CL-2`: `TestFR_CL_2_*` (unit: parsing, paging, fallback, LIKE escaping; integration: create, create
 with source, invalid input, idempotent replay and 12-way race, pool of 2 with 12 creates, E30, keyword search, newest
