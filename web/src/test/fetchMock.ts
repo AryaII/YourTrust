@@ -8,6 +8,9 @@ export interface Call {
   method: string;
   path: string;
   auth: string | null;
+  /** Query string parameters of the request. */
+  query: URLSearchParams;
+  headers: Headers;
   body: unknown;
 }
 
@@ -35,6 +38,8 @@ export function mockFetch(handlers: Record<string, Handler | Handler[]>) {
       method: req.method,
       path: url.pathname,
       auth: req.headers.get('Authorization'),
+      query: url.searchParams,
+      headers: req.headers,
       body: text ? JSON.parse(text) : undefined,
     };
     calls.push(call);

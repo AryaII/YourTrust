@@ -1,8 +1,11 @@
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppRoutes, Providers } from './App';
 import { routerFuture, routes } from './routes';
+import { mockFetch } from './test/fetchMock';
+
+afterEach(() => vi.unstubAllGlobals());
 
 function at(path: string) {
   return render(
@@ -26,8 +29,9 @@ describe('routing skeleton', () => {
   });
 
   it('renders a parameterised route', async () => {
+    mockFetch({});
     at('/claims/01HZ8K3M5Q7R9T1V3X5Z7B9D2F');
-    expect(await screen.findByText('说法详情')).toBeInTheDocument();
+    expect(await screen.findByText('说法不存在')).toBeInTheDocument();
   });
 
   it('renders an admin route', async () => {
