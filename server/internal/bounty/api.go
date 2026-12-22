@@ -20,13 +20,16 @@ import (
 // (docs/contract-issues.md CI-B-004 (2), owner decision 2026-12-22: 30 days).
 const RecentBountyWindow = 30 * 24 * time.Hour
 
+// MaxClaimBountyIDs caps ClaimBountyIDs (docs/contract-issues.md CI-A-006, owner decision 2026-12-22: 50).
+const MaxClaimBountyIDs = 50
+
 // ClaimBountyIDs lists the bounty ids of claimID for ClaimDetail.bounty_ids ("open or recent bounties",
-// CI-B-004 (2)): every bounty in status open, plus every bounty that reached a terminal status (completed, refunded,
-// cancelled) at or after now − RecentBountyWindow. Bounties in flight (in_progress, ai_precheck, pending_acceptance,
-// rejected, arbitrating) are not listed (docs/contract-issues.md CI-A-006 asks the owner to confirm). An open bounty
-// whose deadline has passed is still listed until the B3 scan refunds it (CI-045). Newest first (created_at, then id,
-// descending), no cap. claimID must be the canonical uppercase ULID as stored (ids.ValidULID); an unknown or
-// malformed id gives an empty, non-nil slice.
+// CI-B-004 (2), CI-A-006): every bounty that has not ended (open, in_progress, ai_precheck, pending_acceptance,
+// rejected, arbitrating), plus every bounty that reached a terminal status (completed, refunded, cancelled) at or
+// after now − RecentBountyWindow. An open bounty whose deadline has passed is still listed until the B3 scan refunds
+// it (CI-045). Newest first (created_at, then id, descending), at most MaxClaimBountyIDs: on a claim with more, the
+// oldest are left out, whatever their status. claimID must be the canonical uppercase ULID as stored
+// (ids.ValidULID); an unknown or malformed id gives an empty, non-nil slice.
 //
 // Read-only, on the caller's transaction tx: it never takes a second pool connection (AGENTS.md §8) and sees the same
 // snapshot as the rest of the caller's reads. now comes from the caller's clock.
@@ -36,7 +39,7 @@ func ClaimBountyIDs(ctx context.Context, tx pgx.Tx, claimID string, now time.Tim
 		return out, nil
 	}
 	rows, err := bountydb.New(tx).ListClaimBountyIDs(ctx, bountydb.ListClaimBountyIDsParams{
-		ClaimID: claimID, EndedSince: now.Add(-RecentBountyWindow),
+		ClaimID: claimID, EndedSince: now.Add(-RecentBountyWindow), MaxIds: MaxClaimBountyIDs,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("claim bounty ids: %w", err)
