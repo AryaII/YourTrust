@@ -1,0 +1,443 @@
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { claim, detail, page } from '../test/claims';
+import { apiError, json, mockFetch, tokenPair, type Call, type Handler } from '../test/fetchMock';
+import { renderApp, resetAll } from '../test/renderApp';
+
+beforeEach(resetAll);
+
+const SEARCH = 'GET /api/v1/claims';
+const LOOKUP = 'POST /api/v1/claims/lookup';
+const EVENTS = 'POST /api/v1/events';
+const accepted = () => json(202, { accepted: 1 });
+
+function events(calls: Call[], name: string) {
+  return calls
+    .filter((c) => c.method === 'POST' && c.path === '/api/v1/events')
+    .flatMap((c) => (c.body as { events: Record<string, unknown>[] }).events)
+    .filter((e) => e.event_name === name);
+}
+
+/** A stored session that restores as USER (FR-AC-1). */
+function signedIn(handlers: Record<string, Handler | Handler[]>) {
+  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  return mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)), ...handlers });
+}
+
+function keywordBox() {
+  return screen.findByRole('textbox', { name: '搜索说法' });
+}
+function urlBox() {
+  return screen.findByRole('textbox', { name: '网址查询' });
+}
+
+describe('FR-CL-2 keyword search', () => {
+  it('sends the trimmed keyword, lists the results and records search_submitted without the keyword', async () => {
+    const m = mockFetch({
+      [SEARCH]: () => json(200, page([claim(1), claim(2)], 1, false, 2)),
+      [EVENTS]: accepted,
+    });
+    renderApp('/search');
+    fireEvent.change(await keywordBox(), { target: { value: '  疫苗 副作用  ' } });
+    fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
+    expect(await screen.findByText('说法标题第 1 条')).toBeInTheDocument();
+    expect(screen.getByText('说法标题第 2 条')).toBeInTheDocument();
+    const call = m.to('GET', '/api/v1/claims')[0]!;
+    expect(call.query.get('q')).toBe('疫苗 副作用');
+    expect(call.query.get('page')).toBe('1');
+    expect(call.auth).toBeNull();
+    expect(screen.getByTestId('location').textContent).toBe(
+      `/search?${new URLSearchParams({ q: '疫苗 副作用' })}`,
+    );
+    await waitFor(() => expect(events(m.calls, 'search_submitted')).toHaveLength(1));
+    const ev = events(m.calls, 'search_submitted')[0]!;
+    expect(ev.props).toEqual({ keyword_length: 6, result_count: 2 });
+    // Spec 12.4: the search text itself is never reported.
+    expect(JSON.stringify(m.to('POST', '/api/v1/events'))).not.toContain('疫苗');
+  });
+
+  it('an empty keyword sends nothing', async () => {
+    const m = mockFetch({});
+    renderApp('/search');
+    fireEvent.change(await keywordBox(), { target: { value: '    ' } });
+    fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
+    expect(await screen.findByText('请输入关键词')).toBeInTheDocument();
+    expect(m.to('GET', '/api/v1/claims')).toHaveLength(0);
+  });
+
+  it('opens with the search in the address and pages with has_more', async () => {
+    const m = mockFetch({
+      [SEARCH]: (c) => {
+        const p = Number(c.query.get('page'));
+        return json(200, page([claim(p)], p, p < 2));
+      },
+      [EVENTS]: accepted,
+    });
+    renderApp('/search?q=%E7%96%AB%E8%8B%97');
+    expect(await screen.findByText('说法标题第 1 条')).toBeInTheDocument();
+    expect(await keywordBox()).toHaveValue('疫苗');
+    fireEvent.click(screen.getByRole('button', { name: /下一页/ }));
+    expect(await screen.findByText('说法标题第 2 条')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /下一页/ })).toBeDisabled();
+    expect(m.to('GET', '/api/v1/claims').map((c) => c.query.get('page'))).toEqual(['1', '2']);
+    // Opening a link and paging are not submits: no search_submitted.
+    expect(events(m.calls, 'search_submitted')).toHaveLength(0);
+  });
+
+  it('every submit records one search_submitted, also the same keyword again', async () => {
+    const m = mockFetch({ [SEARCH]: () => json(200, page([claim(1)], 1, false, 1)), [EVENTS]: accepted });
+    renderApp('/search');
+    fireEvent.change(await keywordBox(), { target: { value: '疫苗' } });
+    fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
+    await waitFor(() => expect(events(m.calls, 'search_submitted')).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
+    await waitFor(() => expect(events(m.calls, 'search_submitted')).toHaveLength(2));
+  });
+
+  it('refuses a keyword over 100 characters with a message instead of cutting it', async () => {
+    const m = mockFetch({});
+    renderApp('/search');
+    const box = await keywordBox();
+    expect(box).not.toHaveAttribute('maxlength');
+    fireEvent.change(box, { target: { value: '字'.repeat(101) } });
+    fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
+    expect(await screen.findByText('关键词最多 100 个字')).toBeInTheDocument();
+    expect(m.to('GET', '/api/v1/claims')).toHaveLength(0);
+  });
+
+  it('the boxes follow the address on browser Back', async () => {
+    mockFetch({
+      [SEARCH]: (c) => json(200, page([claim(c.query.get('q') === 'A词' ? 1 : 2)])),
+      [EVENTS]: accepted,
+    });
+    renderApp('/search');
+    fireEvent.change(await keywordBox(), { target: { value: 'A词' } });
+    fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
+    await screen.findByText('说法标题第 1 条');
+    fireEvent.change(await keywordBox(), { target: { value: 'B词' } });
+    fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
+    await screen.findByText('说法标题第 2 条');
+    fireEvent.click(screen.getByTestId('history-back'));
+    expect(await screen.findByText('说法标题第 1 条')).toBeInTheDocument();
+    expect(await keywordBox()).toHaveValue('A词');
+  });
+
+  it('no result: 没有找到相关说法, and the entry to start a verification; a guest gets the login prompt', async () => {
+    const m = mockFetch({ [SEARCH]: () => json(200, page([], 1, false, 0)), [EVENTS]: accepted });
+    renderApp('/search');
+    fireEvent.change(await keywordBox(), { target: { value: '没有' } });
+    fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
+    expect(await screen.findByText('没有找到相关说法')).toBeInTheDocument();
+    fireEvent.click(within(screen.getByTestId('start-claim')).getByRole('button', { name: '发起核实' }));
+    expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
+    await waitFor(() => expect(events(m.calls, 'login_prompted')).toHaveLength(1));
+    expect(events(m.calls, 'login_prompted')[0]).toMatchObject({ props: { trigger: 'create_claim' } });
+    expect(events(m.calls, 'search_submitted')[0]).toMatchObject({ props: { result_count: 0 } });
+  });
+
+  it('a signed-in user goes from no result to the create page with the keyword as the draft title', async () => {
+    signedIn({ [SEARCH]: () => json(200, page([])), [EVENTS]: accepted });
+    renderApp('/search?q=%E6%96%B0%E8%AF%B4%E6%B3%95%E6%A0%87%E9%A2%98');
+    await screen.findByTestId('user-entry');
+    fireEvent.click(await screen.findByRole('button', { name: '发起核实' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('location').textContent).toBe(
+        `/claims/new?title=${encodeURIComponent('新说法标题')}`,
+      ),
+    );
+    expect(await screen.findByRole('textbox', { name: '说法标题' })).toHaveValue('新说法标题');
+  });
+
+  it('E36 a fallback answer (pg_trgm, total unknown) is shown the same way', async () => {
+    mockFetch({ [SEARCH]: () => json(200, page([claim(1)], 1, true, null)), [EVENTS]: accepted });
+    renderApp('/search?q=abc');
+    expect(await screen.findByText('说法标题第 1 条')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /下一页/ })).toBeEnabled();
+  });
+
+  it('a 429 shows the wait time', async () => {
+    mockFetch({ [SEARCH]: () => apiError(429, 'RATE_LIMITED', '请求过于频繁', {}), [EVENTS]: accepted });
+    renderApp('/search?q=abc');
+    expect(await screen.findByText('请求过于频繁')).toBeInTheDocument();
+  });
+});
+
+describe('FR-CL-2 URL query', () => {
+  it('asks for a full URL and sends nothing when it does not start with http or https', async () => {
+    const m = mockFetch({});
+    renderApp('/search');
+    fireEvent.change(await urlBox(), { target: { value: 'example.com/news/1' } });
+    fireEvent.click(screen.getByRole('button', { name: /查\s*询/ }));
+    expect(await screen.findByText('请输入完整网址')).toBeInTheDocument();
+    expect(m.to('POST', '/api/v1/claims/lookup')).toHaveLength(0);
+  });
+
+  it('refuses a pasted URL over 2048 characters with a message instead of cutting it', async () => {
+    const m = mockFetch({});
+    renderApp('/search');
+    const box = await urlBox();
+    // A native maxlength would cut the paste silently, and a cut URL is another URL.
+    expect(box).not.toHaveAttribute('maxlength');
+    fireEvent.change(box, { target: { value: `https://example.com/${'a'.repeat(2100)}` } });
+    fireEvent.click(screen.getByRole('button', { name: /查\s*询/ }));
+    expect(await screen.findByText('网址最长 2048 个字符')).toBeInTheDocument();
+    expect(m.to('POST', '/api/v1/claims/lookup')).toHaveLength(0);
+  });
+
+  it('sends the URL with its domain_hash and shows the claims bound to it (exact)', async () => {
+    const m = mockFetch({
+      [LOOKUP]: () =>
+        json(200, {
+          result_type: 'exact',
+          exact: [claim(1)],
+          candidates: [],
+          can_create: true,
+          url_hash: 'x',
+        }),
+    });
+    renderApp('/search');
+    fireEvent.change(await urlBox(), { target: { value: ' https://www.example.com/news/1?utm_source=a ' } });
+    fireEvent.click(screen.getByRole('button', { name: /查\s*询/ }));
+    expect(await screen.findByTestId('lookup-exact')).toHaveTextContent('说法标题第 1 条');
+    const call = m.to('POST', '/api/v1/claims/lookup')[0]!;
+    // domain_hash of example.com, from testdata/url_normalize.json.
+    expect(call.body).toEqual({
+      url: 'https://www.example.com/news/1?utm_source=a',
+      domain_hash: 'a379a6f6eeafb9a5',
+    });
+    expect(call.auth).toBeNull();
+  });
+
+  it('related: lists the candidates by rank with their similarity, plus the entry to start one', async () => {
+    mockFetch({
+      [LOOKUP]: () =>
+        json(200, {
+          result_type: 'related',
+          exact: [],
+          candidates: [
+            { claim: claim(2), similarity: 0.61, rank: 2 },
+            { claim: claim(1), similarity: 0.83, rank: 1 },
+          ],
+          can_create: true,
+          url_hash: 'x',
+        }),
+    });
+    renderApp(`/search?url=${encodeURIComponent('https://example.com/a')}`);
+    const box = await screen.findByTestId('lookup-related');
+    const cards = within(box).getAllByTestId('claim-card');
+    expect(cards[0]).toHaveTextContent('说法标题第 1 条');
+    expect(cards[0]).toHaveTextContent('相似度 83%');
+    expect(cards[1]).toHaveTextContent('相似度 61%');
+    expect(screen.getByTestId('start-claim')).toBeInTheDocument();
+  });
+
+  it('none: 暂无说法 and the entry carries the URL to the create page', async () => {
+    signedIn({
+      [LOOKUP]: () =>
+        json(200, { result_type: 'none', exact: [], candidates: [], can_create: true, url_hash: null }),
+    });
+    renderApp(`/search?url=${encodeURIComponent('https://example.com/a')}`);
+    await screen.findByTestId('user-entry');
+    expect(await screen.findByTestId('lookup-none')).toHaveTextContent('暂无说法');
+    fireEvent.click(screen.getByRole('button', { name: '发起核实' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('location').textContent).toBe(
+        `/claims/new?source_url=${encodeURIComponent('https://example.com/a')}`,
+      ),
+    );
+  });
+
+  it('unverifiable: 暂不核实 and no entry to start one', async () => {
+    mockFetch({
+      [LOOKUP]: () =>
+        json(200, {
+          result_type: 'unverifiable',
+          exact: [],
+          candidates: [],
+          can_create: false,
+          url_hash: null,
+        }),
+    });
+    renderApp(`/search?url=${encodeURIComponent('https://shop.example.com/item/1')}`);
+    expect(await screen.findByTestId('lookup-unverifiable')).toHaveTextContent('暂不核实');
+    expect(screen.queryByRole('button', { name: '发起核实' })).toBeNull();
+  });
+
+  it('a server error shows 暂时无法查询，请稍后重试', async () => {
+    mockFetch({ [LOOKUP]: () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用') });
+    renderApp(`/search?url=${encodeURIComponent('https://example.com/a')}`);
+    expect(await screen.findByText('暂时无法查询，请稍后重试', {}, { timeout: 3000 })).toBeInTheDocument();
+  });
+
+  it('a hand-edited ?url= that is not a full URL sends nothing', async () => {
+    const m = mockFetch({});
+    renderApp('/search?url=javascript%3Aalert(1)');
+    expect(await screen.findByText('请输入完整网址')).toBeInTheDocument();
+    expect(m.to('POST', '/api/v1/claims/lookup')).toHaveLength(0);
+  });
+});
+
+// Ant Design form submits with validation and a Select are slow in jsdom (several seconds under a parallel
+// run); the tests are not waiting on anything, so they get a longer timeout.
+describe('FR-CL-2 create a claim', { timeout: 20_000 }, () => {
+  const CREATE = 'POST /api/v1/claims';
+  const created = () => json(201, detail({ claim: claim(9, { title: '新的说法标题' }) }));
+
+  async function fill(title: string, domain = '健康', url?: string) {
+    fireEvent.change(await screen.findByRole('textbox', { name: '说法标题' }), { target: { value: title } });
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '领域' }));
+    fireEvent.click(await screen.findByTitle(domain));
+    if (url !== undefined)
+      fireEvent.change(screen.getByRole('textbox', { name: '网址（可选）' }), { target: { value: url } });
+  }
+
+  it('E14 a guest who opens the create page sees the login prompt (trigger create_claim)', async () => {
+    const m = mockFetch({ [EVENTS]: accepted });
+    renderApp('/claims/new');
+    expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
+    await waitFor(() => expect(events(m.calls, 'login_prompted')).toHaveLength(1));
+    expect(events(m.calls, 'login_prompted')[0]).toMatchObject({ props: { trigger: 'create_claim' } });
+    expect(m.to('POST', '/api/v1/claims')).toHaveLength(0);
+  });
+
+  it('creates with an Idempotency-Key and via web, then opens the new claim', async () => {
+    const m = signedIn({ [SEARCH]: () => json(200, page([])), [CREATE]: created });
+    renderApp('/claims/new');
+    await fill('  新的说法标题  ', '健康', 'https://example.com/a');
+    fireEvent.click(screen.getByRole('button', { name: /发\s*起/ }));
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe(`/claims/${claim(9).id}`));
+    const post = m.to('POST', '/api/v1/claims')[0]!;
+    expect(post.body).toEqual({
+      title: '新的说法标题',
+      domain: 'health',
+      source_url: 'https://example.com/a',
+      via: 'web',
+    });
+    expect(post.headers.get('Idempotency-Key')).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+    expect(post.auth).toBe('Bearer access-2');
+    // The similar-claims check searched the trimmed title first.
+    expect(m.to('GET', '/api/v1/claims')[0]!.query.get('q')).toBe('新的说法标题');
+  });
+
+  it('E30 a similar title lists the existing claims first; the user may go there or create anyway', async () => {
+    const m = signedIn({ [SEARCH]: () => json(200, page([claim(1), claim(2)])), [CREATE]: created });
+    renderApp('/claims/new');
+    await fill('说法标题第一条');
+    fireEvent.click(screen.getByRole('button', { name: /发\s*起/ }));
+    const box = await screen.findByTestId('similar-claims');
+    expect(within(box).getByRole('link', { name: '说法标题第 1 条' })).toHaveAttribute(
+      'href',
+      `/claims/${claim(1).id}`,
+    );
+    expect(m.to('POST', '/api/v1/claims')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: '仍然发起' }));
+    await waitFor(() => expect(m.to('POST', '/api/v1/claims')).toHaveLength(1));
+    // The same title is not searched twice.
+    expect(m.to('GET', '/api/v1/claims')).toHaveLength(1);
+  });
+
+  it('E30 a title of 101 to 120 characters is checked by its first 100 (the q limit)', async () => {
+    const m = signedIn({ [SEARCH]: () => json(200, page([claim(1)])), [CREATE]: created });
+    renderApp('/claims/new');
+    const title = '长'.repeat(110);
+    await fill(title);
+    fireEvent.click(screen.getByRole('button', { name: /发\s*起/ }));
+    expect(await screen.findByTestId('similar-claims')).toBeInTheDocument();
+    expect(m.to('GET', '/api/v1/claims')[0]!.query.get('q')).toBe('长'.repeat(100));
+    expect(m.to('POST', '/api/v1/claims')).toHaveLength(0);
+  });
+
+  it('a carried-over URL over 2048 characters is not cut: the field refuses it', async () => {
+    const m = signedIn({});
+    const long = `https://example.com/${'a'.repeat(2100)}`;
+    renderApp(`/claims/new?source_url=${encodeURIComponent(long)}`);
+    const box = await screen.findByRole('textbox', { name: '网址（可选）' });
+    expect(box).toHaveValue(long);
+    expect(box).not.toHaveAttribute('maxlength');
+    await fill('新的说法标题');
+    fireEvent.click(screen.getByRole('button', { name: /发\s*起/ }));
+    expect(await screen.findByText('网址最长 2048 个字符')).toBeInTheDocument();
+    expect(m.to('POST', '/api/v1/claims')).toHaveLength(0);
+  });
+
+  it('E30 changing the title after the warning checks the new title again', async () => {
+    const m = signedIn({
+      [SEARCH]: [() => json(200, page([claim(1)])), () => json(200, page([]))],
+      [CREATE]: created,
+    });
+    renderApp('/claims/new');
+    await fill('说法标题第一条');
+    fireEvent.click(screen.getByRole('button', { name: /发\s*起/ }));
+    await screen.findByTestId('similar-claims');
+    fireEvent.change(screen.getByRole('textbox', { name: '说法标题' }), {
+      target: { value: '另一个说法标题' },
+    });
+    expect(screen.queryByTestId('similar-claims')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /发\s*起/ }));
+    await waitFor(() => expect(m.to('POST', '/api/v1/claims')).toHaveLength(1));
+    expect(m.to('GET', '/api/v1/claims').map((c) => c.query.get('q'))).toEqual([
+      '说法标题第一条',
+      '另一个说法标题',
+    ]);
+  });
+
+  it('checks the fields before sending: title 5 to 120, domain required, URL http or https', async () => {
+    const m = signedIn({});
+    renderApp('/claims/new');
+    fireEvent.change(await screen.findByRole('textbox', { name: '说法标题' }), {
+      target: { value: '  四个字啊  ' },
+    });
+    fireEvent.change(screen.getByRole('textbox', { name: '网址（可选）' }), {
+      target: { value: 'ftp://x.com' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /发\s*起/ }));
+    expect(await screen.findByText('标题需要 5 到 120 个字')).toBeInTheDocument();
+    expect(screen.getByText('请选择领域')).toBeInTheDocument();
+    expect(screen.getByText('请输入完整网址')).toBeInTheDocument();
+    expect(m.to('GET', '/api/v1/claims')).toHaveLength(0);
+    expect(m.to('POST', '/api/v1/claims')).toHaveLength(0);
+  });
+
+  it('a retry after a network error reuses the Idempotency-Key; changed content gets a new one', async () => {
+    const m = signedIn({
+      [SEARCH]: () => json(200, page([])),
+      [CREATE]: [
+        () => Promise.reject(new TypeError('Failed to fetch')),
+        () =>
+          apiError(400, 'VALIDATION_FAILED', '填写的内容不符合要求', {
+            details: { fields: [{ field: 'title', message: '标题包含不允许的字符' }] },
+          }),
+        created,
+      ],
+    });
+    renderApp('/claims/new');
+    await fill('新的说法标题');
+    fireEvent.click(screen.getByRole('button', { name: /发\s*起/ }));
+    expect(await screen.findByTestId('form-alert')).toHaveTextContent('网络连接失败');
+    fireEvent.click(screen.getByRole('button', { name: /发\s*起/ }));
+    // VALIDATION_FAILED lands on its field.
+    expect(await screen.findByText('标题包含不允许的字符')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('textbox', { name: '说法标题' }), {
+      target: { value: '改过的说法标题' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /发\s*起/ }));
+    await waitFor(() => expect(m.to('POST', '/api/v1/claims')).toHaveLength(3));
+    const keys = m.to('POST', '/api/v1/claims').map((c) => c.headers.get('Idempotency-Key'));
+    expect(keys[0]).toBe(keys[1]);
+    expect(keys[2]).not.toBe(keys[1]);
+  });
+
+  it('E41 a banned account sees the reason and nothing is created', async () => {
+    const m = signedIn({
+      [SEARCH]: () => json(200, page([])),
+      [CREATE]: () => apiError(403, 'ACCOUNT_BANNED', '账号已被封禁'),
+    });
+    renderApp('/claims/new');
+    await fill('新的说法标题');
+    fireEvent.click(screen.getByRole('button', { name: /发\s*起/ }));
+    expect(await screen.findByTestId('form-alert')).toHaveTextContent('账号已被封禁');
+    expect(m.to('POST', '/api/v1/claims')).toHaveLength(1);
+    expect(screen.getByTestId('location').textContent).toBe('/claims/new');
+  });
+});

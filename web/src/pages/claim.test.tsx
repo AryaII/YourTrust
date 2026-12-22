@@ -1,0 +1,281 @@
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { credibilityPercent } from '../lib/claimRules';
+import { CLAIM_ID, CREATOR, claim, comment, detail, evidence, page } from '../test/claims';
+import { apiError, json, mockFetch, tokenPair, USER, type Call, type Handler } from '../test/fetchMock';
+import { renderApp, resetAll } from '../test/renderApp';
+
+beforeEach(resetAll);
+
+const DETAIL = `GET /api/v1/claims/${CLAIM_ID}`;
+const EVIDENCES = `GET /api/v1/claims/${CLAIM_ID}/evidences`;
+const COMMENTS = `GET /api/v1/claims/${CLAIM_ID}/comments`;
+const PATH = `/claims/${CLAIM_ID}`;
+
+function claimPage(d: ReturnType<typeof detail>, extra: Record<string, Handler | Handler[]> = {}) {
+  return {
+    [DETAIL]: () => json(200, d),
+    [EVIDENCES]: () => json(200, page([evidence(1), evidence(2, { stance: 'refute' })], 1, false, 2)),
+    [COMMENTS]: () => json(200, page([comment(1)], 1, false, 1)),
+    'POST /api/v1/events': () => json(202, { accepted: 1 }),
+    ...extra,
+  };
+}
+
+function signedIn(handlers: Record<string, Handler | Handler[]>) {
+  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  return mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)), ...handlers });
+}
+
+const VOTED = detail({
+  stats: { credible_count: 31, not_credible_count: 19, like_count: 12 },
+  my_votes: { like: true, credibility: 'credible' },
+  allowed_actions: ['vote', 'comment', 'add_evidence', 'create_bounty'],
+});
+
+function loginPrompts(calls: Call[]) {
+  return calls
+    .filter((c) => c.path === '/api/v1/events')
+    .flatMap((c) => (c.body as { events: Record<string, unknown>[] }).events)
+    .filter((e) => e.event_name === 'login_prompted');
+}
+
+describe('FR-CL-3 claim page', () => {
+  it('a guest reads the claim, evidence and comments without a token', async () => {
+    const m = mockFetch(claimPage(detail()));
+    renderApp(PATH);
+    expect(await screen.findByRole('heading', { name: '喝咖啡会导致骨质疏松' })).toBeInTheDocument();
+    expect(screen.getByText('健康')).toBeInTheDocument();
+    expect(screen.getByText('尚无定论')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: CREATOR.nickname })).toHaveAttribute(
+      'href',
+      `/users/${CREATOR.id}`,
+    );
+    expect(await screen.findByText('证据说明 1')).toBeInTheDocument();
+    expect(await screen.findByText('评论内容 1')).toBeInTheDocument();
+    expect(m.calls.filter((c) => c.path.startsWith('/api/v1/claims')).every((c) => c.auth === null)).toBe(
+      true,
+    );
+  });
+
+  it('before a credibility vote: the vote buttons first, and no number or percentage anywhere', async () => {
+    mockFetch(claimPage(detail({ claim: claim(1, { id: CLAIM_ID, vote_count: 50 }) })));
+    renderApp(PATH);
+    const box = await screen.findByTestId('vote-buttons');
+    expect(within(box).getByRole('button', { name: /^可\s*信$/ })).toBeInTheDocument();
+    expect(within(box).getByRole('button', { name: /不可信/ })).toBeInTheDocument();
+    expect(within(box).getByRole('button', { name: /喜\s*欢/ })).toBeInTheDocument();
+    expect(screen.queryByTestId('claim-stats')).toBeNull();
+    await screen.findByText('评论内容 1');
+    expect(document.body.textContent).not.toMatch(/%|\d+\s*票|人喜欢/);
+    expect(document.body.textContent).not.toContain('50');
+  });
+
+  it('E14 a guest who clicks a vote button gets the login prompt (trigger vote) and nothing is sent', async () => {
+    const m = mockFetch(claimPage(detail()));
+    renderApp(PATH);
+    const box = await screen.findByTestId('vote-buttons');
+    fireEvent.click(within(box).getByRole('button', { name: /不可信/ }));
+    expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
+    await waitFor(() => expect(loginPrompts(m.calls)).toHaveLength(1));
+    expect(loginPrompts(m.calls)[0]).toMatchObject({ props: { trigger: 'vote' } });
+    expect(m.calls.filter((c) => c.method === 'POST' && c.path.includes('/votes'))).toHaveLength(0);
+  });
+
+  it('after a credibility vote: the two bars, each from its own counts, and the caller’s own votes', async () => {
+    signedIn(claimPage(VOTED));
+    renderApp(PATH);
+    const cred = await screen.findByTestId('credibility-bar');
+    expect(cred).toHaveTextContent('可信 62%（31 票）');
+    expect(cred).toHaveTextContent('不可信 38%（19 票）');
+    expect(screen.getByTestId('like-bar')).toHaveTextContent('12 人喜欢');
+    expect(screen.getByText('你投了：可信；你喜欢这条说法')).toBeInTheDocument();
+    expect(screen.queryByTestId('vote-buttons')).toBeNull();
+  });
+
+  it('the bars are independent: likes never move the credibility bar, and the other way round', () => {
+    const a = credibilityPercent({ credible_count: 31, not_credible_count: 19, like_count: 0 });
+    const b = credibilityPercent({ credible_count: 31, not_credible_count: 19, like_count: 5000 });
+    expect(a).toEqual(b);
+    expect(a).toEqual({ credible: 62, notCredible: 38, total: 50 });
+    // Rounded halves always add up to 100.
+    expect(credibilityPercent({ credible_count: 1, not_credible_count: 2, like_count: 0 })).toEqual({
+      credible: 33,
+      notCredible: 67,
+      total: 3,
+    });
+    expect(credibilityPercent({ credible_count: 0, not_credible_count: 0, like_count: 9 }).total).toBe(0);
+  });
+
+  it('a like-only change leaves the credibility bar as it was', async () => {
+    const before = { credible_count: 3, not_credible_count: 1, like_count: 0 };
+    const after = { ...before, like_count: 7 };
+    signedIn(
+      claimPage(VOTED, {
+        [DETAIL]: [() => json(200, { ...VOTED, stats: before }), () => json(200, { ...VOTED, stats: after })],
+      }),
+    );
+    const view = renderApp(PATH);
+    const first = (await screen.findByTestId('credibility-bar')).textContent;
+    expect(screen.getByTestId('like-bar')).toHaveTextContent('0 人喜欢');
+    view.unmount();
+    renderApp(PATH); // a new QueryClient, so the claim is read again
+    await waitFor(() => expect(screen.getByTestId('like-bar')).toHaveTextContent('7 人喜欢'));
+    expect(screen.getByTestId('credibility-bar').textContent).toBe(first);
+  });
+
+  it('the creator sees the stats of their own claim without a credibility vote (CI-B-004 (7))', async () => {
+    signedIn(
+      claimPage(
+        detail({
+          creator: { id: USER.id, nickname: USER.nickname },
+          stats: { credible_count: 0, not_credible_count: 0, like_count: 0 },
+          my_votes: { like: false, credibility: null },
+          allowed_actions: ['vote', 'comment', 'add_evidence', 'create_bounty'],
+        }),
+      ),
+    );
+    renderApp(PATH);
+    expect(await screen.findByTestId('claim-stats')).toBeInTheDocument();
+    expect(screen.getByText('还没有可信度投票')).toBeInTheDocument();
+    expect(screen.queryByTestId('vote-buttons')).toBeNull();
+  });
+
+  it('a signed-in user may not vote yet in this release: the buttons are shown but disabled', async () => {
+    signedIn(claimPage({ ...VOTED, stats: null, my_votes: { like: false, credibility: null } }));
+    renderApp(PATH);
+    const box = await screen.findByTestId('vote-buttons');
+    await waitFor(() => expect(within(box).getByRole('button', { name: /^可\s*信$/ })).toBeDisabled());
+  });
+
+  it('no vote buttons when the server does not allow voting (banned user)', async () => {
+    signedIn(claimPage(detail({ my_votes: { like: false, credibility: null }, allowed_actions: [] })));
+    renderApp(PATH);
+    await screen.findByTestId('user-entry');
+    await screen.findByText('证据说明 1');
+    expect(screen.queryByTestId('vote-buttons')).toBeNull();
+  });
+
+  it('evidence and comments are two separate lists with separate counts', async () => {
+    mockFetch(claimPage(detail()));
+    renderApp(PATH);
+    const ev = await screen.findByTestId('evidence-section');
+    const cm = screen.getByTestId('comment-section');
+    expect(ev).toHaveTextContent('证据（2）');
+    expect(cm).toHaveTextContent('评论（1）');
+    await waitFor(() => expect(within(ev).getAllByTestId('evidence')).toHaveLength(2));
+    expect(within(ev).getByText('支持')).toBeInTheDocument();
+    expect(within(ev).getByText('反驳')).toBeInTheDocument();
+    expect(within(ev).queryByText('评论内容 1')).toBeNull();
+    expect(within(cm).getByText('评论内容 1')).toBeInTheDocument();
+    expect(within(cm).queryByText('证据说明 1')).toBeNull();
+  });
+
+  it('empty lists say so', async () => {
+    mockFetch(
+      claimPage(detail(), {
+        [EVIDENCES]: () => json(200, page([])),
+        [COMMENTS]: () => json(200, page([])),
+      }),
+    );
+    renderApp(PATH);
+    expect(await screen.findByText('暂无证据')).toBeInTheDocument();
+    expect(await screen.findByText('还没有评论')).toBeInTheDocument();
+  });
+
+  it('user and evidence text is plain text; only http(s) sources become links, opened safely', async () => {
+    const evil = '<img src=x onerror="window.__pwned=1">';
+    mockFetch(
+      claimPage(detail({ claim: claim(1, { id: CLAIM_ID, title: `<b>${evil}</b>` }) }), {
+        [EVIDENCES]: () =>
+          json(
+            200,
+            page([
+              evidence(1, { body: evil, source_url: 'javascript:alert(1)' }),
+              evidence(2, {
+                source_url: 'https://example.com/r',
+                materials: [
+                  {
+                    id: 'm1',
+                    mime: 'application/pdf',
+                    size_bytes: 2 * 1024 * 1024,
+                    download_url: 'https://minio.test/a',
+                  },
+                  { id: 'm2', mime: 'image/png', size_bytes: 300, download_url: 'javascript:alert(2)' },
+                ],
+              }),
+            ]),
+          ),
+        [COMMENTS]: () => json(200, page([comment(1, { body: evil })])),
+      }),
+    );
+    renderApp(PATH);
+    expect(await screen.findByRole('heading', { name: `<b>${evil}</b>` })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByText(evil)).toHaveLength(2));
+    expect(document.querySelector('img')).toBeNull();
+    expect((window as { __pwned?: number }).__pwned).toBeUndefined();
+    // A javascript: source is shown as text, never as a link.
+    expect(screen.getByText('javascript:alert(1)').closest('a')).toBeNull();
+    const link = screen.getByRole('link', { name: 'https://example.com/r' });
+    expect(link).toHaveAttribute('href', 'https://example.com/r');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link.getAttribute('rel')).toContain('noopener');
+    expect(link.getAttribute('rel')).toContain('noreferrer');
+    expect(screen.getByRole('link', { name: 'PDF 1（2.0 MB）' })).toHaveAttribute(
+      'href',
+      'https://minio.test/a',
+    );
+    expect(screen.getByText('图片 2（1 KB）').closest('a')).toBeNull();
+  });
+
+  it('loads more comments page by page', async () => {
+    const m = mockFetch(
+      claimPage(detail(), {
+        [COMMENTS]: (c) => {
+          const p = Number(c.query.get('page'));
+          return json(200, page([comment(p)], p, p < 2));
+        },
+      }),
+    );
+    renderApp(PATH);
+    const cm = await screen.findByTestId('comment-section');
+    expect(await within(cm).findByText('评论内容 1')).toBeInTheDocument();
+    fireEvent.click(within(cm).getByRole('button', { name: /加载更多/ }));
+    expect(await within(cm).findByText('评论内容 2')).toBeInTheDocument();
+    expect(within(cm).getByText('评论内容 1')).toBeInTheDocument();
+    expect(within(cm).queryByRole('button', { name: /加载更多/ })).toBeNull();
+    expect(m.to('GET', `/api/v1/claims/${CLAIM_ID}/comments`).map((c) => c.query.get('page_size'))).toEqual([
+      '20',
+      '20',
+    ]);
+  });
+
+  it('the author of a folded claim sees it with a notice', async () => {
+    signedIn(claimPage(detail({ claim: claim(1, { id: CLAIM_ID, status: 'folded' }), allowed_actions: [] })));
+    renderApp(PATH);
+    expect(await screen.findByTestId('folded')).toHaveTextContent('该说法已折叠');
+  });
+
+  it('a missing or folded claim (404 for anyone but its author) shows 说法不存在', async () => {
+    mockFetch({ [DETAIL]: () => apiError(404, 'NOT_FOUND', '内容不存在') });
+    renderApp(PATH);
+    expect(await screen.findByText('说法不存在')).toBeInTheDocument();
+  });
+
+  it('a server error shows the message and a retry', async () => {
+    mockFetch(
+      claimPage(detail(), {
+        [DETAIL]: [
+          () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用，请稍后再试'),
+          () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用，请稍后再试'),
+          () => json(200, detail()),
+        ],
+      }),
+    );
+    renderApp(PATH);
+    expect(await screen.findByText('服务暂时不可用，请稍后再试', {}, { timeout: 3000 })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /重\s*试/ }));
+    expect(await screen.findByRole('heading', { name: '喝咖啡会导致骨质疏松' })).toBeInTheDocument();
+  });
+});

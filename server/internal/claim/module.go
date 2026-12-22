@@ -18,7 +18,7 @@ import (
 // Deps are the handles the claim module needs; cmd/api builds them.
 type Deps struct {
 	Pool   *pgxpool.Pool
-	Redis  *goredis.Client // optional: in-flight idempotency marks
+	Redis  *goredis.Client // optional: in-flight idempotency marks and rate limits (in-process fallback when nil or down)
 	NS     ns.NS
 	Clock  clock.Clock
 	Gates  auth.Gates // writes: Active (a banned account gets 403 ACCOUNT_BANNED, CI-B-001); guest reads: Optional
@@ -56,6 +56,7 @@ func Module(d Deps) httpx.Module {
 		svc:      NewService(d),
 		idem:     &idempotency.Service{Pool: d.Pool, Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
 		accounts: d.Gates.Accounts,
+		limit:    &Limiter{Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
 	}
 	return httpx.Module{Name: "claim", Register: func(r *httpx.Routes) { h.routes(r, d.Gates) }}
 }

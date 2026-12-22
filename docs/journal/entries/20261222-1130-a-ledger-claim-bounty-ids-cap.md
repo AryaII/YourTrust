@@ -1,0 +1,8 @@
+# CI-A-006：说法页悬赏列表改为“未结束 + 30 天内结束”，上限 50 在过滤之后生效 / CI-A-006: claim page lists unfinished + recently ended bounties, the 50 cap applies after the filter
+- agent: a-ledger (a1) · feature: CI-A-006（CI-B-004 (2) 的后续 / follow-up of CI-B-004 (2)）· type: trade-off
+- context: `ClaimBountyIDs` 给 `ClaimDetail.bounty_ids` 用；原来只列 `open`，仲裁中的悬赏会从说法页消失 / `ClaimBountyIDs` feeds `ClaimDetail.bounty_ids`; it listed `open` only, so a bounty in arbitration vanished from the claim page
+- problem / decision: 负责人决定“open”= 非终态，另加 30 天内结束的，最多 50 个、最新在前 / owner decided "open" = non-terminal, plus ended within 30 days, at most 50, newest first
+- fix / choice: SQL 用 `status NOT IN (终态) OR EXISTS(30 天内的终态事件)`，`LIMIT` 放在过滤之后（已过期的结束悬赏不占名额）；上限 50 是 Go 常量经参数传入，测试直接引用。未选：在 Go 里截断（多读一批行）/ SQL `status NOT IN (terminal) OR EXISTS(terminal event within 30 days)`, `LIMIT` after the filter (stale ended bounties take no place); the 50 is a Go constant passed as a parameter, which the test references. Not chosen: truncating in Go (reads extra rows)
+- how found: 变异检查：把上限改成 1000，`TestCI_A_006_ClaimBountyIDsCap_Integration` 失败（52 ≠ 50）/ mutation check: limit set to 1000 makes `TestCI_A_006_ClaimBountyIDsCap_Integration` fail (52 ≠ 50)
+- result: `TestCI_B_004_*` 3 个 + `TestCI_A_006_*` 2 个全部通过；一次整包集成运行中 `TestFR_BT_4_SubmitPoolBound_Integration` 在共享库上超过 30 s，单独 5 次和整包重跑均通过（与本改动无关）/ 3 `TestCI_B_004_*` + 2 `TestCI_A_006_*` pass; in one full-package run `TestFR_BT_4_SubmitPoolBound_Integration` exceeded 30 s on the shared DB, passed 5× alone and in a full re-run (unrelated to this change)
+- follow-up: `ClaimDetail.bounty_ids` 的 `maxItems`/description 由负责人在下次契约 PR 补 / owner adds `maxItems`/description in the next contract PR

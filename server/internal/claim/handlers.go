@@ -30,6 +30,7 @@ type handlers struct {
 	svc      *Service
 	idem     *idempotency.Service
 	accounts auth.AccountStatus // ban state for allowed_actions on guest-callable reads
+	limit    *Limiter           // per-user write limits (presignUpload, CI-B-007 (4))
 }
 
 func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {

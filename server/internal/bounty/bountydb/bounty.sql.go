@@ -250,24 +250,26 @@ func (q *Queries) ListAcceptanceDue(ctx context.Context, arg ListAcceptanceDuePa
 const listClaimBountyIDs = `-- name: ListClaimBountyIDs :many
 SELECT b.id FROM bounties b
 WHERE b.claim_id = $1
-  AND (b.status = 'open'
-       OR (b.status IN ('completed', 'refunded', 'cancelled') AND EXISTS (
-             SELECT 1 FROM bounty_events e
-             WHERE e.bounty_id = b.id AND e.to_status = b.status AND e.created_at >= $2::timestamptz)))
+  AND (b.status NOT IN ('completed', 'refunded', 'cancelled')
+       OR EXISTS (
+            SELECT 1 FROM bounty_events e
+            WHERE e.bounty_id = b.id AND e.to_status = b.status AND e.created_at >= $2::timestamptz))
 ORDER BY b.created_at DESC, b.id DESC
+LIMIT $3::int
 `
 
 type ListClaimBountyIDsParams struct {
 	ClaimID    string
 	EndedSince time.Time
+	MaxIds     int32
 }
 
-// A claim's open bounties and those that ended at or after ended_since (CI-B-004 (2)): newest first. The end time is
-// the created_at of the bounty_events row that moved the bounty into its terminal status (written with the domain
-// clock), not updated_at (set by a trigger from the database clock). Uses idx_bounties_domain_list and
-// idx_bounty_events_bounty.
+// A claim's bounties that have not ended (any non-terminal status), plus those that ended at or after ended_since
+// (CI-B-004 (2), CI-A-006): newest first, at most max_ids. The end time is the created_at of the bounty_events row
+// that moved the bounty into its terminal status (written with the domain clock), not updated_at (set by a trigger
+// from the database clock). Uses idx_bounties_domain_list and idx_bounty_events_bounty.
 func (q *Queries) ListClaimBountyIDs(ctx context.Context, arg ListClaimBountyIDsParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listClaimBountyIDs, arg.ClaimID, arg.EndedSince)
+	rows, err := q.db.Query(ctx, listClaimBountyIDs, arg.ClaimID, arg.EndedSince, arg.MaxIds)
 	if err != nil {
 		return nil, err
 	}
