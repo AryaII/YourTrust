@@ -47,22 +47,17 @@ type HotConfig struct {
 // MaxPage is the last page that can hold items (5 with the seeds: 100 claims, 20 per page).
 func (c HotConfig) MaxPage() int { return (c.TopN + c.PageSize - 1) / c.PageSize }
 
-// LoadHotConfig reads and checks the hot.* parameters.
+// LoadHotConfig reads and checks every hot.* parameter (the job).
 func LoadHotConfig(ctx context.Context, p *params.Reader) (HotConfig, error) {
-	keys := []string{"hot.weight_vote", "hot.weight_comment", "hot.weight_evidence", "hot.window_hours",
-		"hot.half_life_hours", "hot.recompute_seconds", "hot.top_n", "hot.page_size"}
-	v := make([]int64, len(keys))
-	for i, k := range keys {
-		n, err := p.Int(ctx, k)
-		if err != nil {
-			return HotConfig{}, fmt.Errorf("config %s: %w", k, err)
-		}
-		v[i] = n
+	c, err := LoadHotListConfig(ctx, p)
+	if err != nil {
+		return HotConfig{}, err
 	}
-	c := HotConfig{
-		WeightVote: float64(v[0]), WeightComment: float64(v[1]), WeightEvidence: float64(v[2]),
-		Window: time.Duration(v[3]) * time.Hour, HalfLife: time.Duration(v[4]) * time.Hour,
-		Every: time.Duration(v[5]) * time.Second, TopN: int(v[6]), PageSize: int(v[7]),
+	keys := []string{"hot.weight_vote", "hot.weight_comment", "hot.weight_evidence", "hot.window_hours",
+		"hot.half_life_hours", "hot.recompute_seconds"}
+	v, err := ints(ctx, p, keys)
+	if err != nil {
+		return HotConfig{}, err
 	}
 	switch {
 	case v[0] < 0 || v[1] < 0 || v[2] < 0:
@@ -71,12 +66,39 @@ func LoadHotConfig(ctx context.Context, p *params.Reader) (HotConfig, error) {
 		return HotConfig{}, errors.New("config hot.window_hours, hot.half_life_hours: must be 1 to 8760")
 	case v[5] < 1 || v[5] > 60:
 		return HotConfig{}, errors.New("config hot.recompute_seconds: must be 1 to 60 (the list lags at most 1 minute)")
-	case v[6] < 1 || v[6] > 1000:
+	}
+	c.WeightVote, c.WeightComment, c.WeightEvidence = float64(v[0]), float64(v[1]), float64(v[2])
+	c.Window, c.HalfLife = time.Duration(v[3])*time.Hour, time.Duration(v[4])*time.Hour
+	c.Every = time.Duration(v[5]) * time.Second
+	return c, nil
+}
+
+// LoadHotListConfig reads and checks only what getHotClaims needs (hot.top_n, hot.page_size), so a bad job parameter
+// (a weight, the period) breaks the next recompute, not the public home page.
+func LoadHotListConfig(ctx context.Context, p *params.Reader) (HotConfig, error) {
+	v, err := ints(ctx, p, []string{"hot.top_n", "hot.page_size"})
+	if err != nil {
+		return HotConfig{}, err
+	}
+	switch {
+	case v[0] < 1 || v[0] > 1000:
 		return HotConfig{}, errors.New("config hot.top_n: must be 1 to 1000")
-	case v[7] < 1 || v[7] > MaxPageSize:
+	case v[1] < 1 || v[1] > MaxPageSize:
 		return HotConfig{}, fmt.Errorf("config hot.page_size: must be 1 to %d", MaxPageSize)
 	}
-	return c, nil
+	return HotConfig{TopN: int(v[0]), PageSize: int(v[1])}, nil
+}
+
+func ints(ctx context.Context, p *params.Reader, keys []string) ([]int64, error) {
+	v := make([]int64, len(keys))
+	for i, k := range keys {
+		n, err := p.Int(ctx, k)
+		if err != nil {
+			return nil, fmt.Errorf("config %s: %w", k, err)
+		}
+		v[i] = n
+	}
+	return v, nil
 }
 
 // HotScore is the spec 13.2 formula: (new votes × weight_vote + new comments × weight_comment + new evidence ×
@@ -173,8 +195,12 @@ func (j *HotJob) Recompute(ctx context.Context, claimIDs []string) (HotRun, erro
 		return run, fmt.Errorf("hot: top: %w", err)
 	}
 	if err := j.writeZSet(ctx, top); err != nil {
+		// The key has no TTL: if Redis still serves reads (a read-only replica after failover, maxmemory with
+		// noeviction), an old list would be served for ever. Try to drop it, so readers fall back to PostgreSQL.
+		delErr := j.Redis.Del(ctx, HotKey(j.NS)).Err()
 		if j.Log != nil {
-			j.Log.WarnContext(ctx, "hot list: redis write failed, getHotClaims reads PostgreSQL", "err", err.Error())
+			j.Log.WarnContext(ctx, "hot list: redis write failed, getHotClaims reads PostgreSQL", "err", err.Error(),
+				"key_dropped", delErr == nil)
 		}
 		return run, nil
 	}
@@ -275,6 +301,31 @@ func (s *Service) HotPage(ctx context.Context, cfg HotConfig, page int) (HotPage
 	return s.hotFromPG(ctx, cfg, start, n)
 }
 
+// hotRedisTimeout bounds the ZSET read: Redis is an accelerator, a slow one must not hold the home page (E35).
+const hotRedisTimeout = 200 * time.Millisecond
+
+// errRedisSlow is returned when Redis did not answer within the bound.
+var errRedisSlow = errors.New("redis did not answer in time")
+
+// boundedRedis runs fn and stops waiting for it after d. A context deadline alone is not enough: the platform client
+// does not set ContextTimeoutEnabled, so go-redis v9 ignores it on the socket and waits for its own read timeout
+// (3 s, with retries). fn gets a context with the deadline anyway; a call that outlives d finishes in the background
+// within the client's own timeouts, and its result is dropped.
+func boundedRedis(ctx context.Context, d time.Duration, fn func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, d)
+	done := make(chan error, 1)
+	go func() {
+		defer cancel()
+		done <- fn(ctx)
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return errRedisSlow
+	}
+}
+
 // redisPage is the part of a page that the ZSET answers.
 type redisPage struct {
 	ids     []string
@@ -289,12 +340,15 @@ func (s *Service) hotFromRedis(ctx context.Context, cfg HotConfig, start, n int)
 	key := HotKey(s.NS)
 	var card *goredis.IntCmd
 	var rng *goredis.StringSliceCmd
-	_, err := s.Redis.Pipelined(ctx, func(p goredis.Pipeliner) error {
-		card = p.ZCard(ctx, key)
-		if n > 0 {
-			rng = p.ZRevRange(ctx, key, int64(start), int64(start+n-1))
-		}
-		return nil
+	err := boundedRedis(ctx, hotRedisTimeout, func(ctx context.Context) error {
+		_, err := s.Redis.Pipelined(ctx, func(p goredis.Pipeliner) error {
+			card = p.ZCard(ctx, key)
+			if n > 0 {
+				rng = p.ZRevRange(ctx, key, int64(start), int64(start+n-1))
+			}
+			return nil
+		})
+		return err
 	})
 	if err != nil {
 		if s.Log != nil {

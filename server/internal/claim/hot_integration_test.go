@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -346,6 +347,51 @@ func TestFR_CL_1_E35_RedisDownFallsBackToPostgres_Integration(t *testing.T) {
 		_, p = getHot(t, e.engine(e.rdb), "")
 		require.Equal(t, []string{x, y}, positions(p.Items, x, y))
 	}
+}
+
+// TestFR_CL_1_E35_SlowRedisFallsBack_Integration: a Redis that accepts the connection but never answers (a black-holed
+// network, not a refused connection), reached with the platform client's default timeouts, does not hold the hot list:
+// it answers from PostgreSQL within about the 200 ms bound.
+func TestFR_CL_1_E35_SlowRedisFallsBack_Integration(t *testing.T) {
+	e := newHotEnv(t, 0)
+	now := e.clk.Now()
+	x := e.claim(now.Add(-time.Hour))
+	e.comments(x, 660, "visible", now)
+	_, err := e.job.Recompute(context.Background(), []string{x}) // the env's Redis, or none
+	require.NoError(t, err)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	var held []net.Conn
+	var mu sync.Mutex
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			held = append(held, c) // read nothing, answer nothing
+			mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range held {
+			_ = c.Close()
+		}
+	})
+	slow := goredis.NewClient(&goredis.Options{Addr: ln.Addr().String()}) // go-redis defaults, as platform/redis.New
+	t.Cleanup(func() { _ = slow.Close() })
+
+	start := time.Now()
+	w, p := getHot(t, e.engine(slow), "")
+	took := time.Since(start)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Less(t, took, time.Second, "the Redis read is bounded (200 ms), not the client's 3 s read timeout")
+	require.Equal(t, []string{x}, positions(p.Items, x))
 }
 
 // TestFR_CL_1_EveryClaimScope_Integration: the minute job's scope (nil = every claim) reads every claim, including

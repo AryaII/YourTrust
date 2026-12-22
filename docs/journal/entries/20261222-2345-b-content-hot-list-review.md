@@ -1,0 +1,10 @@
+# 热度榜评审发现两个问题：id 比较用错类型丢了主键索引；Redis 变慢时没有上限 / Hot list review: a text[] id comparison lost the primary key; a slow Redis had no bound
+- agent: b-content
+- feature: FR-CL-1 (E35)
+- type: bug
+- context（中）：FR-CL-1 PR 的独立评审（AGENTS.md 规则 10）。/ (EN) The clean-context review of the FR-CL-1 PR (AGENTS.md rule 10).
+- bug 1（中）：Redis 路径按 id 取说法用的是已有查询 `ClaimSummariesByIDs`，条件是 `id = ANY(@ids::text[])`；`id` 是 `char(26)`，PG 把列转成 text，用不上主键，EXPLAIN 显示扫描全部 12821 条 normal 说法。改成 `bpchar[]` 后是 `Index Only Scan using claims_pkey`（lookup 的精确匹配同样受益）。/ (EN) The Redis path loaded rows with the existing `ClaimSummariesByIDs`, `id = ANY(@ids::text[])`; `id` is `char(26)`, so PG cast the column and lost the primary key; EXPLAIN scanned all 12,821 normal claims. With `bpchar[]` the plan is `Index Only Scan using claims_pkey` (lookup's exact match benefits too).
+- bug 2（中）：读 ZSET 没有上限。平台客户端没开 `ContextTimeoutEnabled`，go-redis v9 在套接字上忽略 ctx 截止时间（`baseClient.context` 返回 Background），所以只加 `context.WithTimeout` 不够。改为 `boundedRedis`：在 goroutine 里调用，200 ms 后不再等待，回源 PG。/ (EN) The ZSET read had no bound. The platform client does not set `ContextTimeoutEnabled`, so go-redis v9 ignores ctx deadlines on the socket (`baseClient.context` returns Background), and `context.WithTimeout` alone does not help. Now `boundedRedis` runs the call in a goroutine and stops waiting after 200 ms, falling back to PG.
+- how found（中）：评审读代码并跑 EXPLAIN；新测试连一个只接受连接、从不回应的端口。/ (EN) The reviewer read the code and ran EXPLAIN; the new test connects to a listener that accepts but never answers.
+- result（中）：`TestFR_CL_1_E35_SlowRedisFallsBack_Integration` 0.29 s 内返回 200（修复前会等客户端 3 s 读超时）；`-race` 下 FR-CL-1、FR-PL-1 全绿。/ (EN) `TestFR_CL_1_E35_SlowRedisFallsBack_Integration` answers 200 within 0.29 s (before the fix it waited for the client's 3 s read timeout); FR-CL-1 and FR-PL-1 green under `-race`.
+- follow-up（中）：lookup 的 `redisTimeout`（200 ms）同样只是 ctx 截止时间，实际不起作用；留到 NFR-CACHE 一起改。/ (EN) lookup's `redisTimeout` (200 ms) is also only a ctx deadline and has no effect; to be fixed with NFR-CACHE.

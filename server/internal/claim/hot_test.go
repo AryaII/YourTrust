@@ -1,6 +1,8 @@
 package claim
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -47,6 +49,24 @@ func TestFR_CL_1_MaxPage(t *testing.T) {
 	c := seedHot
 	c.TopN = 101
 	require.Equal(t, 6, c.MaxPage())
+}
+
+// TestFR_CL_1_E35_BoundedRedis: a Redis call that does not return within the bound is abandoned (errRedisSlow); a
+// fast one returns its own result.
+func TestFR_CL_1_E35_BoundedRedis(t *testing.T) {
+	start := time.Now()
+	release := make(chan struct{})
+	defer close(release)
+	err := boundedRedis(context.Background(), 50*time.Millisecond, func(context.Context) error {
+		<-release // a socket that never answers and ignores the context
+		return nil
+	})
+	require.ErrorIs(t, err, errRedisSlow)
+	require.Less(t, time.Since(start), time.Second)
+
+	boom := errors.New("boom")
+	require.ErrorIs(t, boundedRedis(context.Background(), time.Second, func(context.Context) error { return boom }), boom)
+	require.NoError(t, boundedRedis(context.Background(), time.Second, func(context.Context) error { return nil }))
 }
 
 func hotCtx(rawQuery string) *gin.Context {

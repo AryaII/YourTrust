@@ -389,7 +389,7 @@ func (h *handlers) getHotClaims(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	cfg, err := LoadHotConfig(ctx, h.svc.Params) // before the reads (AGENTS.md §8)
+	cfg, err := LoadHotListConfig(ctx, h.svc.Params) // before the reads (AGENTS.md §8)
 	if err != nil {
 		httpx.WriteError(c, err)
 		return

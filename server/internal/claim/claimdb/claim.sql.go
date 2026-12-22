@@ -70,7 +70,7 @@ const claimSummariesByIDs = `-- name: ClaimSummariesByIDs :many
 SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count, comment_count,
        hot_score, last_activity_at, created_at
 FROM claims
-WHERE id = ANY($1::text[]) AND status = 'normal'
+WHERE id = ANY($1::bpchar[]) AND status = 'normal'
 ORDER BY hot_score DESC, created_at DESC, id DESC
 LIMIT $2
 `
@@ -95,7 +95,9 @@ type ClaimSummariesByIDsRow struct {
 	CreatedAt      time.Time
 }
 
-// lookupClaims exact match: the normal (not folded, E26) claims among ids, hottest first (spec 13.1 result_type).
+// lookupClaims exact match and a getHotClaims page from Redis: the normal (not folded, E26) claims among ids, hottest
+// first (spec 13.1 result_type). bpchar[], not text[]: comparing char(26) with text casts the column and loses the
+// primary-key index (a scan of every claim).
 func (q *Queries) ClaimSummariesByIDs(ctx context.Context, arg ClaimSummariesByIDsParams) ([]ClaimSummariesByIDsRow, error) {
 	rows, err := q.db.Query(ctx, claimSummariesByIDs, arg.Ids, arg.Lim)
 	if err != nil {

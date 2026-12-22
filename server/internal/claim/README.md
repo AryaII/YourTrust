@@ -124,11 +124,16 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   on its own, so no claims row stays locked for a whole run; `status`, `version`, `updated_at` are not touched). Then
   the ZSET `yt:hot:claims` (no TTL, conventions §10) is replaced in one `MULTI`/`EXEC` from the top `hot.top_n` normal
   claims of PostgreSQL, so a reader sees the old or the new list, never a mix. A second run at the same instant writes
-  nothing. A Redis failure is logged, not an error: PostgreSQL is already updated and readers fall back.
+  nothing. A Redis failure is logged, not an error: PostgreSQL is already updated and readers fall back. When the
+  write fails the job also tries to delete the key (it has no TTL, and a Redis that still serves reads would
+  otherwise serve an old list for ever).
   `Recompute(ctx, ids)` recomputes only those claims (the M5 `hot-score-updater` consumer can pass the claims an event
   touched); the ZSET is rebuilt from PostgreSQL either way.
-- **getHotClaims**: `ZCARD` + `ZREVRANGE` in one pipeline, then the rows by id (`ClaimSummariesByIDs`, normal only, so
-  a claim folded since the last run disappears at once). Redis nil, failing, or the key missing → `HotClaims` +
+- **getHotClaims**: reads only `hot.top_n` and `hot.page_size` (a bad job parameter cannot break the home page).
+  `ZCARD` + `ZREVRANGE` in one pipeline, bounded to 200 ms by `boundedRedis` (the platform client ignores context
+  deadlines on the socket, so the wait itself is bounded); then the rows by id (`ClaimSummariesByIDs`, `bpchar[]` so
+  the primary key is used; normal only, so a claim folded since the last run disappears at once). Redis nil, failing,
+  slow, or the key missing → `HotClaims` +
   `CountHotClaims` in one read-only snapshot (E35, index `idx_claims_hot`). Ties: PostgreSQL orders them by
   `created_at DESC, id DESC`; the ZSET by member descending, i.e. by id, the same order because claim ids are ULIDs
   minted at creation.
@@ -143,7 +148,8 @@ constants, `MaxPage`, `page` parsing; integration: formula, counters and `last_a
 comments and evidence ignored, a changed vote not new, the window edge included, a second run writes nothing, decay to
 0 after the window; the ZSET (top 100, no TTL, scores) and `getHotClaims` for guests (order with a tie, page size,
 counters, `total`, `has_more`, page 6 empty, bad pages 400, a claim folded after the run hidden and dropped by the
-next run); E35 with a dead Redis, without Redis and with the key deleted, the job still updating PostgreSQL; the
+next run); E35 with a dead Redis, without Redis, with the key deleted and with a Redis that accepts but never answers
+(answer within 1 s; unit test of `boundedRedis`), the job still updating PostgreSQL; the
 every-claim scope (read only); pool of 2 with 6 runs and 6 reads). `cmd/worker`:
 `TestFR_CL_1_WorkerVoteAdapter_Integration`. The hot tests recompute only their own claims and reset their scores
 afterwards, because other packages set `hot_score` by hand in the shared database and run in parallel.

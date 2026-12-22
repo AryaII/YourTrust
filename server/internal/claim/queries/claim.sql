@@ -134,11 +134,13 @@ ORDER BY (c.status = 'normal') DESC, c.hot_score DESC, cs.created_at DESC, cs.cl
 LIMIT @lim;
 
 -- name: ClaimSummariesByIDs :many
--- lookupClaims exact match: the normal (not folded, E26) claims among ids, hottest first (spec 13.1 result_type).
+-- lookupClaims exact match and a getHotClaims page from Redis: the normal (not folded, E26) claims among ids, hottest
+-- first (spec 13.1 result_type). bpchar[], not text[]: comparing char(26) with text casts the column and loses the
+-- primary-key index (a scan of every claim).
 SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count, comment_count,
        hot_score, last_activity_at, created_at
 FROM claims
-WHERE id = ANY(@ids::text[]) AND status = 'normal'
+WHERE id = ANY(@ids::bpchar[]) AND status = 'normal'
 ORDER BY hot_score DESC, created_at DESC, id DESC
 LIMIT @lim;
 
