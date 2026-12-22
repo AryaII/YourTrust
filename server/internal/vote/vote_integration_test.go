@@ -218,11 +218,11 @@ func TestFR_CL_4_CastAndChange_Integration(t *testing.T) {
 
 	require.Equal(t, oapi.MyVotes{Like: true}, myVotes(t, h.cast(u, c, "", like)))
 	require.Equal(t, oapi.MyVotes{Like: true, Credibility: cred("credible")}, myVotes(t, h.cast(u, c, "", credible)))
-	require.Equal(t, oapi.ClaimStats{LikeCount: 1, CredibleCount: 1}, h.stats(c))
+	require.Equal(t, oapi.ClaimStats{LikeCount: 1, CredibleCount: 1, ParticipantCount: 1}, h.stats(c))
 
 	start := time.Now()
 	require.Equal(t, oapi.MyVotes{Like: true, Credibility: cred("not_credible")}, myVotes(t, h.cast(u, c, "", notCredible)))
-	require.Equal(t, oapi.ClaimStats{LikeCount: 1, NotCredibleCount: 1}, h.stats(c), "changed, like untouched")
+	require.Equal(t, oapi.ClaimStats{LikeCount: 1, NotCredibleCount: 1, ParticipantCount: 1}, h.stats(c), "changed, like untouched")
 	require.Less(t, time.Since(start), 5*time.Second)
 	require.Equal(t, 2, h.votes(c), "one row per kind")
 
@@ -233,11 +233,11 @@ func TestFR_CL_4_CastAndChange_Integration(t *testing.T) {
 	// another user's votes count separately
 	u2 := h.user()
 	require.Equal(t, oapi.MyVotes{Credibility: cred("not_credible")}, myVotes(t, h.cast(u2, c, "", notCredible)))
-	require.Equal(t, oapi.ClaimStats{LikeCount: 1, NotCredibleCount: 2}, h.stats(c))
+	require.Equal(t, oapi.ClaimStats{LikeCount: 1, NotCredibleCount: 2, ParticipantCount: 2}, h.stats(c))
 
 	// removing the like leaves the credibility vote (FR-CL-3: the two bars are independent)
 	require.Equal(t, oapi.MyVotes{Credibility: cred("not_credible")}, myVotes(t, h.unlike(u, c)))
-	require.Equal(t, oapi.ClaimStats{NotCredibleCount: 2}, h.stats(c))
+	require.Equal(t, oapi.ClaimStats{NotCredibleCount: 2, ParticipantCount: 2}, h.stats(c), "a user with a credibility vote still takes part")
 
 	ev := h.events(c)
 	require.Equal(t, []map[string]any{
@@ -290,7 +290,7 @@ func TestFR_CL_4_E33_ConcurrentDuplicateVotes_Integration(t *testing.T) {
 		require.Equal(t, http.StatusOK, code, "call %d", i)
 	}
 	require.Equal(t, 1, h.votes(c))
-	require.Equal(t, oapi.ClaimStats{CredibleCount: 1}, h.stats(c))
+	require.Equal(t, oapi.ClaimStats{CredibleCount: 1, ParticipantCount: 1}, h.stats(c))
 	require.Len(t, h.events(c), 1, "only the call that inserted wrote an event")
 
 	c2 := h.claim(false)
@@ -474,7 +474,7 @@ func TestFR_CL_4_PoolOfTwo_Integration(t *testing.T) {
 	for i, code := range codes {
 		require.Equal(t, http.StatusOK, code, "call %d", i)
 	}
-	require.Equal(t, oapi.ClaimStats{LikeCount: 8}, h.stats(c))
+	require.Equal(t, oapi.ClaimStats{LikeCount: 8, ParticipantCount: 8}, h.stats(c))
 }
 
 // TestFR_CL_4_RedisDown_Integration: Redis is only the idempotency pre-check; with a Redis that fails every command

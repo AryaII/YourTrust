@@ -224,8 +224,24 @@
         "python": "test_fr_cl_1",
         "ts": "describe('FR-CL-1'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "ff7f0878f2c35a368e18b321a5a08afc905ec81a",
+        "tests": [
+          "TestFR_CL_1_HotScore",
+          "TestFR_CL_1_MaxPage",
+          "TestFR_CL_1_ParseHotPage",
+          "TestFR_CL_1_E35_BoundedRedis",
+          "TestFR_CL_1_RecomputeFormula_Integration",
+          "TestFR_CL_1_HotListFromRedis_Integration",
+          "TestFR_CL_1_E35_RedisDownFallsBackToPostgres_Integration",
+          "TestFR_CL_1_E35_SlowRedisFallsBack_Integration",
+          "TestFR_CL_1_EveryClaimScope_Integration",
+          "TestFR_CL_1_PoolOfTwo_Integration",
+          "TestFR_CL_1_WorkerVoteAdapter_Integration"
+        ],
+        "journal": "docs/journal/entries/20261222-2330-b-content-hot-list.md"
+      }
     },
     {
       "id": "FR-CL-2",

@@ -23,12 +23,14 @@ Open questions: `docs/contract-issues.md` CI-B-003.
   waits for the vote, and a vote after the fold sees `folded`.
 - **Events.** Every change writes `vote.cast` (`claim_id`, `user_id`, `kind`, `removed`) to the outbox in the same
   transaction. The value is never in the event or in a log line.
-- **Stats (FR-CL-4: within 5 s).** `Reader.Stats` counts the rows (`count(*) FILTER …` on the `claim_id` prefix of
+- **Stats (FR-CL-4: within 5 s).** `Reader.Stats` counts the rows, including `participant_count` (distinct users with
+  any vote; the like bar is `like_count ÷ participant_count`, CI-C-002 (1)) (`count(*) FILTER …` on the `claim_id` prefix of
   `uq_votes`), so a change is visible as soon as it commits. `Reader.Mine` gives a user's `MyVotes`. Both are in
   `api.go` for `getClaim` (FR-CL-3). The vote does not update the `claims` row (no hot row under concurrent votes);
-  `claims.vote_count` is to be rebuilt by the hot-list job (FR-CL-1, not built yet): **until FR-CL-1 ships,
-  `ClaimSummary.vote_count` stays 0** (e.g. in `searchClaims`); use `Reader.Stats` for real counts. The hot score must
-  count PostgreSQL rows (distinct users), not `vote.cast` events, which a like/unlike toggle can repeat (CI-B-003).
+  `claims.vote_count` (both kinds) is rebuilt every minute by the hot-list job (FR-CL-1), so `ClaimSummary.vote_count`
+  lags by up to a minute; use `Reader.Stats` for live counts. `Reader.Activity` gives that job, on its transaction,
+  per claim: all rows, rows created since the window start, and the latest `updated_at`. The hot score counts
+  PostgreSQL rows (distinct users), not `vote.cast` events, which a like/unlike toggle can repeat (CI-B-003).
   A Redis counter cache comes with NFR-CACHE.
 - No second pool connection inside the transaction: the claim read, the upsert, the outbox row and the `MyVotes`
   read all run on the same `tx`.

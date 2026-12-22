@@ -23,7 +23,8 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
      `claim_sources`, then the not-folded claims among them from PostgreSQL, hottest 3 first (E26). All folded → miss.
   3. Similar claims: the title and snippet are cut into chunks (`chunks.go`) and every chunk is matched against claim
      titles with pg_trgm `%` (index `idx_claims_title_trgm`), threshold `lookup.similarity_threshold`, at most
-     `lookup.max_candidates` (≤ 5), best similarity first, ranks 1..n → `related`. Nothing at or over the threshold
+     `lookup.max_candidates` (≤ 5), best similarity first, ranks 1..n, each with `basis` (`title` or `snippet`: the
+     part the best similarity came from, the title on a tie; CI-B-008 (1)) → `related`. Nothing at or over the threshold
      (E29), or no title and no snippet (E25) → `none`.
 - **Why chunks.** `similarity(title, snippet)` of a 20-character claim title and a 500-character snippet is far under
   any threshold even when the snippet contains the title. `word_similarity` finds it, but `title <% text` cannot use

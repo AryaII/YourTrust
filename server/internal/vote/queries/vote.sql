@@ -19,9 +19,23 @@ SELECT kind, value FROM votes WHERE claim_id = @claim_id AND user_id = @user_id;
 
 -- name: VoteStats :one
 -- ClaimStats from the rows (PostgreSQL is the truth; a Redis counter may cache it later, NFR-CACHE). Uses the
--- claim_id prefix of uq_votes.
+-- claim_id prefix of uq_votes. participant_count: distinct users with any vote, a like or a credibility vote
+-- (CI-C-002 (1); the like bar is like_count ÷ participant_count).
 SELECT count(*) FILTER (WHERE kind = 'like')::bigint                                AS like_count,
        count(*) FILTER (WHERE kind = 'credibility' AND value = 'credible')::bigint     AS credible_count,
-       count(*) FILTER (WHERE kind = 'credibility' AND value = 'not_credible')::bigint AS not_credible_count
+       count(*) FILTER (WHERE kind = 'credibility' AND value = 'not_credible')::bigint AS not_credible_count,
+       count(DISTINCT user_id)::bigint                                                 AS participant_count
 FROM votes
 WHERE claim_id = @claim_id;
+
+-- name: VoteActivity :many
+-- Hot-list job (FR-CL-1): per claim, all vote rows of both kinds (claims.vote_count, CI-B-003 (5)), the rows created
+-- since @since (new votes in the window; rows, not vote.cast events, CI-B-003 (6)) and the latest vote write
+-- (updated_at: a changed credibility vote is participation too). @every_claim = every claim; otherwise only @claim_ids.
+SELECT claim_id,
+       count(*)::bigint                                     AS total,
+       count(*) FILTER (WHERE created_at >= @since)::bigint AS recent,
+       max(updated_at)::timestamptz                         AS last_at
+FROM votes
+WHERE @every_claim::boolean OR claim_id = ANY(@claim_ids::bpchar[])
+GROUP BY claim_id;

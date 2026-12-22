@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -41,7 +42,8 @@ func (Reader) Stats(ctx context.Context, q votedb.DBTX, claimID string) (oapi.Cl
 	if err != nil {
 		return oapi.ClaimStats{}, fmt.Errorf("vote stats %s: %w", claimID, err)
 	}
-	return oapi.ClaimStats{LikeCount: int(r.LikeCount), CredibleCount: int(r.CredibleCount), NotCredibleCount: int(r.NotCredibleCount)}, nil
+	return oapi.ClaimStats{LikeCount: int(r.LikeCount), CredibleCount: int(r.CredibleCount), NotCredibleCount: int(r.NotCredibleCount),
+		ParticipantCount: int(r.ParticipantCount)}, nil
 }
 
 // Mine returns userID's votes on claimID (like false and credibility null when there are none).
@@ -61,4 +63,30 @@ func (Reader) Mine(ctx context.Context, q votedb.DBTX, claimID, userID string) (
 		}
 	}
 	return m, nil
+}
+
+// ClaimActivity is the vote activity of one claim for the hot-list job (FR-CL-1).
+type ClaimActivity struct {
+	Total  int64     // all vote rows of both kinds (claims.vote_count, CI-B-003 (5))
+	Recent int64     // rows created at or after since: new votes in the window, counted as rows (CI-B-003 (6))
+	LastAt time.Time // the latest vote write (created, or a credibility vote changed)
+}
+
+// Activity returns the vote activity per claim id: of every claim with votes when claimIDs is nil, otherwise of those
+// claims only. A claim without votes is absent from the map. It runs on the caller's querier (the hot job's read
+// transaction, so the votes and the claim's own rows come from one snapshot).
+func (Reader) Activity(ctx context.Context, q votedb.DBTX, since time.Time, claimIDs []string) (map[string]ClaimActivity, error) {
+	ids := claimIDs
+	if ids == nil {
+		ids = []string{} // never SQL NULL; @every_claim decides
+	}
+	rows, err := votedb.New(q).VoteActivity(ctx, votedb.VoteActivityParams{Since: since, EveryClaim: claimIDs == nil, ClaimIds: ids})
+	if err != nil {
+		return nil, fmt.Errorf("vote activity: %w", err)
+	}
+	out := make(map[string]ClaimActivity, len(rows))
+	for _, r := range rows {
+		out[r.ClaimID] = ClaimActivity{Total: r.Total, Recent: r.Recent, LastAt: r.LastAt}
+	}
+	return out, nil
 }

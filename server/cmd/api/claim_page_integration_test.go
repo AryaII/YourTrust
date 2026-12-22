@@ -62,10 +62,10 @@ func TestFR_CL_3_ClaimPageProductionWiring_Integration(t *testing.T) {
 	require.Equal(t, http.StatusOK, do(http.MethodPost, "/api/v1/claims/"+c+"/votes", `{"kind":"like","value":"like"}`, bearer).Code)
 	require.Nil(t, detail(bearer).Stats, "a like does not open the stats")
 	require.Equal(t, http.StatusOK, do(http.MethodPost, "/api/v1/claims/"+c+"/votes", `{"kind":"credibility","value":"credible"}`, bearer).Code)
-	require.Equal(t, &oapi.ClaimStats{LikeCount: 1, CredibleCount: 1}, detail(bearer).Stats)
+	require.Equal(t, &oapi.ClaimStats{LikeCount: 1, CredibleCount: 1, ParticipantCount: 1}, detail(bearer).Stats)
 	require.Equal(t, http.StatusOK, do(http.MethodDelete, "/api/v1/claims/"+c+"/votes/like", "", bearer).Code)
 	d := detail(bearer)
-	require.Equal(t, &oapi.ClaimStats{LikeCount: 0, CredibleCount: 1}, d.Stats, "removing the like leaves credibility")
+	require.Equal(t, &oapi.ClaimStats{LikeCount: 0, CredibleCount: 1, ParticipantCount: 1}, d.Stats, "removing the like leaves credibility")
 	require.Nil(t, detail("").Stats, "guest")
 
 	w := do(http.MethodPost, "/api/v1/claims/"+c+"/comments", `{"body":"生产装配下的评论"}`, bearer)
