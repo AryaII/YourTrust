@@ -68,7 +68,7 @@ export function EvidenceForm({ claimId, allowed }: { claimId: string; allowed: b
           type="primary"
           disabled={restoring}
           onClick={() =>
-            guard('other', () => {
+            guard('evidence', () => {
               setDone(false);
               setOpen(true);
             })
