@@ -404,6 +404,12 @@ const (
 	LedgerEntryViewDirectionDebit  LedgerEntryViewDirection = "debit"
 )
 
+// Defines values for LookupCandidateBasis.
+const (
+	LookupCandidateBasisSnippet LookupCandidateBasis = "snippet"
+	LookupCandidateBasisTitle   LookupCandidateBasis = "title"
+)
+
 // Defines values for LookupResponseResultType.
 const (
 	LookupResponseResultTypeExact        LookupResponseResultType = "exact"
@@ -1582,10 +1588,14 @@ type LoginRequest struct {
 
 // LookupCandidate defines model for LookupCandidate.
 type LookupCandidate struct {
-	Claim      ClaimSummary `json:"claim"`
-	Rank       int          `json:"rank"`
-	Similarity float32      `json:"similarity"`
+	Basis      LookupCandidateBasis `json:"basis"`
+	Claim      ClaimSummary         `json:"claim"`
+	Rank       int                  `json:"rank"`
+	Similarity float32              `json:"similarity"`
 }
+
+// LookupCandidateBasis defines model for LookupCandidate.Basis.
+type LookupCandidateBasis string
 
 // LookupRequest url omitted when the user disabled full-URL lookup (E12) or the URL exceeds 2048 chars (E24); then only domain_hash/title/snippet are sent
 type LookupRequest struct {

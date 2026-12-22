@@ -4972,10 +4972,16 @@ components:
           type: integer
           minimum: 1
           maximum: 5
+        basis:
+          type: string
+          enum:
+          - title
+          - snippet
       required:
       - claim
       - similarity
       - rank
+      - basis
     LookupResponse:
       type: object
       properties:

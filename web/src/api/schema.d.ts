@@ -1908,6 +1908,8 @@ export interface components {
             claim: components["schemas"]["ClaimSummary"];
             similarity: number;
             rank: number;
+            /** @enum {string} */
+            basis: "title" | "snippet";
         };
         LookupResponse: {
             /** @enum {string} */

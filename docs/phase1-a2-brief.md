@@ -4,6 +4,13 @@ You are **agent a2** (role **B** in `AGENTS.md`). The contracts (OpenAPI, SQL mi
 
 Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §4 dependencies, §6 definition of done, §8, §9, §10), `docs/conventions.md` (§4 errors, §5 pagination, §6 idempotency, §7 authentication, §11 testing, §13 dev namespaces), `docs/journal/README.md`, `db/schema-overview.md`, `events/README.md`, `events/topics.yaml`, `testdata/url_normalize.json` (the URL normalisation rules; CI-035 says B implements against this file), and in `docs/spec/prd-v1.4.md`: 3.1, 3.2, 3.7 (FR-AC-1, FR-AC-8), 8, 9, 11.3, 13.1, 13.2, 13.3. In `docs/spec/architecture.md`: 6 (Redis), 9.6 (page lookup), 11.1 (security), 11.3 (degradation). Also the M2 rows of `docs/spec/milestone-plan.md` (milestone table and interview-points table); its header lists two rules that are stale. Where documents disagree, follow `AGENTS.md` §0; the contract files rank above PRD and plan text.
 
+## Update (owner, 2026-12-22): decisions on CI-B-008 and CI-C-003
+- **`LookupCandidate.basis`** is now required in the contract (`title` or `snippet`). Return the field the best similarity came from, and add it to the lookup tests. Run `make gen` if the generated files differ.
+- `unverifiable_domains` matches the **exact host only**. Keep what you built.
+- `lookupClaims`: a `url` that is not an http(s) URL is 400; a normalised form that is too long is treated as not sent. The sentence goes into the contract description later; build it as written here.
+- **The claim creator may see the AI summary** (CI-C-003 (3)): `getAiSummary` answers 200 to the creator, and `ClaimDetail.ai_summary_available` is true for the creator, as for a user who has voted. Do this in the PR that builds the summary endpoint.
+- `vote_count` is not shown by any client (CI-C-002 (3)); nothing to change on your side.
+
 ## Update (owner, 2026-12-22): `ClaimStats.participant_count` (CI-C-002 (1))
 `ClaimStats` now has a required `participant_count`: the number of distinct users who cast any vote on the claim (a like or a credibility vote). Return it from `getClaim` in your next PR, add the cases to the vote and claim-page tests (existing tests that compare a whole `ClaimStats` must now set it), and run `make gen` if the generated types differ.
 

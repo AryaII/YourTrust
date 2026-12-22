@@ -8,6 +8,10 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-22): the `evidence` login trigger and the creator's AI summary
+- The telemetry schema now accepts `evidence` as a `login_prompted.trigger`. In your next PR, add `'evidence'` to `LoginTrigger` in `web/src/lib/telemetry.ts` and use it when a guest clicks 「提交证据」 (today it is `other`). Update the matching test.
+- The claim creator may see the AI summary (CI-C-003 (3)). The page already follows `ai_summary_available`, so no change on your side; a2 makes the server answer 200 to the creator.
+
 ## Update (owner, 2026-12-22): the like bar (CI-C-002 (1))
 The contract gets `ClaimStats.participant_count`. When a2 returns it, show like % = `like_count` ÷ `participant_count` (and nothing when it is 0). Until then keep "N 人喜欢". `vote_count` stays hidden in every client (CI-C-002 (3)).
 
