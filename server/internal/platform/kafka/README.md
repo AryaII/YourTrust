@@ -35,9 +35,10 @@ Jobs that use it (`cmd/worker`, registered from `init`): `outbox-relay` (`relay_
 ## Limits (see CI-D-002)
 
 - Plain pgx SQL, not sqlc (`sqlc.yaml` is not this package's file; no `sqlc` binary in the sandbox).
-- Order is `created_at, ctid`. `created_at` is the writing transaction's start, so rows of one transaction tie, and
-  two transactions on one aggregate that commit in the opposite order to how they began can be relayed reversed if
-  both are pending together. A sequence column would make it exact (CI-D-002 (7)).
+- Order is `seq` (migration 0004, CI-D-002 (7)); before 0004 it was `created_at, ctid`. `seq` is taken at INSERT,
+  after the writer holds the business row lock, so one aggregate's rows are relayed in the order of its changes even
+  when the later transaction began first (`created_at` is that transaction's start). Across different aggregates
+  `seq` order is not commit order, and nothing needs it to be: Kafka orders per key only.
 - A single row over 900 KiB is never claimed (ERROR log, left pending); a row whose headers do not decode fails
   alone. Neither stalls the other rows. A metadata error for one topic still fails the whole batch.
 - `outbox_events` rows marked `sent` are never deleted yet (index `idx_outbox_sent_cleanup` is ready for a cleanup job).

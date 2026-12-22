@@ -1,0 +1,9 @@
+# 中继改按 seq 排序：同一聚合不再因“事务开始时间”被发反 / Relay orders by seq: one aggregate is no longer reversed by transaction start time
+- agent: d-ai (a3) · feature: FR-BT-5（端到端前提），NFR-MQ，CI-D-002 (7) / FR-BT-5 (end-to-end prerequisite), NFR-MQ, CI-D-002 (7) · type: bug
+- context: 负责人在迁移 0004 给 `outbox_events` 加了 `seq`，决定由 a3 让中继按它排序 / the owner added `seq` in migration 0004 and asked a3 to order the relay by it
+- problem: `created_at` 是 `now()`，即写入事务的开始时间；事务 L 先开始、等业务行锁，事务 E 后开始先提交，同一个悬赏的第二个事件就排在第一个前面 / `created_at` is `now()`, the writing transaction's start; when L begins first and waits on the row lock while E commits, the bounty's second event sorted before its first
+- how found: CI-D-002 (7) 的分析；新测试 `TestNfrMq_RelayOrdersOneAggregateBySeqNotTxStart_Integration` 在旧的 `ORDER BY created_at, ctid` 下失败（两条顺序相反），改成 `ORDER BY seq` 后通过 / analysis in CI-D-002 (7); the new test fails with the old order (the two rows reversed) and passes with `ORDER BY seq`
+- fix / choice: `claim` 改为 `ORDER BY seq`（部分唯一索引 `idx_outbox_pending_seq`）。没选 `clock_timestamp()`：它要改 A 的 outbox 写入代码，而且时间戳可能相同 / `claim` now orders by `seq` (partial unique index `idx_outbox_pending_seq`); not `clock_timestamp()`: that changes A's outbox writer, and timestamps can tie
+- risk: seq 小的事务可能还没提交，中继先发了 seq 大的行；只在不同聚合之间会这样，同一聚合的后一个变更要等行锁，所以按 key 仍有序 / a lower seq may still be uncommitted when a higher one is sent; that only happens across aggregates, since a later change of the same aggregate waits on the row lock, so per-key order holds
+- result: `platform/kafka` 和 `cmd/worker` 的 15 个集成测试全部通过（新测试加上原有 14 个）/ the 15 integration tests in `platform/kafka` and `cmd/worker` pass (the new one plus the 14 existing)
+- follow-up: 无；跨实例分片（`hashtext(partition_key) % N`）仍按 CI-D-002 (3) 以后做 / none; sharding across instances stays later per CI-D-002 (3)
