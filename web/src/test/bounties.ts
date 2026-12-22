@@ -73,3 +73,37 @@ export function topupOrder(over: Partial<TopupOrder> = {}): TopupOrder {
     ...over,
   };
 }
+
+type Submission = components['schemas']['Submission'];
+
+export const TAKER = { id: '01HZ8K3M5Q7R9T1V3X5Z7B9K01', nickname: '接单人丙' };
+
+export function submission(seq: number, over: Partial<Submission> = {}): Submission {
+  return {
+    id: `01HZ8K3M5Q7R9T1V3X5Z7B9S${String(seq).padStart(2, '0')}`,
+    seq,
+    evidence: [{ stance: 'support', body: `第 ${seq} 次的证据`, source_url: 'https://example.com/study' }],
+    note: null,
+    precheck_status: 'pending',
+    precheck_reasons: [],
+    created_at: '2026-12-23T08:00:00Z',
+    ...over,
+  };
+}
+
+/** A detail as one viewer sees it: `bountyDetail` with the bounty's state, the role and the allowed actions. */
+export function viewOf(
+  status: BountySummary['status'],
+  my_role: BountyDetail['my_role'],
+  allowed_actions: BountyDetail['allowed_actions'],
+  over: Partial<BountyDetail> = {},
+  b: Partial<BountySummary> = {},
+): BountyDetail {
+  return {
+    ...bountyDetail(bounty(1, { status, ...b })),
+    my_role,
+    allowed_actions,
+    taker: status === 'open' ? null : TAKER,
+    ...over,
+  };
+}
