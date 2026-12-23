@@ -23,10 +23,16 @@ export function topupAmountError(v: number | null | undefined): string | null {
 /** Spec 13.4 赏金: integer points, 10 to 10000. */
 export const REWARD_MIN = 10;
 export const REWARD_MAX = 10000;
-/** `bounty.publish_fee`: 1 point, never refunded (conventions §3). */
-export const PUBLISH_FEE = 1;
-/** Compensation hold, frozen at publish for `mode=human` (CI-022): floor(reward × 20 / 100). */
-export const HOLD_PCT = 20;
+/**
+ * What publishing costs: the server sends it as `Wallet.bounty_fees` (from `config_params`, CI-C-004 (4)). The
+ * numbers below are used only while a server without that field answers: `bounty.publish_fee` 1 point, never
+ * refunded (conventions §3), and the compensation hold of a `mode=human` bounty, floor(reward × 20 / 100) (CI-022).
+ */
+export interface BountyFees {
+  publish_fee: number;
+  compensation_percent: number;
+}
+export const DEFAULT_BOUNTY_FEES: BountyFees = { publish_fee: 1, compensation_percent: 20 };
 
 export type BountyMode = 'human' | 'ai';
 
@@ -39,9 +45,14 @@ export interface PublishCost {
 }
 
 /** FR-BT-1 / E1: what publishing needs from `available`. Integer arithmetic, floor. */
-export function publishCost(reward: number, mode: BountyMode): PublishCost {
-  const hold = mode === 'human' ? Math.floor((reward * HOLD_PCT) / 100) : 0;
-  return { reward, fee: PUBLISH_FEE, hold, total: reward + PUBLISH_FEE + hold };
+export function publishCost(
+  reward: number,
+  mode: BountyMode,
+  fees: BountyFees = DEFAULT_BOUNTY_FEES,
+): PublishCost {
+  const fee = fees.publish_fee;
+  const hold = mode === 'human' ? Math.floor((reward * fees.compensation_percent) / 100) : 0;
+  return { reward, fee, hold, total: reward + fee + hold };
 }
 
 export const REWARD_RANGE_MESSAGE = `赏金须为 ${REWARD_MIN} 到 ${REWARD_MAX} 之间的整数积分`;

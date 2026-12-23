@@ -424,6 +424,90 @@ describe('FR-BT-4 cancel, submit before the deadline', { timeout: 20_000 }, () =
     expect(screen.getByTestId('submissions-left')).toHaveTextContent('还可提交 2 次');
     expect(submissionsLeft({ submission_count: 3, submissions: [] })).toBe(0);
   });
+
+  it('CI-A-012 a sent-back submission after the deadline: the reasons, but no 「还可提交」 and no form unless the server allows submit', async () => {
+    const failed = submission(1, { precheck_status: 'fail', precheck_reasons: ['来源不是原始研究'] });
+    signedIn({
+      [DETAIL]: () =>
+        json(200, viewOf('in_progress', 'taker', [], { submissions: [failed], submission_count: 1 })),
+    });
+    renderApp(PATH);
+    const notice = await screen.findByTestId('precheck-failed');
+    expect(notice).toHaveTextContent('第 1 次提交被 AI 初审退回');
+    expect(notice).toHaveTextContent('来源不是原始研究');
+    expect(notice).not.toHaveTextContent('还可提交');
+    expect(screen.queryByTestId('submissions-left')).toBeNull();
+  });
+
+  it('CI-C-005 the poster and the taker see the submitted materials as download links in the server order', async () => {
+    const withFiles = submission(1, {
+      precheck_status: 'pass',
+      evidence: [
+        {
+          stance: 'support',
+          body: '截图和论文',
+          material_keys: ['evidence/u/OBJ1', 'evidence/u/OBJ2', 'evidence/u/OBJ3'],
+          materials: [
+            {
+              id: '01HZ8K3M5Q7R9T1V3X5Z7B9M01',
+              mime: 'application/pdf',
+              size_bytes: 122_880,
+              download_url: 'https://minio.example/a.pdf?X-Amz-Expires=900',
+            },
+            {
+              id: '01HZ8K3M5Q7R9T1V3X5Z7B9M02',
+              mime: 'image/png',
+              size_bytes: 2_621_440,
+              download_url: 'https://minio.example/b.png?X-Amz-Expires=900',
+            },
+            {
+              id: '01HZ8K3M5Q7R9T1V3X5Z7B9M03',
+              mime: 'image/jpeg',
+              size_bytes: 2048,
+              download_url: 'javascript:alert(1)',
+            },
+          ],
+        },
+      ],
+    });
+    for (const role of ['poster', 'taker'] as const) {
+      resetAll();
+      signedIn({
+        [DETAIL]: () =>
+          json(
+            200,
+            viewOf('pending_acceptance', role, [], { submissions: [withFiles], submission_count: 1 }),
+          ),
+      });
+      const view = renderApp(PATH);
+      const links = within(await screen.findByTestId('material-links')).getAllByRole('link');
+      expect(links.map((a) => a.textContent)).toEqual(['PDF 1（120 KB）', '图片 2（2.5 MB）']);
+      expect(links[0]).toHaveAttribute('href', 'https://minio.example/a.pdf?X-Amz-Expires=900');
+      expect(links[0]).toHaveAttribute('target', '_blank');
+      expect(links[0]!.getAttribute('rel')).toContain('noopener');
+      // Anything but http(s) is shown as text, never as a link.
+      expect(screen.getByTestId('material-links')).toHaveTextContent('图片 3（2 KB）');
+      expect(screen.queryByTestId('material-count')).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it('CI-C-005 a server without materials: the number of files only', async () => {
+    const keysOnly = submission(1, {
+      precheck_status: 'pass',
+      evidence: [{ stance: 'refute', body: '截图', material_keys: ['evidence/u/OBJ1', 'evidence/u/OBJ2'] }],
+    });
+    signedIn({
+      [DETAIL]: () =>
+        json(
+          200,
+          viewOf('pending_acceptance', 'poster', [], { submissions: [keysOnly], submission_count: 1 }),
+        ),
+    });
+    renderApp(PATH);
+    expect(await screen.findByTestId('material-count')).toHaveTextContent('材料 2 个');
+    expect(screen.queryByTestId('material-links')).toBeNull();
+  });
 });
 
 const PENDING_POSTER = viewOf('pending_acceptance', 'poster', ['accept', 'reject'], {

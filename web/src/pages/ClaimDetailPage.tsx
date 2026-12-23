@@ -4,6 +4,7 @@ import { Link, useParams } from 'react-router-dom';
 import { api } from '../api/client';
 import type { components } from '../api/schema';
 import { asUiError, unwrap } from '../api/query';
+import { ExternalLink, MaterialLinks } from '../components/ExternalLink';
 import { QueryError } from '../components/QueryError';
 import { AiSummaryCard } from '../components/claim/AiSummaryCard';
 import { BountyEntry } from '../components/claim/BountyEntry';
@@ -13,7 +14,6 @@ import { VotePanel } from '../components/claim/VotePanel';
 import { DOMAIN_LABEL, verdictText } from '../lib/claimLabels';
 import { credibilityPercent, likePercent } from '../lib/claimRules';
 import { formatTime } from '../lib/time';
-import { safeHref } from '../lib/urlInput';
 
 type ClaimDetail = components['schemas']['ClaimDetail'];
 type ClaimStats = components['schemas']['ClaimStats'];
@@ -82,22 +82,6 @@ function MyVotes({ detail }: { detail: ClaimDetail }) {
   return parts.length ? <Typography.Text type="secondary">{parts.join('；')}</Typography.Text> : null;
 }
 
-function formatSize(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-}
-
-/** An outside link: http(s) only, opened in a new tab without referrer or opener. Anything else is text. */
-function ExternalLink({ url, children }: { url: string; children?: string }) {
-  const href = safeHref(url);
-  if (!href) return <Typography.Text>{children ?? url}</Typography.Text>;
-  return (
-    <Typography.Link href={href} target="_blank" rel="noopener noreferrer nofollow ugc">
-      {children ?? url}
-    </Typography.Link>
-  );
-}
-
 function EvidenceItem({ e }: { e: Evidence }) {
   if (e.status === 'folded') {
     return (
@@ -125,16 +109,7 @@ function EvidenceItem({ e }: { e: Evidence }) {
             <ExternalLink url={e.source_url} />
           </Typography.Text>
         )}
-        {e.materials.length > 0 && (
-          <Space wrap>
-            <Typography.Text>材料：</Typography.Text>
-            {e.materials.map((m, i) => (
-              <ExternalLink key={m.id} url={m.download_url}>
-                {`${m.mime === 'application/pdf' ? 'PDF' : '图片'} ${i + 1}（${formatSize(m.size_bytes)}）`}
-              </ExternalLink>
-            ))}
-          </Space>
-        )}
+        <MaterialLinks materials={e.materials} />
       </Space>
     </Card>
   );
