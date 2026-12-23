@@ -15,29 +15,45 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/internal/bounty"
+	"github.com/AryaII/yourtrust/server/internal/ledger"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/kafka"
+	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
 )
 
-// awaitingPrecheck writes a mode=human bounty in ai_precheck with its first submission, as B1, B2 and B5 leave it
-// (the money side is not involved: B7, B8, B9 and B9b post nothing).
+// awaitingPrecheck writes a mode=human bounty in ai_precheck with its first submission, as B1, B2 and B5 leave it,
+// money included: the poster is topped up and P-PUBLISH freezes reward + hold in the same transaction. The row
+// outlives the test in the shared database, and later tests' scans (auto-accept) and the NFR-CONS reconciliation
+// read every bounty, so it must be a consistent one.
 func awaitingPrecheck(t *testing.T, pool *pgxpool.Pool) (bountyID, subID string) {
 	t.Helper()
+	const reward, fee, hold = 100, 1, 20
+	ctx := context.Background()
 	poster, taker := testenv.NewUser(t, pool, "human"), testenv.NewUser(t, pool, "human")
 	claimID := testenv.NewClaim(t, pool, poster, false).ID
 	bountyID, subID = ids.NewULID(), ids.NewULID()
-	_, err := pool.Exec(context.Background(), `INSERT INTO bounties (id, claim_id, poster_id, taker_id, mode, reward, fee,
-		compensation_hold, hold_state, acceptance_criteria, status, deadline, submission_count)
-		VALUES ($1, $2, $3, $4, 'human', 100, 1, 20, 'held', '请提供原始报道的链接和发布时间', 'ai_precheck', now() + interval '2 days', 1)`,
-		bountyID, claimID, poster, taker)
-	require.NoError(t, err)
-	_, err = pool.Exec(context.Background(), `INSERT INTO bounty_submissions (id, bounty_id, taker_id, seq, evidence_refs)
-		VALUES ($1, $2, $3, 1, '[{"stance":"support","body":"官方公告","source_url":"https://example.com/a"}]')`,
-		subID, bountyID, taker)
-	require.NoError(t, err)
+	p := ledger.NewPoster(clock.Real{}, outbox.ProducerServer)
+	require.NoError(t, db.InTx(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO bounties (id, claim_id, poster_id, taker_id, mode, reward, fee,
+			compensation_hold, hold_state, acceptance_criteria, status, deadline, submission_count)
+			VALUES ($1, $2, $3, $4, 'human', $5, $6, $7, 'held', '请提供原始报道的链接和发布时间', 'ai_precheck', now() + interval '2 days', 1)`,
+			bountyID, claimID, poster, taker, reward, fee, hold); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO bounty_submissions (id, bounty_id, taker_id, seq, evidence_refs)
+			VALUES ($1, $2, $3, 1, '[{"stance":"support","body":"官方公告","source_url":"https://example.com/a"}]')`,
+			subID, bountyID, taker); err != nil {
+			return err
+		}
+		if _, err := p.Post(ctx, tx, ledger.TopupPosting(ids.NewULID(), poster, reward+fee+hold)); err != nil {
+			return err
+		}
+		_, err := p.Post(ctx, tx, ledger.PublishPosting(bountyID, poster, reward, fee, hold))
+		return err
+	}))
 	return bountyID, subID
 }
 
