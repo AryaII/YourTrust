@@ -5,7 +5,9 @@ import asyncio
 import pytest
 
 from yt_ai.config import Settings, load
+from yt_ai.judge import output_check
 from yt_ai.providers import (
+    FAKE_ANSWERS,
     AnthropicProvider,
     CompletionRequest,
     FakeProvider,
@@ -13,6 +15,7 @@ from yt_ai.providers import (
     QwenProvider,
     from_settings,
 )
+from yt_ai.tasks import precheck, summary
 
 REQ = CompletionRequest(task="summary", instructions="organise the evidence", data={"evidence": ["a", "b"]})
 
@@ -67,6 +70,14 @@ def test_secrets_not_in_repr() -> None:
 def test_load_reads_yt_env_fail_closed() -> None:
     assert load({}).deploy_env == "prod"
     assert load({"YT_ENV": "dev"}).deploy_env == "dev"
+
+
+@pytest.mark.parametrize("task", sorted(FAKE_ANSWERS))
+def test_fake_answers_pass_their_check_on_the_first_call(task: str) -> None:
+    """The app's instance records no calls, so prove here that each canned answer needs no repair call."""
+    checks = {"precheck": precheck.CHECK, "summary": summary.CHECK, "judge_same_claim": output_check(1)}
+    assert checks.keys() == FAKE_ANSWERS.keys()
+    assert checks[task].problems(FAKE_ANSWERS[task]) == []
 
 
 def test_fake_can_skip_recording_calls() -> None:

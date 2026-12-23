@@ -312,6 +312,8 @@ def test_fr_pl_3_e2e_summary_after_vote_through_kafka() -> None:
     want = count_note(2) + FAKE_ANSWERS["summary"]["summary"]
     assert out["claim_id"] == claim_id and out["evidence_count"] == 2, "claim_id or evidence_count differs"
     assert out["summary"] == want, f"summary differs ({len(out['summary'])} chars, expected {len(want)})"
+    r = a.http.get(a.base + path, headers={"Authorization": "Bearer " + seed.poster_token})
+    assert r.status_code == 200, f"the creator reads without a vote (CI-C-003 (3)): {r.status_code}"
 
 
 def test_fr_pl_3_e2e_claim_without_evidence_is_an_empty_snapshot() -> None:

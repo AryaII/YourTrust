@@ -78,7 +78,8 @@ relay → ai-task-dispatcher → ai-service with the fake model → Go result ha
 snapshot over `/internal/ai/evidence/…` (exact items in id order; a stale hash → `ContentChanged`; no evidence →
 empty list), and (4) reads `getAiSummary` (a2, #87): 403 `VOTE_REQUIRED_FOR_SUMMARY` before a credibility vote (E58),
 then 503 `AI_UNAVAILABLE` until `ai.summary_requested` → ai-service → `ai.summary_completed` → ai-result-handler has
-run, then 200 with `count_note(2)` + the fake summary and `evidence_count` 2. The expected hash is computed in the test from the contract text as an oracle; ai-service never does.
+run, then 200 with `count_note(2)` + the fake summary and `evidence_count` 2; the claim's creator reads it without
+a vote (CI-C-003 (3)). The expected hash is computed in the test from the contract text as an oracle; ai-service never does.
 
 `server:8080` is not published and Nginx answers 404 for `/internal/`, so the check runs in a one-off ai-service
 container on the compose network (same `AI_SERVICE_TOKEN` and `YT_AI_CONTENT_BASE_URL` as the service; the image has
