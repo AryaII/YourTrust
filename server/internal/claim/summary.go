@@ -1,42 +1,40 @@
 package claim
 
-// summary.go: the AI summary of a claim, server side (FR-PL-3, E57, E58; CI-D-001 (5); CI-C-003 (3)).
+// summary.go: the AI summary of a claim, server side (FR-PL-3, E57, E58; CI-D-001 (5); CI-C-003 (3); CI-B-013).
 //
 //   - getAiSummary answers a caller who has cast a credibility vote on the claim, or its creator; anyone else gets
 //     403 VOTE_REQUIRED_FOR_SUMMARY with no summary content (E58).
-//   - It serves a stored summary only when it was made for the claim's current evidence_hash (snapshot.go). Otherwise
-//     it asks for one (ai.summary_requested with the current hash, through the outbox) and answers 503 AI_UNAVAILABLE
-//     with Retry-After; the client shows 「AI 暂不可用」 and the rest of the page works (E57).
-//   - At most one summary task per claim is in flight (one Redis record per claim, set atomically), so concurrent
-//     readers ask once. A task that failed is not asked again for the same hash until its record expires.
-//   - The worker's ai-result-handler applies results (SummaryResults): only the first terminal result of the task
-//     that is in flight counts (completed or failed); a duplicate, a replay, a result of an older task, and a result
-//     whose evidence_hash is no longer the claim's current hash are ignored.
+//   - It serves a summary only when it was made for the claim's current evidence_hash (snapshot.go). Otherwise reading
+//     is what asks for one (ai.summary_requested with the current hash, through the outbox, CI-B-013 (3)) and the
+//     answer is 503 AI_UNAVAILABLE with Retry-After; the client retries after that many seconds (CI-B-013 (2)).
+//   - Tasks and results live in ai_summary_tasks (migration 0007, owned by this module): one row per task. The unique
+//     index uq_ai_summary_tasks_live allows one task that has not failed per (claim, hash), so of many concurrent
+//     readers exactly one inserts the pending row, and it writes the outbox row in the same transaction.
+//   - The worker's ai-result-handler applies results (SummaryResults) on its own transaction, the one that also holds
+//     the processed_events row of the event (AGENTS.md §8): only the first terminal result of a task counts; a
+//     duplicate, a replay, a result of a task that already ended, and a result whose evidence_hash is no longer the
+//     claim's current hash change nothing that readers see.
 //
-// Storage is a stand-in (CI-B-013): the contract has no table for summaries or summary tasks, so both live in Redis
-// with a TTL. The architecture classes AI summaries as weakly consistent and recomputable ("任务可丢、可重跑"): losing
-// Redis loses only summaries, which are asked for again. No point, vote or state ever depends on them.
+// No Redis: the store is PostgreSQL and a read costs one indexed query next to the snapshot the read computes anyway,
+// so a Redis cache in front of it would save little and need its own invalidation (README).
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-	goredis "github.com/redis/go-redis/v9"
 
+	"github.com/AryaII/yourtrust/server/internal/claim/claimdb"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
-	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
 )
@@ -49,159 +47,105 @@ const (
 )
 
 const (
-	// SummaryTTL is the life of a stored summary (±10%). A summary of an older hash is never served, so the TTL only
-	// bounds memory; an expired summary is asked for again on the next read.
-	SummaryTTL = 7 * 24 * time.Hour
-	// SummaryTaskTTL is the life of the in-flight record of a summary task: longer than ai-service's retries
-	// (1 s, 5 s, 30 s with an 8 s call timeout, CI-D-001 (4)). A task that never answers blocks a new request for at most
-	// this long; a late answer after it is ignored.
-	SummaryTaskTTL = 5 * time.Minute
-	// SummaryFailedTTL is how long a task that failed with retryable=false (INVALID_OUTPUT, ...) keeps its record, so
-	// the same evidence is not sent to the model again every SummaryTaskTTL.
-	SummaryFailedTTL = time.Hour
-	// summaryRetryAfter is the Retry-After (seconds) of the 503 while a summary is being made.
-	summaryRetryAfter = 10
-	// summaryRedisTimeout bounds every Redis call of the summary path (boundedRedis).
-	summaryRedisTimeout = 200 * time.Millisecond
+	// SummaryRetryAfter is the Retry-After (seconds) of the 503 while the summary of the current hash is being made.
+	// A summary is one model call: ai-service's per-call timeout is 8 s (CI-D-001 (4), YT_AI_CALL_TIMEOUT_S), and the
+	// two outbox hops add about a second (the relay polls every 500 ms when idle). So a first attempt that succeeds is
+	// done within about 9 s, and a client that retries after 10 s sees it.
+	SummaryRetryAfter = 10
+	// SummaryTaskTimeout is how long a pending task is waited for. It is longer than everything ai-service does for
+	// one task (4 attempts of 8 s plus the waits of 1 s, 5 s and 30 s). After it, the next reader closes the task as
+	// TIMED_OUT and asks again; a late result of that task is still used while its hash is current.
+	SummaryTaskTimeout = 5 * time.Minute
+	// SummaryRetryWait is how long the same evidence is not sent again after ai-service reported a retryable failure
+	// (model or content source down, budget used up).
+	SummaryRetryWait = 5 * time.Minute
+	// SummaryFailedWait is that wait after any other failure (INVALID_OUTPUT, UNSUPPORTED_TASK, INTERNAL, or a code
+	// this server does not know), so the same evidence is not sent to a failing model every few minutes.
+	SummaryFailedWait = time.Hour
 	// SummaryMaxChars is maxLength of summary in ai.summary_completed (characters).
 	SummaryMaxChars = 2000
 	// SummaryModelMaxChars is maxLength of model in ai.summary_completed (characters).
 	SummaryModelMaxChars = 64
 )
 
+// error_code values this server writes itself on a failed row. ai-service's codes are upper case too (CI-D-001 (3));
+// these three never come from it.
+const (
+	// CodeTimedOut: no result within SummaryTaskTimeout; a newer task may be sent. The task may still end (late).
+	CodeTimedOut = "TIMED_OUT"
+	// CodeStale: the result came for a hash that is no longer the claim's current one; not served.
+	CodeStale = "STALE"
+	// CodeSuperseded: a late result of a timed-out task for the same hash was stored first; this task's result is not
+	// needed any more.
+	CodeSuperseded = "SUPERSEDED"
+)
+
+// retryableCodes are the error codes of ai-service that it reports with retryable=true (CI-D-001 (3)).
+// INPUT_UNAVAILABLE is also sent with retryable=false when the content changed, but then the claim's hash has changed
+// as well, so the wait never applies to the current hash.
+var retryableCodes = map[string]bool{"MODEL_UNAVAILABLE": true, "BUDGET_EXHAUSTED": true, "INPUT_UNAVAILABLE": true}
+
+// failureWait is how long after a failure with code the same hash is not asked for again. 0: ask at once.
+func failureWait(code string) time.Duration {
+	switch {
+	case code == CodeTimedOut, code == CodeStale, code == CodeSuperseded:
+		return 0
+	case retryableCodes[code]:
+		return SummaryRetryWait
+	default:
+		return SummaryFailedWait
+	}
+}
+
 // Errors of getAiSummary. E58's wording follows PRD 13 ("返回 403，不返回任何总结内容"); E57's is the client's text.
 var (
 	errVoteRequiredForSummary = yterr.New(http.StatusForbidden, oapi.VOTEREQUIREDFORSUMMARY, "投票后才能查看 AI 总结")
-	errSummaryUnavailable     = yterr.New(http.StatusServiceUnavailable, oapi.AIUNAVAILABLE, "AI 暂不可用").
-					WithHeader("Retry-After", strconv.Itoa(summaryRetryAfter))
+	errSummaryUnavailable     = yterr.New(http.StatusServiceUnavailable, oapi.AIUNAVAILABLE, "AI 暂不可用")
 )
 
-// Task states of the in-flight record.
+// summaryUnavailable is E57's 503 with Retry-After in whole seconds (at least 1).
+func summaryUnavailable(after time.Duration) *yterr.Error {
+	secs := int(math.Ceil(after.Seconds()))
+	if secs < 1 {
+		secs = 1
+	}
+	return errSummaryUnavailable.WithHeader("Retry-After", strconv.Itoa(secs))
+}
+
+// Task states (ai_summary_tasks.status).
 const (
-	taskPending = "pending" // sent, no terminal result yet
-	taskDone    = "done"    // completed and stored
-	taskStale   = "stale"   // completed, but for a hash that is no longer current: not stored
-	taskFailed  = "failed"  // ai.task_failed
+	taskPending = "pending"
+	taskDone    = "done"
+	taskFailed  = "failed"
 )
 
-// summaryTask is the in-flight record of a claim's latest summary task (yt:ai:summary:task:<claim_id>).
-type summaryTask struct {
-	TaskID       string    `json:"task_id"`
-	EvidenceHash string    `json:"evidence_hash"`
-	RequestedAt  time.Time `json:"requested_at"`
-	State        string    `json:"state"`
-	ErrorCode    string    `json:"error_code,omitempty"`
+// summaryRow is the row of ai_summary_tasks that decides a read.
+type summaryRow struct {
+	TaskID        string
+	Status        string
+	Summary       *string
+	Model         *string
+	EvidenceCount *int32
+	ErrorCode     *string
+	RequestedAt   time.Time
+	FinishedAt    *time.Time
 }
 
-// storedSummary is a summary as stored (yt:ai:summary:<claim_id>).
-type storedSummary struct {
-	TaskID        string    `json:"task_id"`
-	EvidenceHash  string    `json:"evidence_hash"`
-	Summary       string    `json:"summary"`
-	Model         string    `json:"model"`
-	EvidenceCount int       `json:"evidence_count"`
-	GeneratedAt   time.Time `json:"generated_at"`
+// latestSummaryTask returns the row that decides a read of (claimID, hash): the one that has not failed if there is
+// one (at most one, uq_ai_summary_tasks_live), else the latest failed one. ok is false when no task was ever sent.
+func latestSummaryTask(ctx context.Context, q claimdb.DBTX, claimID, hash string) (r summaryRow, ok bool, err error) {
+	err = q.QueryRow(ctx, `SELECT task_id, status, summary, model, evidence_count, error_code, requested_at, finished_at
+		FROM ai_summary_tasks WHERE claim_id = $1 AND evidence_hash = $2
+		ORDER BY (status <> 'failed') DESC, requested_at DESC, task_id DESC LIMIT 1`, claimID, hash).
+		Scan(&r.TaskID, &r.Status, &r.Summary, &r.Model, &r.EvidenceCount, &r.ErrorCode, &r.RequestedAt, &r.FinishedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return r, false, nil
+	}
+	if err != nil {
+		return r, false, fmt.Errorf("ai_summary_tasks: %w", err)
+	}
+	return r, true, nil
 }
-
-// SummaryKey is the Redis key of the stored summary of claimID (yt:ai:summary:<claim_id>).
-func SummaryKey(n ns.NS, claimID string) string { return n.RedisKey("ai", "summary", claimID) }
-
-// SummaryTaskKey is the Redis key of the in-flight summary task of claimID (yt:ai:summary:task:<claim_id>).
-func SummaryTaskKey(n ns.NS, claimID string) string {
-	return n.RedisKey("ai", "summary", "task", claimID)
-}
-
-// SummaryTaskClaimKey maps a summary task id to its claim (yt:ai:task:<task_id>): ai.task_failed carries only the
-// task id (aggregate ai_task, CI-D-001 (5)). Its value is the claim id, followed by ":ended" once the task had its
-// terminal result; it lives SummaryTTL, so a late result of an ended task is recognised long after the in-flight
-// record expired.
-func SummaryTaskClaimKey(n ns.NS, taskID string) string { return n.RedisKey("ai", "task", taskID) }
-
-// reserveTaskScript sets the in-flight record of a claim to a new task unless a task is still pending, or the last
-// task (whatever its end) was for the same hash. Returns nil when reserved, else the record that stays.
-// KEYS[1] task record, KEYS[2] task→claim key; ARGV[1] new record JSON, ARGV[2] claim id, ARGV[3] record TTL ms,
-// ARGV[4] current hash, ARGV[5] task→claim TTL ms.
-//
-// Known cost (review): a reader that computed an older hash just before a newer task ended can replace that record
-// with a task for its older hash: one extra model call, whose result is then stale and never served.
-var reserveTaskScript = goredis.NewScript(`
-local cur = redis.call('GET', KEYS[1])
-if cur then
-  local t = cjson.decode(cur)
-  if t.state == 'pending' or t.evidence_hash == ARGV[4] then return cur end
-end
-redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[3])
-redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[5])
-return false
-`)
-
-// releaseTaskScript deletes the in-flight record only while it still names ARGV[1] (the outbox write failed).
-var releaseTaskScript = goredis.NewScript(`
-local cur = redis.call('GET', KEYS[1])
-if cur and cjson.decode(cur).task_id == ARGV[1] then redis.call('DEL', KEYS[1], KEYS[2]) end
-return 0
-`)
-
-// completeTaskScript applies ai.summary_completed. KEYS[1] task record, KEYS[2] summary, KEYS[3] task→claim key;
-// ARGV[1] task id, ARGV[2] echoed hash, ARGV[3] current hash, ARGV[4] summary JSON, ARGV[5] summary TTL ms,
-// ARGV[6] claim id.
-// Returns unknown, duplicate (the task already ended, or a summary of the current hash is already stored), stale or
-// applied.
-//
-// A task that is not the claim's pending one (its record expired under a backlog, or a newer task replaced it) is
-// late, not wrong: its result is still stored when the server sent that task for this claim (the task→claim key) and
-// it never ended, its hash is the claim's current hash and no summary of that hash exists yet. Otherwise a backlog longer than SummaryTaskTTL would drop every result (review).
-var completeTaskScript = goredis.NewScript(`
-local function ended()
-  local c = redis.call('GET', KEYS[3])
-  if c and string.sub(c, -6) ~= ':ended' then redis.call('SET', KEYS[3], c .. ':ended', 'KEEPTTL') end
-end
-local function late()
-  local c = redis.call('GET', KEYS[3])
-  if not c then return 'unknown' end
-  if string.sub(c, -6) == ':ended' then return 'duplicate' end
-  if c ~= ARGV[6] or ARGV[2] ~= ARGV[3] then return 'unknown' end
-  local s = redis.call('GET', KEYS[2])
-  if s and cjson.decode(s).evidence_hash == ARGV[3] then return 'duplicate' end
-  redis.call('SET', KEYS[2], ARGV[4], 'PX', ARGV[5])
-  ended()
-  return 'applied'
-end
-local cur = redis.call('GET', KEYS[1])
-if not cur then return late() end
-local t = cjson.decode(cur)
-if t.task_id ~= ARGV[1] then return late() end
-if t.state ~= 'pending' then return 'duplicate' end
-ended()
-if t.evidence_hash ~= ARGV[2] or ARGV[2] ~= ARGV[3] then
-  t.state = 'stale'
-  redis.call('SET', KEYS[1], cjson.encode(t), 'KEEPTTL')
-  return 'stale'
-end
-t.state = 'done'
-redis.call('SET', KEYS[1], cjson.encode(t), 'KEEPTTL')
-redis.call('SET', KEYS[2], ARGV[4], 'PX', ARGV[5])
-return 'applied'
-`)
-
-// failTaskScript applies ai.task_failed. KEYS[1] task record, KEYS[2] task→claim key; ARGV[1] task id, ARGV[2] error
-// code, ARGV[3] new record TTL ms (0 = keep). Returns unknown, duplicate or failed. The task is marked ended either
-// way, so a later ai.summary_completed of it is never applied (one terminal result per task_id).
-var failTaskScript = goredis.NewScript(`
-local c = redis.call('GET', KEYS[2])
-if c and string.sub(c, -6) == ':ended' then return 'duplicate' end
-if c then redis.call('SET', KEYS[2], c .. ':ended', 'KEEPTTL') end
-local cur = redis.call('GET', KEYS[1])
-if not cur then return 'unknown' end
-local t = cjson.decode(cur)
-if t.task_id ~= ARGV[1] then return 'unknown' end
-if t.state ~= 'pending' then return 'duplicate' end
-t.state = 'failed'
-t.error_code = ARGV[2]
-redis.call('SET', KEYS[1], cjson.encode(t), 'KEEPTTL')
-if tonumber(ARGV[3]) > 0 then redis.call('PEXPIRE', KEYS[1], ARGV[3]) end
-return 'failed'
-`)
 
 // summaryRequested is the ai.summary_requested payload (additionalProperties: false).
 type summaryRequested struct {
@@ -217,8 +161,8 @@ func CanSeeSummary(v Viewer, creatorID string, mine oapi.MyVotes) bool {
 }
 
 // AiSummary is getAiSummary for the logged-in caller v (FR-PL-3). The claim must be visible to v (a folded claim
-// only to its creator; else 404). No PostgreSQL transaction is open while Redis is called, and the outbox write is
-// its own transaction.
+// only to its creator; else 404). Every read uses one pool connection at a time; the request transaction is the last
+// step and reads nothing else from the pool (AGENTS.md §8).
 func (s *Service) AiSummary(ctx context.Context, v Viewer, claimID string) (oapi.AiSummary, error) {
 	var out oapi.AiSummary
 	e, err := s.page(ctx, claimID)
@@ -237,9 +181,6 @@ func (s *Service) AiSummary(ctx context.Context, v Viewer, claimID string) (oapi
 			return out, errVoteRequiredForSummary
 		}
 	}
-	if s.Redis == nil {
-		return out, errSummaryUnavailable
-	}
 	snap, err := s.EvidenceSnapshot(ctx, claimID)
 	if errors.Is(err, errUnknownClaim) {
 		return out, errNotFound
@@ -247,69 +188,76 @@ func (s *Service) AiSummary(ctx context.Context, v Viewer, claimID string) (oapi
 	if err != nil {
 		return out, err
 	}
-	var raw string
-	err = boundedRedis(ctx, summaryRedisTimeout, func(ctx context.Context) error {
-		var err error
-		raw, err = s.Redis.Get(ctx, SummaryKey(s.NS, claimID)).Result()
-		return err
-	})
-	if err != nil && !errors.Is(err, goredis.Nil) {
-		s.warn(ctx, "ai summary store unavailable", err)
-		return out, errSummaryUnavailable.Wrap(err)
+	row, ok, err := latestSummaryTask(ctx, s.Pool, claimID, snap.EvidenceHash)
+	if err != nil {
+		return out, err
 	}
-	if err == nil {
-		var st storedSummary
-		if json.Unmarshal([]byte(raw), &st) == nil && st.EvidenceHash == snap.EvidenceHash {
-			return oapi.AiSummary{ClaimId: claimID, Summary: st.Summary, Model: st.Model,
-				EvidenceCount: st.EvidenceCount, GeneratedAt: st.GeneratedAt}, nil
+	now := s.Clock.Now()
+	if ok {
+		switch row.Status {
+		case taskDone:
+			return oapi.AiSummary{ClaimId: claimID, Summary: deref(row.Summary), Model: deref(row.Model),
+				EvidenceCount: int(deref(row.EvidenceCount)), GeneratedAt: deref(row.FinishedAt).UTC()}, nil
+		case taskPending:
+			if now.Sub(row.RequestedAt) < SummaryTaskTimeout {
+				return out, summaryUnavailable(SummaryRetryAfter * time.Second)
+			}
+		case taskFailed:
+			if row.FinishedAt != nil {
+				if left := row.FinishedAt.Add(failureWait(deref(row.ErrorCode))).Sub(now); left > 0 {
+					return out, summaryUnavailable(left)
+				}
+			}
 		}
 	}
 	if err := s.requestSummary(ctx, claimID, snap.EvidenceHash); err != nil {
-		s.warn(ctx, "ai summary request failed", err)
-		return out, errSummaryUnavailable.Wrap(err)
+		return out, err
 	}
-	return out, errSummaryUnavailable
+	return out, summaryUnavailable(SummaryRetryAfter * time.Second)
 }
 
-// requestSummary asks for a summary of hash unless a task is in flight or the last task was for the same hash. The
-// in-flight record is set first (atomically, so one of many concurrent readers wins), then the task's outbox row is
-// written; if that write fails the record is removed again so the next reader can retry.
-func (s *Service) requestSummary(ctx context.Context, claimID, hash string) error {
-	taskID := ids.NewULID()
-	rec, err := json.Marshal(summaryTask{TaskID: taskID, EvidenceHash: hash, RequestedAt: s.Clock.Now().UTC(), State: taskPending})
-	if err != nil {
-		return err
+func deref[T any](p *T) T {
+	var zero T
+	if p == nil {
+		return zero
 	}
-	keys := []string{SummaryTaskKey(s.NS, claimID), SummaryTaskClaimKey(s.NS, taskID)}
-	reserved := false
-	err = boundedRedis(ctx, summaryRedisTimeout, func(ctx context.Context) error {
-		err := reserveTaskScript.Run(ctx, s.Redis, keys, rec, claimID, jitter(SummaryTaskTTL).Milliseconds(), hash,
-			jitter(SummaryTTL).Milliseconds()).Err()
-		if errors.Is(err, goredis.Nil) {
-			reserved = true
+	return *p
+}
+
+// requestSummary asks for a summary of hash in one transaction: a pending task of that hash older than
+// SummaryTaskTimeout is closed as TIMED_OUT, then a new pending row is inserted unless a task that has not failed
+// exists (a concurrent reader's, or a summary stored since the read); only the reader whose row was inserted writes
+// the ai.summary_requested outbox row, in the same transaction, so a task row without its message never exists.
+func (s *Service) requestSummary(ctx context.Context, claimID, hash string) error {
+	now := s.Clock.Now().UTC()
+	taskID := ids.NewULID()
+	return db.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := lockClaimSummaries(ctx, tx, claimID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE ai_summary_tasks SET status = 'failed', error_code = $3, finished_at = $4
+			WHERE claim_id = $1 AND evidence_hash = $2 AND status = 'pending' AND requested_at <= $5`,
+			claimID, hash, CodeTimedOut, now, now.Add(-SummaryTaskTimeout)); err != nil {
+			return fmt.Errorf("ai_summary_tasks timeout: %w", err)
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO ai_summary_tasks (task_id, claim_id, evidence_hash, status, requested_at)
+			VALUES ($1, $2, $3, 'pending', $4)
+			ON CONFLICT (claim_id, evidence_hash) WHERE status <> 'failed' DO NOTHING`, taskID, claimID, hash, now)
+		if err != nil {
+			return fmt.Errorf("ai_summary_tasks insert: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
 			return nil
 		}
-		return err
-	})
-	if err != nil || !reserved {
-		return err
-	}
-	err = db.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		_, err := s.Out.Write(ctx, tx, outbox.Event{
+		_, err = s.Out.Write(ctx, tx, outbox.Event{
 			Topic: TopicAITasks, EventType: EventSummaryRequested, AggregateType: "claim", AggregateID: claimID,
 			PartitionKey: claimID, Payload: summaryRequested{TaskID: taskID, ClaimID: claimID, EvidenceHash: hash},
 		})
-		return err
-	})
-	if err != nil {
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), summaryRedisTimeout)
-		defer cancel()
-		if rerr := releaseTaskScript.Run(rctx, s.Redis, keys, taskID).Err(); rerr != nil {
-			s.warn(ctx, "ai summary: release of an unsent task failed (it expires)", rerr)
+		if err != nil {
+			return fmt.Errorf("ai.summary_requested outbox: %w", err)
 		}
-		return fmt.Errorf("ai.summary_requested outbox: %w", err)
-	}
-	return nil
+		return nil
+	})
 }
 
 // SummaryCompleted is the ai.summary_completed payload (additionalProperties: false).
@@ -335,8 +283,17 @@ func (p SummaryCompleted) Validate() error {
 		return fmt.Errorf("%w: summary or model too long", ErrInvalidResult)
 	case !utf8.ValidString(p.Summary), !utf8.ValidString(p.Model):
 		return fmt.Errorf("%w: not UTF-8", ErrInvalidResult)
-	case p.TokensIn < 0, p.TokensOut < 0:
-		return fmt.Errorf("%w: negative tokens", ErrInvalidResult)
+	case p.TokensIn < 0, p.TokensOut < 0, p.TokensIn > math.MaxInt32, p.TokensOut > math.MaxInt32:
+		return fmt.Errorf("%w: tokens out of range", ErrInvalidResult)
+	}
+	return nil
+}
+
+// ValidateFailure checks the fields of an ai.task_failed payload that SummaryResults.Failed stores.
+func ValidateFailure(taskID, errorCode string) error {
+	// error_code: maxLength 64, no minLength in the schema, so an empty code is a valid failure.
+	if !ids.ValidULID(taskID) || !utf8.ValidString(errorCode) || utf8.RuneCountInString(errorCode) > 64 {
+		return fmt.Errorf("%w: task_id or error_code", ErrInvalidResult)
 	}
 	return nil
 }
@@ -344,98 +301,142 @@ func (p SummaryCompleted) Validate() error {
 // Outcomes of applying a result (logged by the worker; only Applied changes what readers see).
 const (
 	ResultApplied   = "applied"   // stored; served while the claim's hash stays the same
-	ResultStale     = "stale"     // the task's hash is no longer current: not stored, the next reader asks again
-	ResultDuplicate = "duplicate" // the task already had its terminal result
-	ResultUnknown   = "unknown"   // no such task in flight (expired, replaced, or an unknown claim)
+	ResultStale     = "stale"     // the hash is no longer current (or the echo differs): not stored, the next reader asks again
+	ResultDuplicate = "duplicate" // the task already had its terminal result, or the hash already has a summary
+	ResultUnknown   = "unknown"   // no such task was sent by this server for this claim
 	ResultFailed    = "failed"    // ai.task_failed recorded
 )
 
-// ErrSummaryStore is returned when Redis fails while applying a result. The summary is weakly consistent, so the worker logs and
-// skips it rather than holding the partition (the next reader asks again after the task record expires).
-var ErrSummaryStore = errors.New("ai summary store unavailable")
-
-// SummaryResults applies ai.results for summaries (the worker's ai-result-handler group). Pool reads the current
-// evidence hash; Redis holds the task records and summaries.
+// SummaryResults applies ai.results for summaries (the worker's ai-result-handler group) on the caller's transaction,
+// which also holds the event's processed_events row. It reads nothing from the pool.
 type SummaryResults struct {
-	Pool  *pgxpool.Pool
-	Redis *goredis.Client
-	NS    ns.NS
 	Clock clock.Clock
 }
 
-// Completed applies one ai.summary_completed: stored only when p's task is the claim's pending task and p's hash is
-// both the task's and the claim's current hash. Redelivery is harmless (duplicate). A PostgreSQL error is returned
-// as is (the consumer retries); a Redis error wraps ErrSummaryStore.
-func (r *SummaryResults) Completed(ctx context.Context, p SummaryCompleted) (string, error) {
+// lockClaimSummaries serialises every write to one claim's ai_summary_tasks rows on tx (released at commit): the
+// request path, Completed and Failed. Without it, the late result of a timed-out task and the result of the newer
+// task of the same hash, applied at once, could both pass their checks and the second would hit
+// uq_ai_summary_tasks_live (found by TestFR_PL_3_ConcurrentResults_Integration); a reader's uncommitted pending row
+// could do the same to a late result. Two-key form, so it never meets the one-key lock of the outbox relay; a hash
+// collision with another claim only makes two writers wait for each other.
+func lockClaimSummaries(ctx context.Context, tx pgx.Tx, claimID string) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('ai_summary_tasks'), hashtext($1))`, claimID); err != nil {
+		return fmt.Errorf("ai_summary_tasks lock: %w", err)
+	}
+	return nil
+}
+
+// summaryTaskRow is a task row as a result handler locks it.
+type summaryTaskRow struct {
+	ClaimID, Hash, Status string
+	ErrorCode             *string
+}
+
+func lockSummaryTask(ctx context.Context, tx pgx.Tx, taskID string) (r summaryTaskRow, ok bool, err error) {
+	err = tx.QueryRow(ctx, `SELECT claim_id, evidence_hash, status, error_code FROM ai_summary_tasks
+		WHERE task_id = $1 FOR UPDATE`, taskID).Scan(&r.ClaimID, &r.Hash, &r.Status, &r.ErrorCode)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return r, false, nil
+	}
+	if err != nil {
+		return r, false, fmt.Errorf("ai_summary_tasks lock: %w", err)
+	}
+	return r, true, nil
+}
+
+// open reports whether the task has no terminal result yet: pending, or closed by this server's timeout only.
+func (r summaryTaskRow) open() bool {
+	return r.Status == taskPending || (r.Status == taskFailed && deref(r.ErrorCode) == CodeTimedOut)
+}
+
+// Completed applies one ai.summary_completed on tx. Stored only when the task was sent for this claim, has no
+// terminal result yet, and p's hash is both the task's and the claim's current hash. A task that timed out is still
+// stored then (a backlog longer than SummaryTaskTimeout must not drop every result) unless a summary of that hash
+// already exists; the newer pending task of the same hash is then closed as SUPERSEDED.
+func (r *SummaryResults) Completed(ctx context.Context, tx pgx.Tx, p SummaryCompleted) (string, error) {
 	if err := p.Validate(); err != nil {
 		return "", err
 	}
-	if r.Redis == nil {
-		return "", fmt.Errorf("%w: no Redis configured", ErrSummaryStore)
+	if err := lockClaimSummaries(ctx, tx, p.ClaimID); err != nil {
+		return "", err
 	}
-	var snap EvidenceSnapshot
-	err := r.readTx(ctx, func(tx pgx.Tx) error {
-		var err error
-		snap, err = SnapshotOn(ctx, tx, p.ClaimID)
-		return err
-	})
-	if errors.Is(err, errUnknownClaim) {
-		return ResultUnknown, nil
-	}
+	t, ok, err := lockSummaryTask(ctx, tx, p.TaskID)
 	if err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal(storedSummary{TaskID: p.TaskID, EvidenceHash: p.EvidenceHash, Summary: p.Summary,
-		Model: p.Model, EvidenceCount: len(snap.Items), GeneratedAt: r.Clock.Now().UTC().Truncate(time.Millisecond)})
-	if err != nil {
-		return "", err
+	if !ok || t.ClaimID != p.ClaimID {
+		return ResultUnknown, nil
 	}
-	keys := []string{SummaryTaskKey(r.NS, p.ClaimID), SummaryKey(r.NS, p.ClaimID), SummaryTaskClaimKey(r.NS, p.TaskID)}
-	res, err := completeTaskScript.Run(ctx, r.Redis, keys, p.TaskID, p.EvidenceHash, snap.EvidenceHash, raw,
-		jitter(SummaryTTL).Milliseconds(), p.ClaimID).Text()
-	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrSummaryStore, err)
+	if !t.open() {
+		return ResultDuplicate, nil
 	}
-	return res, nil
+	snap, err := SnapshotOn(ctx, tx, p.ClaimID)
+	if err != nil {
+		return "", err // errUnknownClaim cannot happen: the task row references the claim
+	}
+	now := r.Clock.Now().UTC().Truncate(time.Millisecond)
+	if p.EvidenceHash != t.Hash || p.EvidenceHash != snap.EvidenceHash {
+		if _, err := tx.Exec(ctx, `UPDATE ai_summary_tasks SET status = 'failed', error_code = $2, finished_at = $3,
+			tokens_in = $4, tokens_out = $5 WHERE task_id = $1`, p.TaskID, CodeStale, now, p.TokensIn, p.TokensOut); err != nil {
+			return "", fmt.Errorf("ai_summary_tasks stale: %w", err)
+		}
+		return ResultStale, nil
+	}
+	if t.Status == taskFailed { // timed out: the live task of this hash, if any, is another one
+		var done bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ai_summary_tasks
+			WHERE claim_id = $1 AND evidence_hash = $2 AND status = 'done')`, p.ClaimID, p.EvidenceHash).Scan(&done); err != nil {
+			return "", fmt.Errorf("ai_summary_tasks done: %w", err)
+		}
+		if done {
+			return ResultDuplicate, nil
+		}
+		if _, err := tx.Exec(ctx, `UPDATE ai_summary_tasks SET status = 'failed', error_code = $3, finished_at = $4
+			WHERE claim_id = $1 AND evidence_hash = $2 AND status = 'pending'`,
+			p.ClaimID, p.EvidenceHash, CodeSuperseded, now); err != nil {
+			return "", fmt.Errorf("ai_summary_tasks supersede: %w", err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE ai_summary_tasks SET status = 'done', summary = $2, model = $3, evidence_count = $4,
+		tokens_in = $5, tokens_out = $6, error_code = NULL, finished_at = $7 WHERE task_id = $1`,
+		p.TaskID, p.Summary, p.Model, len(snap.Items), p.TokensIn, p.TokensOut, now); err != nil {
+		return "", fmt.Errorf("ai_summary_tasks done: %w", err)
+	}
+	return ResultApplied, nil
 }
 
-// Failed applies one ai.task_failed with task=summary: the pending task ends as failed, so readers get 503 without a
-// new request for the same hash until the record expires (SummaryTaskTTL; SummaryFailedTTL when retryable=false).
-// A task id that is not in flight is unknown; a second terminal result is duplicate.
-func (r *SummaryResults) Failed(ctx context.Context, taskID, errorCode string, retryable bool) (string, error) {
-	// error_code: maxLength 64, no minLength in the schema, so an empty code is a valid failure.
-	if !ids.ValidULID(taskID) || !utf8.ValidString(errorCode) || utf8.RuneCountInString(errorCode) > 64 {
-		return "", fmt.Errorf("%w: task_id or error_code", ErrInvalidResult)
+// Failed applies one ai.task_failed with task=summary on tx: a task with no terminal result yet ends as failed with
+// errorCode, so readers get 503 without a new request for the same hash for failureWait(errorCode). A task id this
+// server never sent is unknown; a second terminal result is duplicate.
+func (r *SummaryResults) Failed(ctx context.Context, tx pgx.Tx, taskID, errorCode string) (string, error) {
+	if err := ValidateFailure(taskID, errorCode); err != nil {
+		return "", err
 	}
-	if r.Redis == nil {
-		return "", fmt.Errorf("%w: no Redis configured", ErrSummaryStore)
-	}
-	taskKey := SummaryTaskClaimKey(r.NS, taskID)
-	val, err := r.Redis.Get(ctx, taskKey).Result()
-	if errors.Is(err, goredis.Nil) {
+	// ai.task_failed carries no claim id: find it first, then lock as Completed does.
+	var claimID string
+	err := tx.QueryRow(ctx, `SELECT claim_id FROM ai_summary_tasks WHERE task_id = $1`, taskID).Scan(&claimID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ResultUnknown, nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrSummaryStore, err)
+		return "", fmt.Errorf("ai_summary_tasks claim: %w", err)
 	}
-	claimID, _, _ := strings.Cut(val, ":")
-	var ttl int64
-	if !retryable {
-		ttl = jitter(SummaryFailedTTL).Milliseconds()
+	if err := lockClaimSummaries(ctx, tx, claimID); err != nil {
+		return "", err
 	}
-	res, err := failTaskScript.Run(ctx, r.Redis, []string{SummaryTaskKey(r.NS, claimID), taskKey}, taskID, errorCode, ttl).Text()
+	t, ok, err := lockSummaryTask(ctx, tx, taskID)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrSummaryStore, err)
+		return "", err
 	}
-	return res, nil
-}
-
-// readTx runs fn on one read-only REPEATABLE READ transaction (the claim check and the items from one snapshot).
-func (r *SummaryResults) readTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
-	tx, err := r.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
-	if err != nil {
-		return fmt.Errorf("begin read: %w", err)
+	if !ok {
+		return ResultUnknown, nil
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	return fn(tx)
+	if !t.open() {
+		return ResultDuplicate, nil
+	}
+	if _, err := tx.Exec(ctx, `UPDATE ai_summary_tasks SET status = 'failed', error_code = $2, finished_at = $3
+		WHERE task_id = $1`, taskID, errorCode, r.Clock.Now().UTC()); err != nil {
+		return "", fmt.Errorf("ai_summary_tasks failed: %w", err)
+	}
+	return ResultFailed, nil
 }
