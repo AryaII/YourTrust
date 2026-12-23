@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -224,6 +225,22 @@ func TestNfrSec_PresignRateLimit_InProcessParallel(t *testing.T) {
 	require.Equal(t, int64(15), ok.Load())
 	require.Equal(t, int64(35), limited.Load())
 	require.Equal(t, int64(15), up.n.Load())
+}
+
+// TestNfrSec_LimiterFallbackPerAction: during a Redis outage each action has its own in-process map and cap. Filling
+// one action with memWindowMax subjects (many client addresses on login) refuses new subjects of that action only;
+// presign for a new user is still admitted (review finding on the NFR-SEC PR).
+func TestNfrSec_LimiterFallbackPerAction(t *testing.T) {
+	ctx := context.Background()
+	l := &Limiter{Clock: clock.NewFake(time.Now().UTC())}
+	for i := range memWindowMax {
+		ok, _ := l.Allow(ctx, "login_ip", strconv.Itoa(i), 10, time.Minute)
+		require.True(t, ok)
+	}
+	ok, _ := l.Allow(ctx, "login_ip", "one-more", 10, time.Minute)
+	require.False(t, ok, "the login map is full")
+	ok, _ = l.Allow(ctx, "presign", ids.NewULID(), PresignPerHour, time.Hour)
+	require.True(t, ok, "another action is not affected")
 }
 
 // setClock is a clock whose time the test sets directly, also backwards.

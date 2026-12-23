@@ -11,7 +11,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -138,6 +140,12 @@ type errBody struct {
 	Details   map[string]any `json:"details"`
 }
 
+// randomAddr is a private address unlikely to repeat between runs within a minute: the per-address limit keys live in
+// the shared namespace Redis.
+func randomAddr() string {
+	return fmt.Sprintf("10.%d.%d.%d", rand.IntN(256), rand.IntN(256), 1+rand.IntN(254))
+}
+
 // call sends method path with a JSON body, an Idempotency-Key and the given Authorization header ("" = none).
 func call(e http.Handler, method, path, authz string) (*httptest.ResponseRecorder, errBody) {
 	var body io.Reader
@@ -147,6 +155,9 @@ func call(e http.Handler, method, path, authz string) (*httptest.ResponseRecorde
 	req := httptest.NewRequest(method, path, body).WithContext(context.Background())
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", "fr-ac-8-"+ids.NewULID())
+	// a fresh client address per call: register and login are limited per address in the shared namespace Redis,
+	// and repeated runs from httptest's fixed 192.0.2.1 would test the limiter instead of the handler
+	req.RemoteAddr = randomAddr() + ":5000"
 	if authz != "" {
 		req.Header.Set("Authorization", authz)
 	}

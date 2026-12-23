@@ -9,8 +9,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
-	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,12 +29,6 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
 )
-
-// randomAddr is a documentation-range address (RFC 5737, 203.0.113.0/24 is too small) unlikely to repeat between
-// runs within a minute: the limit keys live in the shared namespace Redis.
-func randomAddr() string {
-	return fmt.Sprintf("10.%d.%d.%d", rand.IntN(256), rand.IntN(256), 1+rand.IntN(254))
-}
 
 // postFrom sends an empty JSON object from addr. The body is invalid on purpose: the limit counts attempts, and a 400
 // costs no password hash.
@@ -162,6 +154,7 @@ func TestNfrSec_AuthMatrix_Integration(t *testing.T) {
 				w, eb := call(e, r.Method, path, h)
 				check(who, w)
 				require.False(t, authCodes[eb.Code], "%s %s: guest-callable but answered %s", r, who, eb.Code)
+				require.NotEqual(t, "RATE_LIMITED", eb.Code, "%s %s: the limiter answered, not the handler", r, who)
 			}
 		case r.Admin():
 			counts[3]++
@@ -240,7 +233,7 @@ func TestNfrSec_NoSecretsInLogs_Integration(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		e.ServeHTTP(w, r)
-		require.Less(t, w.Code, 500, "%s %s: %s", method, path, w.Body.String())
+		require.NotEqual(t, http.StatusInternalServerError, w.Code, "%s %s: %s", method, path, w.Body.String())
 		bodies = append(bodies, w.Body.String())
 		return w
 	}
@@ -287,7 +280,28 @@ func TestNfrSec_NoSecretsInLogs_Integration(t *testing.T) {
 		map[string]any{"url": pageURL, "via": "manual"}).Code)
 	require.Equal(t, http.StatusOK, do(http.MethodPost, "/api/v1/auth/logout", rf.AccessToken, map[string]any{"refresh_token": rf.RefreshToken}).Code)
 
+	// error paths: the same calls on an engine whose Redis refuses connections (warnings, 503 on refresh) write to the
+	// same log
+	broken := goredis.NewClient(&goredis.Options{Addr: "127.0.0.1:1", DialTimeout: 50 * time.Millisecond, MaxRetries: -1})
+	t.Cleanup(func() { _ = broken.Close() })
+	down := httpx.NewEngine(log)
+	httpx.Mount(down, wire(config.Config{JWTSecret: testSecret, GatewaySecret: testSecret}, pool, broken, n, clock.Real{}, log))
+	healthy := e
+	e = down
+	require.Equal(t, http.StatusUnauthorized, do(http.MethodPost, "/api/v1/auth/login", "", map[string]any{"account": email, "password": pw + "x"}).Code)
+	w = do(http.MethodPost, "/api/v1/auth/login", "", map[string]any{"account": email, "password": pw})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var dl pair
+	decode(w, &dl)
+	require.Equal(t, http.StatusServiceUnavailable, do(http.MethodPost, "/api/v1/auth/refresh", "", map[string]any{"refresh_token": dl.RefreshToken}).Code)
+	require.Equal(t, http.StatusOK, do(http.MethodPost, "/api/v1/claims/lookup", "",
+		map[string]any{"url": pageURL, "domain_hash": "0123456789abcdef", "title": "标题 " + mark, "snippet": "页面摘要 snippet-" + mark}).Code)
+	require.Equal(t, http.StatusOK, do(http.MethodPost, "/api/v1/claims/"+other+"/votes", dl.AccessToken,
+		map[string]any{"kind": "credibility", "value": "not_credible"}).Code)
+	e = healthy
+
 	out := logs.String()
+	require.Contains(t, out, `"level":"warn"`, "control: the Redis outage was logged")
 	lines := 0
 	sc := bufio.NewScanner(strings.NewReader(out))
 	sc.Buffer(make([]byte, 1<<20), 1<<20)
@@ -308,6 +322,7 @@ func TestNfrSec_NoSecretsInLogs_Integration(t *testing.T) {
 		"password": pw, "JWT key": testSecret,
 		"access token": reg.AccessToken, "refresh token": reg.RefreshToken,
 		"login access": lg.AccessToken, "login refresh": lg.RefreshToken,
+		"access, Redis down": dl.AccessToken, "refresh, Redis down": dl.RefreshToken,
 		"rotated access": rf.AccessToken, "rotated refresh": rf.RefreshToken,
 		"comment body": "comment-" + mark, "evidence body": "evidence-" + mark, "page snippet": "snippet-" + mark,
 		"vote value": "not_credible",

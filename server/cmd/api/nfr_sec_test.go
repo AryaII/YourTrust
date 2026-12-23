@@ -15,7 +15,7 @@ import (
 
 // sqlArg is the position of the SQL text in the pgx and sqlc methods that take it: after the context, except
 // pgx.Batch.Queue, which has no context.
-var sqlArg = map[string]int{"Exec": 1, "Query": 1, "QueryRow": 1, "Prepare": 2, "Queue": 0}
+var sqlArg = map[string]int{"Exec": 1, "Query": 1, "QueryRow": 1, "Prepare": 2, "Queue": 0, "ExecParams": 1}
 
 // TestNfrSec_SQLIsParameterised (PRD 9 "参数化查询", architecture 11.1): in every non-test Go file of the server, the
 // SQL text given to Exec, Query, QueryRow or Prepare is a constant: a string literal, a package-level constant, or
@@ -101,14 +101,33 @@ func TestNfrSec_SQLIsParameterised(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, constSQL(e, consts), src)
 	}
+
+	// control: scopes. A local variable that shadows a package constant is not constant; a local constant is.
+	f, err := parser.ParseFile(token.NewFileSet(), "x.go", "package x\n"+
+		"func a() { query := fmt.Sprintf(`SELECT %s`, c); db.Query(ctx, query) }\n"+
+		"func b() { const local = `SELECT 1`; db.Query(ctx, local) }\n", 0)
+	require.NoError(t, err)
+	got := map[string]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok && call.Fun.(*ast.SelectorExpr).Sel.Name == "Query" {
+			got[call.Args[1].(*ast.Ident).Name] = constSQL(call.Args[1], map[string]bool{"query": true})
+		}
+		return true
+	})
+	require.Equal(t, map[string]bool{"query": false, "local": true}, got)
 }
 
-// constSQL reports whether e is a compile-time string: a literal, a package constant, or a + or parentheses of those.
+// constSQL reports whether e is a compile-time string: a literal, a constant, or a + or parentheses of those. An
+// identifier the parser resolved within its file is constant exactly when it was declared const (so a local variable
+// that shadows a package constant is caught); an unresolved one is looked up in the package's constants.
 func constSQL(e ast.Expr, consts map[string]bool) bool {
 	switch v := e.(type) {
 	case *ast.BasicLit:
 		return v.Kind == token.STRING
 	case *ast.Ident:
+		if v.Obj != nil { //nolint:staticcheck // ast.Object is deprecated, but it is the parser's own scope resolution
+			return v.Obj.Kind == ast.Con //nolint:staticcheck // see above
+		}
 		return consts[v.Name]
 	case *ast.ParenExpr:
 		return constSQL(v.X, consts)

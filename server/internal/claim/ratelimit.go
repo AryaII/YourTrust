@@ -38,8 +38,9 @@ type Limiter struct {
 	Clock clock.Clock
 	Log   *slog.Logger
 
-	memOnce  sync.Once
-	mem      *memWindow
+	// mem holds one in-process window per action (action → *memWindow), each with its own memWindowMax: subjects of
+	// one action (for example unauthenticated addresses on login) cannot fill the map and lock out another action.
+	mem      sync.Map
 	lastWarn atomic.Int64 // unix nanoseconds of the last "Redis unavailable" warning
 }
 
@@ -80,8 +81,8 @@ func (l *Limiter) Allow(ctx context.Context, action, subject string, limit int64
 		}
 		l.warn(ctx, action, err)
 	}
-	l.memOnce.Do(func() { l.mem = &memWindow{m: map[string]*memEntry{}} })
-	return l.mem.allow(action+":"+subject, now, FallbackLimit(limit), window)
+	w, _ := l.mem.LoadOrStore(action, &memWindow{m: map[string]*memEntry{}})
+	return w.(*memWindow).allow(subject, now, FallbackLimit(limit), window)
 }
 
 // warnEvery throttles the "Redis unavailable" warning: an outage would otherwise log once per request.

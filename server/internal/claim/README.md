@@ -101,7 +101,8 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   (or the Redis round trip), so parallel requests can arrive out of order: the in-process window treats a time before
   its last admission as that later time, and the script caps the wait at one window (`TestNfrSec_LimiterLateTimestamp*`;
   before, `Retry-After` could be 61 on a one-minute window). `cmd/api` also gives a `Limiter` to module account for the
-  register/login limit per address (NFR-SEC). The limiter is generic (`Allow(action, subject, limit, window)`); CI-B-007 proposes moving it to `platform/`
+  register/login limit per address (NFR-SEC). The in-process fallback keeps one map per action, each capped at
+  `memWindowMax`, so many addresses on login cannot fill it and refuse presign (`TestNfrSec_LimiterFallbackPerAction`). The limiter is generic (`Allow(action, subject, limit, window)`); CI-B-007 proposes moving it to `platform/`
   so votes and page binding use the same one.
 - **Page binding** (`bind.go`, FR-PL-5, architecture 9.6 step 5): body → config (`lookup.strip_params`,
   `lookup.bind_per_hour`, read before anything else) → claim check and "pair already bound?" on pool reads (404/409
