@@ -1,8 +1,8 @@
 """Where task text comes from. The task events carry ids only (docs/contract-issues.md CI-D-001).
 
-The owner decided (2026-12-22) that Go exposes a read-only internal API; until it is in the contract, the boundary
-is this Protocol and no real client is written: the running app is wired to
-`UnconfiguredContentSource`, which always reports an outage, so fake text can never reach a real pre-check.
+The Go server exposes a read-only internal API (`api/internal.openapi.yaml`); `yt_ai/content_http.py` is its client.
+The app uses that client when `YT_AI_CONTENT_BASE_URL` and `AI_SERVICE_TOKEN` are both set, and
+`UnconfiguredContentSource` (always an outage) otherwise, so it fails closed and fake text can never reach a real task.
 Everything a source returns is untrusted data (AGENTS.md §8): handlers put it in `CompletionRequest.data` only.
 """
 
@@ -23,9 +23,25 @@ class ContentChanged(Exception):
 
 
 @dataclass(frozen=True)
+class PrecheckItem:
+    """One evidence item of a submission (`PrecheckInput.items[]` of api/internal.openapi.yaml)."""
+
+    stance: str  # support | refute
+    body: str  # untrusted
+    source_url: str | None = None  # untrusted; never fetched in the pre-check
+    material_count: int = 0  # number of uploaded files; the files themselves are not served
+
+
+@dataclass(frozen=True)
 class PrecheckInput:
-    requirements: str  # bounty requirements text (untrusted)
-    submission: str  # the taker's submission text (untrusted)
+    """`PrecheckInput` of api/internal.openapi.yaml. Every text field is untrusted data."""
+
+    bounty_id: str
+    submission_id: str
+    seq: int  # which submission of the bounty this is (1..3); the handler echoes the task's `round`, not this
+    requirements: str  # bounties.acceptance_criteria (untrusted)
+    items: tuple[PrecheckItem, ...]  # in the order the taker gave them
+    note: str | None = None  # the taker's note (untrusted)
 
 
 @dataclass(frozen=True)

@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from yt_ai.budget import BudgetGuard
-from yt_ai.content import FakeContentSource, PrecheckInput
+from yt_ai.content import FakeContentSource
 from yt_ai.engine import EVENT_ID_NAMESPACE, Result, Task, TaskContext, Watermark, event_id
 from yt_ai.errors import TaskFailed
 from yt_ai.events import EventValidator
@@ -35,6 +35,7 @@ from .engine_kit import (
     precheck_task,
     raw,
     run_until,
+    simple_input,
     ulid,
     until,
 )
@@ -315,7 +316,7 @@ def test_fr_bt_5_content_changed_not_retried_no_dlq() -> None:
 
 
 def test_fr_bt_5_content_outage_then_recovery() -> None:
-    src = FakeContentSource(prechecks={ulid(1): PrecheckInput("req", "sub")}, outages=1)
+    src = FakeContentSource(prechecks={ulid(1): simple_input("req", "sub")}, outages=1)
     rig = make_rig(handlers={"ai.precheck_requested": StubPrecheck(read_content=True)}, content=src)
     rig.kafka.feed(Msg(raw(precheck_task(1)), 0))
     run(run_until(rig, lambda: len(rig.pub.sent) == 1))

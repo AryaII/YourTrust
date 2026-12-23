@@ -18,6 +18,9 @@ class Settings(BaseModel):
 
     ns: str = ""  # YT_NS
     internal_token: str = Field(default="", repr=False)  # AI_SERVICE_TOKEN (api/ai-service.openapi.yaml)
+    # YT_AI_CONTENT_BASE_URL: the Go server's internal API (api/internal.openapi.yaml). "" = no content source: every
+    # task read is an outage (fail closed). The app uses the real client only when this and AI_SERVICE_TOKEN are set.
+    content_base_url: str = "http://server:8080"
     provider: str = "fake"  # YT_AI_PROVIDER: fake | qwen | anthropic
     model: str = ""  # YT_AI_MODEL: model id for the selected provider (owner sets it, CI-016)
     qwen_api_key: str = Field(default="", repr=False)  # YT_AI_QWEN_API_KEY
@@ -55,6 +58,13 @@ class Settings(BaseModel):
     def _ns(cls, v: str) -> str:
         if v and not NS_RE.match(v):
             raise ValueError("YT_NS must match [a-z][a-z0-9]{1,15}")
+        return v
+
+    @field_validator("content_base_url")
+    @classmethod
+    def _content_url(cls, v: str) -> str:
+        if v and not re.match(r"^https?://[^/?#@\s]+(/[^?#\s]*)?$", v):
+            raise ValueError("YT_AI_CONTENT_BASE_URL must be an http(s) URL without query, fragment or credentials")
         return v
 
     @field_validator("provider")
@@ -124,6 +134,7 @@ def load(env: Mapping[str, str] | None = None) -> Settings:
     return Settings(
         ns=e.get("YT_NS", ""),
         internal_token=e.get("AI_SERVICE_TOKEN", ""),
+        content_base_url=e.get("YT_AI_CONTENT_BASE_URL", "http://server:8080").strip(),
         provider=e.get("YT_AI_PROVIDER", "fake"),
         model=e.get("YT_AI_MODEL", ""),
         qwen_api_key=e.get("YT_AI_QWEN_API_KEY", ""),
