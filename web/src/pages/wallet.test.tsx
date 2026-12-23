@@ -1,13 +1,27 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
 import { topupAmountError } from '../lib/points';
+import { TOPUP_POLL_MS } from './TopupPage';
 import { ORDER_ID, ledgerEntry, topupOrder } from '../test/bounties';
 import { page } from '../test/claims';
 import { apiError, json, mockFetch, tokenPair, type Call, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
 
 beforeEach(resetAll);
+afterEach(() => vi.useRealTimers());
+
+/**
+ * The top-up page polls every TOPUP_POLL_MS. Tests of the polling drive the clock instead of sleeping:
+ * timers still run with real time (shouldAdvanceTime), and `tick` jumps ahead at once.
+ */
+function pollClock() {
+  vi.useFakeTimers({
+    shouldAdvanceTime: true,
+    toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+  });
+  return (ms: number) => vi.advanceTimersByTimeAsync(ms);
+}
 
 const WALLET = 'GET /api/v1/wallet';
 const LEDGER = 'GET /api/v1/wallet/ledger';
@@ -172,18 +186,18 @@ describe('FR-AC-3 top-up', { timeout: 20_000 }, () => {
       [WALLET]: [() => json(200, BALANCE), () => json(200, { ...BALANCE, available: 2234 })],
       [LEDGER]: () => json(200, page([])),
     });
+    const tick = pollClock();
     // The wallet is in the cache (and fresh) before the top-up.
     renderApp('/wallet');
     expect(await screen.findByTestId('available')).toHaveTextContent('1234');
     fireEvent.click(screen.getByRole('button', { name: /充\s*值/ }));
     fireEvent.click(await screen.findByRole('button', { name: '确认支付' }));
     expect(await screen.findByTestId('topup-pending')).toBeInTheDocument();
-    // Read again while pending, every few seconds.
-    expect(await screen.findByTestId('topup-paid', {}, { timeout: 8000 })).toHaveTextContent(
-      '已到账 1000 积分',
-    );
+    // Read again while pending, every TOPUP_POLL_MS.
+    await tick(TOPUP_POLL_MS);
+    expect(await screen.findByTestId('topup-paid')).toHaveTextContent('已到账 1000 积分');
     const reads = m.to('GET', `/api/v1/topup/${ORDER_ID}`).length;
-    await new Promise((r) => setTimeout(r, 3500));
+    await tick(TOPUP_POLL_MS + 500);
     // Polling stops once the order is paid.
     expect(m.to('GET', `/api/v1/topup/${ORDER_ID}`)).toHaveLength(reads);
     fireEvent.click(screen.getByRole('button', { name: '去钱包' }));
@@ -196,23 +210,26 @@ describe('FR-AC-3 top-up', { timeout: 20_000 }, () => {
     const m = signedIn({
       [ORDER]: [() => json(200, topupOrder()), () => apiError(404, 'NOT_FOUND', '内容不存在')],
     });
+    const tick = pollClock();
     renderApp(`/wallet/topup?order=${ORDER_ID}`);
     expect(await screen.findByTestId('topup-pending')).toBeInTheDocument();
-    expect(await screen.findByText('内容不存在', {}, { timeout: 8000 })).toBeInTheDocument();
+    await tick(TOPUP_POLL_MS);
+    expect(await screen.findByText('内容不存在')).toBeInTheDocument();
     const reads = m.to('GET', `/api/v1/topup/${ORDER_ID}`).length;
-    await new Promise((r) => setTimeout(r, 3500));
+    await tick(TOPUP_POLL_MS + 500);
     expect(m.to('GET', `/api/v1/topup/${ORDER_ID}`)).toHaveLength(reads);
     expect(screen.getByRole('button', { name: /重\s*试/ })).toBeInTheDocument();
   });
 
   it('E44 an order not paid in time is closed: nothing credited, a new order can be made', async () => {
     const m = signedIn({ [ORDER]: () => json(200, topupOrder({ status: 'closed' })) });
+    const tick = pollClock();
     renderApp(`/wallet/topup?order=${ORDER_ID}`);
     const closed = await screen.findByTestId('topup-closed');
     expect(closed).toHaveTextContent('订单已关闭');
     expect(closed).toHaveTextContent('没有入账');
     const reads = m.to('GET', `/api/v1/topup/${ORDER_ID}`).length;
-    await new Promise((r) => setTimeout(r, 3500));
+    await tick(TOPUP_POLL_MS + 500);
     // A closed order is not read again.
     expect(m.to('GET', `/api/v1/topup/${ORDER_ID}`)).toHaveLength(reads);
     fireEvent.click(screen.getByRole('button', { name: /重新下单/ }));

@@ -1,0 +1,8 @@
+# Web page tests were slow because jsdom's selector cache thrashed, not because of the page code / 网站页面测试慢的原因是 jsdom 选择器缓存失效，不是页面代码
+- agent: c-frontend · feature: test infrastructure (CI timeouts on #58, #61, #65) · type: perf, bug
+- context / 背景: the web suite took 315 tests, 329 s cumulative and 175 s wall locally (698 s cumulative on CI); bountyDetail tests timed out at 20 s on 2 cores. / 本地 315 个测试累计 329 s、墙钟 175 s（CI 累计 698 s），bountyDetail 在 2 核上超过 20 s。
+- how found / 怎么发现: one test took 8.6 s even alone; `--cpu-prof` showed 73% of it in jsdom `getComputedStyle` → nwsapi `compile`. There were 106 calls at about 57 ms each against 1687 Ant Design rules. / 单独跑也要 8.6 s；CPU profile 显示 73% 时间在 getComputedStyle → nwsapi compile；106 次调用，每次约 57 ms，样式规则 1687 条。
+- cause / 原因: nwsapi's compiled-selector cache is an LRU of 1000 entries. Each call walks all 1687 rules in the same order, so every entry is evicted just before it is needed again: 0 hits. / nwsapi 的编译缓存是 1000 条的 LRU，每次按同样顺序遍历 1687 条规则，条目总在用到前被挤掉，命中率为 0。
+- fix / 修复: `src/test/setup.ts` gives the engine's caches an unbounded Map; it fails loudly if a jsdom/nwsapi upgrade moves them. The wallet polling tests use fake timers instead of sleeping 3.5 s. Rendering only the page or a different query style was not needed once the cause was fixed. / setup.ts 把缓存换成无上限 Map（升级后找不到就直接报错）；钱包轮询测试改用假时钟。找到原因后，不需要改成只渲染页面或换查询方式。
+- result / 结果: cumulative 329 s → 56 s, wall 175 s → 38 s, slowest test 9.8 s → 1.5 s; the same 315 tests pass and no assertion changed. / 累计 329 s → 56 s，墙钟 175 s → 38 s，最慢单测 9.8 s → 1.5 s；315 个测试全过，断言未改。
+- follow-up / 后续: none. The 20 s timeouts can now be lowered; that is the owner's call. / 无；20 s 超时现在可以调低，由 owner 决定。
