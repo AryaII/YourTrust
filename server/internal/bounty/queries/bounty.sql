@@ -156,8 +156,9 @@ SELECT * FROM bounties WHERE id = @id;
 SELECT * FROM bounty_events WHERE bounty_id = @bounty_id ORDER BY created_at, id;
 
 -- name: ListBountySubmissions :many
--- getBounty submissions, in submission order (uq_bounty_submissions). The caller decides who may see which.
-SELECT * FROM bounty_submissions WHERE bounty_id = @bounty_id ORDER BY seq;
+-- getBounty submissions, oldest first. seq counts per taker since migration 0007 (CI-A-013 (2)), so it no longer orders
+-- the submissions of several takers; created_at does (id breaks a tie). The caller decides who may see which.
+SELECT * FROM bounty_submissions WHERE bounty_id = @bounty_id ORDER BY created_at, id;
 
 -- name: GetPrecheckInput :one
 -- getPrecheckInput (api/internal.openapi.yaml, CI-D-001 (1)): one submission and its bounty's acceptance criteria.
@@ -168,16 +169,16 @@ WHERE s.id = @id;
 
 -- name: RecordPrecheckTask :execrows
 -- Remembers which ai.precheck_requested task checks this submission, so that ai.task_failed (which carries only the
--- task_id) can be mapped back to it (docs/contract-issues.md CI-A-013 (1)). Only while the result is still open and
--- no task is recorded: a redelivered dispatch writes nothing.
+-- task_id) can be mapped back to it (CI-A-013 (1), migration 0007). Only while the result is still open and no task is
+-- recorded: a redelivered dispatch writes nothing. A task id already recorded on another submission violates
+-- uq_bounty_submissions_precheck_task.
 UPDATE bounty_submissions
-SET ai_precheck_result = jsonb_build_object('task_id', @task_id::text), updated_at = @now::timestamptz
-WHERE id = @id AND precheck_status = 'pending' AND ai_precheck_result IS NULL;
+SET precheck_task_id = @task_id::bpchar, updated_at = @now::timestamptz
+WHERE id = @id AND precheck_status = 'pending' AND precheck_task_id IS NULL;
 
 -- name: FindSubmissionByPrecheckTask :many
--- The submission a pre-check task was recorded for (RecordPrecheckTask). Not indexed: it serves only ai.task_failed
--- of a pre-check (E54), which is rare (CI-A-013 (1) proposes a column with an index).
-SELECT id, bounty_id FROM bounty_submissions WHERE ai_precheck_result ->> 'task_id' = @task_id::text LIMIT 2;
+-- The submission a pre-check task was recorded for (RecordPrecheckTask; uq_bounty_submissions_precheck_task).
+SELECT id, bounty_id FROM bounty_submissions WHERE precheck_task_id = @task_id::bpchar;
 
 -- name: LockSubmission :one
 -- Taken after the bounty row lock (the order Submit uses), never before.
@@ -185,17 +186,40 @@ SELECT * FROM bounty_submissions WHERE id = @id FOR UPDATE;
 
 -- name: SetPrecheckOutcome :execrows
 -- Stores the pre-check outcome (pass, fail or skipped) once: a submission whose outcome is already stored is left
--- alone. The result object is merged into what RecordPrecheckTask stored (the task_id).
+-- alone.
 UPDATE bounty_submissions
-SET precheck_status = @precheck_status, updated_at = @now::timestamptz,
-    ai_precheck_result = COALESCE(ai_precheck_result, '{}'::jsonb) || @result::jsonb
+SET precheck_status = @precheck_status, updated_at = @now::timestamptz, ai_precheck_result = @result::jsonb
 WHERE id = @id AND precheck_status = 'pending';
 
 -- name: RecordPrecheckFailure :execrows
--- B7 and B8 (docs/state-machines.md §1): pre_check_count + 1; B8 also appends the old taker to excluded_taker_ids
--- (E61). Runs right after TransitionBounty on the same locked row.
+-- B7 and B8 (docs/state-machines.md §1): B7 counts the failure (pre_check_count + 1). B8 appends the old taker to
+-- excluded_taker_ids (E61) and resets submission_count and pre_check_count to 0, so the next taker has its own three
+-- submissions (CI-A-013 (2)). Runs right after TransitionBounty on the same locked row.
 UPDATE bounties
-SET pre_check_count = pre_check_count + 1,
-    excluded_taker_ids = CASE WHEN @exclude::bool THEN array_append(excluded_taker_ids, @old_taker::bpchar)
+SET pre_check_count = CASE WHEN @reopen::bool THEN 0 ELSE pre_check_count + 1 END,
+    submission_count = CASE WHEN @reopen::bool THEN 0 ELSE submission_count END,
+    excluded_taker_ids = CASE WHEN @reopen::bool THEN array_append(excluded_taker_ids, @old_taker::bpchar)
                               ELSE excluded_taker_ids END
 WHERE id = @id;
+
+-- name: ListPrecheckDue :many
+-- Candidates of the pre-check timeout scan (B9b, CI-A-013 (3)): ai_precheck bounties whose current submission (this
+-- taker's, seq = submission_count; B5 writes it in the transaction that enters ai_precheck) is older than the cutoff
+-- and still pending. Read without a lock (idx_bounties_list, then uq_bounty_submissions); each candidate is then locked
+-- in its own transaction with LockPrecheckDue. Keyset paging on (entered_at, id), as ListDeadlineDue.
+SELECT b.id, s.created_at AS entered_at FROM bounties b
+JOIN bounty_submissions s ON s.bounty_id = b.id AND s.taker_id = b.taker_id AND s.seq = b.submission_count
+WHERE b.status = 'ai_precheck' AND s.precheck_status = 'pending' AND s.created_at <= @cutoff::timestamptz
+  AND (s.created_at, b.id) > (@after_entered::timestamptz, @after_id::bpchar)
+ORDER BY s.created_at, b.id
+LIMIT @lim;
+
+-- name: LockPrecheckDue :many
+-- Locks one pre-check timeout candidate if it is still in ai_precheck and nobody else holds it: a result handler in
+-- flight keeps the row, SKIP LOCKED leaves it to the next tick, and the re-check then no longer matches (the first one
+-- wins, the other writes nothing). The current submission is locked next with LockSubmission and checked again.
+SELECT * FROM bounties WHERE id = @id AND status = 'ai_precheck' FOR UPDATE SKIP LOCKED;
+
+-- name: GetCurrentSubmission :one
+-- The submission the bounty waits on in ai_precheck: the current taker's latest (seq = submission_count).
+SELECT id FROM bounty_submissions WHERE bounty_id = @bounty_id AND taker_id = @taker_id::bpchar AND seq = @seq;

@@ -62,8 +62,9 @@ func lockForTransition(ctx context.Context, tx pgx.Tx, id string) (bountydb.Boun
 //
 //  1. look the rule up; a pair not in the table → 409 ILLEGAL_STATE_TRANSITION, nothing written;
 //  2. conditional UPDATE on (status, version), version+1, hold_state released/consumed when the rule ends the hold,
-//     taker_id set to actorID by B2 (take), cleared by B8 (reopen) and kept otherwise; B7 and B8 also count the
-//     failed pre-check (pre_check_count + 1) and B8 appends the old taker to excluded_taker_ids;
+//     taker_id set to actorID by B2 (take), cleared by B8 (reopen) and kept otherwise; B7 counts the failed
+//     pre-check (pre_check_count + 1); B8 appends the old taker to excluded_taker_ids and resets submission_count and
+//     pre_check_count to 0 (CI-A-013 (2));
 //  3. bounty_events row (who, when, from, to, reason);
 //  4. the rule's ledger postings with their deterministic keys (P-RELEASE skipped when hold_state is 'none');
 //  5. bounty.status_changed outbox row.
@@ -153,22 +154,26 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Tri
 		return bountydb.Bounty{}, fmt.Errorf("transition %s %s: %w", rule.ID, b.ID, err)
 	}
 
-	if t == TrigPrecheckFailed || t == TrigPrecheckFailedFinal { // pre_check_count + 1; B8 also excludes the old taker
+	// B7: pre_check_count + 1. B8: the old taker is excluded and both counters go back to 0, so the next taker has its
+	// own submissions (CI-A-013 (2)).
+	if t == TrigPrecheckFailed || t == TrigPrecheckFailedFinal {
 		final := t == TrigPrecheckFailedFinal
 		old := ""
 		if final {
 			old = *b.TakerID
 		}
-		n, err := q.RecordPrecheckFailure(ctx, bountydb.RecordPrecheckFailureParams{ID: b.ID, Exclude: final, OldTaker: old})
+		n, err := q.RecordPrecheckFailure(ctx, bountydb.RecordPrecheckFailureParams{ID: b.ID, Reopen: final, OldTaker: old})
 		if err != nil {
 			return bountydb.Bounty{}, fmt.Errorf("transition %s %s: precheck failure: %w", rule.ID, b.ID, err)
 		}
 		if n != 1 {
 			return bountydb.Bounty{}, fmt.Errorf("transition %s %s: precheck failure: %d rows updated", rule.ID, b.ID, n)
 		}
-		nb.PreCheckCount++
 		if final {
+			nb.PreCheckCount, nb.SubmissionCount = 0, 0
 			nb.ExcludedTakerIds = append(append([]string(nil), nb.ExcludedTakerIds...), old)
+		} else {
+			nb.PreCheckCount++
 		}
 	}
 

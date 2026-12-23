@@ -86,7 +86,7 @@ taker (poster, anyone else, nobody has taken it) → 403 `FORBIDDEN` → status 
 `ILLEGAL_STATE_TRANSITION` (a second submit waits on the row lock and sees `ai_precheck`) → `now > deadline` by server
 time → 409 `BOUNTY_DEADLINE_PASSED` (E53; `now == deadline` is accepted, B5 says `now ≤ deadline`) →
 `submission_count ≥ max` → 409 → `Apply(TrigSubmit)` (`in_progress → ai_precheck`, event, `bounty.status_changed`) →
-`bounty_submissions` row (`seq = submission_count + 1`, evidence stored as given after trimming, `precheck_status
+`bounty_submissions` row (`seq = submission_count + 1`, this taker's n-th submission since B8 resets the counter, evidence stored as given after trimming, `precheck_status
 pending`) → `submission_count + 1` → outbox `bounty.submitted {bounty_id, submission_id, seq}`; the
 `ai-task-dispatcher` turns it into `ai.precheck_requested` (`events/topics.yaml`; owner open, CI-A-004). Material keys
 are checked for shape only, not against MinIO (CI-A-004).
@@ -208,22 +208,37 @@ advice: the result only picks one of four rules here.
   `events/topics.yaml` on `ai.results`). One transaction per event: `processed_events` row, bounty row lock, then
   submission row lock (the order Submit uses), the transition (event row, `bounty.status_changed` outbox row), and the
   outcome on the submission (`precheck_status`, `ai_precheck_result` with task id, result, reasons, model, tokens).
+  The task of a submission is the column `precheck_task_id` (migration 0007, unique when set).
   - `ai.precheck_completed` pass → **B9** (`due_at = now + 48 h`); fail with `pre_check_count < 2` → **B7**
     (`in_progress`, `pre_check_count + 1`); fail with 2 earlier failures → **B8** (`open`, taker cleared and appended to
-    `excluded_taker_ids`, deadline unchanged, submissions kept, `pre_check_count = 3`; E4, E61). `Apply` enforces the
+    `excluded_taker_ids`, deadline unchanged, submissions kept, `submission_count` and `pre_check_count` reset to 0 so
+    the next taker has three submissions of its own; E4, E61, CI-A-013 (2)). `Apply` enforces the
     B7/B8 split on `pre_check_count` itself.
   - `ai.task_failed` with `task=precheck` → **B9b** (`ai_precheck_skipped`, `due_at = now + 48 h`; E54), for any error
-    code. The submission is found through `RecordPrecheckTask` (`api.go`), which the ai-task-dispatcher must call when
-    it writes the task (CI-A-013 (1), not wired yet: until then such an event is logged and skipped).
+    code. The submission is found through `precheck_task_id`, written by `RecordPrecheckTask` (`api.go`), which the
+    ai-task-dispatcher (a3) calls when it writes the task (CI-A-013 (1)); an event whose task no submission holds is
+    logged and skipped (`ErrPrecheckTaskUnknown`).
   - Applied at most once per submission (CI-D-001 (5)): a duplicate, a replay, an old round, a result from another task
-    than the recorded one, or a result after the bounty left `ai_precheck` is ignored and writes nothing. Ids that do
+    than the recorded one, a submission that is not the current taker's latest, or a result after the bounty left
+    `ai_precheck` is ignored and writes nothing. Ids that do
     not fit together (unknown, other bounty, round ≠ seq) are `ErrPrecheckMismatch` → the consumer skips the message
     (`kafka.Permanent`). Summary, verify and screen results are left alone (no `processed_events` row).
-- Open (CI-A-013): after B8 a new taker cannot submit (`seq` 1–3 per bounty); no timeout exit from `ai_precheck` if
-  ai-service never answers. The reasons are shown by `getBounty` (`submissions[].precheck_reasons`).
+- **Timeout scan** `ExpirePrechecks(ctx, pool, limit)` (`precheck_timeout.go`), job `bounty-precheck-timeout-scan`
+  every 30 s in `cmd/worker/bounty_jobs.go` (CI-A-013 (3)): a bounty whose current submission (current taker,
+  `seq = submission_count`, written by B5 in the transaction that entered `ai_precheck`) is older than
+  `bounty.precheck_timeout_minutes` (60, migration 0007) and still `pending` goes through **B9b** like E54, with
+  `error_code = PRECHECK_TIMEOUT` stored. Same shape as the other scans: unlocked candidate list paged on
+  `(entered_at, id)`, then one transaction per bounty with `FOR UPDATE SKIP LOCKED` on the bounty and a re-check on
+  the locked submission. A result that holds the row wins (the scan skips it and later finds it moved); a scan that
+  holds it makes the result wait, which then sees the submission decided and is ignored. A second run or worker is a
+  no-op.
+- `getBounty` lists submissions by `created_at` (`seq` counts per taker, so it no longer orders several takers').
 
-Tests: `TestFR_BT_5_*` in this package (B9, B7×2 then B8 with the old taker refused, E4 money still frozen and a new
-taker, E54 for two error codes and a late result, unknown task, `RecordPrecheckTask`, duplicates and stale results,
+Tests: `TestFR_BT_5_*` in this package (B9, B7×2 then B8 with the old taker refused and the counters reset, E4 money
+still frozen and a new taker, E61 a new taker submits three times with its own seq 1–3 while the old one stays excluded
+and each taker sees only its own submissions in `created_at` order, the timeout scan (before/after 60 min, second run,
+late result ignored, counted from the current submission), the scan racing 6 results with 6 scans on a 2-connection
+pool, the scan holding the row first (forced order), two concurrent scans, E54 for two error codes and a late result, unknown task, `RecordPrecheckTask`, duplicates and stale results,
 mismatched ids, 12 concurrent results on a 2-connection pool, the input endpoint), in `cmd/worker` (payload schema,
 other events skipped, the handler end to end with `processed_events`) and in `cmd/api` (token check, mounted by
 `mountAll`).
