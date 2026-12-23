@@ -89,7 +89,6 @@ func (s *Service) Detail(ctx context.Context, v Viewer, claimID string) (oapi.Cl
 	d.SourcesCount = &n
 	actions := AllowedActions(v, e.Claim.Status == "folded")
 	d.AllowedActions = &actions
-	d.AiSummaryAvailable = false // the AI summary (getAiSummary) is built in M3 by agent D
 	if !v.LoggedIn {
 		return d, nil // guests: stats null, my_votes null
 	}
@@ -98,6 +97,7 @@ func (s *Service) Detail(ctx context.Context, v Viewer, claimID string) (oapi.Cl
 		return d, err
 	}
 	d.MyVotes = &mine
+	d.AiSummaryAvailable = CanSeeSummary(v, e.CreatorID, mine) // getAiSummary answers this caller (FR-PL-3, CI-C-003 (3))
 	if mine.Credibility != nil || v.UserID == e.CreatorID {
 		stats := e.Stats
 		d.Stats = &stats
