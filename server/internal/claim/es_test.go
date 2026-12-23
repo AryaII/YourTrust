@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -58,6 +59,48 @@ func TestNfrEs_NotApplicableDoesNotTrip(t *testing.T) {
 	require.Empty(t, r.Items)
 	_, err = ESSearcher{}.Search(context.Background(), SearchQuery{Page: 1, PageSize: 20})
 	require.ErrorIs(t, err, ErrSearchNotApplicable, "no keyword: newest claims from PostgreSQL")
+}
+
+// TestNfrEs_CancelAndDatabaseErrorDoNotTrip: a caller that went away, and a PostgreSQL error while reading the rows of
+// the hits, do not turn ES off for everyone (review finding 2).
+func TestNfrEs_CancelAndDatabaseErrorDoNotTrip(t *testing.T) {
+	clk := clock.NewFake(time.Now())
+	pg := &fakeSearcher{res: SearchResult{Total: 3}}
+	es := &fakeSearcher{err: context.Canceled}
+	f := FallbackSearcher{Primary: es, Fallback: pg, Breaker: &Breaker{Clock: clk}}
+	q := SearchQuery{Q: "疫苗", Page: 1, PageSize: 20}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := f.Search(ctx, q)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 0, pg.calls, "nobody waits for a fallback")
+
+	es.err = fmt.Errorf("%w: read claims: boom", ErrSearchDatabase)
+	r, err := f.Search(context.Background(), q)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, r.Total, "pg_trgm still tried")
+
+	es.err, es.res = nil, SearchResult{Total: 9}
+	r, err = f.Search(context.Background(), q)
+	require.NoError(t, err)
+	require.EqualValues(t, 9, r.Total, "breaker still closed")
+	require.Equal(t, 3, es.calls)
+}
+
+// TestNfrEs_PermanentErrors: which ES answers can never succeed on a retry.
+func TestNfrEs_PermanentErrors(t *testing.T) {
+	for status, want := range map[int]bool{400: true, 401: true, 403: true, 413: true, 404: false, 408: false,
+		409: false, 429: false, 500: false, 503: false} {
+		require.Equal(t, want, ESPermanent(fmt.Errorf("wrapped: %w", &ESError{Status: status})), status)
+	}
+	require.False(t, ESPermanent(errors.New("dial tcp: connection refused")))
+	require.False(t, ESPermanent(nil))
+	var b bulkResponse
+	require.NoError(t, json.Unmarshal([]byte(`{"errors":true,"items":[
+		{"index":{"_id":"c","status":400,"error":{"type":"strict_dynamic_mapping_exception","reason":"x"}}}]}`), &b))
+	_, err := b.result()
+	require.True(t, ESPermanent(err), "a refused bulk item is permanent")
 }
 
 // TestNfrEs_QueryBody: paging, only normal claims, the domain filter, the matching rule, no _source.

@@ -69,8 +69,9 @@ func runESIndexerClaims(ctx context.Context, d Deps) error {
 // no dedupe table), and it has no database transaction to put one in.
 //
 // ES down: the error is transient, the consumer retries (1 s, 5 s, 30 s, then every 30 s) and does not commit, so the
-// partition waits and nothing is lost; searches meanwhile use PostgreSQL. A malformed event or an unknown claim is
-// permanent: logged and skipped.
+// partition waits and nothing is lost; searches meanwhile use PostgreSQL. A malformed event, an unknown claim, or an
+// ES answer that can never succeed (claim.ESPermanent: a 4xx such as a mapping refusal) is permanent: logged at ERROR
+// and skipped; make es-reindex repairs the index afterwards.
 type esClaimIndexer struct {
 	Index   claim.ESIndex
 	DB      claimdb.DBTX
@@ -115,6 +116,11 @@ func (h *esClaimIndexer) Handle(ctx context.Context, r kafka.Record) error {
 		h.ensured.Store(true)
 	}
 	res, err := h.Index.Index(ctx, []claim.IndexDoc{doc})
+	if claim.ESPermanent(err) {
+		// a document the mapping refuses, a malformed request: retrying cannot help and would block the partition.
+		// Logged at ERROR by the consumer; fix the code or mapping, then make es-reindex.
+		return kafka.Permanent(fmt.Errorf("es-indexer-claims: claim %s: %w", doc.ID, err))
+	}
 	if err != nil {
 		h.ensured.Store(false) // the alias may have been dropped (ns-drop, a failed manual change): check again next try
 		return fmt.Errorf("es-indexer-claims: %w", err)

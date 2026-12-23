@@ -57,7 +57,15 @@ func (f FallbackSearcher) Search(ctx context.Context, q SearchQuery) (SearchResu
 		if err == nil {
 			return r, nil
 		}
-		if !errors.Is(err, ErrSearchNotApplicable) {
+		if ctx.Err() != nil {
+			// the caller went away (a cancelled request): not ES's fault, and nobody waits for a fallback
+			return SearchResult{}, ctx.Err()
+		}
+		if errors.Is(err, ErrSearchDatabase) {
+			if f.Log != nil {
+				f.Log.WarnContext(ctx, "claim search: reading the rows failed, trying pg_trgm", "err", err.Error())
+			}
+		} else if !errors.Is(err, ErrSearchNotApplicable) {
 			f.Breaker.trip()
 			if f.Log != nil {
 				f.Log.WarnContext(ctx, "claim search: primary failed, using PostgreSQL", "err", err.Error())

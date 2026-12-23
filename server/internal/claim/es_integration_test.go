@@ -245,18 +245,69 @@ func TestNfrEs_RebuildCatchUp_Integration(t *testing.T) {
 	pool := testenv.PG(t)
 	ctx := context.Background()
 	require.NoError(t, x.EnsureAlias(ctx))
+	changed := insertClaim(t, pool, "追平测试 喝醋能软化血管 "+strings.ToLower(ids.NewULID()[18:]), "health")
+	indexIDs(t, x, pool, changed) // in the old index at version 1, and loaded into the new one at version 1
 	var late string
 	x.afterLoad = func() {
-		late = insertClaim(t, pool, "追平测试 喝醋能软化血管 "+strings.ToLower(ids.NewULID()[18:]), "health")
+		late = insertClaim(t, pool, "追平测试 吃辣椒能防感冒 "+strings.ToLower(ids.NewULID()[18:]), "health")
+		// an existing claim is folded during the rebuild; the indexer writes version 2 through the alias, which
+		// still points at the OLD index
+		_, err := pool.Exec(ctx, `UPDATE claims SET status = 'folded', version = version + 1, updated_at = now() WHERE id = $1`, changed)
+		require.NoError(t, err)
+		indexIDs(t, x, pool, changed)
 	}
 	st, err := x.Rebuild(ctx, pool, time.Now())
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, st.CaughtUp, 1)
+	require.GreaterOrEqual(t, st.CaughtUp, 2, "the new claim and the folded one")
 	var doc struct {
-		Found bool `json:"found"`
+		Found   bool     `json:"found"`
+		Version int64    `json:"_version"`
+		Source  IndexDoc `json:"_source"`
 	}
 	require.NoError(t, x.ES.doJSON(ctx, http.MethodGet, "/"+x.Alias+"/_doc/"+late, nil, &doc))
-	require.True(t, doc.Found)
+	require.True(t, doc.Found, "created during the rebuild: in the new index")
+	require.NoError(t, x.ES.doJSON(ctx, http.MethodGet, "/"+x.Alias+"/_doc/"+changed, nil, &doc))
+	require.EqualValues(t, 2, doc.Version, "the fold written to the old index is not lost")
+	require.Equal(t, "folded", doc.Source.Status)
+}
+
+// TestNfrEs_RebuildRacesEnsureAlias_Integration: on an empty cluster the indexer creates <alias>_v1 with the alias
+// while a rebuild loads (first deploy). After the rebuild the alias points at the new index only, v1 is deleted, and
+// writes through the alias work (review finding 1: an alias on two indices has no write index).
+func TestNfrEs_RebuildRacesEnsureAlias_Integration(t *testing.T) {
+	x := testESIndex(t)
+	pool := testenv.PG(t)
+	ctx := context.Background()
+	id := insertClaim(t, pool, "别名竞争测试 每天跑步伤膝盖 "+strings.ToLower(ids.NewULID()[18:]), "health")
+	x.afterLoad = func() {
+		require.NoError(t, x.EnsureAlias(ctx))
+		indexIDs(t, x, pool, id)
+	}
+	st, err := x.Rebuild(ctx, pool, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, []string{x.initialIndex()}, st.Removed)
+	targets, err := x.AliasTargets(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{st.Index}, targets)
+	d, err := IndexDocByID(ctx, pool, id)
+	require.NoError(t, err)
+	d.Version++
+	_, err = x.Index(ctx, []IndexDoc{d})
+	require.NoError(t, err, "the alias has a write index")
+}
+
+// TestNfrEs_RebuildRemovesLeftovers_Integration: an index of an earlier rebuild that failed after its swap (no longer
+// behind the alias) is deleted by the next rebuild.
+func TestNfrEs_RebuildRemovesLeftovers_Integration(t *testing.T) {
+	x := testESIndex(t)
+	pool := testenv.PG(t)
+	ctx := context.Background()
+	require.NoError(t, x.EnsureAlias(ctx))
+	orphan := x.Alias + "_v1000"
+	require.NoError(t, x.createIndex(ctx, orphan, false))
+	st, err := x.Rebuild(ctx, pool, time.Now())
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{orphan, x.initialIndex()}, st.Removed)
 }
 
 // TestNfrEs_E36_SearchThroughHandler_Integration: GET /claims answers from ES when it is up, from pg_trgm when the

@@ -47,16 +47,23 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   checked by a test) it reads the claim **row** and writes the whole document; it does not copy fields from the
   event, so event order does not matter. No `processed_events` row: the versioned overwrite is idempotent by itself
   (architecture §8) and there is no database transaction to put one in. ES down → transient error, the consumer
-  retries and does not commit, the partition waits, nothing is lost. Unknown claim or malformed event → permanent.
+  retries and does not commit, the partition waits, nothing is lost. Unknown claim, malformed event, or an ES answer
+  that can never succeed (`ESPermanent`: a 4xx other than 404, 408, 409, 429, e.g. a mapping refusal) → permanent
+  (logged at ERROR, skipped; `make es-reindex` repairs after the fix).
 - **Rebuild** (`ESIndex.Rebuild`, `make es-reindex` = `worker reindex-claims`): create `<alias>_v<unix ms>`, bulk-load
   every claim from PostgreSQL in id order (500 per request), refresh, move the alias in **one** `_aliases` call
-  (remove from the old indices, add to the new one: zero downtime), then a catch-up pass rewrites every claim updated
-  since 2 minutes before the start (the indexer kept writing to the old index meanwhile; external versions make the
-  overlap safe), delete the old indices, compare the counts (the command fails when PostgreSQL and ES differ). It is
-  also the way to change the mapping. Measured on the a2 namespace: 30 921 claims in about 2.5 s.
+  (remove it from every `<alias>_v*` index with `must_exist: false`, add it to the new one: zero downtime, and an
+  `<alias>_v1` that the indexer's `EnsureAlias` created during the load cannot leave the alias on two indices with no
+  write index), then a catch-up pass rewrites every claim updated since 2 minutes before the start (the indexer kept
+  writing to the old index meanwhile; external versions make the overlap safe), delete every other `<alias>_v*` index
+  (also leftovers of a rebuild that failed after its swap), compare the counts (the command fails when PostgreSQL and
+  ES differ). If the swap's answer is lost, the new index is deleted only when the alias does not point at it. Two
+  rebuilds at once are not supported. It is also the way to change the mapping. Measured on the a2 namespace: 30 921 claims in about 2.5 s.
 - **E36**: `FallbackSearcher{Primary, Fallback, Breaker}`. When `Primary` is absent or fails, `PGSearcher` answers and
   a warning is logged; the `Breaker` then sends searches straight to PostgreSQL for 10 s, so a hanging ES costs one
-  timeout per 10 s instead of one per request.
+  timeout per 10 s instead of one per request. A cancelled request returns its context error without tripping (a
+  client cancelling requests must not turn ES off for everyone), and a PostgreSQL error while reading the hits' rows
+  (`ErrSearchDatabase`) falls back without tripping.
 - **Not on ES**: the similar step of `lookupClaims` (FR-PL-1) stays on pg_trgm: it needs a similarity score against
   the threshold `lookup.similarity_threshold` and the `basis` (title or snippet); BM25 scores are not comparable with a
   fixed threshold. Admin, ticket and audit search (FR-AD-3) are postponed with the admin console.
@@ -367,7 +374,7 @@ production wiring).
 `go test -run TestNfrEs ./internal/claim/ ./cmd/worker/` (add `-tags integration`; `make test-fr FR=NFR-ES` looks
 for `TestNFR_ES_`, not the `TestNfrEs` pattern of `docs/features.json`, CI-B-015):
 unit (no ES): the breaker (one call to a failed ES per cooldown, ES again after it), not-applicable queries (empty, one
-character) not tripping it, the query body (paging, `status` and domain filters, `2<75%`, no `_source`), a stale bulk
+character), a cancelled request and a database error not tripping it, which ES errors are permanent, the query body (paging, `status` and domain filters, `2<75%`, no `_source`), a stale bulk
 item not an error but another item error is, an ES answering 503 or not listening → PostgreSQL, a hanging ES cut off
 by the timeout; `cmd/worker`: events not consumed are skipped without reads, malformed envelopes permanent, the
 consumed events equal to `events/topics.yaml`. Against the real ES with IK (`YT_TEST_ES_URL`; they skip without it, as
@@ -375,7 +382,9 @@ in CI; each test uses its own alias and deletes its indices): IK cuts `新冠疫
 another order find the claim, counters from PostgreSQL, a claim folded in PostgreSQL but not yet re-indexed left out,
 the domain filter, the comparison with pg_trgm (logged), external versions (older and equal refused, the document
 stays at the newest), `require_alias`, rebuild twice (alias moved, old index deleted, every claim loaded and
-searchable), the catch-up pass (a claim created between load and swap), `GET /claims` through the handler on ES and
+searchable), the catch-up pass (a claim created between load and swap, and an existing claim folded to version 2 and
+written to the old index meanwhile: version 2 in the new index), a rebuild racing the indexer's `EnsureAlias` on an
+empty cluster (alias on the new index only, writable), leftovers of a failed rebuild deleted, `GET /claims` through the handler on ES and
 with a dead ES address, 12 searches on a pool of 2. `cmd/worker`: `TestNfrEs_IndexerFollowsClaimVersion_Integration`
 (alias created on first use, a fold followed, a redelivered older event and `evidence.submitted` leave version 2,
 unknown claim permanent), `TestNfrEs_IndexerESDownIsTransient_Integration`.

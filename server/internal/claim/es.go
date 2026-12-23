@@ -19,6 +19,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -110,6 +111,26 @@ func esErrType(err error) string {
 	}
 	return ""
 }
+
+// ESPermanent reports whether err is an ES answer that the same request can never turn into a success: a 4xx other
+// than 404 (a missing index or alias may come back), 408, 409 and 429. Examples: strict_dynamic_mapping_exception,
+// mapper_parsing_exception, illegal_argument_exception. The indexer skips such a message (logged at ERROR) instead of
+// blocking its partition; `make es-reindex` repairs the index after the code or mapping is fixed.
+func ESPermanent(err error) bool {
+	var e *ESError
+	if !errors.As(err, &e) || e.Status < 400 || e.Status > 499 {
+		return false
+	}
+	switch e.Status {
+	case http.StatusNotFound, http.StatusRequestTimeout, http.StatusConflict, http.StatusTooManyRequests:
+		return false
+	}
+	return true
+}
+
+// ErrSearchDatabase marks a search that failed in PostgreSQL (reading the rows of the ES hits), not in ES: it must
+// not open the ES breaker.
+var ErrSearchDatabase = errors.New("search: database")
 
 // do sends one request and decodes a 2xx JSON answer into out (nil = discard). Any other status is an *ESError.
 func (c *ESClient) do(ctx context.Context, method, path string, body io.Reader, contentType string, out any) error {
@@ -401,18 +422,15 @@ type RebuildStats struct {
 //
 //  1. create <alias>_v<unix ms> with the current mapping, without the alias;
 //  2. load every claim in id order, RebuildBatch per bulk request, with external versions;
-//  3. refresh, then swap the alias: remove it from the old indices and add it to the new one in one request;
+//  3. refresh, then swap the alias: remove it from every <alias>_v* index and add it to the new one in one request
+//     (if the answer is lost, the new index is deleted only when the alias does not point at it);
 //  4. catch up: rewrite through the alias every claim updated since the load started (minus a margin). The indexer
 //     kept writing to the old index during steps 1–3; external versions make this pass safe to overlap with it;
-//  5. delete the old indices and compare the counts.
+//  5. delete every other <alias>_v* index and compare the counts.
 //
 // Running it twice in a row gives the same index content. now is the wall clock of the caller.
 func (x ESIndex) Rebuild(ctx context.Context, pool *pgxpool.Pool, now time.Time) (RebuildStats, error) {
 	st := RebuildStats{StartedAt: now, Index: x.Alias + "_v" + strconv.FormatInt(now.UnixMilli(), 10)}
-	old, err := x.AliasTargets(ctx)
-	if err != nil {
-		return st, err
-	}
 	if err := x.createIndex(ctx, st.Index, false); err != nil {
 		return st, fmt.Errorf("rebuild: create %s: %w", st.Index, err)
 	}
@@ -444,13 +462,19 @@ func (x ESIndex) Rebuild(ctx context.Context, pool *pgxpool.Pool, now time.Time)
 		x.afterLoad()
 	}
 
-	actions := []any{}
-	for _, o := range old {
-		actions = append(actions, map[string]any{"remove": map[string]any{"index": o, "alias": x.Alias}})
+	// Remove the alias from EVERY <alias>_v* index, not only from the ones read at the start: an EnsureAlias of the
+	// indexer may have created <alias>_v1 with the alias during the load (first deploy), and an alias on two indices
+	// has no write index (every require_alias write would fail). Then add it to the new one, atomically.
+	actions := []any{
+		map[string]any{"remove": map[string]any{"index": x.Alias + "_v*", "alias": x.Alias, "must_exist": false}},
+		map[string]any{"add": map[string]any{"index": st.Index, "alias": x.Alias}},
 	}
-	actions = append(actions, map[string]any{"add": map[string]any{"index": st.Index, "alias": x.Alias}})
 	if err := x.ES.doJSON(ctx, http.MethodPost, "/_aliases", map[string]any{"actions": actions}, nil); err != nil {
-		cleanup()
+		// The swap may have succeeded with its answer lost (timeout): delete the new index only when the alias
+		// certainly does not point at it, or the live alias would vanish with it.
+		if now, err2 := x.AliasTargets(context.WithoutCancel(ctx)); err2 == nil && !slices.Contains(now, st.Index) {
+			cleanup()
+		}
 		return st, fmt.Errorf("rebuild: swap alias: %w", err)
 	}
 
@@ -472,15 +496,23 @@ func (x ESIndex) Rebuild(ctx context.Context, pool *pgxpool.Pool, now time.Time)
 		after = docs[len(docs)-1].ID
 	}
 
-	for _, o := range old {
+	// Delete every <alias>_v* index except the new one: the old targets, an index an EnsureAlias created during the
+	// load, and leftovers of an earlier rebuild that failed after its swap. Two rebuilds at once are not supported
+	// (the second deletes the first's index, which then fails loudly).
+	leftovers, err := x.versionIndices(ctx)
+	if err != nil {
+		return st, err
+	}
+	for _, o := range leftovers {
 		if o == st.Index {
 			continue
 		}
-		if err := x.ES.do(ctx, http.MethodDelete, "/"+o, nil, "", nil); err != nil {
+		if err := x.ES.do(ctx, http.MethodDelete, "/"+o, nil, "", nil); err != nil && esErrType(err) != "index_not_found_exception" {
 			return st, fmt.Errorf("rebuild: delete old index %s: %w", o, err)
 		}
 		st.Removed = append(st.Removed, o)
 	}
+	slices.Sort(st.Removed)
 
 	if err := x.ES.do(ctx, http.MethodPost, "/"+x.Alias+"/_refresh", nil, "", nil); err != nil {
 		return st, fmt.Errorf("rebuild: refresh alias: %w", err)
@@ -492,6 +524,25 @@ func (x ESIndex) Rebuild(ctx context.Context, pool *pgxpool.Pool, now time.Time)
 		return st, fmt.Errorf("rebuild: count claims: %w", err)
 	}
 	return st, nil
+}
+
+// versionIndices lists the concrete indices named <alias>_v* (sorted).
+func (x ESIndex) versionIndices(ctx context.Context) ([]string, error) {
+	var out []struct {
+		Index string `json:"index"`
+	}
+	if err := x.ES.doJSON(ctx, http.MethodGet, "/_cat/indices/"+x.Alias+"_v*?format=json&h=index", nil, &out); err != nil {
+		if esErrType(err) == "index_not_found_exception" {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("es: list indices: %w", err)
+	}
+	names := make([]string, 0, len(out))
+	for _, o := range out {
+		names = append(names, o.Index)
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
 // Count returns the number of documents behind the alias.
@@ -595,7 +646,7 @@ func (s ESSearcher) hydrate(ctx context.Context, ids []string) ([]oapi.ClaimSumm
 	}
 	rows, err := claimdb.New(s.Pool).ClaimSummariesByIDs(ctx, claimdb.ClaimSummariesByIDsParams{Ids: ids, Lim: int32(len(ids))}) //nolint:gosec // ≤ MaxPageSize
 	if err != nil {
-		return nil, fmt.Errorf("search: read claims: %w", err)
+		return nil, fmt.Errorf("%w: read claims: %w", ErrSearchDatabase, err)
 	}
 	byID := make(map[string]claimdb.ClaimSummariesByIDsRow, len(rows))
 	for _, r := range rows {
