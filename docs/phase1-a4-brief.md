@@ -8,6 +8,11 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-23, later): CI-C-007 is decided; your next PRs
+1. **CI-C-007**: (1) the skip list covers subdomains (keep your code). (2) `auto_hint` is stored and has no effect in P0: say so next to the switch or hide it, your choice, and say which in the PR. (3) send only changed fields; `skip_domains` is replaced as a whole. (4) logging out restores the guest's own local settings: store the account copy and the guest copy under two keys.
+2. **Get the website ready for the real back end** (integration is next): add `/mock-gateway` to the dev proxy in `web/vite.config.ts` (CI-A-011 (3)); then go through every page with the mock server switched off in your head: list in the PR each page and the operation ids it calls, and mark those the server does not implement yet (compare with the routes registered in `server/`; read-only, do not change server code). This list is what the owner uses to plan integration.
+3. Then stop and report.
+
 ## Update (owner, 2026-12-23): decisions on CI-C-004, CI-C-005, CI-C-006; make the extension tests fast
 1. **First, in your next PR: the extension tests.** The `extension` check failed on a PR that does not touch the extension: `src/sidepanel/App.test.tsx` "logging in from the prompt signs the panel in; the next 「就是这条」 binds" timed out at the default 5000 ms (5362 ms; the file's 37 tests take 42 s). This is the problem you solved for the web in #68: port that fix to `extension/src/test/setup.ts`, report the times before and after, and do not only raise the timeout.
 2. **CI-C-006**: (1) add `host_permissions` to the manifest with only the API origin (dev `https://localhost:8443/*`); no CORS on the server. (3) Login happens inside the extension; registration opens the website. (4) Show `in_review` as 「评审中」. (2) Keep the thin client.

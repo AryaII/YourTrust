@@ -278,7 +278,10 @@ export interface paths {
         /** 评论列表 */
         get: operations["listComments"];
         put?: never;
-        /** 评论 */
+        /**
+         * 评论
+         * @description A user may post `ratelimit.comment_per_user_per_minute` (10) comments per minute; one more is answered with 429 `RATE_LIMITED` and `Retry-After`.
+         */
         post: operations["createComment"];
         delete?: never;
         options?: never;
@@ -297,7 +300,7 @@ export interface paths {
         put?: never;
         /**
          * 投票（like 或 credibility）
-         * @description One vote per (claim, user, kind). Re-submitting the same value returns the same result (200).
+         * @description One vote per (claim, user, kind). Re-submitting the same value returns the same result (200). The creator of the claim cannot cast a credibility vote on it (a like is allowed) and the AI account cannot vote; both are answered with 403 `FORBIDDEN`. A user may call this `ratelimit.vote_per_user_per_minute` (30) times per minute; one more is answered with 429 `RATE_LIMITED` and `Retry-After`.
          */
         post: operations["castVote"];
         delete?: never;
@@ -3313,6 +3316,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Unprocessable"];
+            429: components["responses"]["TooMany"];
         };
     };
     castVote: {
@@ -3348,6 +3352,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Unprocessable"];
+            429: components["responses"]["TooMany"];
         };
     };
     removeLike: {

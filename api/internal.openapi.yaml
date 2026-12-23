@@ -13,6 +13,10 @@ info:
     server uses to call ai-service), compared in constant time; when the variable is empty every request is refused (401).
     Client rules for ai-service: timeout 5 s; 5xx, timeout or connection error = transient (retry by the task engine, then
     `INPUT_UNAVAILABLE`); 404 and 409 = permanent (`INPUT_UNAVAILABLE`, not retryable, no DLQ), see CI-D-001 (3).
+    Everything else is transient too (CI-D-003 (1)): 400, 401, any other status that is not 200, a redirect (never
+    followed) and a 200 whose body does not match the schema. A 5xx body may be the public `Error` object instead of
+    `InternalError`: the client does not parse it (CI-B-012 (1)). `PrecheckInput.seq` is the same number as `round` of
+    `ai.precheck_requested`; ai-service echoes `round` only.
 servers:
   - url: http://server:8080
 security:
@@ -152,5 +156,5 @@ components:
       additionalProperties: false
       required: [code, message]
       properties:
-        code: {type: string, enum: [VALIDATION_FAILED, UNAUTHORIZED, NOT_FOUND, CONTENT_CHANGED]}
+        code: {type: string, enum: [VALIDATION_FAILED, UNAUTHORIZED, NOT_FOUND, CONTENT_CHANGED, INTERNAL]}
         message: {type: string, description: "for logs; never shown to a user"}
