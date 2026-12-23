@@ -406,8 +406,8 @@ func (r *SummaryResults) Completed(ctx context.Context, tx pgx.Tx, p SummaryComp
 	}
 	now := summaryNow(r.Clock)
 	if strings.TrimSpace(p.Summary) == "" {
-		// The schema has no minLength (CI-B-014): an empty summary would be served as 200 with no text. It ends the
-		// task as INVALID_OUTPUT, so the same evidence waits SummaryFailedWait like any other unusable answer.
+		// CI-B-014 (decided): summary has minLength 1, and a blank one is no better. It is never stored as done: it ends
+		// the task as INVALID_OUTPUT, so the same evidence waits SummaryFailedWait like any other unusable answer.
 		if _, err := tx.Exec(ctx, `UPDATE ai_summary_tasks SET status = 'failed', error_code = $2, finished_at = $3,
 			tokens_in = $4, tokens_out = $5 WHERE task_id = $1`, p.TaskID, CodeEmptySummary, now, p.TokensIn, p.TokensOut); err != nil {
 			return "", fmt.Errorf("ai_summary_tasks empty: %w", err)

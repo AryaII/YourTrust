@@ -18,13 +18,18 @@ import (
 // maxBody bounds request bodies of this module.
 const maxBody = 8 << 10
 
+// maxSettingsBody bounds updateSettings: 200 skip_domains of up to 255 characters, each \uXXXX-escaped at worst.
+const maxSettingsBody = 512 << 10
+
 type handlers struct {
 	svc     *Service
 	ipLimit RateLimiter // nil: no per-address limit (module tests)
 	params  IntParams   // auth.ip_per_minute; read only when ipLimit is set
 }
 
-func (h *handlers) routes(r *httpx.Routes, v auth.Verifier) {
+func (h *handlers) routes(r *httpx.Routes, v auth.Verifier, g auth.Gates) {
+	r.API.GET("/settings", g.Required(), h.getSettings)
+	r.API.PUT("/settings", g.Active(), h.updateSettings)
 	r.API.POST("/auth/register", ipLimit(h.ipLimit, h.params, "register_ip"), h.register) // security: []; auth.ip_per_minute per address
 	r.API.POST("/auth/login", ipLimit(h.ipLimit, h.params, "login_ip"), h.login)          // security: []; counted apart from register
 	r.API.POST("/auth/refresh", h.refresh)                                                // security: [] — the refresh token is the credential
@@ -144,6 +149,39 @@ func (h *handlers) logout(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, oapi.Ok{Ok: true})
+}
+
+// getSettings: GET /settings → 200 Settings (table defaults when the user never saved any).
+func (h *handlers) getSettings(c *gin.Context) {
+	p, _ := auth.FromContext(c.Request.Context())
+	s, err := h.svc.Settings(c.Request.Context(), p.UserID)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, s)
+}
+
+// updateSettings: PUT /settings → 200 Settings. Partial update; skip_domains is replaced as a whole, normalised and
+// de-duplicated (CI-C-007 (3)). An invalid body changes nothing (400 VALIDATION_FAILED with details.fields).
+func (h *handlers) updateSettings(c *gin.Context) {
+	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxSettingsBody))
+	if err != nil {
+		httpx.WriteError(c, badJSON())
+		return
+	}
+	patch, verr := parseSettingsUpdate(raw)
+	if verr != nil {
+		httpx.WriteError(c, verr)
+		return
+	}
+	p, _ := auth.FromContext(c.Request.Context())
+	s, err := h.svc.UpdateSettings(c.Request.Context(), p.UserID, patch)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, s)
 }
 
 // getMe: GET /me → 200 UserMe.
