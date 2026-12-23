@@ -101,6 +101,13 @@ func TestFR_BT_3_GetBountyViewers_Integration(t *testing.T) {
 	assert.Equal(t, "原始报道写的是 2019 年", s.Evidence[0].Body)
 	require.NotNil(t, s.Evidence[1].MaterialKeys)
 	assert.Equal(t, []string{"u/01ABC/notice.png"}, *s.Evidence[1].MaterialKeys)
+	// CI-C-005 (1): one MaterialRef per key, in order, with a download link; none on an item without keys
+	assert.Nil(t, s.Evidence[0].Materials)
+	require.NotNil(t, s.Evidence[1].Materials)
+	require.Len(t, *s.Evidence[1].Materials, 1)
+	mr := (*s.Evidence[1].Materials)[0]
+	assert.True(t, ids.ValidULID(mr.Id))
+	assert.Equal(t, oapi.MaterialRef{Id: mr.Id, Mime: "image/png", SizeBytes: 118, DownloadUrl: fakeURL("u/01ABC/notice.png")}, mr)
 	assert.True(t, s.CreatedAt.Equal(h.clk.Now()))
 
 	tk := h.detailAs(taker, id)
@@ -119,6 +126,9 @@ func TestFR_BT_3_GetBountyViewers_Integration(t *testing.T) {
 	assert.Empty(t, o.AllowedActions)
 	raw := h.get(other, id).Body.String()
 	assert.NotContains(t, raw, "原始报道写的是", "no submission text for another user")
+	assert.NotContains(t, raw, "download_url", "no material link for another user")
+	assert.NotContains(t, raw, "material_meta", "the stored metadata never leaks as such")
+	assert.NotContains(t, h.get(poster, id).Body.String(), "material_meta")
 
 	w := h.get("", id)
 	require.Equal(t, http.StatusUnauthorized, w.Code)

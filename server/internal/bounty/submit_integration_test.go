@@ -101,8 +101,18 @@ func TestFR_BT_4_Submit_Integration(t *testing.T) {
 		FROM bounty_submissions WHERE bounty_id=$1`, id).Scan(&subID, &subTaker, &seq, &refs, &note, &precheck, &created))
 	assert.Equal(t, taker, subTaker)
 	assert.EqualValues(t, 1, seq)
+	// the material was verified as the taker, and its metadata stored with it (CI-C-005 (1)); the id is minted here
+	var stored []storedEvidence
+	require.NoError(t, json.Unmarshal(refs, &stored))
+	require.Len(t, stored, 2)
+	require.Len(t, stored[1].MaterialMeta, 1)
+	m := stored[1].MaterialMeta[0]
+	assert.True(t, ids.ValidULID(m.ID))
+	assert.Equal(t, storedMaterial{ID: m.ID, Mime: "image/png", Size: int64(100 + len("u/01ABC/notice.png"))}, m)
+	assert.Equal(t, []string{taker}, h.mats.calls)
 	assert.JSONEq(t, `[{"stance":"refute","body":"原始报道写的是 2019 年","source_url":"https://example.com/news/1"},
-		{"stance":"support","body":"官方公告截图","material_keys":["u/01ABC/notice.png"]}]`, string(refs))
+		{"stance":"support","body":"官方公告截图","material_keys":["u/01ABC/notice.png"],
+		 "material_meta":[{"id":"`+m.ID+`","mime":"image/png","size_bytes":118}]}]`, string(refs))
 	require.NotNil(t, note)
 	assert.Equal(t, "两条证据互相印证", *note)
 	assert.Equal(t, "pending", precheck)
@@ -159,6 +169,58 @@ func TestFR_BT_4_E52_EvidenceInvalid_Integration(t *testing.T) {
 		assert.Equal(t, []string{c.field}, errFields(t, w))
 	}
 	assert.Equal(t, "in_progress", before.status)
+}
+
+// E52, materials: a key the object store refuses (not the taker's object, missing, wrong type) or a store that cannot
+// answer → 400 VALIDATION_FAILED on that item's material_keys, nothing written; the same submission with a source
+// link only still goes through (degrade, architecture 11.3).
+func TestFR_BT_4_E52_MaterialRefused_Integration(t *testing.T) {
+	h := newHarness(t)
+	poster, taker, id := h.inProgress(10)
+	before := h.subSnap(id, poster, taker)
+	for _, c := range []struct {
+		err  error
+		rule string
+	}{
+		{ErrMaterialInvalid, "material_key"},
+		{ErrMaterialsUnavailable, "unavailable"},
+	} {
+		h.mats.err = c.err
+		w := h.submit(taker, newKey(), id, validSubmission())
+		h.requireSubmitRefused(w, http.StatusBadRequest, oapi.VALIDATIONFAILED, id, poster, taker, before)
+		assert.Equal(t, []string{"evidence[1].material_keys"}, errFields(t, w))
+		assert.Contains(t, w.Body.String(), `"rule":"`+c.rule+`"`)
+	}
+	w := h.submit(taker, newKey(), id, map[string]any{"evidence": []any{
+		map[string]any{"stance": "refute", "body": "原始报道写的是 2019 年", "source_url": "https://example.com/news/1"},
+	}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}
+
+// The object store is asked only after 404, 403 and 409 have passed: with a store that refuses everything, a
+// non-taker still gets 403, an unknown bounty 404, a late submit 409 BOUNTY_DEADLINE_PASSED, a wrong status 409, and
+// the store is never called for any of them.
+func TestFR_BT_4_MaterialCheckPrecedence_Integration(t *testing.T) {
+	h := newHarness(t)
+	h.clk.Set(pastBase())
+	poster, taker, id := h.inProgress(10)
+	_, takerB, late := h.inProgress(10)
+	_, takerC, moved := h.inProgress(10)
+	_, err := h.pool.Exec(context.Background(), `UPDATE bounties SET status='ai_precheck' WHERE id=$1`, moved)
+	require.NoError(t, err)
+	h.mats.err = ErrMaterialsUnavailable
+
+	assert.Equal(t, http.StatusForbidden, h.submit(poster, newKey(), id, validSubmission()).Code)
+	assert.Equal(t, http.StatusForbidden, h.submit(h.user(), newKey(), id, validSubmission()).Code)
+	assert.Equal(t, http.StatusNotFound, h.submit(taker, newKey(), ids.NewULID(), validSubmission()).Code)
+	w := h.submit(takerC, newKey(), moved, validSubmission())
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.Equal(t, string(oapi.ILLEGALSTATETRANSITION), errCode(t, w))
+	h.clk.Set(h.deadlineOf(late).Add(time.Second))
+	w = h.submit(takerB, newKey(), late, validSubmission())
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.Equal(t, string(oapi.BOUNTYDEADLINEPASSED), errCode(t, w))
+	assert.Empty(t, h.mats.calls, "no object-store call for a request refused earlier")
 }
 
 // E53: by server time, a submit at exactly the deadline is accepted (B5: now ≤ deadline) and one a second later is
@@ -222,12 +284,16 @@ func TestFR_BT_4_SubmitReplay_Integration(t *testing.T) {
 		first := h.submit(taker, key, id, validSubmission())
 		require.Equal(t, http.StatusOK, first.Code, first.Body.String())
 		after := h.subSnap(id, poster, taker)
+		// a replay returns the stored answer without asking the object store again, even when it is down now
+		h.mats.err = ErrMaterialsUnavailable
+		calls := len(h.mats.calls)
 		for i := 0; i < 3; i++ {
 			again := h.submit(taker, key, id, validSubmission())
 			require.Equal(t, http.StatusOK, again.Code, again.Body.String())
 			assert.JSONEq(t, first.Body.String(), again.Body.String())
 			assert.Equal(t, "true", again.Header().Get(idempotency.HeaderReplayed))
 		}
+		assert.Len(t, h.mats.calls, calls, "replay does not verify materials again")
 		assert.Equal(t, after, h.subSnap(id, poster, taker), "replay changes nothing (redis=%v)", withRedis)
 		assert.EqualValues(t, 1, after.submissions)
 		h.requireSubmitRefused(h.submit(taker, newKey(), id, validSubmission()), http.StatusConflict, oapi.ILLEGALSTATETRANSITION, id, poster, taker, after)

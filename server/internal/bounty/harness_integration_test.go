@@ -102,6 +102,7 @@ type harness struct {
 	pool *pgxpool.Pool
 	clk  *clock.Fake
 	dir  *fakeDir
+	mats *fakeMaterials
 	svc  *Service // same deps as the mounted module: drives system transitions directly
 	e    *gin.Engine
 }
@@ -130,10 +131,12 @@ func buildHarnessPool(t *testing.T, withRedis bool, maxConns int32) *harness {
 	clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
 	log := logging.NewTo(io.Discard, "api-server", "error")
 	dir := &fakeDir{claims: map[string]ClaimInfo{}, kinds: map[string]string{}, reps: map[string]int64{}}
-	d := Deps{Pool: pool, Redis: rdb, NS: n, Clock: clk, Gates: authtest.Gates(&authtest.Accounts{}), Log: log, Directory: dir}
+	mats := &fakeMaterials{}
+	d := Deps{Pool: pool, Redis: rdb, NS: n, Clock: clk, Gates: authtest.Gates(&authtest.Accounts{}), Log: log, Directory: dir,
+		Materials: mats}
 	e := httpx.NewEngine(log)
 	httpx.Mount(e, []httpx.Module{Module(d)})
-	return &harness{t: t, pool: pool, clk: clk, dir: dir, e: e, svc: NewService(d)}
+	return &harness{t: t, pool: pool, clk: clk, dir: dir, mats: mats, e: e, svc: NewService(d)}
 }
 
 func (h *harness) user() string { return testenv.NewUser(h.t, h.pool, "human") }

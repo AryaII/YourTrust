@@ -267,8 +267,34 @@ func (s *Service) Wallet(ctx context.Context, userID string) (oapi.Wallet, error
 	if !latest.IsZero() {
 		w.UpdatedAt = latest.UTC()
 	}
+	fee, pct, err := s.bountyFees(ctx)
+	if err != nil {
+		return oapi.Wallet{}, err
+	}
+	w.BountyFees = alloc(w.BountyFees)
+	w.BountyFees.PublishFee, w.BountyFees.CompensationPercent = oapi.Points(fee), int(pct)
 	return w, nil
 }
+
+// bountyFees reads the publish fee and the compensation hold percent of a mode=human bounty (the sum of the three
+// payout shares, 10 + 9 + 1 = 20 by the seed; the hold is floor(reward × percent / 100)). Wallet runs no transaction,
+// so the params reads take no second connection inside one.
+func (s *Service) bountyFees(ctx context.Context) (fee, pct int64, err error) {
+	if fee, err = s.Params.Int(ctx, ParamBountyPublishFee); err != nil {
+		return 0, 0, err
+	}
+	for _, k := range []string{ParamCompensationPctTaker, ParamCompensationPctArbiters, ParamCompensationPctPlatform} {
+		v, err := s.Params.Int(ctx, k)
+		if err != nil {
+			return 0, 0, err
+		}
+		pct += v
+	}
+	return fee, pct, nil
+}
+
+// alloc returns a new zero value of the type p points to (the generated Wallet.bounty_fees is an anonymous struct).
+func alloc[T any](_ *T) *T { return new(T) }
 
 // ListLedger returns the caller's entries, newest first (docs/conventions.md §5 paging).
 func (s *Service) ListLedger(ctx context.Context, userID string, page, size int) (oapi.LedgerPage, error) {

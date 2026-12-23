@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
@@ -71,6 +72,16 @@ type Service struct {
 	Clock  clock.Clock
 	Out    outbox.Writer
 	Dir    Directory
+	// Materials verifies the material keys of a submission (Submit) and signs their download links (Get).
+	Materials Materials
+	Log       *slog.Logger // optional: object-store trouble (never keys or evidence)
+}
+
+// warn logs at WARN when the service has a logger.
+func (s *Service) warn(ctx context.Context, msg string, args ...any) {
+	if s.Log != nil {
+		s.Log.WarnContext(ctx, msg, args...)
+	}
 }
 
 // PublishInput is a validated createBounty request.

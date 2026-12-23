@@ -1,0 +1,7 @@
+# 悬赏提交的材料：提交时校验、读取时签名 / Submission materials: verified at submit, signed at read
+
+- agent: a-ledger (a1) · feature: CI-C-005 (1), CI-C-004 (4), FR-BT-4/FR-BT-6 detail · type: trade-off
+- context（中）：`MaterialRef` 必须有 `id`、`mime`、`size_bytes`，但悬赏提交只存了 `material_keys`（只查格式），没有材料表，也拿不到类型和大小。/ (EN) `MaterialRef` needs `id`, `mime`, `size_bytes`, but a submission stored only `material_keys` (shape-checked), with no materials table and no type or size.
+- decision（中）：提交时在锁行之前用 claim 的 `MaterialVerifier` 校验（cmd/api 适配成 bounty 自己的 `Materials` 接口，模块不互相导入），把 id/mime/size 写进 `evidence_refs` 的 `material_meta`；读取时只做本地签名，在只读事务内不占第二个连接。没选“读取时 Stat 对象”：那是事务里的网络 I/O，每次看详情都要访问 MinIO。/ (EN) Submit verifies through claim's `MaterialVerifier` before locking (cmd/api adapts it to bounty's own `Materials`; no cross-module import) and stores id/mime/size as `material_meta` in `evidence_refs`; the read only signs locally, no second connection in the read transaction. Not chosen: stat the objects at read time (network I/O inside the transaction on every detail view).
+- cost（中）：没配对象存储时，带材料的提交现在得到 400（以前只查格式就收下）；旧数据里的提交没有 `material_meta`，只显示键。/ (EN) Without an object store a submission with materials now gets 400 (it used to be accepted on shape alone); old submissions without `material_meta` show keys only.
+- result（中）：`TestFR_BT_4_E52_MaterialRefused_Integration`、`TestFR_BT_3_GetBountyViewers_Integration`、`TestFR_AC_3_WalletBountyFees` 通过。/ (EN) The three tests named pass.

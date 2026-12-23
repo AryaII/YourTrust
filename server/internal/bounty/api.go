@@ -62,6 +62,50 @@ func RecordPrecheckTask(ctx context.Context, tx pgx.Tx, submissionID, taskID str
 	return n == 1, nil
 }
 
+// Material is one verified submission material: an object the taker uploaded through presignUpload.
+type Material struct {
+	Key  string // the key the taker sent in material_keys
+	Mime string // the type the object store checked
+	Size int64  // bytes
+}
+
+var (
+	// ErrMaterialInvalid: a material key names no usable object of the caller (missing, foreign, too large, wrong
+	// type). Submit answers 400 on evidence[i].material_keys.
+	ErrMaterialInvalid = errors.New("material invalid")
+	// ErrMaterialsUnavailable: the object store is not configured or cannot answer now. Submit answers 400 on
+	// evidence[i].material_keys, so the taker can submit with a source link instead (architecture 11.3, degrade).
+	ErrMaterialsUnavailable = errors.New("materials unavailable")
+)
+
+// Materials is what this module needs from the object store of evidence materials, which module claim owns
+// (FR-CL-5). cmd/api adapts claim's implementation to it (CI-A-004 (4), CI-C-005 (1)); bounty never imports claim.
+// Implementations never use PostgreSQL, so calling them inside a transaction takes no second pool connection
+// (AGENTS.md §8).
+type Materials interface {
+	// Verify returns one Material per key, in order, when every key names an object that userID uploaded, of an
+	// accepted type and size. Errors wrap ErrMaterialInvalid or ErrMaterialsUnavailable. It asks the object store
+	// over the network; Submit calls it before it locks the bounty row.
+	Verify(ctx context.Context, userID string, keys []string) ([]Material, error)
+	// DownloadURL returns a link that reads the object of key for 15 minutes (MaterialRef.download_url). Local
+	// signing only, no network I/O: getBounty calls it inside its read transaction for every material it shows.
+	DownloadURL(ctx context.Context, key string) (string, error)
+}
+
+// NoMaterials is the Materials of a module built without an object store: every material is refused as
+// unavailable, and no stored material can be linked.
+type NoMaterials struct{}
+
+// Verify always fails with ErrMaterialsUnavailable.
+func (NoMaterials) Verify(context.Context, string, []string) ([]Material, error) {
+	return nil, ErrMaterialsUnavailable
+}
+
+// DownloadURL always fails with ErrMaterialsUnavailable.
+func (NoMaterials) DownloadURL(context.Context, string) (string, error) {
+	return "", ErrMaterialsUnavailable
+}
+
 // ClaimInfo is what a bounty needs to know about its claim.
 type ClaimInfo struct {
 	ID     string
