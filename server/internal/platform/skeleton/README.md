@@ -16,7 +16,7 @@ files without Docker and hold them to each other.
 | Ports published on `YT_BIND` = `HOST_PORTS` of the sandbox firewall | `TestNfrSkel_HostPortsMatchFirewall` |
 | Every `make` target of AGENTS.md §5 exists; `make up` waits for health | `TestNfrSkel_MakeTargetsOfAgentsMd` |
 | Migrations `0001..` without gaps, each with a non-empty down that drops what its up creates; table count = `db/schema-overview.md` = `smoke.sh` = `db_test.sh` | `TestNfrSkel_MigrationsArePairedAndReversible` |
-| Every migration really runs up, then each one down / up / down from the newest, leaving nothing; then up again (44 tables, 85 parameters). Runs in a throwaway schema; `public` must be unchanged | `TestNfrSkel_MigrationsRoundTrip_Integration` (`-tags integration`) |
+| Every migration really runs up, then each one down / up / down from the newest, leaving nothing; then up again (44 tables, 85 parameters). Runs in a throwaway schema inside one transaction that is rolled back; downs never see `public`, and a fingerprint of `public` must not change | `TestNfrSkel_MigrationsRoundTrip_Integration` (`-tags integration`) |
 | CI rolls back every migration, runs `make db-test`, `make up` + `make smoke` (compose-smoke) and the integration tests | `TestNfrSkel_CIRunsTheSkeleton` |
 
 Run: `cd server && go test -tags integration -run TestNfrSkel ./internal/platform/skeleton/` (`make test-fr FR=NFR-SKEL`

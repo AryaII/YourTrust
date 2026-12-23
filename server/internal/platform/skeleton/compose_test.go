@@ -42,15 +42,22 @@ type healthcheck struct {
 	Disable bool `yaml:"disable"`
 }
 
-// cmd is the health check command as one string ("CMD-SHELL x" -> "x"; ["CMD", a, b] -> "a b").
+// cmd is the health check command as one string ("CMD-SHELL x" -> "x"; ["CMD", a, b] -> "a b"); ["NONE"] -> ""
+// (the check is disabled).
 func (h *healthcheck) cmd() string {
 	switch v := h.Test.(type) {
 	case string:
+		if strings.TrimSpace(v) == "NONE" {
+			return ""
+		}
 		return v
 	case []any:
 		parts := make([]string, 0, len(v))
 		for i, p := range v {
 			s := fmt.Sprint(p)
+			if i == 0 && s == "NONE" {
+				return ""
+			}
 			if i == 0 && (s == "CMD" || s == "CMD-SHELL") {
 				continue
 			}
@@ -172,14 +179,17 @@ func (s *stack) names() []string {
 // isJob: a one-shot container (`restart: "no"`) that must exit 0.
 func (s *stack) isJob(name string) bool { return s.services[name].Restart == "no" }
 
-// health is the command Docker runs to decide "healthy": compose's healthcheck wins over the Dockerfile's.
+// health is the command Docker runs to decide "healthy": compose's `test` wins over the Dockerfile's HEALTHCHECK; a
+// compose healthcheck with only timings keeps the Dockerfile's command; `disable: true` or ["NONE"] turns it off.
 func (s *stack) health(name string) string {
 	svc := s.services[name]
 	if svc.Healthcheck != nil {
 		if svc.Healthcheck.Disable {
 			return ""
 		}
-		return svc.Healthcheck.cmd()
+		if svc.Healthcheck.Test != nil {
+			return svc.Healthcheck.cmd()
+		}
 	}
 	return s.dockerHealth[name]
 }
@@ -225,11 +235,11 @@ func finalStage(src string) (health, cmd string) {
 	return health, cmd
 }
 
-// composeVars lists the ${VAR...} references of a compose file ($$ escapes are not references).
+// composeVars lists the ${VAR...} and $VAR references of a compose file ($$ escapes are not references).
 func composeVars(src string) map[string]bool {
 	src = strings.ReplaceAll(src, "$$", "")
 	out := map[string]bool{}
-	for _, m := range regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)`).FindAllStringSubmatch(src, -1) {
+	for _, m := range regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)`).FindAllStringSubmatch(src, -1) {
 		out[m[1]] = true
 	}
 	return out

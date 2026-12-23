@@ -5,6 +5,7 @@ package skeleton
 // 44 tables, Kafka round trip, MinIO bucket, ES green) is `make up` + `make smoke`, run by the CI job compose-smoke.
 
 import (
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // noHealthcheck: long-running services that cannot have a health check, and why. Each needs a one-shot readiness
@@ -257,21 +259,41 @@ func TestNfrSkel_BuildContextsAndCopySources(t *testing.T) {
 		ctx := filepath.Join(s.root, svc.Build.Context)
 		b, err := os.ReadFile(s.dockerfile(svc))
 		require.NoError(t, err)
+		copies := 0
 		for _, line := range strings.Split(strings.ReplaceAll(string(b), "\\\n", " "), "\n") {
 			f := strings.Fields(line)
-			if len(f) < 3 || (f[0] != "COPY" && f[0] != "ADD") || strings.HasPrefix(f[1], "--from") {
+			if len(f) < 3 || (f[0] != "COPY" && f[0] != "ADD") {
 				continue
 			}
-			for _, src := range f[1 : len(f)-1] {
-				if strings.HasPrefix(src, "--") {
-					continue
+			args, fromStage := []string{}, false
+			for _, a := range f[1:] {
+				switch {
+				case strings.HasPrefix(a, "--from"):
+					fromStage = true
+				case !strings.HasPrefix(a, "--"):
+					args = append(args, a)
 				}
+			}
+			if fromStage {
+				continue // copies from an earlier build stage, not from the context
+			}
+			if strings.HasPrefix(args[0], "[") { // JSON form: COPY ["src", ..., "dest"]
+				var arr []string
+				require.NoError(t, json.Unmarshal([]byte(strings.Join(args, " ")), &arr), "%s: %s", name, line)
+				args = arr
+			}
+			require.GreaterOrEqual(t, len(args), 2, "%s: %s", name, line)
+			copies++
+			for _, src := range args[:len(args)-1] {
 				matches, err := filepath.Glob(filepath.Join(ctx, src))
 				require.NoError(t, err)
 				require.NotEmpty(t, matches, "%s: COPY source %s missing from the build context", name, src)
 				top := strings.SplitN(filepath.ToSlash(filepath.Clean(src)), "/", 2)[0]
 				require.False(t, ignored[top], "%s: COPY %s is excluded by .dockerignore", name, src)
 			}
+		}
+		if name == "server" || name == "ai-service" || name == "web" { // images of repository code (ES only adds a plugin)
+			require.Positive(t, copies, "%s: no COPY from the build context found", name)
 		}
 	}
 	require.GreaterOrEqual(t, built, 3, "server, ai-service and web are built from this repository")
@@ -281,6 +303,21 @@ func TestNfrSkel_BuildContextsAndCopySources(t *testing.T) {
 // the sandbox firewall lets through (docker-compose.yml header; .devcontainer/init-firewall.sh HOST_PORTS).
 func TestNfrSkel_HostPortsMatchFirewall(t *testing.T) {
 	s := loadStack(t)
+	// the override file holds host ports only: anything else there (healthcheck, profiles, depends_on) would be merged
+	// by Docker but is not modelled by these tests
+	var over struct {
+		Services map[string]map[string]any `yaml:"services"`
+	}
+	require.NoError(t, yaml.Unmarshal([]byte(readRepoFile(t, "docker-compose.override.yml")), &over))
+	for name, keys := range over.Services {
+		for k := range keys {
+			require.Equal(t, "ports", k, "docker-compose.override.yml: %s sets %q; keep everything but ports in docker-compose.yml", name, k)
+		}
+	}
+	for _, name := range s.names() {
+		require.Empty(t, s.services[name].Ports, "docker-compose.yml: %s publishes ports; host ports live in the override file", name)
+	}
+
 	published := map[int]bool{}
 	for name, svc := range s.override {
 		_, ok := s.services[name]
@@ -323,12 +360,13 @@ func TestNfrSkel_MakeTargetsOfAgentsMd(t *testing.T) {
 	require.GreaterOrEqual(t, len(targets), 20, "AGENTS.md §5 lists the make targets")
 
 	mk := readRepoFile(t, "Makefile")
-	phony := regexp.MustCompile(`(?ms)^\.PHONY:(.*?)[^\\]\n`).FindStringSubmatch(mk)
-	require.NotNil(t, phony)
 	phonySet := map[string]bool{}
-	for _, f := range strings.Fields(strings.ReplaceAll(phony[1], "\\", " ")) {
-		phonySet[f] = true
+	for _, phony := range regexp.MustCompile(`(?m)^\.PHONY:((?:[^\n]*\\\n)*[^\n]*)`).FindAllStringSubmatch(mk, -1) {
+		for _, f := range strings.Fields(strings.ReplaceAll(phony[1], "\\", " ")) {
+			phonySet[f] = true
+		}
 	}
+	require.True(t, phonySet["deps"], "the .PHONY parser must read the last name of a continued line")
 	for tg := range targets {
 		require.Regexp(t, `(?m)^`+regexp.QuoteMeta(tg)+`:`, mk, "Makefile has no target %s (AGENTS.md §5)", tg)
 		require.True(t, phonySet[tg], "Makefile: %s is not .PHONY", tg)
@@ -403,8 +441,11 @@ func TestNfrSkel_MigrationsArePairedAndReversible(t *testing.T) {
 		"SEQUENCE": regexp.MustCompile(`(?i)\bCREATE\s+SEQUENCE\s+` + ident),
 	}
 	createIndex := regexp.MustCompile(`(?i)\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?` + ident + `\s+ON\s+(?:ONLY\s+)?"?([a-z_][a-z0-9_]*)`)
-	addColumn := regexp.MustCompile(`(?i)\bALTER\s+TABLE\s+(?:ONLY\s+)?"?([a-z_][a-z0-9_]*)"?\s+ADD\s+COLUMN\s+` + ident)
-	addConstraint := regexp.MustCompile(`(?i)\bALTER\s+TABLE\s+(?:ONLY\s+)?"?([a-z_][a-z0-9_]*)"?\s+ADD\s+CONSTRAINT\s+"?([a-z_][a-z0-9_]*)`)
+	unnamedIndex := regexp.MustCompile(`(?i)\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?ON\b`)
+	alterTable := `(?i)\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?"?([a-z_][a-z0-9_]*)"?\s+`
+	addColumn := regexp.MustCompile(alterTable + `ADD\s+(?:COLUMN\s+)?` + ident)
+	addConstraint := regexp.MustCompile(alterTable + `ADD\s+CONSTRAINT\s+"?([a-z_][a-z0-9_]*)`)
+	notAColumn := map[string]bool{"constraint": true, "primary": true, "unique": true, "check": true, "foreign": true, "exclude": true}
 
 	tables := 0
 	for i, m := range migs {
@@ -434,7 +475,11 @@ func TestNfrSkel_MigrationsArePairedAndReversible(t *testing.T) {
 				require.True(t, drops("INDEX", strings.ToLower(c[1])), "%04d_%s: index %s on an older table is not dropped", m.version, m.name, c[1])
 			}
 		}
+		require.False(t, unnamedIndex.MatchString(up), "%04d_%s: name every index, so that its down can drop it", m.version, m.name)
 		for _, c := range addColumn.FindAllStringSubmatch(up, -1) {
+			if notAColumn[strings.ToLower(c[2])] {
+				continue // ADD CONSTRAINT is checked below; ADD PRIMARY KEY etc. go with the table or the constraint
+			}
 			if !createdHere[strings.ToLower(c[1])] {
 				require.Regexp(t, `\bdrop\s+column\s+(?:if\s+exists\s+)?"?`+strings.ToLower(c[2])+`\b`, down,
 					"%04d_%s: column %s.%s is not dropped", m.version, m.name, c[1], c[2])
