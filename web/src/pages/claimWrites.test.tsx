@@ -660,14 +660,14 @@ describe('FR-CL-5 evidence and comments on the claim page', { timeout: 20_000 },
     expect(screen.queryByTestId('comment-form')).toBeNull();
   });
 
-  it('E14 a guest clicking 提交证据 gets the login prompt (trigger other); no form opens, nothing is sent', async () => {
+  it('E14 a guest clicking 提交证据 gets the login prompt (trigger evidence); no form opens, nothing is sent', async () => {
     const m = mockFetch(claimPage(detail()));
     renderApp(PATH);
     const ev = await screen.findByTestId('evidence-section');
     fireEvent.click(within(ev).getByRole('button', { name: '提交证据' }));
     expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
     await waitFor(() => expect(loginPrompts(m.calls)).toHaveLength(1));
-    expect(loginPrompts(m.calls)[0]).toMatchObject({ props: { trigger: 'other' } });
+    expect(loginPrompts(m.calls)[0]).toMatchObject({ props: { trigger: 'evidence' } });
     expect(screen.queryByTestId('evidence-form')).toBeNull();
     expect(m.calls.filter((c) => c.method === 'POST' && c.path !== '/api/v1/events')).toHaveLength(0);
   });

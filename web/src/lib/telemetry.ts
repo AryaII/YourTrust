@@ -14,6 +14,7 @@ export type LoginTrigger =
   | 'create_claim'
   | 'vote'
   | 'comment'
+  | 'evidence'
   | 'bounty_detail'
   | 'bounty'
   | 'profile'
