@@ -67,11 +67,14 @@ jobs:
           tables="select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind in ('r','p') and not c.relispartition"
           make migrate
           echo "tables=$(count "$tables") config=$(count 'select count(*) from config_params') accounts=$(count 'select count(*) from ledger_accounts') default_partition=$(count "select count(*) from pg_class where relname='telemetry_events_default'")"
-          test "$(count "$tables")" = 44 && test "$(count 'select count(*) from config_params')" = 85 && test "$(count 'select count(*) from ledger_accounts')" = 3
+          # one test per line: under `bash -e` a failing test inside an `&&` list does not stop the step unless it is the last one
+          test "$(count "$tables")" = 45
+          test "$(count 'select count(*) from config_params')" = 91
+          test "$(count 'select count(*) from ledger_accounts')" = 3
           for f in db/migrations/*.up.sql; do make migrate-down; done   # one step down per migration
           test "$(count "$tables")" = 0
           make migrate
-          test "$(count "$tables")" = 44
+          test "$(count "$tables")" = 45
           echo "migrate up/down/down/up OK"
 
   server:

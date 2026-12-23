@@ -8,6 +8,9 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-23, night): the AI summary card retries on 503 (CI-B-013 (2))
+`getAiSummary` answers 503 `AI_UNAVAILABLE` with a `Retry-After` header (seconds) while the summary is being made: the first reader after a vote always gets it. The card (website and side panel) shows "生成中" and retries after `Retry-After` seconds, at most 5 times and never more often than once a second, then shows 「AI 暂不可用」 with a retry button. A 503 without `Retry-After` is the model being down: no automatic retry. Tests with a fake clock for both cases. One small PR.
+
 ## Update (owner, 2026-12-23, later): CI-C-007 is decided; your next PRs
 1. **CI-C-007**: (1) the skip list covers subdomains (keep your code). (2) `auto_hint` is stored and has no effect in P0: say so next to the switch or hide it, your choice, and say which in the PR. (3) send only changed fields; `skip_domains` is replaced as a whole. (4) logging out restores the guest's own local settings: store the account copy and the guest copy under two keys.
 2. **Get the website ready for the real back end** (integration is next): add `/mock-gateway` to the dev proxy in `web/vite.config.ts` (CI-A-011 (3)); then go through every page with the mock server switched off in your head: list in the PR each page and the operation ids it calls, and mark those the server does not implement yet (compare with the routes registered in `server/`; read-only, do not change server code). This list is what the owner uses to plan integration.

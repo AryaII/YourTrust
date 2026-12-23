@@ -1,7 +1,7 @@
 # db/schema-overview.md — database overview
 
 Generated from `db/migrations/0001_init.up.sql` + `0002_seed_config.up.sql` after running them on PostgreSQL 16 (see `db/tests/schema_invariants.sql`).
-**The SQL is the source of truth**; this page is the map. Tables: 44 (+ the daily partitions of `telemetry_events`). Naming, ids, money and time rules: `docs/conventions.md`. State codes: `docs/state-machines.md`.
+**The SQL is the source of truth**; this page is the map. Tables: 45 (+ the daily partitions of `telemetry_events`). Naming, ids, money and time rules: `docs/conventions.md`. State codes: `docs/state-machines.md`.
 
 ## How to read the SQL
 
@@ -17,6 +17,7 @@ Generated from `db/migrations/0001_init.up.sql` + `0002_seed_config.up.sql` afte
 
 | Table | Priority | Primary writer | Columns | Purpose |
 |---|---|---|---|---|
+| `ai_summary_tasks` | P0 | B 内容（claim） | 12 | AI 总结任务与结果，按说法和证据哈希 |
 | `ai_traces` | P0 | D AI 服务（经 A 的消费者落库） | 11 | AI 核实完整轨迹与成本，仅后台可读 |
 | `approval_requests` | P1 | B 内容与社区 | 15 | 二人审批：定论重算、强制结束、调账 |
 | `arbitration_members` | P1 | A 账本与悬赏 | 10 | 仲裁员及其投票、回避 |
@@ -26,7 +27,7 @@ Generated from `db/migrations/0001_init.up.sql` + `0002_seed_config.up.sql` afte
 | `audit_logs` | P2 | B 内容与社区 | 8 | 审计日志，只追加，仅超管可读 |
 | `bounties` | P0 | A 账本与悬赏 | 23 | 悬赏；状态机见 state-machines.md §1；`compensation_hold` / `hold_state` 记录发布时冻结的 20% 仲裁补偿金，终态必须已退回或划转 |
 | `bounty_events` | P0 | A 账本与悬赏 | 9 | 悬赏状态转换日志，只追加 |
-| `bounty_submissions` | P0 | A 账本与悬赏 | 10 | 接单人每次提交（最多 3 次）和 AI 初审结果 |
+| `bounty_submissions` | P0 | A 账本与悬赏 | 11 | 接单人每次提交（每个接单人最多 3 次）、AI 初审结果和初审任务号 |
 | `certifications` | P2 | B 内容与社区 | 11 | 认证申请（实名、领域、媒体），材料加密，仅审核员可读 |
 | `claim_sources` | P0 | B 内容与社区 | 7 | 网址与说法的绑定，(url_hash, claim_id) 唯一 |
 | `claims` | P0 | B 内容与社区 | 17 | 说法；verdict_state 见 state-machines.md §3；hot_score 可重建 |
@@ -66,7 +67,7 @@ Priority is the first milestone in which the table is written by application cod
 
 ## Seed data (0002)
 
-- `config_params` / `config_versions`: 90 parameters (hot-score weights, bounty limits, arbitration ratios and deadlines, reputation deltas, ticket SLAs, lookup threshold, AI model names, rate limits). Descriptions starting with `[PROPOSED]` are values the spec does not define; see `docs/contract-issues.md`.
+- `config_params` / `config_versions`: 91 parameters (hot-score weights, bounty limits, arbitration ratios and deadlines, reputation deltas, ticket SLAs, lookup threshold, AI model names, rate limits). Descriptions starting with `[PROPOSED]` are values the spec does not define; see `docs/contract-issues.md`.
 - `ledger_accounts`: platform income, platform payable, external top-up source.
 - `shop_items`: three virtual items (P2).
 
