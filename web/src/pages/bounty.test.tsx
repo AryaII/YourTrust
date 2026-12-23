@@ -160,12 +160,51 @@ const publish = (f: HTMLElement) => fireEvent.click(within(f).getByRole('button'
 const CRITERIA = '找到原始研究并说明样本量';
 
 describe('FR-BT-1 publish a bounty', { timeout: 20_000 }, () => {
-  it('cost = reward + 1 fee + floor(reward × 20 / 100) hold for a human bounty; no hold for UTrust AI', () => {
+  it('without Wallet.bounty_fees: reward + 1 fee + floor(reward × 20 / 100) hold for human; no hold for UTrust AI', () => {
     expect(publishCost(200, 'human')).toEqual({ reward: 200, fee: 1, hold: 40, total: 241 });
     expect(publishCost(150, 'human')).toEqual({ reward: 150, fee: 1, hold: 30, total: 181 });
     expect(publishCost(14, 'human')).toEqual({ reward: 14, fee: 1, hold: 2, total: 17 });
     expect(publishCost(200, 'ai')).toEqual({ reward: 200, fee: 1, hold: 0, total: 201 });
     expect([99, 100, 999, 1000].map(defaultMinReputation)).toEqual([0, 20, 20, 40]);
+  });
+
+  it('the fee and the hold percent come from Wallet.bounty_fees (CI-C-004 (4)); floor stays', async () => {
+    expect(publishCost(201, 'human', { publish_fee: 3, compensation_percent: 25 })).toEqual({
+      reward: 201,
+      fee: 3,
+      hold: 50,
+      total: 254,
+    });
+    expect(publishCost(201, 'ai', { publish_fee: 3, compensation_percent: 25 })).toEqual({
+      reward: 201,
+      fee: 3,
+      hold: 0,
+      total: 204,
+    });
+    publishPage(5000, {
+      [WALLET]: () =>
+        json(200, {
+          available: 250,
+          frozen: 0,
+          updated_at: '2026-12-22T09:00:00Z',
+          bounty_fees: { publish_fee: 3, compensation_percent: 25 },
+        }),
+    });
+    renderApp(PUBLISH);
+    const f = await form();
+    fill(f, { reward: '201' });
+    await waitFor(() =>
+      expect(screen.getByTestId('publish-cost')).toHaveTextContent(
+        '赏金 201 + 发布费 3 + 补偿金 50 = 254 积分',
+      ),
+    );
+    expect(screen.getByTestId('publish-cost')).toHaveTextContent('赏金和补偿金（赏金的 25%）发布时冻结');
+    expect(screen.getByTestId('balance-warning')).toHaveTextContent('需要 254 积分，可用 250 积分');
+    fill(f, { mode: 'ai' });
+    await waitFor(() =>
+      expect(screen.getByTestId('publish-cost')).toHaveTextContent('赏金 201 + 发布费 3 = 204 积分'),
+    );
+    expect(screen.queryByTestId('balance-warning')).toBeNull();
   });
 
   it('the claim page entry opens the form for that claim and records bounty_form_opened', async () => {

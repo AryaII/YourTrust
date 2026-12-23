@@ -32,6 +32,7 @@ import {
   DEADLINE_DEFAULT_MS,
   DEADLINE_MAX_MS,
   DEADLINE_MIN_MS,
+  DEFAULT_BOUNTY_FEES,
   deadlineError,
   defaultMinReputation,
   fromBeijingInput,
@@ -125,9 +126,10 @@ function ClaimPicker({ onPick }: { onPick: (id: string) => void }) {
  * (E45), deadline 24 hours to 30 days ahead, default 72 hours (E46), mode human (default) or UTrust AI, optional
  * reputation threshold 0 to 100 (empty → the server's tier for the reward).
  *
- * The cost shown is reward + 1 point fee + the compensation hold floor(reward × 20 / 100) for a human bounty
- * (CI-022), against the current available points; if it does not fit, a warning says so but the form can still be
- * sent, because the fee and the percentage are server parameters (CI-C-004 (4)). The server decides E1:
+ * The cost shown is reward + the publish fee + the compensation hold floor(reward × percent / 100) for a human
+ * bounty (CI-022), with the fee and the percent from `Wallet.bounty_fees` (CI-C-004 (4); 1 and 20 when a server
+ * does not send it), against the current available points; if it does not fit, a warning says so but the form
+ * can still be sent, because the balance may change before the request arrives. The server decides E1:
  * 409 `INSUFFICIENT_BALANCE` shows its numbers (E1, E48: two publishes racing for one balance),
  * 429 `DAILY_PUBLISH_LIMIT` its message (E47). One `Idempotency-Key` per content; the button is disabled until
  * the answer, so a double click publishes once. Records `bounty_form_opened` with the entry (`?from=`).
@@ -166,10 +168,13 @@ export default function BountyPublishPage() {
   const reward = Form.useWatch('reward', form);
   const mode = Form.useWatch('mode', form) ?? 'human';
   const rewardOk = typeof reward === 'number' && rewardError(reward) === null;
-  const cost = rewardOk ? publishCost(reward, mode) : null;
+  // The fee and the hold percentage come from the server (`Wallet.bounty_fees`, CI-C-004 (4)); a server without
+  // the field gets the defaults.
+  const fees = wallet.data?.bounty_fees ?? DEFAULT_BOUNTY_FEES;
+  const cost = rewardOk ? publishCost(reward, mode, fees) : null;
   const available = wallet.data?.available;
-  // E1 is decided by the server: the fee and the hold percentage are server parameters (`config_params`), and
-  // the client's copy may be out of date. So a cost above the balance is a warning, never a block.
+  // E1 is decided by the server: the balance may change before the request arrives (a top-up, another publish,
+  // E48) and the parameters may change too. So a cost above the balance is a warning, never a block.
   const short = cost !== null && available !== undefined && cost.total > available;
 
   const onFinish = async (v: PublishForm) => {
@@ -350,7 +355,7 @@ export default function BountyPublishPage() {
               </Typography.Text>
               <Typography.Text type="secondary">
                 {mode === 'human'
-                  ? '赏金和补偿金（赏金的 20%）发布时冻结，悬赏结束后结算或解冻；发布费不退。'
+                  ? `赏金和补偿金（赏金的 ${fees.compensation_percent}%）发布时冻结，悬赏结束后结算或解冻；发布费不退。`
                   : '赏金发布时冻结，悬赏结束后结算或退回；发布费不退。'}
               </Typography.Text>
             </Space>

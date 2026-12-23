@@ -4,6 +4,7 @@ import { Link, useParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { asUiError, unwrap } from '../api/query';
 import type { components } from '../api/schema';
+import { ExternalLink, MaterialLinks } from '../components/ExternalLink';
 import { QueryError } from '../components/QueryError';
 import { BountyActions } from '../components/bounty/BountyActions';
 import { bountyKey } from '../components/bounty/useBountyAction';
@@ -17,7 +18,6 @@ import {
 } from '../lib/bountyRules';
 import { DOMAIN_LABEL } from '../lib/claimLabels';
 import { formatTime } from '../lib/time';
-import { safeHref } from '../lib/urlInput';
 
 type BountyDetail = components['schemas']['BountyDetail'];
 type Submission = components['schemas']['Submission'];
@@ -57,36 +57,35 @@ function SubmissionItem({ s }: { s: Submission }) {
             </ul>
           </div>
         )}
-        {s.evidence.map((e, i) => {
-          const href = e.source_url ? safeHref(e.source_url) : null;
-          return (
-            <Card key={i} size="small" type="inner" data-testid="submission-evidence">
-              <Space direction="vertical" size={4} style={{ width: '100%' }}>
-                <Tag color={e.stance === 'support' ? 'green' : 'red'}>
-                  {e.stance === 'support' ? '支持' : '反驳'}
-                </Tag>
-                <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}>
-                  {e.body}
-                </Typography.Paragraph>
-                {e.source_url && (
-                  <Typography.Text>
-                    来源：
-                    {href ? (
-                      <Typography.Link href={href} target="_blank" rel="noopener noreferrer nofollow ugc">
-                        {e.source_url}
-                      </Typography.Link>
-                    ) : (
-                      e.source_url
-                    )}
+        {s.evidence.map((e, i) => (
+          <Card key={i} size="small" type="inner" data-testid="submission-evidence">
+            <Space direction="vertical" size={4} style={{ width: '100%' }}>
+              <Tag color={e.stance === 'support' ? 'green' : 'red'}>
+                {e.stance === 'support' ? '支持' : '反驳'}
+              </Tag>
+              <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}>
+                {e.body}
+              </Typography.Paragraph>
+              {e.source_url && (
+                <Typography.Text>
+                  来源：
+                  <ExternalLink url={e.source_url} />
+                </Typography.Text>
+              )}
+              {e.materials ? (
+                <MaterialLinks materials={e.materials} />
+              ) : (
+                // A server without CI-C-005 (1) sends only the keys: show how many files there are.
+                e.material_keys &&
+                e.material_keys.length > 0 && (
+                  <Typography.Text type="secondary" data-testid="material-count">
+                    材料 {e.material_keys.length} 个
                   </Typography.Text>
-                )}
-                {e.material_keys && e.material_keys.length > 0 && (
-                  <Typography.Text type="secondary">材料 {e.material_keys.length} 个</Typography.Text>
-                )}
-              </Space>
-            </Card>
-          );
-        })}
+                )
+              )}
+            </Space>
+          </Card>
+        ))}
         {s.note && (
           <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}>
             补充说明：{s.note}
@@ -123,6 +122,9 @@ export default function BountyDetailPage() {
   const party = d.my_role !== 'other';
   const failed =
     d.my_role === 'taker' && b.status === 'in_progress' ? lastFailedSubmission(d.submissions) : null;
+  // 「还可提交 n 次」 only when the server says a submit would succeed now (CI-A-012 (2)): after the deadline or at
+  // the limit it is not offered, and the page does not guess from the deadline or the count itself.
+  const canSubmit = d.allowed_actions.includes('submit');
 
   return (
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
@@ -178,7 +180,7 @@ export default function BountyDetailPage() {
           type="warning"
           showIcon
           data-testid="precheck-failed"
-          message={`第 ${failed.seq} 次提交被 AI 初审退回，还可提交 ${submissionsLeft(d)} 次`}
+          message={`第 ${failed.seq} 次提交被 AI 初审退回${canSubmit ? `，还可提交 ${submissionsLeft(d)} 次` : ''}`}
           description={
             failed.precheck_reasons.length ? (
               <ul style={{ margin: 0 }}>

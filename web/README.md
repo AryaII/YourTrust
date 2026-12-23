@@ -121,9 +121,10 @@ so the value stays as typed and the field rule refuses it.
   Acceptance criteria 10 to 500, reward 10 to 10000 (E45), deadline 24 h to 30 days ahead, default 72 h (E46,
   `datetime-local` filled in Beijing time whatever the browser's time zone, as every time on the pages, CI-C-004 (3);
   sent as UTC), mode human (default) or UTrust AI, optional threshold
-  0 to 100 (empty → the server's tier). The cost line shows reward + 1 fee + floor(reward × 20 / 100) hold (human
-  only, CI-022) against `available` (read fresh); a cost above it is only a warning, because the fee and the hold
-  rate are server parameters mirrored here for display (CI-C-004 (4)): the server alone decides E1. The server's
+  0 to 100 (empty → the server's tier). The cost line shows reward + fee + floor(reward × percent / 100) hold
+  (human only, CI-022) against `available` (read fresh), with the fee and the percent from `Wallet.bounty_fees`
+  (CI-C-004 (4); 1 and 20 while a server does not send the field). A cost above the balance is only a warning,
+  because the balance can change before the request arrives: the server alone decides E1. The server's
   409 `INSUFFICIENT_BALANCE` (E1, E48) shows its `required` and `available` with a top-up link; 429
   `DAILY_PUBLISH_LIMIT` (E47) its message. One `Idempotency-Key` per content. Records `bounty_form_opened` with
   `entry` from `?from=` (`claim_page`, `hall`, `wallet`, else `direct`). On success it opens the new bounty.
@@ -135,6 +136,8 @@ the compensation hold and its state (to the two parties), the submissions with t
 reasons, the reject reason and the timeline. All user and AI text is plain text. Components in
 `src/components/bounty/`, rules in `src/lib/bountyRules.ts`.
 
+- `allowed_actions` means "would succeed if called now" (CI-A-012 (2)): the server applies the state, the role,
+  the deadline and `due_at`, and leaves out actions without an endpoint, so the page adds no guesses of its own.
 - Only the actions in `allowed_actions` are shown, so each side sees only its own buttons (the server still
   answers 403 for the other side's call). Take, cancel, accept, accept result and request arbitration ask first
   (Popconfirm).
@@ -149,8 +152,9 @@ reasons, the reject reason and the timeline. All user and AI text is plain text.
   http(s) link or up to 5 materials, at least one (E52, checked on submit from the submitted values), and an
   optional note up to 1000. Materials are uploaded like claim evidence (`src/lib/upload.ts`). Server field errors
   such as `evidence[1].source_url` go next to that item. The deadline is the server's (E53). After a failed
-  precheck the taker sees the reasons and 「还可提交 n 次」. Submitted materials are shown as a count only: the
-  contract gives no download URL for them (CI-C-005).
+  precheck the taker sees the reasons, and 「还可提交 n 次」 only when `allowed_actions` has `submit`.
+  Submitted materials are download links for the poster and the taker (`SubmissionEvidence.materials`, links
+  valid 15 minutes, CI-C-005 (1)); a server that sends only `material_keys` gets 「材料 n 个」.
 - Accept / reject (FR-BT-6): the reject reason needs 10 to 500 characters; under 10 the button is disabled and
   「已输入 n 字」 shows. The due time says that 48 hours without action counts as accepted.
 - Accept result / request arbitration (FR-BT-7): the due time says that 48 hours without a reply counts as
