@@ -57,8 +57,9 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
   the page searches for similar claims (E30) and lists them; the user can go there or submit anyway. One
   `Idempotency-Key` per content; a retry of the same content reuses it.
 - `/claims/:id`: the claim, then the two bars only when the server sends `stats` (after a credibility vote, or for
-  the creator). Credibility bar = 可信 / 不可信 split; like bar = like count only (no base for a percentage:
-  CI-C-002). Before that: the vote buttons and no number anywhere. Evidence and comments are separate lists with
+  the creator). Credibility bar = 可信 / 不可信 split; like bar = `like_count` ÷ `participant_count`
+  (people with any vote on the claim), rounded and kept in 1–99 when some but not all liked, with the like count beside it; 「还没有人投票」 and no number when
+  `participant_count` is 0 (CI-C-002 (1)). Before that: the vote buttons and no number anywhere. Evidence and comments are separate lists with
   separate counts and 「加载更多」. All text is plain text; an evidence source or material is a link only when it is
   http(s), opened with `rel="noopener noreferrer"`. 404 (missing, or folded and not yours) → 「说法不存在」; the
   author of a folded claim sees a notice.
