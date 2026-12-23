@@ -25,7 +25,7 @@ type Deps struct {
 	Log    *slog.Logger
 	Users  UserDirectory // account.Directory in production
 	Votes  Votes         // vote.Reader in production, adapted in cmd/api (getClaim)
-	Search Searcher      // optional primary searcher (Elasticsearch, P1); PostgreSQL is always the fallback (E36)
+	Search Searcher      // optional primary searcher (ESSearcher, NFR-ES); PostgreSQL is always the fallback (E36)
 	// Materials verifies evidence materials; nil = NoMaterials (no object store configured: materials refused).
 	Materials MaterialVerifier
 	// Uploads signs material uploads (presignUpload); nil = no object store configured (503).
@@ -36,8 +36,9 @@ type Deps struct {
 func NewService(d Deps) *Service {
 	return &Service{
 		Pool: d.Pool, Votes: d.Votes, Params: params.New(d.Pool, d.Clock), Clock: d.Clock, Log: d.Log, Users: d.Users,
-		Out:       outbox.Writer{Producer: outbox.ProducerServer, Clock: d.Clock},
-		Search:    FallbackSearcher{Primary: d.Search, Fallback: PGSearcher{Pool: d.Pool}, Log: d.Log},
+		Out: outbox.Writer{Producer: outbox.ProducerServer, Clock: d.Clock},
+		Search: FallbackSearcher{Primary: d.Search, Fallback: PGSearcher{Pool: d.Pool}, Log: d.Log,
+			Breaker: &Breaker{Clock: d.Clock}},
 		Materials: materials(d.Materials),
 		Uploads:   d.Uploads,
 		Redis:     d.Redis,

@@ -17,7 +17,7 @@ SQLC         := github.com/sqlc-dev/sqlc/cmd/sqlc@v1.27.0
 GOLANGCI     ?= golangci-lint
 
 .PHONY: help up down migrate migrate-down gen lint lint-deps test test-int test-fr smoke mock contract-check db-test \
-        dlq-replay perf infra-up infra-down infra-reset ns-create ns-drop certs deps
+        dlq-replay es-reindex perf infra-up infra-down infra-reset ns-create ns-drop certs deps
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -66,6 +66,13 @@ endif
 dlq-replay: ## (docker) make dlq-replay TOPIC=<topic>.dlq
 	@test -n "$(TOPIC)" || { echo "usage: make dlq-replay TOPIC=<topic>.dlq"; exit 1; }
 	infra/kafka/dlq-replay.sh "$(TOPIC)"
+
+es-reindex: ## rebuild the Elasticsearch claims index from PostgreSQL and move the alias to it (NFR-ES)
+ifneq ($(strip $(YT_PG_DSN)),)
+	cd server && $(GOENV) $(GO) run ./cmd/worker reindex-claims
+else
+	$(COMPOSE) run --rm --no-deps worker /app/worker reindex-claims
+endif
 
 perf: ## (docker) k6 scenarios in perf/ (owner / test agent, milestone M8)
 	@ls perf/*.js >/dev/null 2>&1 || { echo "perf: no k6 scenarios in perf/ yet"; exit 0; }

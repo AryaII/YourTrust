@@ -2,15 +2,19 @@ package claim
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AryaII/yourtrust/server/internal/claim/claimdb"
+	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
 
@@ -29,32 +33,64 @@ type SearchResult struct {
 	Total int64
 }
 
-// Searcher answers keyword searches. The PostgreSQL pg_trgm searcher is the M2 path; Elasticsearch (P1) will be a
-// second implementation in front of it (E36).
+// Searcher answers keyword searches. ESSearcher (es.go, NFR-ES) is the primary; the PostgreSQL pg_trgm searcher is
+// the fallback when ES is not configured or fails (E36).
 type Searcher interface {
 	Search(ctx context.Context, q SearchQuery) (SearchResult, error)
 }
 
 // FallbackSearcher asks Primary and, when it is absent or fails, Fallback (E36: ES not deployed or down → pg_trgm,
-// sorted by similarity, the page still answers).
+// sorted by similarity, the page still answers). Primary answering ErrSearchNotApplicable goes to Fallback silently.
+// With a Breaker, a failure of Primary sends the next requests straight to Fallback for Breaker.Cooldown, so an ES
+// that hangs costs one timeout per cooldown instead of one per request.
 type FallbackSearcher struct {
-	Primary  Searcher // nil until Elasticsearch exists
+	Primary  Searcher // nil: PostgreSQL only
 	Fallback Searcher
 	Log      *slog.Logger
+	Breaker  *Breaker // optional
 }
 
 // Search implements Searcher.
 func (f FallbackSearcher) Search(ctx context.Context, q SearchQuery) (SearchResult, error) {
-	if f.Primary != nil {
+	if f.Primary != nil && f.Breaker.allow() {
 		r, err := f.Primary.Search(ctx, q)
 		if err == nil {
 			return r, nil
 		}
-		if f.Log != nil {
-			f.Log.WarnContext(ctx, "claim search: primary failed, using PostgreSQL", "err", err.Error())
+		if !errors.Is(err, ErrSearchNotApplicable) {
+			f.Breaker.trip()
+			if f.Log != nil {
+				f.Log.WarnContext(ctx, "claim search: primary failed, using PostgreSQL", "err", err.Error())
+			}
 		}
 	}
 	return f.Fallback.Search(ctx, q)
+}
+
+// DefaultSearchCooldown is how long searches skip Elasticsearch after it failed.
+const DefaultSearchCooldown = 10 * time.Second
+
+// Breaker skips the primary searcher for Cooldown after a failure; a nil *Breaker always allows. It only chooses
+// which searcher answers, so a race between two requests at the edge of the window is harmless.
+type Breaker struct {
+	Clock    clock.Clock
+	Cooldown time.Duration // 0 = DefaultSearchCooldown
+	until    atomic.Int64  // unix nanoseconds; the primary is skipped while now < until
+}
+
+func (b *Breaker) allow() bool {
+	return b == nil || b.Clock.Now().UnixNano() >= b.until.Load()
+}
+
+func (b *Breaker) trip() {
+	if b == nil {
+		return
+	}
+	cd := b.Cooldown
+	if cd <= 0 {
+		cd = DefaultSearchCooldown
+	}
+	b.until.Store(b.Clock.Now().Add(cd).UnixNano())
 }
 
 // PGSearcher searches the claims table with pg_trgm (idx_claims_title_trgm).
