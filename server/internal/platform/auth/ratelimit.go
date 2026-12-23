@@ -48,6 +48,12 @@ type IntParams interface {
 // The parameter is read on every authenticated request, outside any transaction (a cache hit almost always). A read
 // error or a value below 1 is 500: a broken parameter is a contract bug, and the same rule holds for the per-address
 // auth limit (account.ipLimit).
+//
+// Costs during a Redis outage (review of CI-A-009 (2b)): the limiter waits up to 200 ms for Redis on every call and has
+// no circuit breaker, so while Redis hangs (no answer instead of a refused connection) every authenticated request,
+// reads included, is up to about 200 ms slower before it falls back (the revocation check of JWT waits once more). The
+// fallback halves the limit for reads as well as writes, and the in-process window holds at most 100,000 users per
+// action per instance: past that, a new user gets 429 until the window is swept (claim.Limiter).
 func Limited(v Verifier, action string, l RateLimiter, p IntParams) Verifier {
 	if v == nil || l == nil || p == nil || action == "" {
 		panic("auth.Limited: nil Verifier, RateLimiter or IntParams, or empty action") // fail at wiring time
