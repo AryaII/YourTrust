@@ -193,6 +193,7 @@ services:
   ai-service:
     build: { context: ., dockerfile: ai-service/Dockerfile }
     environment:
+      YT_ENV: ${YT_ENV:-prod} # fail closed, as for the Go services: the fake model answers validly only in dev and ci (CI-D-005)
       YT_LOG_LEVEL: ${YT_LOG_LEVEL:-info}
       YT_KAFKA_BROKERS: kafka:29092
       AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN}

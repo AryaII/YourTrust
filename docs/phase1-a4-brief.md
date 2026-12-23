@@ -8,6 +8,13 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-24): the three contract additions you waited for
+One small PR:
+1. **CI-C-005 (1)**: `SubmissionEvidence.materials` (`MaterialRef` with a 15-minute `download_url`) is in the contract: the bounty page shows the taker's uploaded files as links for the poster and the taker. Until the server sends it, the field is absent: keep showing the number of files then.
+2. **CI-C-004 (4)**: read `publish_fee` and `compensation_percent` from `Wallet.bounty_fees` and drop your copies; when the field is absent, keep the current numbers.
+3. **CI-A-012 (2)**: trust `allowed_actions` as "would succeed now"; remove client-side guesses that duplicate it (deadline passed, endpoint not built).
+`submission_count` stays optional for now. After this PR, stop and report: integration on the owner's host comes next and will bring short fix requests.
+
 ## Update (owner, 2026-12-23, night): the AI summary card retries on 503 (CI-B-013 (2))
 `getAiSummary` answers 503 `AI_UNAVAILABLE` with a `Retry-After` header (seconds) while the summary is being made: the first reader after a vote always gets it. The card (website and side panel) shows "生成中" and retries after `Retry-After` seconds, at most 5 times and never more often than once a second, then shows 「AI 暂不可用」 with a retry button. A 503 without `Retry-After` is the model being down: no automatic retry. Tests with a fake clock for both cases. One small PR.
 
