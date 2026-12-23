@@ -22,6 +22,22 @@ import (
 // CommentMax is CreateCommentRequest.body maxLength and the comments.body check (characters, as char_length counts).
 const CommentMax = 500
 
+// CommentPerMinuteKey is the config_params key of the createComment limit per user (migration 0006, CI-B-011 (1)).
+const CommentPerMinuteKey = "ratelimit.comment_per_user_per_minute"
+
+// CommentPerMinute reads ratelimit.comment_per_user_per_minute (before any transaction: a params cache miss takes a
+// pool connection, AGENTS.md §8).
+func (s *Service) CommentPerMinute(ctx context.Context) (int64, error) {
+	n, err := s.Params.Int(ctx, CommentPerMinuteKey)
+	if err != nil {
+		return 0, fmt.Errorf("config %s: %w", CommentPerMinuteKey, err)
+	}
+	if n < 1 {
+		return 0, fmt.Errorf("config %s < 1: %d", CommentPerMinuteKey, n)
+	}
+	return n, nil
+}
+
 // ParseComment validates a createComment body: body is trimmed, 1–500 characters; a line break or tab may stay
 // ("\r\n" becomes "\n"), other control characters are refused (U+0000 cannot even be stored in text).
 func ParseComment(body []byte) (string, error) {

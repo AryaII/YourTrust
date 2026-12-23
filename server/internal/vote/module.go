@@ -13,6 +13,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/idempotency"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
+	"github.com/AryaII/yourtrust/server/internal/platform/params"
 )
 
 // Deps are the handles the vote module needs; cmd/api builds them.
@@ -23,8 +24,9 @@ type Deps struct {
 	Clock  clock.Clock
 	Gates  auth.Gates // castVote, removeLike: Active (a banned account gets 403 ACCOUNT_BANNED)
 	Log    *slog.Logger
-	Claims Claims     // claim.Directory in production, adapted in cmd/api
-	Pages  ClaimPages // claim.PageCache in production, adapted in cmd/api; nil = no claim-page cache to drop
+	Claims Claims      // claim.Directory in production, adapted in cmd/api
+	Pages  ClaimPages  // claim.PageCache in production, adapted in cmd/api; nil = no claim-page cache to drop
+	Limit  RateLimiter // castVote: ratelimit.vote_per_user_per_minute per user (NFR-SEC); nil = no limit (module tests)
 }
 
 // NewService builds the vote service from deps.
@@ -43,6 +45,8 @@ func Module(d Deps) httpx.Module {
 		pool:  d.Pool,
 		idem:  &idempotency.Service{Pool: d.Pool, Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
 		pages: pages,
+		limit: d.Limit,
+		param: params.New(d.Pool, d.Clock),
 	}
 	return httpx.Module{Name: "vote", Register: func(r *httpx.Routes) { h.routes(r, d.Gates) }}
 }

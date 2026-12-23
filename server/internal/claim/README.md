@@ -15,7 +15,7 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
 | `getClaim` | `GET /api/v1/claims/{claim_id}` | `gates.Optional()`: guests allowed, a token that is sent but bad → 401. Malformed or unknown id → 404. A folded claim is shown to its author only (PRD 13 "仅作者和后台"); others get 404. 200 `ClaimDetail` |
 | `listComments` | `GET /api/v1/claims/{claim_id}/comments` | `gates.Optional()`. Visible comments, newest first (`created_at DESC, id DESC`); `page`, `page_size` (≤ 50), depth ≤ 10 000; folded comments hidden; same 404 rules as `getClaim` |
 | `bindClaimSource` | `POST /api/v1/claims/{claim_id}/sources` | FR-PL-5; contract tag `lookup`, served here because this module owns `claim_sources`. `gates.Active()` (guest → 401, E14; banned → 403). No `Idempotency-Key`: the natural key `(url_hash, claim_id)` makes it idempotent (E27). `url` required, ≤ 2048 characters, http(s), normalised with `lookup.NormalizeURL` and `lookup.strip_params`; `via` `manual`/`ai`; `candidate_rank` optional 1–5 (both checked, not stored). Unknown or malformed claim 404; folded claim 409 `CLAIM_FOLDED` for its author, 404 for others. `lookup.bind_per_hour` (20) confirms per user in any hour, the 21st is 429 `BIND_RATE_LIMITED` + `Retry-After` (E28). 200 `BindSourceResponse` (`bound` always true) |
-| `createComment` | `POST /api/v1/claims/{claim_id}/comments` | `gates.Active()`, `Idempotency-Key`. Body trimmed, 1–500 characters, `\r\n` → `\n`, line break and tab allowed, other control characters and bidi overrides/isolates refused, a body of only white space or invisible format characters (U+200B…) counts as empty. Malformed or unknown claim 404 (conventions §1); folded claim: 409 `CLAIM_FOLDED` (E34) for its author, 404 for anyone else (same as `getClaim`). AI accounts may comment. 201 `Comment` |
+| `createComment` | `POST /api/v1/claims/{claim_id}/comments` | `gates.Active()`, `Idempotency-Key`. Body trimmed, 1–500 characters, `\r\n` → `\n`, line break and tab allowed, other control characters and bidi overrides/isolates refused, a body of only white space or invisible format characters (U+200B…) counts as empty. Malformed or unknown claim 404 (conventions §1); folded claim: 409 `CLAIM_FOLDED` (E34) for its author, 404 for anyone else (same as `getClaim`). AI accounts may comment. More than `ratelimit.comment_per_user_per_minute` (10) executed comments of one user in any 60 s → 429 `RATE_LIMITED` + `Retry-After` (NFR-SEC; applied inside the idempotency function, so replays never count). 201 `Comment` |
 
 ## How it works
 
@@ -102,7 +102,11 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   its last admission as that later time, and the script caps the wait at one window (`TestNfrSec_LimiterLateTimestamp*`;
   before, `Retry-After` could be 61 on a one-minute window). `cmd/api` also gives a `Limiter` to module account for the
   register/login limit per address (NFR-SEC). The in-process fallback keeps one map per action, each capped at
-  `memWindowMax`, so many addresses on login cannot fill it and refuse presign (`TestNfrSec_LimiterFallbackPerAction`). The limiter is generic (`Allow(action, subject, limit, window)`); CI-B-007 proposes moving it to `platform/`
+  `memWindowMax`, so many addresses on login cannot fill it and refuse presign (`TestNfrSec_LimiterFallbackPerAction`).
+  The Redis call is bounded at 200 ms (`boundedRedis`, `limiterRedisTimeout`): `castVote` and `createComment` call
+  `Allow` inside their idempotency transaction, and a slow Redis must not hold that connection; a slower answer falls
+  back to the in-process window. The same `Limiter` (one instance in `cmd/api`) serves the `castVote` limit of module
+  vote. The limiter is generic (`Allow(action, subject, limit, window)`); CI-B-007 proposes moving it to `platform/`
   so votes and page binding use the same one.
 - **Page binding** (`bind.go`, FR-PL-5, architecture 9.6 step 5): body → config (`lookup.strip_params`,
   `lookup.bind_per_hour`, read before anything else) → claim check and "pair already bound?" on pool reads (404/409

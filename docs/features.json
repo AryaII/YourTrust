@@ -1811,8 +1811,45 @@
         "python": "test_nfr_sec",
         "ts": "describe('NFR-SEC'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "52d2288bfca4b6e9624adc912cb4c4194edbf4a8",
+        "tests": [
+          "TestNfrSec_AuthMatrix_Integration",
+          "TestNfrSec_SQLIsParameterised",
+          "TestNfrSec_NoSecretsInLogs_Integration",
+          "TestNfrSec_RegisterLoginIPLimit",
+          "TestNfrSec_RegisterLoginIPLimitSubject",
+          "TestNfrSec_RegisterLoginIPLimit_Integration",
+          "TestNfrSec_RegisterLoginIPLimitRedisDown_Integration",
+          "TestNfrSec_TwoLevelLoginLockInProcess",
+          "TestNfrSec_TwoLevelLoginLockConcurrent",
+          "TestNfrSec_TwoLevelLoginLock_Integration",
+          "TestNfrSec_TwoLevelLoginLockConcurrent_Integration",
+          "TestNfrSec_LoginGuardStoresNotMixed_Integration",
+          "TestNfrSec_LoginAnswersIndistinguishable_Integration",
+          "TestNfrSec_VoteForbidden_Integration",
+          "TestNfrSec_VoteCommentRateLimit_Integration",
+          "TestNfrSec_VoteCommentRateLimitRedisDown_Integration",
+          "TestNfrSec_LimitKeepsReplays_Integration",
+          "TestNfrSec_LimitsPoolOfTwo_Integration",
+          "TestNfrSec_LimiterFallbackPerAction",
+          "TestNfrSec_LimiterLateTimestamp",
+          "TestNfrSec_LimiterLateTimestamp_Integration",
+          "TestNfrSec_PresignRateLimit_Integration",
+          "TestNfrSec_PresignRateLimit_SharedAcrossInstances_Integration",
+          "TestNfrSec_PresignRateLimit_RedisDown",
+          "TestNfrSec_PresignRateLimit_InProcessParallel",
+          "TestNfrSec_PresignRateLimit_InProcessWindow",
+          "TestNfrSec_PresignRateLimit_MixedWindows",
+          "TestNfrSec_PresignRateLimit_RetryAfter",
+          "TestNfrSec_PresignRateLimit_ClientGone",
+          "TestNfrSec_PresignRateLimit_InvalidNotCounted",
+          "TestNfrSec_PresignRateLimit_WarnThrottled"
+        ],
+        "output": "go test -tags integration -count=1 -v -run 'NfrSec' ./internal/account/ ./internal/vote/ ./internal/claim/ ./cmd/api/ -> 31 PASS, 0 FAIL, 0 SKIP; go test -tags integration -race -count=3 -run 'NfrSec|E40' ./cmd/api/ ./internal/account/ ./internal/vote/ -> ok. Admin 2FA and certification-material encryption are the admin API (M7, postponed, docs/deferred.md row 13); ratelimit.user_per_minute is a1's (CI-A-009). PRD 9 verification (a normal user calling an admin route gets 403) is TestNfrSec_AuthMatrix_Integration. Frontend tests are agent C's.",
+        "journal": "docs/journal/entries/20261223-1126-b-content-two-level-lock-replay-safe-limits.md"
+      }
     },
     {
       "id": "NFR-CONC",

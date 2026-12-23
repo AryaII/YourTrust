@@ -9,7 +9,7 @@ Open questions: `docs/contract-issues.md` CI-B-003.
 
 | Operation | Route | Notes |
 |---|---|---|
-| `castVote` | `POST /api/v1/claims/{claim_id}/votes` | `gates.Active()`, `Idempotency-Key`. Body `{kind, value}`: `like` → `like`, `credibility` → `credible` or `not_credible`. AI account → 403 `FORBIDDEN`; bad id or body → 400; unknown claim → 404; folded → 409 `CLAIM_FOLDED` "该说法已折叠" (E34). 200 `MyVotes` |
+| `castVote` | `POST /api/v1/claims/{claim_id}/votes` | `gates.Active()`, `Idempotency-Key`. Body `{kind, value}`: `like` → `like`, `credibility` → `credible` or `not_credible`. AI account → 403 `FORBIDDEN` "AI 账号不能投票"; the claim's creator casting a credibility vote → 403 `FORBIDDEN` "不能给自己发起的说法投可信度票" (a like is allowed, CI-B-003 (1)); bad id or body → 400; unknown claim → 404; folded → 409 `CLAIM_FOLDED` "该说法已折叠" (E34); more than `ratelimit.vote_per_user_per_minute` (30) executed votes of one user in any 60 s → 429 `RATE_LIMITED` + `Retry-After` (NFR-SEC). 200 `MyVotes` |
 | `removeLike` | `DELETE /api/v1/claims/{claim_id}/votes/like` | `gates.Active()`, no key (deleting twice gives the same state). Unknown or malformed id → 404. Allowed on a folded claim (CI-B-003). 200 `MyVotes` |
 
 ## How it works
@@ -37,6 +37,17 @@ Open questions: `docs/contract-issues.md` CI-B-003.
   calls `idempotency.Run` itself instead of `Handle`.
 - No second pool connection inside the transaction: the claim read, the upsert, the outbox row and the `MyVotes`
   read all run on the same `tx`.
+- **Rate limit (NFR-SEC, CI-B-011 (1)).** `ratelimit.vote_per_user_per_minute` is read before the transaction (a params
+  cache miss takes a pool connection); the limit is applied first inside the idempotency function through
+  `Deps.Limit` (`RateLimiter`, declared in `api.go`; `cmd/api` passes `claim.Limiter`: Redis sliding window, its wait
+  bounded at 200 ms, in-process fallback at half the limit). So only votes that really execute count: a replay of a
+  stored answer or a duplicate still in progress never uses quota and never becomes a 429 (replay → same result), and
+  a 429 rolls the key back, so the same key works later. "Executes" means the function runs: a request that then
+  ends in 404, 409 `CLAIM_FOLDED` or 403 (own credibility vote) has used one unit too (the limit is on attempts).
+  `retryAfter` repeats `claim.RetryAfter` because vote may not import claim; both go when the limiter moves to
+  `platform` (`docs/deferred.md` row 16).
+- **Creator rule (CI-B-003 (1)).** Checked in `Cast` on the claim row read `FOR SHARE` (`ClaimInfo.CreatorID`): no
+  extra query.
 
 ## Tests
 
@@ -47,4 +58,7 @@ token, bad token, banned, AI account, no key, bad body, bad or unknown id), pool
 Redis failing every command, no vote value or token in the logs. The harness pool is capped at 10 connections
 (`sharedServerConns`): with `testenv.PG`'s 40 the 100-call E33 test could take 40 of the 97 slots of the shared dev
 PostgreSQL and get 500 from "too many clients" (SQLSTATE 53300) while other packages or agents ran. `cmd/api`: `TestFR_CL_4_VoteClaimsAdapter_Integration`
-and `TestCI_B_001_BannedWritesRefused_Integration` (production wiring).
+and `TestCI_B_001_BannedWritesRefused_Integration` (production wiring). NFR-SEC: `TestNfrSec_VoteForbidden_Integration`
+(creator credibility vote and AI account → 403, nothing written); on the production wiring
+`TestNfrSec_VoteCommentRateLimit*_Integration`, `TestNfrSec_LimitKeepsReplays_Integration`,
+`TestNfrSec_LimitsPoolOfTwo_Integration` (`cmd/api/nfr_sec_limits_integration_test.go`).

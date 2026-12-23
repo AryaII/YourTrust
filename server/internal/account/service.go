@@ -50,13 +50,14 @@ type Service struct {
 
 // authConfig is the config_params of this module (seed 0002: auth.*).
 type authConfig struct {
-	accessTTL, refreshTTL, lock time.Duration
-	failLimit                   int64
+	accessTTL, refreshTTL time.Duration
+	login                 LoginLimits // auth.login_fail_limit, auth.login_fail_account_limit, auth.login_lock_minutes
 }
 
 func (s *Service) config(ctx context.Context) (authConfig, error) {
-	var v [4]int64
-	for i, k := range []string{"auth.access_ttl_minutes", "auth.refresh_ttl_days", "auth.login_fail_limit", "auth.login_lock_minutes"} {
+	var v [5]int64
+	for i, k := range []string{"auth.access_ttl_minutes", "auth.refresh_ttl_days", "auth.login_fail_limit", "auth.login_lock_minutes",
+		"auth.login_fail_account_limit"} {
 		n, err := s.Params.Int(ctx, k)
 		if err != nil {
 			return authConfig{}, err
@@ -68,7 +69,7 @@ func (s *Service) config(ctx context.Context) (authConfig, error) {
 	}
 	return authConfig{
 		accessTTL: time.Duration(v[0]) * time.Minute, refreshTTL: time.Duration(v[1]) * 24 * time.Hour,
-		failLimit: v[2], lock: time.Duration(v[3]) * time.Minute,
+		login: LoginLimits{Pair: v[2], Account: v[4], Lock: time.Duration(v[3]) * time.Minute},
 	}, nil
 }
 
@@ -200,9 +201,9 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (oapi.TokenPai
 	return s.issue(ctx, u, cfg)
 }
 
-// Login checks the lock, then the password, then the account status (a banned account is reported only to someone
-// who knows its password, E41).
-func (s *Service) Login(ctx context.Context, account, password string) (oapi.TokenPair, error) {
+// Login checks the two-level lock of the account and the client address addr (clientSubject), then the password,
+// then the account status (a banned account is reported only to someone who knows its password, E41).
+func (s *Service) Login(ctx context.Context, account, password, addr string) (oapi.TokenPair, error) {
 	account = strings.TrimSpace(account)
 	if account == "" || password == "" || utf8.RuneCountInString(password) > 64 || utf8.RuneCountInString(account) > 254 {
 		return oapi.TokenPair{}, yterr.Validation("请输入账号和密码",
@@ -230,7 +231,7 @@ func (s *Service) Login(ctx context.Context, account, password string) (oapi.Tok
 	if found {
 		subject = "user:" + u.ID
 	}
-	n, retry, locked := s.Guard.Begin(ctx, subject, cfg.failLimit, cfg.lock)
+	at, retry, locked := s.Guard.Begin(ctx, subject, addr, cfg.login)
 	if locked {
 		return oapi.TokenPair{}, lockedErr(retry)
 	}
@@ -243,12 +244,12 @@ func (s *Service) Login(ctx context.Context, account, password string) (oapi.Tok
 		return oapi.TokenPair{}, err
 	}
 	if !ok {
-		if retry, locked := s.Guard.Failed(ctx, subject, n, cfg.failLimit, cfg.lock); locked {
-			return oapi.TokenPair{}, lockedErr(retry) // E40: the limit-th failure locks and answers 429
+		if retry, locked := s.Guard.Failed(ctx, at, cfg.login); locked {
+			return oapi.TokenPair{}, lockedErr(retry) // E40: the limit-th failure locks (the pair or the account) and answers 429
 		}
 		return oapi.TokenPair{}, errBadCreds
 	}
-	s.Guard.Succeeded(ctx, subject)
+	s.Guard.Succeeded(ctx, at)
 	if u.Status == "banned" {
 		return oapi.TokenPair{}, errBanned
 	}

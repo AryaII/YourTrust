@@ -191,7 +191,19 @@ func (h *handlers) createComment(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
+	// NFR-SEC: ratelimit.comment_per_user_per_minute per user. The number is read before the transaction (a params
+	// cache miss takes a pool connection); the limit is applied first inside the idempotency function, so a replay or
+	// a duplicate in progress never uses quota or turns into a 429, and a refusal rolls the key back (same reasoning
+	// as castVote). The limiter's Redis wait is bounded (limiterRedisTimeout).
+	perMinute, err := h.svc.CommentPerMinute(ctx)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
 	resp, err := h.idem.Run(ctx, idempotency.Request{UserID: p.UserID, Key: key, Hash: hash}, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+		if ok, wait := h.limit.Allow(ctx, "comment", p.UserID, perMinute, time.Minute); !ok {
+			return 0, nil, yterr.ErrRateLimited.WithHeader("Retry-After", RetryAfter(wait))
+		}
 		cm, err := h.svc.CreateComment(ctx, tx, claimID, p.UserID, text, h.svc.Clock.Now())
 		if err != nil {
 			return 0, nil, err

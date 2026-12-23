@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,6 +28,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
+	"github.com/AryaII/yourtrust/server/internal/platform/params"
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
 )
 
@@ -68,9 +70,17 @@ func burst(t *testing.T, e http.Handler, path, addr string, n int) int {
 	return passed
 }
 
+// param reads an integer config_params value as the server does (the seed of migrations 0002 and 0006).
+func param(t *testing.T, pool *pgxpool.Pool, key string) int64 {
+	t.Helper()
+	n, err := params.New(pool, clock.Real{}).Int(context.Background(), key)
+	require.NoError(t, err)
+	return n
+}
+
 // TestNfrSec_RegisterLoginIPLimit_Integration: with the real Redis, 50 parallel register calls from one address let
-// exactly 10 through (PRD 13.3, account.IPPerMinute); login from that address has its own 10; another address is not
-// affected; a minute later (fake clock) the address may try again.
+// exactly auth.ip_per_minute (10) through (PRD 13.3); login from that address has its own 10 (CI-B-011 (3)); another
+// address is not affected; a minute later (fake clock) the address may try again.
 func TestNfrSec_RegisterLoginIPLimit_Integration(t *testing.T) {
 	pool := testenv.PG(t)
 	rdb, n := testenv.Redis(t)
@@ -80,8 +90,9 @@ func TestNfrSec_RegisterLoginIPLimit_Integration(t *testing.T) {
 	clk := clock.NewFake(time.Now().UTC())
 	e := newEngine(config.Config{JWTSecret: testSecret, GatewaySecret: testSecret}, pool, rdb, n, clk)
 	addr := randomAddr()
-	require.Equal(t, account.IPPerMinute, burst(t, e, "/api/v1/auth/register", addr, 50), "register")
-	require.Equal(t, account.IPPerMinute, burst(t, e, "/api/v1/auth/login", addr, 50), "login")
+	limit := int(param(t, pool, account.IPPerMinuteKey))
+	require.Equal(t, limit, burst(t, e, "/api/v1/auth/register", addr, 50), "register")
+	require.Equal(t, limit, burst(t, e, "/api/v1/auth/login", addr, 50), "login")
 	require.NotEqual(t, http.StatusTooManyRequests, postFrom(e, "/api/v1/auth/login", randomAddr()).Code, "another address")
 	clk.Advance(61 * time.Second)
 	require.NotEqual(t, http.StatusTooManyRequests, postFrom(e, "/api/v1/auth/login", addr).Code, "a minute later")
@@ -94,7 +105,7 @@ func TestNfrSec_RegisterLoginIPLimitRedisDown_Integration(t *testing.T) {
 	broken := goredis.NewClient(&goredis.Options{Addr: "127.0.0.1:1", DialTimeout: 50 * time.Millisecond, MaxRetries: -1})
 	t.Cleanup(func() { _ = broken.Close() })
 	e := newEngine(config.Config{JWTSecret: testSecret, GatewaySecret: testSecret}, pool, broken, "nfrsec", clock.Real{})
-	require.EqualValues(t, claim.FallbackLimit(account.IPPerMinute), burst(t, e, "/api/v1/auth/login", randomAddr(), 50))
+	require.EqualValues(t, claim.FallbackLimit(param(t, pool, account.IPPerMinuteKey)), burst(t, e, "/api/v1/auth/login", randomAddr(), 50))
 }
 
 // The writes a banned account may still make: leaving, and the two ways to dispute the ban (CI-B-001, brief).

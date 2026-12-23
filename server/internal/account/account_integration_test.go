@@ -96,6 +96,11 @@ func newHarness(t *testing.T, o opts) *harness {
 }
 
 func (h *harness) do(method, path, bearer string, body any) *httptest.ResponseRecorder {
+	return h.doFrom(method, path, bearer, body, "")
+}
+
+// doFrom is do from the client address remote ("host:port"); "" keeps httptest's 192.0.2.1:1234.
+func (h *harness) doFrom(method, path, bearer string, body any, remote string) *httptest.ResponseRecorder {
 	var rd *bytes.Reader
 	switch b := body.(type) {
 	case nil:
@@ -109,6 +114,9 @@ func (h *harness) do(method, path, bearer string, body any) *httptest.ResponseRe
 	}
 	r := httptest.NewRequest(method, path, rd)
 	r.Header.Set("Content-Type", "application/json")
+	if remote != "" {
+		r.RemoteAddr = remote
+	}
 	if bearer != "" {
 		r.Header.Set("Authorization", "Bearer "+bearer)
 	}
@@ -167,6 +175,11 @@ func (h *harness) register(email, phone, nick, password string) *httptest.Respon
 
 func (h *harness) login(account, password string) *httptest.ResponseRecorder {
 	return h.do(http.MethodPost, "/api/v1/auth/login", "", map[string]any{"account": account, "password": password})
+}
+
+// loginFrom is login from client address ip.
+func (h *harness) loginFrom(ip, account, password string) *httptest.ResponseRecorder {
+	return h.doFrom(http.MethodPost, "/api/v1/auth/login", "", map[string]any{"account": account, "password": password}, ip+":4000")
 }
 
 func (h *harness) countUsers(where string, arg any) int {
@@ -315,7 +328,8 @@ func TestFR_AC_1_E40_LoginLock_Integration(t *testing.T) {
 	email, _, nick := uniq()
 	w := h.register(email, "", nick, "secret123")
 	require.Equal(t, http.StatusCreated, w.Code)
-	lockKey := h.ns.RedisKey("rl", "login_lock", (&LoginGuard{Key: guardKey(testSecret)}).hash("user:"+decodeTo[tokenPair](t, w).User.ID))
+	pair, _ := (&LoginGuard{Key: guardKey(testSecret)}).hashes("user:"+decodeTo[tokenPair](t, w).User.ID, "192.0.2.1") // httptest's address
+	lockKey := h.ns.RedisKey("rl", "login_pair_lock", pair)
 
 	for i := 1; i <= 4; i++ {
 		w := h.login(email, "wrong1234")
@@ -389,6 +403,117 @@ func TestFR_AC_1_E40_LoginLockRedisDown_Integration(t *testing.T) {
 	h.clk.Advance(15 * time.Minute)
 	assert.Equal(t, http.StatusOK, h.login(email, "secret123").Code, "unlocked after 15 minutes")
 	assert.Contains(t, h.logs.String(), "using in-process counter")
+}
+
+// TestNfrSec_TwoLevelLoginLock_Integration: CI-B-011 (2) through the API with Redis. (1) An attacker at another
+// address cannot lock the owner out with 5 wrong passwords. (2) 20 failures from many addresses lock the whole
+// account, also for an address that never failed and with the right password. (3) A correct login from an unlocked
+// address clears only its own pair counter. The answers for an unknown account are the same at every step.
+func TestNfrSec_TwoLevelLoginLock_Integration(t *testing.T) {
+	h := newHarness(t, opts{})
+	email, _, nick := uniq()
+	require.Equal(t, http.StatusCreated, h.register(email, "", nick, "secret123").Code)
+	ghost, _, _ := uniq() // never registered
+
+	// (1)
+	for i := 1; i <= 4; i++ {
+		require.Equal(t, http.StatusUnauthorized, h.loginFrom("203.0.113.66", email, "wrong1234").Code, "failure %d", i)
+		require.Equal(t, http.StatusUnauthorized, h.loginFrom("203.0.113.66", ghost, "wrong1234").Code, "unknown %d", i)
+	}
+	for _, acct := range []string{email, ghost} {
+		w := h.loginFrom("203.0.113.66", acct, "wrong1234")
+		require.Equal(t, http.StatusTooManyRequests, w.Code)
+		assert.Equal(t, "LOGIN_LOCKED", errCode(t, w))
+		assert.Equal(t, "900", w.Header().Get("Retry-After"))
+	}
+	assert.Equal(t, http.StatusTooManyRequests, h.loginFrom("203.0.113.66", email, "secret123").Code, "the attacker's pair stays locked")
+	assert.Equal(t, http.StatusOK, h.loginFrom("198.51.100.7", email, "secret123").Code, "the owner still logs in from home")
+
+	// (3) 4 failures at home and 4 at work, then a correct login at home: the home pair starts again from 0,
+	// the work pair keeps its 4, and the 8 failures still count for the account.
+	for i := 0; i < 4; i++ {
+		require.Equal(t, http.StatusUnauthorized, h.loginFrom("198.51.100.7", email, "wrong1234").Code)
+		require.Equal(t, http.StatusUnauthorized, h.loginFrom("198.51.100.8", email, "wrong1234").Code)
+	}
+	require.Equal(t, http.StatusOK, h.loginFrom("198.51.100.7", email, "secret123").Code)
+	for i := 0; i < 4; i++ {
+		require.Equal(t, http.StatusUnauthorized, h.loginFrom("198.51.100.7", email, "wrong1234").Code, "home pair was cleared")
+	}
+	assert.Equal(t, http.StatusTooManyRequests, h.loginFrom("198.51.100.8", email, "wrong1234").Code, "work pair kept its 4: the 5th locks it")
+	// failures so far on the account: 5 (attacker) + 8 + 4 + 1 = 18
+
+	// (2) two more failures from fresh addresses reach 20 and lock the whole account
+	require.Equal(t, http.StatusUnauthorized, h.loginFrom("192.0.2.101", email, "wrong1234").Code)
+	w := h.loginFrom("192.0.2.102", email, "wrong1234")
+	require.Equal(t, http.StatusTooManyRequests, w.Code, "the 20th failure locks the account")
+	assert.Equal(t, "900", w.Header().Get("Retry-After"))
+	w = h.loginFrom("192.0.2.250", email, "secret123")
+	assert.Equal(t, http.StatusTooManyRequests, w.Code, "locked for every address, even with the right password")
+	assert.Equal(t, "LOGIN_LOCKED", errCode(t, w))
+
+	// the same rule on the guard alone, against Redis (fresh subjects; the in-process twin is in loginguard_test.go)
+	guardTwoLevel(t, &LoginGuard{Redis: h.rdb, NS: h.ns, Clock: h.clk, Key: []byte(ids.NewULID())})
+}
+
+// TestNfrSec_TwoLevelLoginLockConcurrent_Integration: the Lua script under 50 parallel attempts from 50 addresses lets
+// exactly login_fail_account_limit (20) reach the password check.
+func TestNfrSec_TwoLevelLoginLockConcurrent_Integration(t *testing.T) {
+	h := newHarness(t, opts{})
+	concurrentAccountLimit(t, &LoginGuard{Redis: h.rdb, NS: h.ns, Clock: h.clk, Key: []byte(ids.NewULID())})
+}
+
+// TestNfrSec_LoginGuardStoresNotMixed_Integration (review finding 1): an attempt admitted by the in-process store (Redis
+// failed at Begin) gives back nothing in Redis when it succeeds after Redis is back, and an attempt admitted by Redis
+// does not touch the in-process counter, so a success only ever gives back its own unit.
+func TestNfrSec_LoginGuardStoresNotMixed_Integration(t *testing.T) {
+	h := newHarness(t, opts{})
+	ctx := context.Background()
+	key := []byte(ids.NewULID())
+	subject := "user:" + ids.NewULID()
+	healthy := &LoginGuard{Redis: h.rdb, NS: h.ns, Clock: h.clk, Key: key}
+	for i := 0; i < 3; i++ { // 3 failures from 3 addresses in Redis
+		a, _, locked := healthy.Begin(ctx, subject, "192.0.2."+strconv.Itoa(i+1), testLimits)
+		require.False(t, locked)
+		_, _ = healthy.Failed(ctx, a, testLimits)
+	}
+	acctCounter := h.ns.RedisKey("rl", "login_acct_fail", healthy.hash(subject))
+	require.Equal(t, "3", h.rdb.Get(ctx, acctCounter).Val())
+
+	broken := goredis.NewClient(&goredis.Options{Addr: "127.0.0.1:1", DialTimeout: 50 * time.Millisecond, MaxRetries: -1})
+	t.Cleanup(func() { _ = broken.Close() })
+	g := &LoginGuard{Redis: broken, NS: h.ns, Clock: h.clk, Key: key}
+	a, _, locked := g.Begin(ctx, subject, "198.51.100.7", testLimits)
+	require.False(t, locked)
+	require.True(t, a.inMem)
+	g.Redis = h.rdb // Redis is back before the password check ends
+	g.Succeeded(ctx, a)
+	assert.Equal(t, "3", h.rdb.Get(ctx, acctCounter).Val(), "an in-process attempt gives back nothing in Redis")
+
+	m := healthy.memory()
+	m.m[healthy.hash(subject)] = &memEntry{n: 2, windowUntil: h.clk.Now().Add(testLimits.Lock)}
+	a, _, _ = healthy.Begin(ctx, subject, "198.51.100.8", testLimits)
+	require.False(t, a.inMem)
+	healthy.Succeeded(ctx, a)
+	assert.Equal(t, int64(2), m.m[healthy.hash(subject)].n, "a Redis attempt does not touch the in-process counter")
+	assert.Equal(t, "3", h.rdb.Get(ctx, acctCounter).Val(), "it gives back only its own Redis unit")
+}
+
+// TestNfrSec_LoginAnswersIndistinguishable_Integration: wrong password and unknown account give the same status,
+// code, message and headers, before and after the lock (E40, FR-AC-1: login reveals nothing about existence).
+func TestNfrSec_LoginAnswersIndistinguishable_Integration(t *testing.T) {
+	h := newHarness(t, opts{})
+	email, _, nick := uniq()
+	require.Equal(t, http.StatusCreated, h.register(email, "", nick, "secret123").Code)
+	ghost, _, _ := uniq()
+	strip := func(w *httptest.ResponseRecorder) (int, string, string, string) {
+		b := decodeTo[map[string]any](t, w)
+		return w.Code, b["code"].(string), b["message"].(string), w.Header().Get("Retry-After")
+	}
+	for i := 1; i <= 6; i++ {
+		c1, k1, m1, r1 := strip(h.loginFrom("198.51.100.9", email, "wrong1234"))
+		c2, k2, m2, r2 := strip(h.loginFrom("198.51.100.9", ghost, "wrong1234"))
+		assert.Equal(t, []any{c1, k1, m1, r1}, []any{c2, k2, m2, r2}, "attempt %d", i)
+	}
 }
 
 func TestFR_AC_1_E41_BannedAccount_Integration(t *testing.T) {
