@@ -15,9 +15,10 @@ import {
   type Handler,
 } from '../test/fakeApi';
 import { memoryStore } from '../lib/storage';
-import { DEFAULT_SETTINGS, SETTINGS_KEY, SKIP_MAX } from '../settings/privacy';
+import { DEFAULT_SETTINGS, SETTINGS_KEY, SETTINGS_WAIT_MS, SKIP_MAX } from '../settings/privacy';
 import { ANON_ID_KEY, resetAnonId } from '../lib/telemetry';
-import { clearLookupRecords } from '../lookup/lookup';
+import { LOOKUP_TIMEOUT_MS, clearLookupRecords } from '../lookup/lookup';
+import { fakeClock } from '../test/clock';
 
 const LOOKUP = 'POST /api/v1/claims/lookup';
 const GET_SETTINGS = 'GET /api/v1/settings';
@@ -47,6 +48,7 @@ async function openSettings() {
 const settle = () => act(() => new Promise((r) => setTimeout(r, 50)));
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -162,9 +164,11 @@ describe('FR-PL-4', () => {
       },
     });
     await withLocal(t, { full_url_lookup: false });
+    const tick = fakeClock();
     const at = Date.now();
     render(<App deps={t.deps} />);
-    expect(await screen.findByText('暂无说法', undefined, { timeout: 3000 })).toBeInTheDocument();
+    await tick(SETTINGS_WAIT_MS);
+    expect(await screen.findByText('暂无说法')).toBeInTheDocument();
     expect(Date.now() - at).toBeLessThan(3000);
     expect((lookups(t.calls)[0]!.body as Record<string, string>).url).toBeUndefined(); // the local copy was obeyed
   });
@@ -172,10 +176,10 @@ describe('FR-PL-4', () => {
   it('E13 the local settings cannot be read: the 3-second message, and the page is not read or looked up', async () => {
     const t = setup({ routes: { [LOOKUP]: () => json(200, lookup({})) } });
     t.local.get = () => new Promise<string | null>(() => undefined);
+    const tick = fakeClock();
     render(<App deps={t.deps} />);
-    expect(
-      await screen.findByText('暂时无法查询，请稍后重试', undefined, { timeout: 3000 }),
-    ).toBeInTheDocument();
+    await tick(LOOKUP_TIMEOUT_MS);
+    expect(await screen.findByText('暂时无法查询，请稍后重试')).toBeInTheDocument();
     expect(t.read).not.toHaveBeenCalled();
     expect(lookups(t.calls)).toHaveLength(0);
   });
@@ -249,8 +253,11 @@ describe('FR-PL-4', () => {
     await screen.findByText('暂无说法');
     await openSettings();
     expect(screen.getByText(`不查询名单（${SKIP_MAX}/${SKIP_MAX}）`)).toBeInTheDocument();
-    fireEvent.change(screen.getByRole('textbox', { name: '添加域名' }), { target: { value: 'new.example' } });
-    fireEvent.click(screen.getByRole('button', { name: /^添\s?加$/ }));
+    const box = screen.getByRole('textbox', { name: '添加域名' });
+    fireEvent.change(box, { target: { value: 'new.example' } });
+    // Look for 「添加」 next to the input, not in the whole drawer: the first role query over the 200 rows and their
+    // 「移除」 buttons costs about 0.8 s, which is most of this test.
+    fireEvent.click(within(box.parentElement!).getByRole('button', { name: /^添\s?加$/ }));
     expect(await screen.findByRole('alert')).toHaveTextContent('名单已满');
     expect(JSON.parse((await t.local.get(SETTINGS_KEY))!).skip_domains).toHaveLength(SKIP_MAX);
   });

@@ -66,6 +66,12 @@ npm run lint && npm run typecheck && npm test && npm run build   # load dist/ as
 VITE_API_BASE_URL=http://localhost:4010 VITE_WEB_BASE_URL=http://localhost:5173 npm run build
 ```
 
+Test speed: `src/test/setup.ts` has the same unbounded nwsapi selector cache as `web/` (see `web/README.md`). Tests of
+the 3-second lookup limit and the 1-second settings wait use `fakeClock()` from `src/test/clock.ts` (fake timers that
+still advance with real time, `performance` included) and jump ahead instead of sleeping. A role query over a long
+list (the 200-entry skip list) is scoped with `within(...)` to the part of the panel it needs. Keep every test under
+1 s locally (`npx vitest run --reporter=verbose`); raising a timeout is not a fix.
+
 The API is cross-origin for an extension page. Without `host_permissions` it is reachable only when the server
 sends CORS headers for the extension origin; the Prism mock (`make mock`) does, the Go server behind Nginx does not
 yet (CI-C-006).
