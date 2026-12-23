@@ -10,6 +10,7 @@ import {
   MSG_UNAVAILABLE,
   REUSE_MS,
   cachedLookup,
+  clearLookupRecords,
   forgetLookup,
   prepareLookup,
   runLookup,
@@ -124,5 +125,61 @@ describe('FR-PL-1', () => {
     expect(await cachedLookup(s, undefined, 'https://example.com/a', 1001)).toBeNull();
     await forgetLookup(s, 3);
     expect(await cachedLookup(s, 3, 'https://example.com/a', 1001)).toBeNull();
+  });
+});
+
+describe('FR-PL-4', () => {
+  const page = { url: 'https://www.example.com/news/1?id=2', title: 't', snippet: 's' };
+
+  it('E12 full-URL lookup off: no url, only domain_hash, title and snippet; the URL cannot be bound', async () => {
+    const p = await prepareLookup(page, { full_url_lookup: false, skip_domains: [] });
+    if (!p.ok) throw new Error('expected ok');
+    expect(p.request).toEqual({ domain_hash: await domainHash('example.com'), title: 't', snippet: 's' });
+    expect(JSON.stringify(p.request)).not.toContain('example.com');
+    expect(p.bindUrl).toBeNull();
+    expect(p.withheld).toBe('setting');
+  });
+
+  it('full-URL lookup on (the default) sends the URL', async () => {
+    const p = await prepareLookup(page, { full_url_lookup: true, skip_domains: [] });
+    if (!p.ok) throw new Error('expected ok');
+    expect(p.request.url).toBe(page.url);
+    expect(p.withheld).toBeNull();
+    expect(p.host).toBe('example.com');
+  });
+
+  it('E11 a host on the skip list, or a subdomain of one, gives no request', async () => {
+    const skipped = { ok: false, reason: 'skipped' };
+    expect(await prepareLookup(page, { full_url_lookup: true, skip_domains: ['example.com'] })).toEqual(
+      skipped,
+    );
+    const sub = { ...page, url: 'https://a.b.example.com/' };
+    expect(await prepareLookup(sub, { full_url_lookup: true, skip_domains: ['example.com'] })).toEqual(
+      skipped,
+    );
+    const other = await prepareLookup(page, { full_url_lookup: true, skip_domains: ['other.example'] });
+    expect(other.ok).toBe(true);
+  });
+
+  it('E11 a URL too long to send is still checked against the skip list by its host', async () => {
+    const long = { ...page, url: `https://example.com/a?q=${'x'.repeat(2100)}` };
+    expect(await prepareLookup(long, { full_url_lookup: true, skip_domains: ['example.com'] })).toEqual({
+      ok: false,
+      reason: 'skipped',
+    });
+  });
+
+  it('「清除查询记录」 drops the reused results of every tab, the anon_id and the telemetry session', async () => {
+    const cache = memoryStore({ other: 'keep' });
+    await storeLookup(cache, 1, 'k1', lookup({}));
+    await storeLookup(cache, 2, 'k2', lookup({}));
+    const local = memoryStore({ 'yt.anon_id': 'a', 'yt.refresh_token': 'rt' });
+    const telemetry = { reset: vi.fn() };
+    const resetAnonId = vi.fn(async (s: typeof local) => s.remove('yt.anon_id'));
+    await clearLookupRecords({ cache, local, telemetry, resetAnonId });
+    expect(await cache.keys()).toEqual(['other']);
+    expect(telemetry.reset).toHaveBeenCalledTimes(1);
+    expect(await local.get('yt.anon_id')).toBeNull();
+    expect(await local.get('yt.refresh_token')).toBe('rt'); // the session is not touched
   });
 });

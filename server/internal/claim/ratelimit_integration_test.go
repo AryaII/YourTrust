@@ -96,3 +96,25 @@ func TestNfrSec_PresignRateLimit_SharedAcrossInstances_Integration(t *testing.T)
 	require.LessOrEqual(t, ttl, time.Hour)
 	t.Cleanup(func() { _ = rdb.Del(context.Background(), key).Err() })
 }
+
+// TestNfrSec_LimiterLateTimestamp_Integration: the Redis script never answers a wait longer than the window, also for
+// a request whose time is before the oldest admitted one (its clock was read before the other request ran the script).
+func TestNfrSec_LimiterLateTimestamp_Integration(t *testing.T) {
+	rdb, n := testenv.Redis(t)
+	if rdb == nil {
+		t.Skip("YT_TEST_REDIS_ADDR not set")
+	}
+	ctx := context.Background()
+	subject := ids.NewULID()
+	t.Cleanup(func() { _ = rdb.Del(context.Background(), n.RedisKey("rl", "late", subject)).Err() })
+	t0 := time.Now().UTC()
+	clk := &setClock{t: t0}
+	l := &Limiter{Redis: rdb, NS: n, Clock: clk}
+	ok, _ := l.Allow(ctx, "late", subject, 1, time.Minute)
+	require.True(t, ok)
+	clk.t = t0.Add(-500 * time.Millisecond)
+	ok, wait := l.Allow(ctx, "late", subject, 1, time.Minute)
+	require.False(t, ok)
+	require.Equal(t, time.Minute, wait)
+	require.Equal(t, "60", RetryAfter(wait))
+}
