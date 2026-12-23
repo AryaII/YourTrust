@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -224,4 +225,51 @@ func TestNfrSec_PresignRateLimit_InProcessParallel(t *testing.T) {
 	require.Equal(t, int64(15), ok.Load())
 	require.Equal(t, int64(35), limited.Load())
 	require.Equal(t, int64(15), up.n.Load())
+}
+
+// TestNfrSec_LimiterFallbackPerAction: during a Redis outage each action has its own in-process map and cap. Filling
+// one action with memWindowMax subjects (many client addresses on login) refuses new subjects of that action only;
+// presign for a new user is still admitted (review finding on the NFR-SEC PR).
+func TestNfrSec_LimiterFallbackPerAction(t *testing.T) {
+	ctx := context.Background()
+	l := &Limiter{Clock: clock.NewFake(time.Now().UTC())}
+	for i := range memWindowMax {
+		ok, _ := l.Allow(ctx, "login_ip", strconv.Itoa(i), 10, time.Minute)
+		require.True(t, ok)
+	}
+	ok, _ := l.Allow(ctx, "login_ip", "one-more", 10, time.Minute)
+	require.False(t, ok, "the login map is full")
+	ok, _ = l.Allow(ctx, "presign", ids.NewULID(), PresignPerHour, time.Hour)
+	require.True(t, ok, "another action is not affected")
+}
+
+// setClock is a clock whose time the test sets directly, also backwards.
+type setClock struct{ t time.Time }
+
+func (c *setClock) Now() time.Time { return c.t }
+
+// TestNfrSec_LimiterLateTimestamp: Allow reads the clock before the in-process window takes its lock, so parallel
+// requests can reach the window out of order. A request carrying a time before the last admitted one is treated as
+// arriving at that later time: its wait is never longer than the window (Retry-After was 61 on a one-minute window
+// in TestNfrSec_RegisterLoginIPLimitRedisDown_Integration), and the list stays ordered.
+func TestNfrSec_LimiterLateTimestamp(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 23, 0, 0, 10, 0, time.UTC)
+	clk := &setClock{t: t0}
+	l := &Limiter{Clock: clk} // no Redis: the in-process window, limit 4 → 2 (FallbackLimit)
+	ok, _ := l.Allow(ctx, "a", "s", 4, time.Minute)
+	require.True(t, ok)
+	clk.t = t0.Add(-500 * time.Millisecond) // read before the first request, admitted after it
+	ok, _ = l.Allow(ctx, "a", "s", 4, time.Minute)
+	require.True(t, ok)
+	ok, wait := l.Allow(ctx, "a", "s", 4, time.Minute)
+	require.False(t, ok)
+	require.Equal(t, time.Minute, wait)
+	require.Equal(t, "60", RetryAfter(wait))
+
+	clk.t = t0.Add(time.Minute) // both admissions count as t0: both leave the window now
+	for i := range 2 {
+		ok, _ = l.Allow(ctx, "a", "s", 4, time.Minute)
+		require.True(t, ok, "#%d", i+1)
+	}
 }

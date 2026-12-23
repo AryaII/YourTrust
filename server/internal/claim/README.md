@@ -97,7 +97,12 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   until the oldest link leaves the window). Only a request that would get a link counts (not a 400 body or a 503 store).
   Redis absent or failing: an in-process window with half the limit (15, per instance; architecture 11.3, stricter on
   writes; each entry keeps its own window; the warning is logged at most once a minute; a request whose client has
-  gone is refused and not counted). The slot is taken before signing. The limiter is generic (`Allow(action, subject, limit, window)`); CI-B-007 proposes moving it to `platform/`
+  gone is refused and not counted). The slot is taken before signing. `Allow` reads the clock before the window's lock
+  (or the Redis round trip), so parallel requests can arrive out of order: the in-process window treats a time before
+  its last admission as that later time, and the script caps the wait at one window (`TestNfrSec_LimiterLateTimestamp*`;
+  before, `Retry-After` could be 61 on a one-minute window). `cmd/api` also gives a `Limiter` to module account for the
+  register/login limit per address (NFR-SEC). The in-process fallback keeps one map per action, each capped at
+  `memWindowMax`, so many addresses on login cannot fill it and refuse presign (`TestNfrSec_LimiterFallbackPerAction`). The limiter is generic (`Allow(action, subject, limit, window)`); CI-B-007 proposes moving it to `platform/`
   so votes and page binding use the same one.
 - **Page binding** (`bind.go`, FR-PL-5, architecture 9.6 step 5): body → config (`lookup.strip_params`,
   `lookup.bind_per_hour`, read before anything else) → claim check and "pair already bound?" on pool reads (404/409
