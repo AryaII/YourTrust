@@ -163,9 +163,10 @@ def page_text_hash(title: str, snippet: str | None) -> str:
 
 
 def cache_key(url_hash: str, candidate_ids: Sequence[str], title: str, snippet: str | None) -> str:
-    """sha256(url_hash + sorted candidate ids + sha256(title + snippet)) (contract, CI-D-004 (5)). Ids are sorted: the
-    same set in another order is the same question. url_hash is 64 hex characters, ULIDs and the page hash have fixed
-    lengths, so the concatenation is unambiguous."""
+    """sha256(url_hash + sorted candidate ids + sha256(title + snippet)) (owner decision CI-D-004 (5); the key text in
+    api/ai-service.openapi.yaml is still the old one until the owner's next contract PR). Ids are sorted: the same set
+    in another order is the same question. url_hash is 64 hex characters, ULIDs and the page hash have fixed lengths,
+    so the concatenation is unambiguous."""
     raw = url_hash + "".join(sorted(candidate_ids)) + page_text_hash(title, snippet)
     return hashlib.sha256(raw.encode("ascii")).hexdigest()
 
