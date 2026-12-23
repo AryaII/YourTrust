@@ -40,6 +40,13 @@ class Settings(BaseModel):
     input_max_chars: int = Field(default=12000, ge=1)  # YT_AI_INPUT_MAX_CHARS: cap for all untrusted text of a task
     daily_budget_precheck: int = Field(default=500_000, ge=0)  # YT_AI_DAILY_BUDGET_PRECHECK: tokens in+out per day
     daily_budget_summary: int = Field(default=500_000, ge=0)  # YT_AI_DAILY_BUDGET_SUMMARY: tokens in+out per day
+    # FR-PL-6 "AI 帮我判断" (synchronous HTTP, yt_ai/judge.py). The Go server's client timeout is 8 s
+    # (api/ai-service.openapi.yaml), architecture §9 says 3 s: the default answers `timeout` before either (CI-D-004).
+    judge_timeout_s: float = Field(default=2.5, gt=0, lt=8)  # YT_AI_JUDGE_TIMEOUT_S: call + repair, wall time
+    judge_max_output_tokens: int = Field(default=256, ge=1)  # YT_AI_JUDGE_MAX_OUTPUT_TOKENS
+    daily_budget_judge: int = Field(default=500_000, ge=0)  # YT_AI_DAILY_BUDGET_JUDGE: tokens in+out per day
+    judge_cache_ttl_s: float = Field(default=86_400.0, ge=0, le=604_800)  # YT_AI_JUDGE_CACHE_TTL_S: 24 h; 0 = off
+    judge_cache_size: int = Field(default=10_000, ge=0)  # YT_AI_JUDGE_CACHE_SIZE: entries; 0 = no cache
     # Search (architecture §10.4; PR 4). Not wired into a task yet: the verify agent (FR-BT-11) is P2.
     search_primary: str = "fake"  # YT_AI_SEARCH_PRIMARY: fake | tavily | serper (production: tavily)
     search_fallback: str = ""  # YT_AI_SEARCH_FALLBACK: "" (none) | fake | tavily | serper (production: serper)
@@ -153,6 +160,11 @@ def load(env: Mapping[str, str] | None = None) -> Settings:
         input_max_chars=_int(e, "YT_AI_INPUT_MAX_CHARS", 12000),
         daily_budget_precheck=_int(e, "YT_AI_DAILY_BUDGET_PRECHECK", 500_000),
         daily_budget_summary=_int(e, "YT_AI_DAILY_BUDGET_SUMMARY", 500_000),
+        judge_timeout_s=_float(e, "YT_AI_JUDGE_TIMEOUT_S", 2.5),
+        judge_max_output_tokens=_int(e, "YT_AI_JUDGE_MAX_OUTPUT_TOKENS", 256),
+        daily_budget_judge=_int(e, "YT_AI_DAILY_BUDGET_JUDGE", 500_000),
+        judge_cache_ttl_s=_float(e, "YT_AI_JUDGE_CACHE_TTL_S", 86_400.0),
+        judge_cache_size=_int(e, "YT_AI_JUDGE_CACHE_SIZE", 10_000),
         search_primary=e.get("YT_AI_SEARCH_PRIMARY", "fake").strip(),
         search_fallback=e.get("YT_AI_SEARCH_FALLBACK", "").strip(),
         # Stripped: a blank key must read as "not configured" (straight to the fallback), and a trailing newline

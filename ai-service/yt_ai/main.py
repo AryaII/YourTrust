@@ -19,6 +19,8 @@ from .content import ContentSource, UnconfiguredContentSource
 from .content_http import HttpContentSource
 from .engine import Handler, TaskEngine
 from .events import EventValidator
+from .judge import Candidate as JudgeCandidate
+from .judge import JudgeInput, SameClaimJudge
 from .providers import Provider, from_settings
 from .publisher import KafkaPublisher, Publisher
 from .tasks.precheck import handle_precheck
@@ -87,6 +89,7 @@ def create_app(
             log.warning("content source not configured: tasks will fail with INPUT_UNAVAILABLE")
             content = UnconfiguredContentSource()
     app.state.content = content
+    app.state.judge = SameClaimJudge(s, app.state.provider)
     app.state.engine = TaskEngine(
         s,
         validator,
@@ -110,10 +113,17 @@ def create_app(
         return JSONResponse({"ok": ok, "checks": checks}, status_code=200 if ok else 503)
 
     @app.post("/v1/judge-same-claim", dependencies=[Depends(require_internal_token)])
-    async def judge_same_claim(_: JudgeRequest) -> JSONResponse:
-        # FR-PL-6 is P1 (agent D). Until then the endpoint answers like a model that is down; the Go server maps it
-        # to `unavailable` and the lookup result is never blocked.
-        return JSONResponse({"code": "MODEL_UNAVAILABLE"}, status_code=503)
+    async def judge_same_claim(req: JudgeRequest) -> JSONResponse:
+        # FR-PL-6, E15: advice only, never binds. Outcomes and rules: yt_ai/judge.py.
+        ans = await app.state.judge.judge(
+            JudgeInput(
+                title=req.title,
+                snippet=req.snippet,
+                url_hash=req.url_hash,
+                candidates=[JudgeCandidate(c.id, c.title, c.evidence_digest) for c in req.candidates],
+            )
+        )
+        return JSONResponse(ans.body, status_code=ans.status)
 
     return app
 

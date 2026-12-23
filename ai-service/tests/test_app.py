@@ -47,10 +47,12 @@ def test_internal_token_unset_fails_closed() -> None:
     assert r.status_code == 401
 
 
-def test_judge_stub_answers_model_unavailable(client: TestClient) -> None:
-    r = client.post("/v1/judge-same-claim", json=JUDGE_BODY, headers={"X-Internal-Token": TOKEN})
-    assert r.status_code == 503
-    assert r.json() == {"code": "MODEL_UNAVAILABLE"}
+def test_fr_pl_6_app_wires_the_judge_to_the_configured_provider(client: TestClient) -> None:
+    from yt_ai.judge import SameClaimJudge
+
+    judge = client.app.state.judge  # type: ignore[attr-defined]
+    assert isinstance(judge, SameClaimJudge)
+    assert judge._provider is client.app.state.provider  # type: ignore[attr-defined]
 
 
 def test_judge_validates_body(client: TestClient) -> None:

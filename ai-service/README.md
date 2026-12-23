@@ -5,7 +5,8 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
 
 | Path | What |
 |---|---|
-| `yt_ai/main.py` | app factory: `/healthz`, `/readyz`, `/v1/judge-same-claim` (stub: 503 `MODEL_UNAVAILABLE` until FR-PL-6) |
+| `yt_ai/main.py` | app factory: `/healthz`, `/readyz`, `/v1/judge-same-claim` (FR-PL-6, below) |
+| `yt_ai/judge.py` | FR-PL-6 same-claim judge: prompt constants (`PROMPT_VERSION`), output check, budget, 24 h cache, single flight (below) |
 | `yt_ai/auth.py` | `X-Internal-Token` check (`AI_SERVICE_TOKEN`), constant-time compare, fails closed when unset |
 | `yt_ai/providers/` | `Provider` interface (`base.py`), `FakeProvider` (deterministic, tests), `QwenProvider` / `AnthropicProvider` stubs (no network) |
 | `yt_ai/engine.py` | task engine: dispatch, bounded pool, retry, commit watermark, DLQ, UUIDv5 event ids, duplicate cache (below) |
@@ -103,6 +104,29 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
   whether to request a summary. ai-service dedupes only by `task_id` (in-process cache plus UUIDv5 `event_id`).
 - No HTTP route returns a summary (E58 is Go's 403); E57 (model down) → `MODEL_UNAVAILABLE` + DLQ like E54.
 - Prompt change: bump `PROMPT_VERSION`, update the hashes in `tests/test_summary.py` and write a journal line.
+
+## Same-claim judge (FR-PL-6, `POST /v1/judge-same-claim`, E15)
+
+- Synchronous: the Go route `POST /claims/lookup/judge` (B) calls it while the user waits. Advice only, never binds.
+- Request (`api/ai-service.openapi.yaml`): page `title`, `snippet`, optional `url_hash`, 1–3 candidates (`id`, `title`,
+  `evidence_digest`); body beyond the contract → 422, no model call. All texts are untrusted and go only into `data`.
+- The model never sees or writes an id: it answers `{"match": 0..n, "reason": ≤200 chars}` and code maps `match` to
+  the candidate id (0 → `null`), so an injected or invented id can never come back. Invalid → one repair call
+  (constant instructions, same data, never the bad output).
+- Answers: 200 `ok`; 200 `timeout` when call + repair exceed `YT_AI_JUDGE_TIMEOUT_S` (default 2.5 s, must be < 8 s,
+  the server's client timeout); 200 `unavailable` when the output is still invalid after the repair; 503
+  `BUDGET_EXHAUSTED` (daily `YT_AI_DAILY_BUDGET_JUDGE` used up, no call); 503 `MODEL_UNAVAILABLE` (provider error,
+  no retry: the user is waiting). The Go side maps every non-`ok` to 「暂不可用」 (E15).
+- Cache: in memory, per process, `sha256(url_hash + sorted candidate ids)`, `YT_AI_JUDGE_CACHE_TTL_S` (24 h), LRU
+  `YT_AI_JUDGE_CACHE_SIZE`; only `ok` answers, only with `url_hash`; a hit reports 0 tokens. Identical concurrent
+  requests share one model call (a caller that disconnects does not cancel it). Risk: title and snippet are not in
+  the key, so one user's manipulated answer reaches others for 24 h (CI-D-004 (5); `YT_AI_JUDGE_CACHE_SIZE=0` = off).
+- Budget: a call cancelled by the time limit is charged a ceiling (prompt characters + output cap). An unexpected
+  error answers 503 `MODEL_UNAVAILABLE`, never 500. A `reason` containing a link is invalid (code rule).
+- Logs: outcome, cache hit/miss, candidate count, model, tokens, latency. Never url_hash, title, snippet or output.
+- Variables: `YT_AI_JUDGE_TIMEOUT_S`, `YT_AI_JUDGE_MAX_OUTPUT_TOKENS`, `YT_AI_DAILY_BUDGET_JUDGE`,
+  `YT_AI_JUDGE_CACHE_TTL_S`, `YT_AI_JUDGE_CACHE_SIZE`.
+- Prompt change: bump `PROMPT_VERSION`, update the hashes in `tests/test_judge.py` and write a journal line.
 
 ## Search adapter (architecture §10.4; not wired into a task yet, the verify agent FR-BT-11 is P2)
 
