@@ -15,6 +15,8 @@ from typing import Any
 import pytest
 
 from yt_ai.content import PrecheckInput
+from yt_ai.providers import FAKE_ANSWERS
+from yt_ai.tasks.summary import count_note
 
 from . import test_e2e_stack as e2e
 
@@ -31,6 +33,9 @@ class Stub:
         self.idempotency_keys: list[str] = []
         self.fail_topup = False
         self.registrations = 0
+        self.creators: dict[str, str] = {}  # claim id -> creator token
+        self.voters: set[tuple[str, str]] = set()  # (claim id, token) with a credibility vote
+        self.summary_asked: dict[str, float] = {}  # claim id -> when the first read asked for a summary
 
     def ulid(self) -> str:
         self.n += 1
@@ -80,11 +85,16 @@ def handler(st: Stub) -> type[BaseHTTPRequestHandler]:
             if self.path == "/api/v1/claims":
                 c = st.ulid()
                 st.claims[c] = []
+                st.creators[c] = self.headers.get("Authorization", "")
                 return self.send(201, {"claim": {"id": c}})
             if self.path == "/api/v1/bounties":
                 bid = st.ulid()
                 st.bounties[bid] = {"req": b["acceptance_criteria"], "mode": b["mode"]}
                 return self.send(201, {"bounty": {"id": bid}})
+            if p[-1] == "votes":
+                assert b == {"kind": "credibility", "value": "credible"}
+                st.voters.add((p[-2], self.headers.get("Authorization", "")))
+                return self.send(200, {})
             if p[-1] == "take":
                 return self.send(200, {})
             if p[-1] == "submit":
@@ -110,6 +120,18 @@ def handler(st: Stub) -> type[BaseHTTPRequestHandler]:
                         "submissions": [{"id": bt["sub"], "precheck_status": status}],
                     },
                 )
+            if path.startswith("/api/v1/claims/") and p[-1] == "ai-summary":
+                c, who = p[-2], self.headers.get("Authorization", "")
+                if (c, who) not in st.voters and st.creators[c] != who:
+                    return self.send(403, {"code": "VOTE_REQUIRED_FOR_SUMMARY", "message": "x"})
+                asked = st.summary_asked.setdefault(c, time.monotonic())
+                if time.monotonic() - asked < st.delay:
+                    return self.send(503, {"code": "AI_UNAVAILABLE", "message": "x"})
+                n = len(st.claims[c])
+                text = count_note(n) + FAKE_ANSWERS["summary"]["summary"]
+                out = {"claim_id": c, "summary": text, "generated_at": "2026-12-23T00:00:00Z", "evidence_count": n,
+                       "model": "fake-1"}  # fmt: skip
+                return self.send(200, out)
             if path.startswith("/internal/ai/"):
                 if self.headers.get("X-Internal-Token") != TOKEN:
                     return self.send(401, {"code": "UNAUTHORIZED", "message": "token"})
@@ -160,7 +182,7 @@ def stub(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stub]:
 def test_e2e_script_passes_against_a_contract_stub(stub: Stub, capsys: pytest.CaptureFixture[str]) -> None:
     assert e2e.main() == 0
     out = capsys.readouterr().out
-    assert "6 passed, 0 failed" in out
+    assert "7 passed, 0 failed" in out
     assert TOKEN not in out
     assert all(8 <= len(k) <= 64 for k in stub.idempotency_keys)  # conventions §6 on every POST
     (bt,) = stub.bounties.values()  # seeded once per run, shared by every check
@@ -173,7 +195,7 @@ def test_e2e_script_reports_a_skipped_precheck(stub: Stub, capsys: pytest.Captur
     assert e2e.main() == 1
     out = capsys.readouterr().out
     assert "FAIL test_fr_bt_5_e2e_submission_prechecked_through_kafka" in out and "'skipped'" in out
-    assert "5 passed, 1 failed" in out
+    assert "6 passed, 1 failed" in out
 
 
 def test_e2e_contract_hash_oracle_matches_the_contract_text() -> None:
@@ -188,8 +210,8 @@ def test_e2e_script_seeds_once_even_when_seeding_fails(stub: Stub, capsys: pytes
     stub.fail_topup = True
     assert e2e.main() == 1
     out = capsys.readouterr().out
-    assert "0 passed, 6 failed" in out
-    assert out.count("seeding failed earlier") == 5
+    assert "0 passed, 7 failed" in out
+    assert out.count("seeding failed earlier") == 6
     assert stub.registrations == 2
 
 

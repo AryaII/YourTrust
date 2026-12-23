@@ -39,6 +39,8 @@ import httpx
 from yt_ai import config
 from yt_ai.content import ContentChanged, ContentUnavailable, EvidenceItem, PrecheckInput, PrecheckItem
 from yt_ai.content_http import HttpContentSource
+from yt_ai.providers import FAKE_ANSWERS
+from yt_ai.tasks.summary import count_note
 
 try:  # the ai-service image has no pytest: the file must also import without it
     import pytest
@@ -245,12 +247,12 @@ def test_fr_bt_5_e2e_submission_prechecked_through_kafka() -> None:
         time.sleep(POLL_S)
     assert last == ("pending_acceptance", "pass"), (
         f"bounty status/precheck_status = {last} after {WAIT_S:.0f} s; 'skipped' means ai.task_failed (see the "
-        "ai-service log for the error_code; INVALID_OUTPUT: ai-service did not get YT_ENV=dev, CI-D-006), "
+        "ai-service log for the error_code; INVALID_OUTPUT: ai-service did not get YT_ENV=dev, CI-D-005), "
         "('ai_precheck', 'pending') means a hop is down (worker, ai-service)"
     )
 
 
-# ── FR-PL-3 (content half; nothing in Go requests a summary yet) ────────────────────────────────────────────────────
+# ── FR-PL-3 ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 def test_fr_pl_3_e2e_evidence_snapshot_from_the_real_route() -> None:
     seed = seeded()
     a = api()
@@ -277,6 +279,39 @@ def test_fr_pl_3_e2e_evidence_snapshot_from_the_real_route() -> None:
         pass
     else:
         raise AssertionError("a stale evidence_hash must raise ContentChanged (409)")
+
+
+def test_fr_pl_3_e2e_summary_after_vote_through_kafka() -> None:
+    """E58 then E57 → 200: no vote → 403 with no summary; after a credibility vote the first read asks for a summary
+    (503 AI_UNAVAILABLE) and, once ai.summary_requested → ai-service → ai.summary_completed → ai-result-handler has
+    run, the read answers 200 with the fake model's summary behind the code's count note (2 items < 3)."""
+    seed = seeded()
+    a = api()
+    claim_id = a.claim(seed.poster_token, "端到端总结")
+    for item in SUBMITTED:
+        body = {"stance": item.stance, "body": item.body, "source_url": item.source_url}
+        a.call("POST", f"/api/v1/claims/{claim_id}/evidences", seed.poster_token, body, want=201)
+    path = f"/api/v1/claims/{claim_id}/ai-summary"
+    r = a.http.get(a.base + path, headers={"Authorization": "Bearer " + seed.taker_token})
+    assert (r.status_code, _error_code(r)) == (403, "VOTE_REQUIRED_FOR_SUMMARY"), f"before voting: {r.status_code}"
+    assert "summary" not in r.json(), "E58: a 403 carries no summary"
+    vote = {"kind": "credibility", "value": "credible"}
+    a.call("POST", f"/api/v1/claims/{claim_id}/votes", seed.taker_token, vote)
+
+    deadline = time.monotonic() + WAIT_S
+    seen: list[int] = []
+    while time.monotonic() < deadline:
+        r = a.http.get(a.base + path, headers={"Authorization": "Bearer " + seed.taker_token})
+        seen.append(r.status_code)
+        if r.status_code == 200:
+            break
+        assert (r.status_code, _error_code(r)) == (503, "AI_UNAVAILABLE"), f"while waiting: {r.status_code}"
+        time.sleep(POLL_S)
+    assert seen[-1] == 200, f"no summary after {WAIT_S:.0f} s (503 throughout: a hop is down or the task failed)"
+    out = r.json()
+    want = count_note(2) + FAKE_ANSWERS["summary"]["summary"]
+    assert out["claim_id"] == claim_id and out["evidence_count"] == 2, "claim_id or evidence_count differs"
+    assert out["summary"] == want, f"summary differs ({len(out['summary'])} chars, expected {len(want)})"
 
 
 def test_fr_pl_3_e2e_claim_without_evidence_is_an_empty_snapshot() -> None:

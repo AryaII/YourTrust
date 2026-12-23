@@ -68,7 +68,7 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
   and validates every answer it sends; no test needs the Go server.
 - Logs: route, status, error type. Never the token or a body.
 
-## End-to-end check on the host (FR-BT-5, FR-PL-3 content half)
+## End-to-end check on the host (FR-BT-5, FR-PL-3)
 
 `tests/test_e2e_stack.py` runs against the real compose stack: it seeds two users, a mock top-up, a claim, a human
 bounty, a take and a submission through the public API, then (1) reads the submission with the real
@@ -76,7 +76,9 @@ bounty, a take and a submission through the public API, then (1) reads the submi
 `ContentUnavailable`), (2) waits until the bounty is `pending_acceptance` with `precheck_status = pass` (outbox →
 relay → ai-task-dispatcher → ai-service with the fake model → Go result handler, B7 → B9), and (3) reads an evidence
 snapshot over `/internal/ai/evidence/…` (exact items in id order; a stale hash → `ContentChanged`; no evidence →
-empty list). The expected hash is computed in the test from the contract text as an oracle; ai-service never does.
+empty list), and (4) reads `getAiSummary` (a2, #87): 403 `VOTE_REQUIRED_FOR_SUMMARY` before a credibility vote (E58),
+then 503 `AI_UNAVAILABLE` until `ai.summary_requested` → ai-service → `ai.summary_completed` → ai-result-handler has
+run, then 200 with `count_note(2)` + the fake summary and `evidence_count` 2. The expected hash is computed in the test from the contract text as an oracle; ai-service never does.
 
 `server:8080` is not published and Nginx answers 404 for `/internal/`, so the check runs in a one-off ai-service
 container on the compose network (same `AI_SERVICE_TOKEN` and `YT_AI_CONTENT_BASE_URL` as the service; the image has
@@ -89,8 +91,8 @@ docker compose run --rm --no-deps -e YT_E2E=1 -v "$PWD/ai-service/tests:/e2e:ro"
   python /e2e/test_e2e_stack.py
 ```
 
-Expected: six `PASS test_fr_…_e2e_…` lines, then `6 passed, 0 failed`, exit code 0. `YT_E2E_WAIT_S` (default 90)
-bounds the wait in (2). A `FAIL` names the step and the HTTP status or error code, never a body or the token:
+Expected: seven `PASS test_fr_…_e2e_…` lines, then `7 passed, 0 failed`, exit code 0. `YT_E2E_WAIT_S` (default 90)
+bounds the waits in (2) and (4). A `FAIL` names the step and the HTTP status or error code, never a body or the token:
 `('pending_acceptance', 'skipped')` means ai-service published `ai.task_failed` (`docker compose logs ai-service`
 shows the `error_code`); `('ai_precheck', 'pending')` means a hop is down (`docker compose logs worker ai-service`).
 `tests/test_e2e_stack_selftest.py` runs the same script against a stub of both APIs in CI. The app's fake model
@@ -98,7 +100,7 @@ shows the `error_code`); `('ai_precheck', 'pending')` means a hop is down (`dock
 match") only when `YT_ENV` is exactly `dev` or `ci`; otherwise, unset included, it fails closed: every task ends
 `INVALID_OUTPUT` and Go degrades to manual (B9b), so a production deploy that forgets `YT_AI_PROVIDER` never passes
 pre-checks silently. A warning is logged at start whenever the fake is used. The ai-service container gets `YT_ENV`
-only after the compose line of CI-D-006; until then check (2) fails with `('pending_acceptance', 'skipped')`.
+only after the compose line of CI-D-005; until then check (2) fails with `('pending_acceptance', 'skipped')` and (4) with 503.
 
 ## Pre-check (FR-BT-5, `ai.precheck_requested` → `ai.precheck_completed`)
 

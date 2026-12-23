@@ -24,7 +24,7 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-# YT_ENV values in which the app's fake provider gives FAKE_ANSWERS (fail closed, CI-D-006).
+# YT_ENV values in which the app's fake provider gives FAKE_ANSWERS (fail closed, CI-D-005).
 FAKE_ANSWER_ENVS = frozenset({"dev", "ci"})
 
 # What the fake provider answers when the app runs with YT_AI_PROVIDER=fake and YT_ENV=dev|ci. Every answer is
