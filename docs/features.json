@@ -150,8 +150,31 @@
         "python": "test_fr_pl_4",
         "ts": "describe('FR-PL-4'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "f28ca84",
+        "tests": [
+          "extension/src/sidepanel/settings.test.tsx > FR-PL-4 > E11 a site on the skip list: the page is not read, no request and no lookup event",
+          "extension/src/sidepanel/settings.test.tsx > FR-PL-4 > E11 a subdomain of a listed site is skipped too, even when the reader returns the page",
+          "extension/src/sidepanel/deps.test.ts > FR-PL-4 > E11 a tab on the skip list is refused before anything is injected, so the page is not read",
+          "extension/src/lookup/lookup.test.ts > FR-PL-4 > E11 a host on the skip list, or a subdomain of one, gives no request",
+          "extension/src/lookup/lookup.test.ts > FR-PL-4 > E11 a URL too long to send is still checked against the skip list by its host",
+          "extension/src/sidepanel/settings.test.tsx > FR-PL-4 > E11 「不查询当前网站」 adds the host; the result leaves the screen and 「重新查询」 sends nothing",
+          "extension/src/sidepanel/settings.test.tsx > FR-PL-4 > E12 full-URL lookup off: the lookup has no url, only domain_hash; 「就是这条」 is disabled",
+          "extension/src/sidepanel/settings.test.tsx > FR-PL-4 > E12 signed in: the account setting is read before the lookup and wins over the local copy",
+          "extension/src/lookup/lookup.test.ts > FR-PL-4 > E12 full-URL lookup off: no url, only domain_hash, title and snippet; the URL cannot be bound",
+          "extension/src/sidepanel/settings.test.tsx > FR-PL-4 > a guest turns full-URL lookup off: saved on this device only, binding stops at once, the next lookup sends no url",
+          "extension/src/sidepanel/settings.test.tsx > FR-PL-4 > the skip list: typed domains are normalised; bad input, duplicates and a full list are refused; remove works",
+          "extension/src/sidepanel/settings.test.tsx > FR-PL-4 > a full list (200) shows 「名单已满」 and adds nothing",
+          "extension/src/sidepanel/settings.test.tsx > FR-PL-4 > signed in: a change is sent to the account (changed field only); a refusal shows the message and keeps the old value",
+          "extension/src/sidepanel/settings.test.tsx > FR-PL-4 > 「清除查询记录」: reused results, anon_id and the telemetry session are cleared; the guest id changes",
+          "extension/src/sidepanel/settings.test.tsx > FR-PL-4 > review 2: 「清除查询记录」 in one window makes another window drop the old anon_id and session",
+          "extension/src/settings/privacy.test.ts > FR-PL-4 > review 1: signing out, changing the settings as a guest and signing in again reads the account again",
+          "extension/src/sidepanel/settings.test.tsx > FR-PL-4 > E13 signed in, the account settings request hangs: the lookup still runs with the local copy, inside 3 s"
+        ],
+        "output": "cd extension && npx vitest run -t 'FR-PL-4' --reporter=verbose -> Tests 33 passed | 137 skipped (170); full suite: Test Files 7 passed (7), Tests 170 passed (170); lint, typecheck and build (check-build: ok) pass. API mocked at the fetch boundary against api/openapi.yaml types (getSettings, updateSettings, lookupClaims); not checked against the real server (CI-C-006). Open questions in CI-C-007.",
+        "journal": "docs/journal/entries/20261223-0559-c-frontend-privacy-settings.md"
+      }
     },
     {
       "id": "FR-PL-5",
