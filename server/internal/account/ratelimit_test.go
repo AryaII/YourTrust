@@ -3,6 +3,7 @@ package account
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,21 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
 )
 
+// testIPPerMinute is the auth.ip_per_minute value of these tests: not the seed (10), so a test passes only when the
+// number comes from config_params.
+const testIPPerMinute = 7
+
+// fakeParams serves config_params values from a map; a missing key is an error, as in params.Reader.
+type fakeParams map[string]int64
+
+func (p fakeParams) Int(_ context.Context, key string) (int64, error) {
+	n, ok := p[key]
+	if !ok {
+		return 0, fmt.Errorf("config_params %q missing", key)
+	}
+	return n, nil
+}
+
 // countingLimiter admits limit requests per (action, subject) and records what it was asked.
 type countingLimiter struct {
 	mu   sync.Mutex
@@ -26,7 +42,7 @@ type countingLimiter struct {
 func (l *countingLimiter) Allow(_ context.Context, action, subject string, limit int64, window time.Duration) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if window != time.Minute || limit != IPPerMinute {
+	if window != time.Minute || limit != testIPPerMinute {
 		panic("unexpected limit")
 	}
 	k := action + "|" + subject
@@ -38,15 +54,15 @@ func (l *countingLimiter) Allow(_ context.Context, action, subject string, limit
 	return true, 0
 }
 
-// TestNfrSec_RegisterLoginIPLimit: register and login each admit IPPerMinute (10) requests per client address in a
-// minute (PRD 13.3); the 11th gets 429 RATE_LIMITED "请求过于频繁，请稍后再试" with Retry-After in whole seconds,
-// rounded up. The refusal happens before the handler: the service here has no database, so a request that reached it
-// would panic (500 through Recovery). Another address and the other endpoint have their own count; refresh is not
-// limited here (Nginx limits it).
+// TestNfrSec_RegisterLoginIPLimit: register and login each admit auth.ip_per_minute requests per client address in a
+// minute (PRD 13.3, CI-B-011 (3): counted separately); one more gets 429 RATE_LIMITED "请求过于频繁，请稍后再试" with
+// Retry-After in whole seconds, rounded up. The refusal happens before the handler: the service here has no database,
+// so a request that reached it would panic (500 through Recovery). Another address and the other endpoint have their
+// own count; refresh is not limited here (Nginx limits it).
 func TestNfrSec_RegisterLoginIPLimit(t *testing.T) {
 	lim := &countingLimiter{n: map[string]int64{}}
 	e := httpx.NewEngine(logging.NewTo(&strings.Builder{}, "api-server", "error"))
-	h := &handlers{svc: &Service{}, ipLimit: lim}
+	h := &handlers{svc: &Service{}, ipLimit: lim, params: fakeParams{IPPerMinuteKey: testIPPerMinute}}
 	httpx.Mount(e, []httpx.Module{{Name: "account", Register: func(r *httpx.Routes) { h.routes(r, nil) }}})
 	send := func(path, addr string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
@@ -55,9 +71,9 @@ func TestNfrSec_RegisterLoginIPLimit(t *testing.T) {
 		e.ServeHTTP(w, r)
 		return w
 	}
-	// register first, then login from the same address: login still has its own 10
+	// register first, then login from the same address: login still has its own count
 	for _, path := range []string{"/api/v1/auth/register", "/api/v1/auth/login"} {
-		for i := 0; i < IPPerMinute; i++ {
+		for i := 0; i < testIPPerMinute; i++ {
 			w := send(path, "198.51.100.7:4000")
 			require.NotEqual(t, http.StatusTooManyRequests, w.Code, "%s #%d", path, i+1)
 		}

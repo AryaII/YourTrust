@@ -2,9 +2,7 @@ package account
 
 import (
 	"context"
-	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -175,106 +173,6 @@ func TestFR_AC_1_TokensMatchPlatformVerifier(t *testing.T) {
 	assert.Error(t, err, "other key")
 	_, err = (&Tokens{Clock: clk}).Issue(uid, "human", time.Minute, time.Hour)
 	assert.Error(t, err, "no key, no token")
-}
-
-// E40 with the in-process store (Redis down): the 5th failure locks for 15 minutes; the lock ends by itself.
-func TestFR_AC_1_E40_LoginGuardInProcess(t *testing.T) {
-	ctx := context.Background()
-	clk := clock.NewFake(time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC))
-	g := &LoginGuard{Clock: clk}
-	const limit, lock = 5, 15 * time.Minute
-
-	for i := int64(1); i <= 4; i++ {
-		n, _, locked := g.Begin(ctx, "u@x.cn", limit, lock)
-		require.False(t, locked)
-		require.Equal(t, i, n)
-		_, locked = g.Failed(ctx, "u@x.cn", n, limit, lock)
-		require.False(t, locked, "failure %d does not lock", i)
-	}
-	n, _, locked := g.Begin(ctx, "u@x.cn", limit, lock)
-	require.False(t, locked)
-	retry, locked := g.Failed(ctx, "u@x.cn", n, limit, lock)
-	require.True(t, locked, "5th failure locks")
-	assert.Equal(t, lock, retry)
-
-	clk.Advance(14 * time.Minute)
-	_, retry, locked = g.Begin(ctx, "u@x.cn", limit, lock)
-	require.True(t, locked)
-	assert.Equal(t, time.Minute, retry)
-	_, _, locked = g.Begin(ctx, "other@x.cn", limit, lock)
-	assert.False(t, locked, "other accounts are not affected")
-
-	clk.Advance(time.Minute)
-	n, _, locked = g.Begin(ctx, "u@x.cn", limit, lock)
-	require.False(t, locked, "unlocked after 15 minutes")
-	assert.Equal(t, int64(1), n, "count starts again")
-
-	g.Succeeded(ctx, "u@x.cn")
-	n, _, _ = g.Begin(ctx, "u@x.cn", limit, lock)
-	assert.Equal(t, int64(1), n, "a success clears the count")
-}
-
-// The in-process store is bounded: when full, new subjects are refused (locked) instead of growing the map, and
-// expired entries are swept at most once a minute.
-func TestFR_AC_1_E40_LoginGuardInProcessBounded(t *testing.T) {
-	ctx := context.Background()
-	clk := clock.NewFake(time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC))
-	g := &LoginGuard{Clock: clk}
-	const lock = 15 * time.Minute
-	_, _, locked := g.Begin(ctx, "first", 5, lock) // also sets the sweep time
-	require.False(t, locked)
-	m := g.memory()
-	for i := len(m.m); i < memMax; i++ {
-		m.m[strconv.Itoa(i)] = &memEntry{n: 1, windowUntil: clk.Now().Add(lock)}
-	}
-	_, retry, locked := g.Begin(ctx, "newcomer", 5, lock)
-	assert.True(t, locked, "full map: unknown subject refused")
-	assert.Equal(t, memSweepEvery, retry)
-	n, _, locked := g.Begin(ctx, "first", 5, lock)
-	assert.False(t, locked, "known subjects still work")
-	assert.Equal(t, int64(2), n)
-
-	clk.Advance(lock)
-	_, _, locked = g.Begin(ctx, "newcomer", 5, lock)
-	assert.False(t, locked, "after the window the sweep frees the map")
-	assert.Less(t, len(m.m), 10)
-}
-
-// Subjects are keyed with HMAC: the same subject under another key gives another Redis key.
-func TestFR_AC_1_E40_LoginGuardSubjectHMAC(t *testing.T) {
-	a := (&LoginGuard{Key: []byte("k1")}).hash("acct:13800000000")
-	b := (&LoginGuard{Key: []byte("k2")}).hash("acct:13800000000")
-	assert.Len(t, a, 32)
-	assert.NotEqual(t, a, b)
-	assert.NotContains(t, a, "13800000000")
-}
-
-// 50 parallel attempts on one account: exactly `limit` reach the password check.
-func TestFR_AC_1_E40_LoginGuardInProcessConcurrent(t *testing.T) {
-	g := &LoginGuard{Clock: clock.NewFake(time.Now())}
-	var admitted sync.Map
-	var wg sync.WaitGroup
-	count := 0
-	var mu sync.Mutex
-	for i := 0; i < 50; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			n, _, locked := g.Begin(context.Background(), "race@x.cn", 5, 15*time.Minute)
-			if !locked {
-				admitted.Store(n, true)
-				mu.Lock()
-				count++
-				mu.Unlock()
-			}
-		}()
-	}
-	wg.Wait()
-	assert.Equal(t, 5, count)
-	for i := int64(1); i <= 5; i++ {
-		_, ok := admitted.Load(i)
-		assert.True(t, ok, "attempt numbers 1..5 each given once")
-	}
 }
 
 func TestFR_AC_1_MaskContact(t *testing.T) {

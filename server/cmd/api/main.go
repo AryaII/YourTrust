@@ -62,15 +62,18 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 	gates := newGates(cfg, pool, rdb, nsp, clk, log)
 	verifier := gates.User
 	mats, uploads := materialStore(nsp, log)
+	// one sliding-window limiter for the per-address auth limits and the per-user vote limit (keys differ by action);
+	// module claim builds its own for its routes
+	limiter := &claim.Limiter{Redis: rdb, NS: nsp, Clock: clk, Log: log}
 	return modules(account.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log, JWTSecret: []byte(cfg.JWTSecret),
-		IPLimit: &claim.Limiter{Redis: rdb, NS: nsp, Clock: clk, Log: log},
+		IPLimit: limiter,
 	}, claim.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Users: account.Directory{}, Votes: claimVotes{},
 		Materials: mats, Uploads: uploads,
 	}, vote.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Claims: voteClaims{},
-		Pages: votePages{claim.PageCache{Redis: rdb, NS: nsp, Log: log}},
+		Pages: votePages{claim.PageCache{Redis: rdb, NS: nsp, Log: log}}, Limit: limiter,
 	}, lookup.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Claims: claim.LookupReader{Pool: pool},
 	}, ledger.Deps{

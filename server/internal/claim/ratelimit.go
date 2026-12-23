@@ -62,6 +62,12 @@ redis.call('PEXPIRE', KEYS[1], window)
 return {1, 0}
 `)
 
+// limiterRedisTimeout bounds the wait for the Lua script (boundedRedis). castVote and createComment call Allow inside
+// their idempotency transaction, so a slow Redis must not hold a pool connection for the client's 3 s read timeout; a
+// call that takes longer falls back to the in-process window (stricter), and if it still lands in Redis later the
+// request has been counted twice, which only errs on the strict side.
+const limiterRedisTimeout = 200 * time.Millisecond
+
 // Allow admits one request of subject for action, or refuses it with the time until a slot frees up. A request whose
 // context is done (the client left) is refused and counted nowhere.
 func (l *Limiter) Allow(ctx context.Context, action, subject string, limit int64, window time.Duration) (bool, time.Duration) {
@@ -71,8 +77,15 @@ func (l *Limiter) Allow(ctx context.Context, action, subject string, limit int64
 	now := l.Clock.Now()
 	if l.Redis != nil {
 		key := l.NS.RedisKey("rl", action, subject)
-		res, err := slidingScript.Run(ctx, l.Redis, []string{key},
-			now.UnixMilli(), window.Milliseconds(), limit, ids.NewULID()).Int64Slice()
+		var res []int64
+		err := boundedRedis(ctx, limiterRedisTimeout, func(ctx context.Context) error {
+			r, err := slidingScript.Run(ctx, l.Redis, []string{key},
+				now.UnixMilli(), window.Milliseconds(), limit, ids.NewULID()).Int64Slice()
+			if err == nil {
+				res = r
+			}
+			return err
+		})
 		if err == nil && len(res) == 2 {
 			return res[0] == 1, time.Duration(res[1]) * time.Millisecond
 		}

@@ -25,25 +25,32 @@ Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module
   whatever `auth.access_ttl_minutes` says). Refresh: `aud=refresh`, 7 days (`auth.refresh_ttl_days`), own `jti`.
 - **Revocation**: key `NS.RedisKey("jwt","revoked",jti)` (the key `auth.JWT` reads), TTL = remaining token life.
   Refresh uses `SET NX` on that key, so of two requests with the same refresh token exactly one wins.
-- **Login lock** (`loginguard.go`): Lua script counts an attempt **before** the password check (lock check + `INCR` in
-  one step); the `limit`-th failure (5, `auth.login_fail_limit`) locks for 15 min (`auth.login_lock_minutes`); a success
-  clears the count. The subject is the account (`user:<id>`, so email and phone share one counter) or, for an unknown
-  identifier, `acct:<identifier>`. Keys `yt:rl:login_fail:<h>` / `yt:rl:login_lock:<h>`, `<h>` = HMAC-SHA256 of the
-  subject with a key derived from `YT_JWT_SECRET` (a plain hash of a phone number could be brute-forced). Redis
-  failing → in-process counter with the same rule (per instance until Redis is back), swept at most once a minute and
-  capped at 100 000 subjects (when full, new subjects are refused with 429).
+- **Login lock, two levels** (`loginguard.go`, E40 as decided in CI-B-011 (2)): one Lua script checks both locks and
+  counts an attempt **before** the password check, at two levels. *Pair* = account + client address:
+  `auth.login_fail_limit` (5) failures lock only that pair for `auth.login_lock_minutes` (15), so an attacker at another
+  address locks itself, not the owner. *Account*: `auth.login_fail_account_limit` (20) failures from all addresses within
+  that time lock the whole account, for every address. A correct password clears its own pair counter and gives back its
+  own unit of the account counter; failures from other addresses still count. Both locks answer 429 `LOGIN_LOCKED` +
+  `Retry-After`. The subject is the account (`user:<id>`, so email and phone share one counter) or, for an unknown
+  identifier, `acct:<identifier>`, with the same rule, so the answers do not reveal whether an account exists
+  (`TestNfrSec_LoginAnswersIndistinguishable_Integration`). The address is the per-address limit key (IPv4, or IPv6 /64).
+  Keys `yt:rl:login_pair_{fail,lock}:<h>` and `yt:rl:login_acct_{fail,lock}:<h>`, `<h>` = HMAC-SHA256 of the subject
+  (and, for the pair, the address) with a key derived from `YT_JWT_SECRET` (a plain hash of a phone number could be
+  brute-forced). Redis failing → in-process counter with the same rule (per instance until Redis is back), swept at
+  most once a minute and capped at 100 000 entries (when full, new subjects are refused with 429).
 - **Validation (E39)**: nickname `^[\p{Han}A-Za-z0-9_]{2,20}$`; email printable ASCII (so Go and PostgreSQL lower-case
   it the same way), lower-cased; phone `^1[0-9]{10}$`; password 8–64 characters with an ASCII letter and an ASCII digit.
 - **No transactions.** Every write is one statement; `config_params` are read before it. No request ever holds one pool
   connection while waiting for another (`TestFR_AC_1_PoolOfTwo_Integration`: 2 connections, 12 concurrent requests per path).
 
-- **Per-address limit (NFR-SEC, PRD 13.3)** (`ratelimit.go`): `register` and `login` each admit `IPPerMinute` (10)
-  requests per client address in any 60 s, before the body is read (a refused request costs no decoding, no query, no
+- **Per-address limit (NFR-SEC, PRD 13.3)** (`ratelimit.go`): `register` and `login` each admit `auth.ip_per_minute`
+  (10, `config_params`, counted separately for the two routes, CI-B-011 (3)) requests per client address in any 60 s,
+  before the body is read (a refused request costs no decoding, no query, no
   hash); over it → 429 `RATE_LIMITED` + `Retry-After`. Every attempt counts, valid or not. The address is gin's
   `ClientIP` (the edge Nginx overwrites `X-Forwarded-For`/`X-Real-IP`; the server has no published port); IPv6 counts
   per /64. The limiter is `Deps.IPLimit`, an interface: `cmd/api` passes `claim.Limiter` (Redis sliding window, in-process
   fallback at half the limit), so this module does not import claim. Nginx's `yt_login` zone is the first line
-  (it shares one count across login, register and refresh); this one holds without the edge. Open points: CI-B-011.
+  (it shares one count across login, register and refresh); this one holds without the edge.
 
 ## Not here yet
 
@@ -56,7 +63,10 @@ Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module
 needs `YT_TEST_PG_DSN` and `YT_TEST_REDIS_ADDR`; skips without them).
 
 NFR-SEC: `go test -tags integration -run TestNfrSec ./...` (`make test-fr` cannot map NFR ids, CI-B-010 (4)). Here:
-`ratelimit_test.go` (the per-address limit and its key). On the production wiring, `cmd/api/nfr_sec_integration_test.go`:
+`ratelimit_test.go` (the per-address limit read from `config_params`, and its key); `loginguard_test.go` and
+`TestNfrSec_TwoLevelLoginLock*_Integration` (the three CI-B-011 (2) rules in process and on Redis, 50 parallel attempts
+from 50 addresses → exactly 20 reach the password check). On the production wiring, `cmd/api/nfr_sec_integration_test.go`:
 50 parallel register (and login) calls from one address → exactly 10 pass, Redis down → 5; every mounted route × no
 token, valid token, banned user; no password, token, snippet, evidence or comment body or vote value in any log line.
+`cmd/api/nfr_sec_limits_integration_test.go`: the per-user `castVote` and `createComment` limits.
 `cmd/api/nfr_sec_test.go`: every SQL text passed to `Exec`/`Query`/`QueryRow`/`Prepare`/`Queue` is a constant.

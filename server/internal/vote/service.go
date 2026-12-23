@@ -27,11 +27,13 @@ const (
 // TopicClaim is the topic of vote.cast (events/topics.yaml).
 const TopicClaim = "claim.events"
 
-// Errors of this module. Wording: E34 is the spec's text (PRD 13 exceptions); the AI refusal is a draft (CI-B-003).
+// Errors of this module. Wording: E34 is the spec's text (PRD 13 exceptions); the two FORBIDDEN texts are drafts
+// (CI-B-003 decided the code, not the words).
 var (
-	errClaimFolded = yterr.New(http.StatusConflict, oapi.CLAIMFOLDED, "该说法已折叠")
-	errNotFound    = yterr.New(http.StatusNotFound, oapi.NOTFOUND, "说法不存在或已被删除")
-	errAIAccount   = yterr.New(http.StatusForbidden, oapi.FORBIDDEN, "AI 账号不能投票")
+	errClaimFolded    = yterr.New(http.StatusConflict, oapi.CLAIMFOLDED, "该说法已折叠")
+	errNotFound       = yterr.New(http.StatusNotFound, oapi.NOTFOUND, "说法不存在或已被删除")
+	errAIAccount      = yterr.New(http.StatusForbidden, oapi.FORBIDDEN, "AI 账号不能投票")
+	errOwnCredibility = yterr.New(http.StatusForbidden, oapi.FORBIDDEN, "不能给自己发起的说法投可信度票")
 )
 
 // Request is a validated castVote body.
@@ -85,18 +87,18 @@ type Service struct {
 }
 
 // claim checks that claimID exists and is not folded (when writing), and keeps its row locked FOR SHARE.
-func (s *Service) claim(ctx context.Context, tx pgx.Tx, claimID string, refuseFolded bool) error {
+func (s *Service) claim(ctx context.Context, tx pgx.Tx, claimID string, refuseFolded bool) (ClaimInfo, error) {
 	c, err := s.Claims.Claim(ctx, tx, claimID)
 	if errors.Is(err, ErrClaimNotFound) {
-		return errNotFound
+		return ClaimInfo{}, errNotFound
 	}
 	if err != nil {
-		return err
+		return ClaimInfo{}, err
 	}
 	if refuseFolded && c.Folded {
-		return errClaimFolded
+		return ClaimInfo{}, errClaimFolded
 	}
-	return nil
+	return c, nil
 }
 
 func (s *Service) event(ctx context.Context, tx pgx.Tx, claimID, userID, kind string, removed bool) error {
@@ -116,10 +118,14 @@ func (s *Service) event(ctx context.Context, tx pgx.Tx, claimID, userID, kind st
 // concurrent votes (architecture 13 S3); the counts come from the rows (Reader.Stats) and claims.vote_count is
 // to be rebuilt by the hot-list job (FR-CL-1; until it ships, claims.vote_count stays 0).
 func (s *Service) Cast(ctx context.Context, tx pgx.Tx, claimID, userID string, r Request, now time.Time) (oapi.MyVotes, error) {
-	if err := s.claim(ctx, tx, claimID, true); err != nil {
+	c, err := s.claim(ctx, tx, claimID, true)
+	if err != nil {
 		return oapi.MyVotes{}, err
 	}
-	_, err := votedb.New(tx).UpsertVote(ctx, votedb.UpsertVoteParams{
+	if r.Kind == KindCredibility && c.CreatorID == userID { // CI-B-003 (1): a like is allowed, a credibility vote is not
+		return oapi.MyVotes{}, errOwnCredibility
+	}
+	_, err = votedb.New(tx).UpsertVote(ctx, votedb.UpsertVoteParams{
 		ID: ids.NewULID(), ClaimID: claimID, UserID: userID, Kind: r.Kind, Value: r.Value, Now: now,
 	})
 	switch {
@@ -137,7 +143,7 @@ func (s *Service) Cast(ctx context.Context, tx pgx.Tx, claimID, userID string, r
 // RemoveLike deletes userID's like in tx (deleting nothing is not an error) and returns the caller's votes. The
 // contract lists no CLAIM_FOLDED for removeLike, so a like on a folded claim can still be withdrawn (CI-B-003).
 func (s *Service) RemoveLike(ctx context.Context, tx pgx.Tx, claimID, userID string) (oapi.MyVotes, error) {
-	if err := s.claim(ctx, tx, claimID, false); err != nil {
+	if _, err := s.claim(ctx, tx, claimID, false); err != nil {
 		return oapi.MyVotes{}, err
 	}
 	n, err := votedb.New(tx).DeleteLike(ctx, votedb.DeleteLikeParams{ClaimID: claimID, UserID: userID})

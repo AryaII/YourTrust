@@ -27,7 +27,7 @@ type Deps struct {
 	Log       *slog.Logger
 	JWTSecret []byte      // YT_JWT_SECRET, the same key auth.JWT verifies with
 	Hasher    *Hasher     // nil: DefaultHashParams with GOMAXPROCS parallel hashes; tests pass TestHashParams
-	IPLimit   RateLimiter // register and login: IPPerMinute per client address (NFR-SEC); nil: no limit (module tests)
+	IPLimit   RateLimiter // register and login: auth.ip_per_minute per client address, each (NFR-SEC); nil: no limit (module tests)
 }
 
 // NewService builds the account service from deps.
@@ -54,6 +54,7 @@ func guardKey(secret []byte) []byte {
 
 // Module returns the registration of this module; cmd/api mounts it.
 func Module(d Deps) httpx.Module {
-	h := &handlers{svc: NewService(d), ipLimit: d.IPLimit}
+	svc := NewService(d)
+	h := &handlers{svc: svc, ipLimit: d.IPLimit, params: svc.Params}
 	return httpx.Module{Name: "account", Register: func(r *httpx.Routes) { h.routes(r, d.Verifier) }}
 }

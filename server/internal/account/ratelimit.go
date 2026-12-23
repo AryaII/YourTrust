@@ -2,6 +2,7 @@ package account
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"net/netip"
 	"strconv"
@@ -13,11 +14,11 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
 )
 
-// IPPerMinute is how many register calls, and separately how many login calls, one client address may make in any
-// 60 seconds (PRD 13.3: "注册、登录接口限流：同一 IP 每分钟最多 10 次"; conventions §7). There is no config_params key
-// for it, so it is a constant. The edge Nginx has the same limit (zone yt_login); this one also holds when a request
-// reaches the API without the edge, when several gateways run, and it answers in the standard error body.
-const IPPerMinute = 10
+// IPPerMinuteKey is the config_params key of how many register calls, and separately how many login calls, one client
+// address may make in any 60 seconds (PRD 13.3 "同一 IP 每分钟最多 10 次"; owner decision on CI-B-011 (3): the two
+// routes are counted separately). The edge Nginx has a similar limit (zone yt_login); this one also holds when a
+// request reaches the API without the edge, when several gateways run, and it answers in the standard error body.
+const IPPerMinuteKey = "auth.ip_per_minute"
 
 // RateLimiter admits or refuses one request of subject for action: at most limit per window. It is the sliding-window
 // limiter of module claim (claim.Limiter: Redis Lua script, in-process fallback at half the limit when Redis is down);
@@ -26,15 +27,31 @@ type RateLimiter interface {
 	Allow(ctx context.Context, action, subject string, limit int64, window time.Duration) (bool, time.Duration)
 }
 
+// IntParams reads an integer config_params value (params.Reader in production).
+type IntParams interface {
+	Int(ctx context.Context, key string) (int64, error)
+}
+
 // ipLimit is the per-address limit in front of register and login. It runs before the body is read, so a refused
-// request costs no JSON decoding, no database read and no password hash. Every request counts, valid or not: the limit
-// is on attempts. A nil limiter (module tests) admits everything.
-func ipLimit(l RateLimiter, action string) gin.HandlerFunc {
+// request costs no JSON decoding, no database write and no password hash (the parameter read is served from the
+// params cache almost always). Every request counts, valid or not: the limit is on attempts. A nil limiter (module
+// tests) admits everything.
+func ipLimit(l RateLimiter, p IntParams, action string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if l == nil {
 			return
 		}
-		if ok, wait := l.Allow(c.Request.Context(), action, clientSubject(c.ClientIP()), IPPerMinute, time.Minute); !ok {
+		ctx := c.Request.Context()
+		n, err := p.Int(ctx, IPPerMinuteKey)
+		if err == nil && n < 1 {
+			err = fmt.Errorf("config_params %q must be positive, got %d", IPPerMinuteKey, n)
+		}
+		if err != nil {
+			httpx.WriteError(c, err)
+			c.Abort()
+			return
+		}
+		if ok, wait := l.Allow(ctx, action, clientSubject(c.ClientIP()), n, time.Minute); !ok {
 			httpx.WriteError(c, yterr.ErrRateLimited.WithHeader("Retry-After", retryAfter(wait)))
 			c.Abort()
 		}

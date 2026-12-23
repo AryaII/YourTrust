@@ -42,7 +42,7 @@ func (claimsAdapter) Claim(ctx context.Context, tx pgx.Tx, id string) (ClaimInfo
 	if errors.Is(err, claim.ErrNotFound) {
 		return ClaimInfo{}, ErrClaimNotFound
 	}
-	return ClaimInfo{Folded: c.Folded}, err
+	return ClaimInfo{Folded: c.Folded, CreatorID: c.CreatorID}, err
 }
 
 type harness struct {
@@ -449,6 +449,38 @@ func TestFR_CL_4_Refusals_Integration(t *testing.T) {
 	// removeLike: login and an active account are required too
 	require.Equal(t, "LOGIN_REQUIRED", errOf(t, h.unlike("", c)).Code)
 	require.Equal(t, "ACCOUNT_BANNED", errOf(t, h.unlike(banned, c)).Code)
+}
+
+// TestNfrSec_VoteForbidden_Integration (CI-B-003 (1)(2), castVote x-errors FORBIDDEN): the creator of a claim may like
+// it but gets 403 FORBIDDEN for a credibility vote, also when it is a change of a vote that does not exist yet; the AI
+// account gets 403 FORBIDDEN for both kinds. A refusal writes no vote, no event and no idempotency key, and another
+// user's credibility vote on the same claim still works.
+func TestNfrSec_VoteForbidden_Integration(t *testing.T) {
+	h := newHarness(t, opts{})
+	creator := h.user()
+	c := testenv.NewClaim(t, h.pool, creator, false).ID
+	ai := testenv.NewUser(t, h.pool, "ai")
+
+	for _, body := range []string{credible, `{"kind":"credibility","value":"not_credible"}`} {
+		w := h.cast(creator, c, "", body)
+		require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+		e := errOf(t, w)
+		require.Equal(t, "FORBIDDEN", e.Code)
+		require.Equal(t, "不能给自己发起的说法投可信度票", e.Message)
+	}
+	for _, body := range []string{like, credible} {
+		w := h.cast("ai:"+ai, c, "", body)
+		require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+		require.Equal(t, "FORBIDDEN", errOf(t, w).Code)
+		require.Equal(t, "AI 账号不能投票", errOf(t, w).Message)
+	}
+	require.Equal(t, 0, h.votes(c))
+	require.Empty(t, h.events(c))
+	require.Equal(t, 0, h.count(`SELECT count(*) FROM idempotency_keys WHERE user_id = ANY($1)`, []string{creator, ai}))
+
+	require.Equal(t, http.StatusOK, h.cast(creator, c, "", like).Code, "the creator may like the claim")
+	require.Equal(t, http.StatusOK, h.cast(h.user(), c, "", credible).Code, "others vote on credibility as before")
+	require.Equal(t, 2, h.votes(c))
 }
 
 // TestFR_CL_4_PoolOfTwo_Integration (AGENTS.md §8): 12 concurrent votes and like removals on a pool of 2 connections

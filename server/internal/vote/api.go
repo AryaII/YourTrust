@@ -20,7 +20,15 @@ var ErrClaimNotFound = errors.New("claim not found")
 
 // ClaimInfo is what vote needs to know about a claim before it writes a vote.
 type ClaimInfo struct {
-	Folded bool // E34: a folded claim takes no votes
+	Folded    bool   // E34: a folded claim takes no votes
+	CreatorID string // the creator may like the claim but not cast a credibility vote on it (CI-B-003 (1))
+}
+
+// RateLimiter admits or refuses one request of subject for action: at most limit per window, with the time until a
+// slot frees up. cmd/api passes claim.Limiter (Redis Lua sliding window, stricter in-process fallback), so this module
+// does not import claim (AGENTS.md §3). A nil RateLimiter in Deps means no limit (module tests).
+type RateLimiter interface {
+	Allow(ctx context.Context, action, subject string, limit int64, window time.Duration) (bool, time.Duration)
 }
 
 // Claims reads a claim on the caller's transaction and keeps its row locked FOR SHARE until tx ends, so a fold that

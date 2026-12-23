@@ -24,5 +24,5 @@ func (v voteClaims) Claim(ctx context.Context, tx pgx.Tx, id string) (vote.Claim
 	if err != nil {
 		return vote.ClaimInfo{}, err
 	}
-	return vote.ClaimInfo{Folded: c.Folded}, nil
+	return vote.ClaimInfo{Folded: c.Folded, CreatorID: c.CreatorID}, nil
 }

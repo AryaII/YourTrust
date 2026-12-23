@@ -21,12 +21,13 @@ const maxBody = 8 << 10
 type handlers struct {
 	svc     *Service
 	ipLimit RateLimiter // nil: no per-address limit (module tests)
+	params  IntParams   // auth.ip_per_minute; read only when ipLimit is set
 }
 
 func (h *handlers) routes(r *httpx.Routes, v auth.Verifier) {
-	r.API.POST("/auth/register", ipLimit(h.ipLimit, "register_ip"), h.register) // security: []; IPPerMinute per address
-	r.API.POST("/auth/login", ipLimit(h.ipLimit, "login_ip"), h.login)          // security: []; IPPerMinute per address
-	r.API.POST("/auth/refresh", h.refresh)                                      // security: [] — the refresh token is the credential
+	r.API.POST("/auth/register", ipLimit(h.ipLimit, h.params, "register_ip"), h.register) // security: []; auth.ip_per_minute per address
+	r.API.POST("/auth/login", ipLimit(h.ipLimit, h.params, "login_ip"), h.login)          // security: []; counted apart from register
+	r.API.POST("/auth/refresh", h.refresh)                                                // security: [] — the refresh token is the credential
 	r.API.POST("/auth/logout", auth.Required(v), h.logout)
 	r.API.GET("/me", auth.Required(v), h.getMe)
 }
@@ -75,7 +76,7 @@ func (h *handlers) login(c *gin.Context) {
 	if !decode(c, &b) {
 		return
 	}
-	tp, err := h.svc.Login(c.Request.Context(), b.Account, b.Password)
+	tp, err := h.svc.Login(c.Request.Context(), b.Account, b.Password, clientSubject(c.ClientIP()))
 	if err != nil {
 		httpx.WriteError(c, err)
 		return
