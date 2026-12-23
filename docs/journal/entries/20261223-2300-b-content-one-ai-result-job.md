@@ -1,0 +1,6 @@
+# One consumer group, two handlers / 一个消费组，两个处理函数
+
+- **中文：** a1（PR #86）和我（PR #87）各写了一个读 `ai.results`、组名都是 `ai-result-handler` 的任务。同一个组两个读取者会分走分区，各自跳过对方的事件。合并时保留 a1 的任务做唯一读取者，我的总结处理改成它的第二个处理函数（`aiSummaryHandler`）：初审由 a1 的代码处理，其余结果交给我的，没有处理函数的记 WARN 跳过。教训：同一个主题的消费组要在动手前定好归属。
+- **CI：** gosec G404 拦下了 event_id 标记 TTL 抖动里的 `math/rand/v2`；只是抖动，不涉及安全，按 `claim/cache.go` 的写法加 `//nolint:gosec`。沙箱里的 golangci-lint 其实是 v1.62.2，能读仓库配置，以后提交前先跑 `golangci-lint run ./...`。
+- **English:** a1 (PR #86) and I (PR #87) each wrote a job reading `ai.results` with the group `ai-result-handler`. Two readers in one group split the partitions and each skips the other's events. In the merge, a1's job stays the only reader and my summary code is its second handler (`aiSummaryHandler`): pre-check results go to a1's code, the others to mine, and a type with no handler is logged at WARN and skipped. Lesson: agree who owns a topic's consumer group before building.
+- **CI:** gosec G404 flagged `math/rand/v2` in the TTL jitter of the event_id mark; it is jitter, not security, so it gets `//nolint:gosec` as in `claim/cache.go`. The sandbox's golangci-lint is v1.62.2 and reads the repo config; run `golangci-lint run ./...` before every push.
