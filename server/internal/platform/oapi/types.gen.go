@@ -1098,13 +1098,15 @@ type BindSourceResponse struct {
 	UrlHash string `json:"url_hash"`
 }
 
-// BountyDetail Viewer-specific (spec 8.1). Only poster and taker see submissions and reject_reason; others get empty arrays/null. Requires login (guests see cards only).
+// BountyDetail Viewer-specific (spec 8.1). Only poster and taker see submissions and reject_reason; others get empty arrays/null. A taker sees only its own submissions and their pre-check reasons, also after a reopen (B8) brought a new taker (CI-A-012 (1)); the poster sees all of them, in created_at order. Requires login (guests see cards only).
 type BountyDetail struct {
-	AcceptanceCriteria string                       `json:"acceptance_criteria"`
-	AiPrecheckSkipped  *bool                        `json:"ai_precheck_skipped,omitempty"`
-	AllowedActions     []BountyDetailAllowedActions `json:"allowed_actions"`
-	ArbitrationId      *Ulid                        `json:"arbitration_id"`
-	Bounty             BountySummary                `json:"bounty"`
+	AcceptanceCriteria string `json:"acceptance_criteria"`
+	AiPrecheckSkipped  *bool  `json:"ai_precheck_skipped,omitempty"`
+
+	// AllowedActions What this viewer can do successfully if it calls now: the state table, the viewer role, the deadline and due_at are all applied, and an action whose endpoint is not built yet is not listed (CI-A-012 (2)).
+	AllowedActions []BountyDetailAllowedActions `json:"allowed_actions"`
+	ArbitrationId  *Ulid                        `json:"arbitration_id"`
+	Bounty         BountySummary                `json:"bounty"`
 
 	// CompensationHold 积分，整数，无小数
 	CompensationHold Points     `json:"compensation_hold"`
@@ -1965,10 +1967,13 @@ type SubmissionPrecheckStatus string
 
 // SubmissionEvidence defines model for SubmissionEvidence.
 type SubmissionEvidence struct {
-	Body         string                   `json:"body"`
-	MaterialKeys *[]string                `json:"material_keys,omitempty"`
-	SourceUrl    *string                  `json:"source_url,omitempty"`
-	Stance       SubmissionEvidenceStance `json:"stance"`
+	Body         string    `json:"body"`
+	MaterialKeys *[]string `json:"material_keys,omitempty"`
+
+	// Materials Responses only, one entry per key of material_keys, in the same order, with a download_url that is valid for 15 minutes. Present only for the poster and the taker of the bounty (CI-C-005 (1)); never accepted in a request.
+	Materials *[]MaterialRef           `json:"materials,omitempty"`
+	SourceUrl *string                  `json:"source_url,omitempty"`
+	Stance    SubmissionEvidenceStance `json:"stance"`
 }
 
 // SubmissionEvidenceStance defines model for SubmissionEvidence.Stance.
@@ -2212,6 +2217,15 @@ type VoteRequestValue string
 type Wallet struct {
 	// Available 积分，整数，无小数
 	Available Points `json:"available"`
+
+	// BountyFees What publishing a bounty costs right now, from config_params, so that clients do not copy the numbers (CI-C-004 (4)).
+	BountyFees *struct {
+		// CompensationPercent Percent of the reward frozen as the compensation hold of a human bounty, rounded down.
+		CompensationPercent int `json:"compensation_percent"`
+
+		// PublishFee 积分，整数，无小数
+		PublishFee Points `json:"publish_fee"`
+	} `json:"bounty_fees,omitempty"`
 
 	// Frozen 积分，整数，无小数
 	Frozen    Points    `json:"frozen"`
