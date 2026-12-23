@@ -103,6 +103,16 @@ match") only when `YT_ENV` is exactly `dev` or `ci`; otherwise, unset included, 
 pre-checks silently. A warning is logged at start whenever the fake is used. The ai-service container gets `YT_ENV`
 only after the compose line of CI-D-005; until then check (2) fails with `('pending_acceptance', 'skipped')` and (4) with 503.
 
+The same script also runs without Docker, against the middleware of one namespace (how a3 ran it on 2026-12-24,
+`7 passed, 0 failed`, the evidence of FR-BT-5 and FR-PL-3 in `docs/features.json`): build `server/cmd/api` and
+`server/cmd/worker`, run `api migrate up`, then start three processes with the namespace's `YT_*` settings plus
+`YT_ENV=dev`, one random `AI_SERVICE_TOKEN` shared by api and ai-service, and a random `YT_JWT_SECRET`: `api serve`
+with `YT_HTTP_ADDR=127.0.0.1:18080`, the worker with `YT_HTTP_ADDR=127.0.0.1:18081`, and
+`.venv/bin/python -m uvicorn --factory yt_ai.main:app_from_env --port 18000` with
+`YT_AI_CONTENT_BASE_URL=http://127.0.0.1:18080`; then `YT_E2E=1 .venv/bin/python tests/test_e2e_stack.py` with the
+same base URL and token. Stop the three processes before `make test-int`: their consumer groups would take the
+messages of the integration tests in the same namespace.
+
 ## Pre-check (FR-BT-5, `ai.precheck_requested` → `ai.precheck_completed`)
 
 - Question: does the submission meet the bounty's acceptance requirements (completeness, relevance, format)? Never
