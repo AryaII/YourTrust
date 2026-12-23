@@ -7,5 +7,6 @@
   "action": { "default_title": "有据 YourTrust" },
   "side_panel": { "default_path": "sidepanel.html" },
   "background": { "service_worker": "service-worker.js", "type": "module" },
-  "permissions": ["sidePanel", "activeTab", "scripting", "storage"]
+  "permissions": ["sidePanel", "activeTab", "scripting", "storage"],
+  "host_permissions": ["https://localhost:8443/*"]
 }

@@ -78,17 +78,29 @@ export function deadlineError(deadline: Date | null, now: number): string | null
   return null;
 }
 
-/** A Date as the value of `<input type="datetime-local">` (local time, minutes). */
-export function toLocalInput(d: Date): string {
+/**
+ * The deadline input is filled in Beijing time, like every time on the pages (CI-C-004 (3), conventions §2), whatever
+ * the browser's time zone. China has no daylight saving time, so Beijing time is always UTC+8 and a fixed offset is
+ * exact; only UTC getters and Date.UTC are used, so the machine's time zone never enters.
+ */
+const BEIJING_OFFSET_MS = 8 * HOUR_MS;
+const INPUT_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
+
+/** A Date as the value of `<input type="datetime-local">` in Beijing time, to the minute. */
+export function toBeijingInput(d: Date): string {
+  const b = new Date(d.getTime() + BEIJING_OFFSET_MS);
   const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${b.getUTCFullYear()}-${p(b.getUTCMonth() + 1)}-${p(b.getUTCDate())}T${p(b.getUTCHours())}:${p(b.getUTCMinutes())}`;
 }
 
-/** The value of `<input type="datetime-local">` (local time) as a Date, or null. */
-export function fromLocalInput(v: string | undefined): Date | null {
-  if (!v || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v)) return null;
-  const d = new Date(v); // a local date-time without offset is local time (ECMAScript)
-  return Number.isNaN(d.getTime()) ? null : d;
+/** The value of `<input type="datetime-local">`, read as Beijing time, as a Date; null when it is not a real time. */
+export function fromBeijingInput(v: string | undefined): Date | null {
+  const m = v ? INPUT_PATTERN.exec(v) : null;
+  if (!m) return null;
+  const n = (i: number) => Number(m[i]);
+  const at = new Date(Date.UTC(n(1), n(2) - 1, n(3), n(4), n(5)) - BEIJING_OFFSET_MS);
+  // Date.UTC rolls over (02-30 becomes 03-02, 24:00 the next day): refuse a value that does not come back unchanged.
+  return toBeijingInput(at) === v ? at : null;
 }
 
 /** Spec 13.4 验收标准: 10 to 500 characters after trimming. */
