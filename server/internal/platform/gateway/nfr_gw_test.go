@@ -34,21 +34,30 @@ var loginPaths = map[string]bool{
 	"/admin/api/v1/auth/login": true, "/admin/api/v1/auth/verify-2fa": true,
 }
 
+// seededLimit finds the one config_params row that seeds key, in any up-migration (0002 seeds most limits, 0005
+// seeds ratelimit.ip_per_minute). A key seeded twice, or changed by a later UPDATE, fails here so the test is updated.
 func seededLimit(t *testing.T, key string) int {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(repoRoot(t), "db", "migrations", "0002_*.up.sql"))
+	files, err := filepath.Glob(filepath.Join(repoRoot(t), "db", "migrations", "*.up.sql"))
 	require.NoError(t, err)
-	require.Len(t, files, 1)
-	b, err := os.ReadFile(files[0])
-	require.NoError(t, err)
-	m := regexp.MustCompile(`'` + regexp.QuoteMeta(key) + `',\s*'(\d+)'::jsonb`).FindStringSubmatch(string(b))
-	require.NotNil(t, m, "config_params %s not seeded", key)
-	n, err := strconv.Atoi(m[1])
+	require.NotEmpty(t, files)
+	seed := regexp.MustCompile(`'` + regexp.QuoteMeta(key) + `',\s*'(\d+)'::jsonb`)
+	var found []string
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		require.NoError(t, err)
+		for _, m := range seed.FindAllStringSubmatch(string(b), -1) {
+			found = append(found, m[1])
+		}
+		require.NotContains(t, string(b), "UPDATE config_params", "%s changes a seeded value: teach seededLimit", f)
+	}
+	require.Len(t, found, 1, "config_params %s must be seeded exactly once", key)
+	n, err := strconv.Atoi(found[0])
 	require.NoError(t, err)
 	return n
 }
 
-// TestNfrGw_RateLimitZones: the three IP zones exist with the seeded rates, and a limit answers 429.
+// TestNfrGw_RateLimitZones: the four IP zones exist with the seeded rates, and a limit answers 429.
 func TestNfrGw_RateLimitZones(t *testing.T) {
 	g := loadGateway(t)
 
@@ -58,6 +67,7 @@ func TestNfrGw_RateLimitZones(t *testing.T) {
 		"yt_guest":  {"$yt_guest_key", strconv.Itoa(seededLimit(t, "ratelimit.guest_per_ip_per_minute")) + "r/m"},
 		"yt_events": {"$binary_remote_addr", strconv.Itoa(seededLimit(t, "ratelimit.events_per_ip_per_minute")) + "r/m"},
 		"yt_login":  {"$binary_remote_addr", loginPerMin[1] + "r/m"},
+		"yt_ip":     {"$binary_remote_addr", strconv.Itoa(seededLimit(t, "ratelimit.ip_per_minute")) + "r/m"},
 	}
 	got := map[string]struct{ key, rate string }{}
 	for _, a := range args1(g.http, "limit_req_zone") {
@@ -85,6 +95,57 @@ func TestNfrGw_RateLimitZones(t *testing.T) {
 	require.Equal(t, map[string]string{"": "$binary_remote_addr", "default": ""}, entries)
 }
 
+// TestNfrGw_EveryRequestUnderIPZone (CI-A-009 (2a)): the coarse per-address zone covers every request that reaches
+// an upstream, API or static site, with or without a token. Nginx copies limit_req into a location only when the
+// location sets none, so a server-level line would silently miss every location with its own zone: each proxying
+// location must name yt_ip itself, and nothing may rely on inheritance.
+func TestNfrGw_EveryRequestUnderIPZone(t *testing.T) {
+	g := loadGateway(t)
+
+	// keyed on the client address alone: a forged or real Authorization header changes nothing here (unlike yt_guest)
+	var ipZone []string
+	for _, a := range args1(g.http, "limit_req_zone") {
+		if strings.HasPrefix(a[1], "zone=yt_ip:") {
+			ipZone = a
+		}
+	}
+	require.NotNil(t, ipZone, "limit_req_zone yt_ip")
+	require.Equal(t, "$binary_remote_addr", ipZone[0])
+	require.Equal(t, strconv.Itoa(seededLimit(t, "ratelimit.ip_per_minute"))+"r/m", strings.TrimPrefix(ipZone[2], "rate="))
+
+	require.Empty(t, g.http.all("limit_req"), "no inherited limit_req at http level")
+	servers := g.http.all("server")
+	require.NotEmpty(t, servers)
+	proxied := 0
+	for _, srv := range servers {
+		require.Empty(t, srv.all("limit_req"), "no inherited limit_req at server level: name the zones per location")
+		require.Empty(t, srv.all("proxy_pass"), "a server-level proxy_pass would bypass the per-location zones")
+		for _, loc := range srv.all("location") {
+			if len(loc.all("proxy_pass")) == 0 {
+				// answered by Nginx itself (`return` runs before limit_req): nothing reaches an upstream
+				require.Len(t, loc.all("return"), 1, "%s neither proxies nor returns", loc)
+				continue
+			}
+			proxied++
+			var ip [][]string
+			for _, a := range args1(loc, "limit_req") {
+				if a[0] == "zone=yt_ip" {
+					ip = append(ip, a)
+				}
+			}
+			require.Equal(t, [][]string{{"zone=yt_ip", "burst=100", "nodelay"}}, ip, "%s", loc)
+		}
+	}
+	require.GreaterOrEqual(t, proxied, 11, "proxying locations")
+
+	// the same through location matching, for the routes a browser and the extension actually hit
+	for _, uri := range []string{"/", "/claims/" + sampleID, "/assets/index.js", "/admin", "/admin/tickets",
+		"/healthz", "/readyz", "/api/v1/events", "/api/v1/auth/login", "/api/v1/me", "/api/v2/anything",
+		"/admin/api/v1/me", "/admin/api/v1/auth/verify-2fa", "/mock-gateway/topup/" + sampleID} {
+		require.Contains(t, zones(g.resolve(t, uri)), "yt_ip", uri)
+	}
+}
+
 // TestNfrGw_EveryAPIRouteIsProxiedAndLimited resolves every OpenAPI path like Nginx does: it must reach the API
 // upstream, under the right rate-limit zones, and the admin paths behind the allow list.
 func TestNfrGw_EveryAPIRouteIsProxiedAndLimited(t *testing.T) {
@@ -102,11 +163,11 @@ func TestNfrGw_EveryAPIRouteIsProxiedAndLimited(t *testing.T) {
 		var wantZones []string
 		switch {
 		case path == "/api/v1/events":
-			wantZones = []string{"yt_events", "yt_guest"}
+			wantZones = []string{"yt_events", "yt_guest", "yt_ip"}
 		case loginPaths[path]:
-			wantZones = []string{"yt_login"}
+			wantZones = []string{"yt_ip", "yt_login"}
 		default:
-			wantZones = []string{"yt_guest"}
+			wantZones = []string{"yt_guest", "yt_ip"}
 		}
 		require.Equal(t, wantZones, zones(loc), "%s -> %s", path, loc)
 
@@ -121,7 +182,7 @@ func TestNfrGw_EveryAPIRouteIsProxiedAndLimited(t *testing.T) {
 		require.NotNil(t, doc.Paths.Value(p), p)
 	}
 	// unknown API paths are still limited and reach the server (which answers 404 in the standard body)
-	require.Equal(t, []string{"yt_guest"}, zones(g.resolve(t, "/api/v2/anything")))
+	require.Equal(t, []string{"yt_guest", "yt_ip"}, zones(g.resolve(t, "/api/v2/anything")))
 }
 
 // TestNfrGw_MockGatewayReachesAPI (CI-C-004 (1)): the mock payment page and its pay action reach the API server
@@ -135,7 +196,7 @@ func TestNfrGw_MockGatewayReachesAPI(t *testing.T) {
 	for _, uri := range []string{"/mock-gateway/topup/" + sampleID, "/mock-gateway/topup/" + sampleID + "/pay"} {
 		loc := g.resolve(t, uri)
 		require.Equal(t, [][]string{{"http://yt_api"}}, args1(loc, "proxy_pass"), uri)
-		require.Equal(t, []string{"yt_guest"}, zones(loc), uri)
+		require.Equal(t, []string{"yt_guest", "yt_ip"}, zones(loc), uri)
 		require.Empty(t, loc.all("deny"), uri)
 	}
 	require.Equal(t, [][]string{{"http://yt_web"}}, args1(g.resolve(t, "/mock-gatewayx"), "proxy_pass"))

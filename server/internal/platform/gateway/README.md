@@ -7,6 +7,7 @@ has no runtime code: its tests read the config without Docker and hold it to the
 |---|---|---|
 | Reverse proxy: `/api/`, `/admin/api/`, `/healthz`, `/readyz` → `server:8080`; `/` → `web:80` (static Vite build); ai-service never exposed | `upstream`, `location` | `TestNfrGw_EveryAPIRouteIsProxiedAndLimited` (every OpenAPI path), `TestNfrGw_UpstreamsAndStatic` |
 | Rate limits by IP, 429 `RATE_LIMITED` + `Retry-After`: guests 120/min, `POST /events` 30/min, login-type 10/min (seeded `config_params`, conventions §7) | `limit_req_zone`, `@yt_rate_limited` | `TestNfrGw_RateLimitZones`, `TestNfrGw_ErrorBodies` |
+| Coarse limit on **every** request by client address, token or not: `yt_ip`, `ratelimit.ip_per_minute` = 1200/min (0005), burst 100, on top of the zones above (CI-A-009 (2a)). Named in every proxying location, because Nginx inherits `limit_req` only into a location with none of its own | `limit_req zone=yt_ip` | `TestNfrGw_EveryRequestUnderIPZone`, `TestNfrGw_EveryAPIRouteIsProxiedAndLimited` |
 | HTTPS termination: 443 TLS 1.2/1.3, HTTP/2, port 80 → 301; self-signed dev certificate | `listen 443 ssl`, `gen-cert.sh` | `TestNfrGw_TLSTermination`, `TestNfrGw_GenCertMakesUsableCertificate` |
 | Admin console and API only from loopback/private addresses (403 `FORBIDDEN`; production list: CI-A-009) | `allow`/`deny` | `TestNfrGw_AdminAllowList` |
 | Internal API (`api/internal.openapi.yaml`) never routed: every `/internal/` path → 404 `NOT_FOUND` from Nginx itself, no upstream (`^~`, so no regex location wins) | `location ^~ /internal/` | `TestNfrGw_InternalAPINeverRouted` |
@@ -18,8 +19,13 @@ Run: `cd server && go test -run TestNfrGw ./internal/platform/gateway/` (`make t
 admin reachable from a private address, a real 429 body), which the CI job `compose-smoke` runs.
 
 Known gap (CI-A-009): a request with any `Authorization` header is outside the guest zone, and the server has no
-general per-user limit yet (`ratelimit.user_per_minute` is unread), so such traffic is only limited on `/events` and
-the login-type routes. Behind the Docker port mapping every client looks like the bridge gateway (172.x).
+general per-user limit yet (`ratelimit.user_per_minute` is unread, CI-A-009 (2b), a1's next PR). Until then such
+traffic is held only by `yt_ip` (1200/min per address) and, on `/events` and the login-type routes, by their own
+zones. Behind the Docker port mapping every client looks like the bridge gateway (172.x), so in dev all clients share
+each per-address bucket (production needs the real client address, `docs/deferred.md` row 14).
+
+`make smoke` does not drive `yt_ip` to 429 (it would need about 1300 requests in a minute); the config test above is
+the proof, and section 2b proves that a zone's 429 has the standard body.
 
 When you change `nginx.conf`, run the tests: a new location needs a `limit_req` if it proxies the API, its own
 `error_page 429/403/502…` if it sets any `error_page`, and the same allow list if it is under `/admin`.
