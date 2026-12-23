@@ -8,7 +8,12 @@ package bounty
 //   - fail with fewer than PrecheckReturns earlier failures → B7 (back to in_progress, pre_check_count + 1);
 //   - fail after PrecheckReturns earlier failures → B8 (reopened: open, no taker, old taker excluded, deadline
 //     unchanged, all submissions kept; E4, E61);
-//   - ai.task_failed of a pre-check task → B9b (pending_acceptance with ai_precheck_skipped, E54).
+//   - ai.task_failed of a pre-check task → B9b (pending_acceptance with ai_precheck_skipped, E54);
+//   - no result within bounty.precheck_timeout_minutes (the worker's timeout scan, ExpirePrechecks) → B9b as well
+//     (CI-A-013 (3)).
+//
+// The task of a submission is bounty_submissions.precheck_task_id (migration 0007), written by the ai-task-dispatcher
+// through RecordPrecheckTask; seq counts per taker and B8 resets the counters (CI-A-013 (1)(2)).
 //
 // Every result applies at most once (docs/contract-issues.md CI-D-001 (5), owner decision 2026-12-22): the first final
 // result of a submission is stored in bounty_submissions.precheck_status, and a later one (a duplicate, a DLQ replay,
@@ -76,7 +81,8 @@ type PrecheckApplied struct {
 	BountyID string
 }
 
-// storedResult is bounty_submissions.ai_precheck_result after the outcome (merged into {"task_id": ...}).
+// storedResult is bounty_submissions.ai_precheck_result after the outcome, written whole by SetPrecheckOutcome; the
+// task id is also in the precheck_task_id column when the dispatcher recorded it.
 type storedResult struct {
 	TaskID    string   `json:"task_id"`
 	Result    string   `json:"result"`
@@ -101,7 +107,8 @@ type storedFailure struct {
 //  1. lock the bounty, then the submission (the lock order of Submit); an unknown bounty or submission, a submission
 //     of another bounty or with another seq than r.Round → ErrPrecheckMismatch, nothing written;
 //  2. the submission already has an outcome, or another task was recorded for it → ignored (duplicate or replay);
-//  3. the bounty is not in ai_precheck or has moved past this submission (submission_count ≠ seq) → ignored (stale);
+//  3. the bounty is not in ai_precheck or has moved past this submission (another taker, or submission_count ≠ seq)
+//     → ignored (stale);
 //  4. Apply the rule; store the outcome and the result on the submission.
 func (s *Service) ApplyPrecheckResult(ctx context.Context, tx pgx.Tx, tm Timing, r PrecheckResult, now time.Time) (PrecheckApplied, error) {
 	b, sub, err := lockPrecheck(ctx, tx, r.BountyID, r.SubmissionID)
@@ -194,19 +201,23 @@ func lockPrecheck(ctx context.Context, tx pgx.Tx, bountyID, submissionID string)
 // precheckOpen reports whether a result of taskID may still decide submission sub of bounty b: the submission has no
 // outcome yet, no other task was recorded for it, and it is the bounty's current submission while the bounty waits in
 // ai_precheck. false means the result is a duplicate or stale and is ignored.
+//
+// seq counts per taker (CI-A-013 (2)), so "current" means the current taker's submission with seq = submission_count:
+// after a reopen (B8) a pending submission of the old taker can never match the new taker's round.
 func precheckOpen(b bountydb.Bounty, sub bountydb.BountySubmission, taskID string) bool {
 	if sub.PrecheckStatus != precheckPending {
 		return false
 	}
-	if len(sub.AiPrecheckResult) > 0 {
-		var rec struct {
-			TaskID string `json:"task_id"`
-		}
-		if json.Unmarshal(sub.AiPrecheckResult, &rec) == nil && rec.TaskID != "" && rec.TaskID != taskID {
-			return false
-		}
+	if sub.PrecheckTaskID != nil && *sub.PrecheckTaskID != taskID {
+		return false
 	}
-	return Status(b.Status) == StatusAIPrecheck && b.SubmissionCount == sub.Seq
+	return isCurrentSubmission(b, sub)
+}
+
+// isCurrentSubmission: b waits in ai_precheck on sub (the current taker's latest submission).
+func isCurrentSubmission(b bountydb.Bounty, sub bountydb.BountySubmission) bool {
+	return Status(b.Status) == StatusAIPrecheck && b.TakerID != nil && *b.TakerID == sub.TakerID &&
+		b.SubmissionCount == sub.Seq
 }
 
 // finishPrecheck applies trig to the locked bounty and stores the outcome on the locked submission.

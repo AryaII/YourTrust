@@ -23,6 +23,10 @@ const bountyAcceptanceScanEvery = 30 * time.Second
 // reply (B12; FR-BT-7). Until the scan reaches one, the taker may still accept the result (same money result).
 const bountyResponseScanEvery = 30 * time.Second
 
+// bountyPrecheckScanEvery is how often ai_precheck bounties that waited longer than bounty.precheck_timeout_minutes
+// are moved on without the AI pre-check (B9b; CI-A-013 (3)). A late result after that is ignored.
+const bountyPrecheckScanEvery = 30 * time.Second
+
 // bountyScanBatch is the number of candidates per pass; each candidate gets its own short transaction.
 const bountyScanBatch = 200
 
@@ -43,6 +47,12 @@ func init() {
 		return runBountyScan(ctx, d, bountyResponseScanEvery, "bounty response scan", "bounties refunded after no reply",
 			func(ctx context.Context, svc *bounty.Service) (int, error) {
 				return svc.AutoAcceptResult(ctx, d.Pool, bountyScanBatch)
+			})
+	}})
+	register(Job{Name: "bounty-precheck-timeout-scan", Run: func(ctx context.Context, d Deps) error {
+		return runBountyScan(ctx, d, bountyPrecheckScanEvery, "bounty precheck timeout scan", "bounties past the precheck timeout",
+			func(ctx context.Context, svc *bounty.Service) (int, error) {
+				return svc.ExpirePrechecks(ctx, d.Pool, bountyScanBatch)
 			})
 	}})
 }

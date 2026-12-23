@@ -193,27 +193,30 @@ func TestFR_BT_3_GetBountySubmissionsByViewer_Integration(t *testing.T) {
 	// second taker (B8 then B2), written directly
 	old := ids.NewULID()
 	_, err := h.pool.Exec(context.Background(), `INSERT INTO bounty_submissions (id, bounty_id, taker_id, seq, evidence_refs,
-		precheck_status, ai_precheck_result) VALUES ($1, $2, $3, 1, '[{"stance":"support","body":"旧接单人的证据","source_url":"https://example.com/old"}]',
-		'fail', '{"task_id":"01J00000000000000000000001","result":"fail","reasons":["缺少发布时间"]}')`, old, id, first)
+		precheck_status, ai_precheck_result, created_at, updated_at) VALUES ($1, $2, $3, 1, '[{"stance":"support","body":"旧接单人的证据","source_url":"https://example.com/old"}]',
+		'fail', '{"task_id":"01J00000000000000000000001","result":"fail","reasons":["缺少发布时间"]}', $4, $4)`,
+		old, id, first, h.clk.Now())
 	require.NoError(t, err)
 	second := h.user()
-	_, err = h.pool.Exec(context.Background(), `UPDATE bounties SET taker_id=$2, submission_count=1,
+	// B8 resets submission_count (CI-A-013 (2)), so the second taker's first submission is seq 1 as well
+	_, err = h.pool.Exec(context.Background(), `UPDATE bounties SET taker_id=$2, submission_count=0,
 		excluded_taker_ids=ARRAY[$3::char(26)] WHERE id=$1`, id, second, first)
 	require.NoError(t, err)
+	h.clk.Advance(time.Minute)
 	require.Equal(t, http.StatusOK, h.submit(second, newKey(), id, validSubmission()).Code)
 
 	p := h.detailAs(poster, id)
 	require.Len(t, p.Submissions, 2)
-	assert.Equal(t, old, p.Submissions[0].Id)
+	assert.Equal(t, old, p.Submissions[0].Id, "ordered by created_at")
 	assert.Equal(t, []string{"缺少发布时间"}, p.Submissions[0].PrecheckReasons)
 	assert.Equal(t, oapi.SubmissionPrecheckStatus("fail"), p.Submissions[0].PrecheckStatus)
 	assert.Nil(t, p.Submissions[0].Note)
-	assert.Equal(t, 2, p.Submissions[1].Seq)
+	assert.Equal(t, 1, p.Submissions[1].Seq)
 
 	s := h.detailAs(second, id)
 	assert.Equal(t, oapi.BountyDetailMyRoleTaker, s.MyRole)
 	require.Len(t, s.Submissions, 1)
-	assert.Equal(t, 2, s.Submissions[0].Seq)
+	assert.Equal(t, 1, s.Submissions[0].Seq)
 	assert.NotContains(t, h.get(second, id).Body.String(), "旧接单人的证据")
 
 	f := h.detailAs(first, id)

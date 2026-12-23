@@ -39,8 +39,38 @@ func (h *harness) resubmit(taker, id string) string {
 	require.Equal(h.t, http.StatusOK, w.Code, w.Body.String())
 	var sub string
 	require.NoError(h.t, h.pool.QueryRow(context.Background(),
-		`SELECT id FROM bounty_submissions WHERE bounty_id=$1 ORDER BY seq DESC LIMIT 1`, id).Scan(&sub))
+		`SELECT id FROM bounty_submissions WHERE bounty_id=$1 AND taker_id=$2 ORDER BY seq DESC LIMIT 1`, id, taker).Scan(&sub))
 	return sub
+}
+
+// taskOf is the submission's recorded pre-check task (precheck_task_id), "" when none.
+func (h *harness) taskOf(sub string) string {
+	h.t.Helper()
+	var task *string
+	require.NoError(h.t, h.pool.QueryRow(context.Background(), `SELECT precheck_task_id FROM bounty_submissions WHERE id=$1`, sub).Scan(&task))
+	if task == nil {
+		return ""
+	}
+	return *task
+}
+
+// failRounds fails the pre-check of taker's current submission sub round after round: B7 twice (with a resubmit after
+// each), then B8. It returns the taker's three submissions in order.
+func (h *harness) failRounds(id, taker, sub string) []string {
+	h.t.Helper()
+	subs := []string{sub}
+	for round := 1; round <= 3; round++ {
+		got, err := h.applyResult(precheckResult(id, subs[round-1], round, false))
+		require.NoError(h.t, err)
+		if round < 3 {
+			require.Equal(h.t, "B7", got.Rule, "round %d", round)
+			h.clk.Advance(time.Minute)
+			subs = append(subs, h.resubmit(taker, id))
+			continue
+		}
+		require.Equal(h.t, "B8", got.Rule)
+	}
+	return subs
 }
 
 func (h *harness) seqOf(sub string) int {
@@ -237,8 +267,8 @@ func TestFR_BT_5_E61_ThirdFailureReopens_Integration(t *testing.T) {
 	require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT excluded_taker_ids FROM bounties WHERE id=$1`, id).Scan(&excluded))
 	assert.Equal(t, []string{taker}, excluded)
 	assert.True(t, h.deadlineOf(id).Equal(deadline), "deadline unchanged")
-	assert.Equal(t, int64(3), after.preCheckCount)
-	assert.Equal(t, int64(3), after.submissionCount)
+	assert.Equal(t, int64(0), after.preCheckCount, "B8 resets the counters for the next taker (CI-A-013 (2))")
+	assert.Equal(t, int64(0), after.submissionCount)
 	assert.Equal(t, int64(3), h.count(`SELECT count(*) FROM bounty_submissions WHERE bounty_id=$1 AND precheck_status='fail'`, id),
 		"all three submissions kept")
 	assert.Equal(t, before.available, after.available)
@@ -366,7 +396,17 @@ func TestFR_BT_5_RecordPrecheckTask_Integration(t *testing.T) {
 	require.True(t, h.recordTask(sub, first))
 	require.False(t, h.recordTask(sub, first), "redelivered dispatch")
 	require.False(t, h.recordTask(sub, second))
-	assert.Equal(t, first, h.storedResult(sub)["task_id"])
+	assert.Equal(t, first, h.taskOf(sub), "precheck_task_id (migration 0007)")
+	assert.Empty(t, h.storedResult(sub), "ai_precheck_result stays empty until the outcome")
+
+	// one task belongs to one submission (uq_bounty_submissions_precheck_task)
+	_, _, _, otherSub := h.submitted(10)
+	err := db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
+		_, err := RecordPrecheckTask(context.Background(), tx, otherSub, first, h.clk.Now())
+		return err
+	})
+	require.Error(t, err)
+	assert.Equal(t, "", h.taskOf(otherSub))
 
 	// a result from another task than the recorded one is ignored; the recorded one applies
 	other := precheckResult(id, sub, 1, true)
