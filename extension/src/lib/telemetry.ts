@@ -47,8 +47,16 @@ export function getAnonId(store: KeyValueStore): Promise<string> {
   return p;
 }
 
+/** 「清除查询记录」 (FR-PL-4, 12.4): the stored anon_id is removed; the next guest event gets a new one. */
+export async function resetAnonId(store: KeyValueStore): Promise<void> {
+  anonIds.delete(store);
+  await store.remove(ANON_ID_KEY);
+}
+
 export interface Telemetry {
   track(e: PluginEvent): void;
+  /** Starts a new session_id, so events after 「清除查询记录」 are not linked to the ones before (12.4). */
+  reset(): void;
 }
 
 export function makeTelemetry(deps: {
@@ -67,6 +75,9 @@ export function makeTelemetry(deps: {
     return current.id;
   };
   return {
+    reset() {
+      current = null;
+    },
     track(e) {
       void (async () => {
         // Who the user is is known only after the stored refresh token was tried; `loading` is not a guest.

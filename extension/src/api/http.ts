@@ -9,7 +9,7 @@ import type { ApiErrorBody, ErrorCode, paths } from './types';
  * (CI-C-006).
  */
 export type FetchFn = (req: Request) => Promise<Response>;
-type Method = 'get' | 'post';
+type Method = 'get' | 'post' | 'put';
 
 type Op<P extends keyof paths, M extends Method> = NonNullable<paths[P][M]>;
 type Json<T> = T extends { content: { 'application/json': infer R } } ? R : never;
@@ -170,6 +170,7 @@ export function makeApi(baseUrl: string, fetchFn: FetchFn = (r) => globalThis.fe
     GET: <P extends PathWith<'get'>>(path: P, opts?: CallOptions<Op<P, 'get'>>) => call('get', path, opts),
     POST: <P extends PathWith<'post'>>(path: P, opts?: CallOptions<Op<P, 'post'>>) =>
       call('post', path, opts),
+    PUT: <P extends PathWith<'put'>>(path: P, opts?: CallOptions<Op<P, 'put'>>) => call('put', path, opts),
   };
 }
 

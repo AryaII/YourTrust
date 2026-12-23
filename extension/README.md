@@ -14,6 +14,7 @@ TypeScript · Vite · React 18 · Ant Design 5 (same theme as `web/`).
 | `src/api/http.ts`                  | thin typed fetch client over the generated `paths`; error texts by `ErrorCode` (CI-C-006: `openapi-fetch` is not in this lock file)                                           |
 | `src/auth/session.ts`              | login, rotating refresh (token in `chrome.storage.local`, access token in memory), logout, 401 handling                                                                       |
 | `src/lookup/lookup.ts`             | FR-PL-1 request building (E23, E24, E25), 3 s limit (E13), 5 s reuse per tab in `chrome.storage.session`                                                                      |
+| `src/settings/privacy.ts`          | FR-PL-4 settings store (local for guests, account for users), skip-list normalising and matching |
 | `src/lib/telemetry.ts`             | plugin events `panel_opened`, `lookup_result`, `lookup_bind_confirmed`, `login_prompted`; `anon_id` only for guests; never URL, title or snippet                              |
 | `src/sidepanel/`                   | `App` (result states), `ClaimList` (cards, 「就是这条」), `EvidenceList` (3 items, no vote numbers), `LoginDialog` (FR-AC-8 prompt + login), `deps` (wiring, `readActiveTab`) |
 | `../testdata/url_normalize.json`   | shared table of cases (rules + expected output + hashes); the Go server must pass the same file                                                                               |
@@ -39,6 +40,23 @@ plain text. No vote count, no like count, no percentage and no AI summary (FR-PL
 user (a guest gets 「完整功能请登录」, E14); it is disabled while the request runs and then reads 「已确认」; a
 repeat (E27) shows the same, a refusal (E28 `BIND_RATE_LIMITED`, `CLAIM_FOLDED`) shows the server message on the
 card. 「发起核实」 opens the website form `/claims/new?title=…&source_url=…`.
+
+## Privacy settings (FR-PL-4)
+
+「设置」 in the header opens 「隐私设置」 (`src/sidepanel/SettingsDrawer.tsx`, store in `src/settings/privacy.ts`).
+
+| Setting          | Effect                                                                                                                                                                                                                                                                                        |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 完整网址查询 off | E12: the lookup has no `url`, only `domain_hash`, title, snippet. 「就是这条」 is disabled (binding would send the URL) and 「发起核实」 gives the website the title only. Checked again at the click, so turning it off applies to a result already on screen.                               |
+| 自动提示 off     | Saved (`auto_hint`). The panel has no automatic hint today: it reads a page only when the user opens it (CI-C-007 (2)).                                                                                                                                                                       |
+| 不查询名单       | E11: a listed site (and its subdomains, CI-C-007 (1)) is not read (checked on the tab URL before injection, and again on the URL read), no request, no `panel_opened` / `lookup_result`. At most 200; entries are lower case, punycode, no `www.`, scheme, port or path; full → 「名单已满」. |
+| 清除查询记录     | Removes the 5-second reused results of every tab, the `anon_id` (the guest id changes) and starts a new telemetry `session_id`. Telemetry is sent at once and never queued, so no stored events exist. The session is not touched.                                                            |
+
+Storage: a guest's settings are in `chrome.storage.local` (`yt.settings`) only. A signed-in user's settings are the
+account's (`getSettings` / `updateSettings`): read once per panel before the first lookup (at most 1 s, then the local
+copy; the wait counts against the 3-second limit of E13) and at sign-in, where they replace the local copy. A change
+is sent first (changed fields only) and saved from the server's answer; a refusal shows the message and changes
+nothing. After logout the last account copy stays as the device's settings.
 
 ```bash
 npm run lint && npm run typecheck && npm test && npm run build   # load dist/ as an unpacked extension
