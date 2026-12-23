@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AryaII/yourtrust/server/internal/account/accountdb"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
@@ -39,6 +40,7 @@ var (
 // connection while waiting for a second.
 type Service struct {
 	Q       *accountdb.Queries // on the pool
+	Pool    *pgxpool.Pool      // the hand-written settings queries (settings.go)
 	Hasher  *Hasher
 	Tokens  *Tokens
 	Revoked *Revocations

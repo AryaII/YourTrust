@@ -1,8 +1,10 @@
-# internal/account — register, login, tokens, profile (agent B)
+# internal/account — register, login, tokens, profile, settings (agent B)
 
-Contracts: PRD 3.7 / 13.3 (FR-AC-1, E37–E41), `docs/conventions.md` §7, `api/openapi.yaml` tags `auth` and `account`,
-the token contract in `docs/phase1-a2-brief.md` (update of 2026-12-20). Tables owned here: `users`,
-`user_domain_reputation`, `certifications` (read only so far). Queries: `queries/account.sql` → `accountdb` (sqlc).
+Contracts: PRD 3.7 / 13.3 (FR-AC-1, E37–E41), PRD 3.1 FR-PL-4 / 13.1 (settings), `docs/conventions.md` §7,
+`api/openapi.yaml` tags `auth`, `account` and `settings`, the token contract in `docs/phase1-a2-brief.md` (update of
+2026-12-20). Tables owned here: `users`, `user_domain_reputation`, `certifications` (read only so far),
+`user_settings`. Queries: `queries/account.sql` → `accountdb` (sqlc); the settings queries are hand-written pgx in
+`settings.go` (no sqlc in the sandbox; they move to `queries/account.sql` later).
 
 Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module only **issues** and **revokes** tokens.
 
@@ -15,6 +17,8 @@ Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module
 | `refreshToken` | `POST /api/v1/auth/refresh` | rotation: the presented token is revoked, a new pair issued. Reused/revoked → 401; banned → 403; Redis down → 503 (fail closed) |
 | `logout` | `POST /api/v1/auth/logout` | `auth.Required`; revokes the access token's `jti`; the body is optional (CI-043): with a `refresh_token` that is the caller's, that token is revoked too (an invalid or foreign one is ignored); no body or no `refresh_token` → 200, access token only; a body that is not a JSON object → 400. Redis down → 503 |
 | `getMe` | `GET /api/v1/me` | status and roles read from the DB; banned → 403. Contact data masked; reputation for all 9 domains (missing row = 0) |
+| `getSettings` | `GET /api/v1/settings` | `Gates.Required()` (a banned user may read). No `user_settings` row → the column defaults (`full_url_lookup` and `auto_hint` true, empty list); reading writes no row. `is_reviewer` / `is_arbitrator` come from `users` |
+| `updateSettings` | `PUT /api/v1/settings` | `Gates.Active()` (banned → 403 `ACCOUNT_BANNED`). Partial update (CI-C-007 (3)), see "Settings" below. Invalid body → 400 `VALIDATION_FAILED`; `details.fields` names each bad field (`skip_domains[3]`); nothing is written |
 
 ## How it works
 
@@ -55,6 +59,18 @@ Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module
   per /64. The limiter is `Deps.IPLimit`, an interface: `cmd/api` passes `claim.Limiter` (Redis sliding window, in-process
   fallback at half the limit), so this module does not import claim. Nginx's `yt_login` zone is the first line
   (it shares one count across login, register and refresh); this one holds without the edge.
+- **Settings** (`settings.go`, FR-PL-4 server side, CI-C-007 (3)): only the fields present in the body change; a
+  present field that is `null` or of the wrong type is 400; unknown fields (also `is_reviewer`) are ignored, because
+  roles change only through `switchReviewer`. `skip_domains` is replaced as a whole (at most 200 entries of at most 255
+  characters, the schema limits). Each entry is normalised as the extension's `normalizeSkipDomain` does (PRD 13.1):
+  lower case, IDN → punycode (WHATWG profile), every leading `www.` and a trailing dot removed, a pasted address keeps
+  only its host, a leading `*.` is dropped, IPv6 in the WHATWG form. Then duplicates are removed (the first keeps its
+  place). Normalising a stored entry again changes nothing, so a list the extension already cleaned comes back as it
+  was sent. Writing is two statements on the pool, no transaction: `INSERT … ON CONFLICT DO NOTHING` creates the row
+  with the column defaults, then one `UPDATE … SET col = COALESCE($n, col)` changes the present fields under the row
+  lock, so concurrent updates of different fields all survive (`TestFR_PL_4_SettingsConcurrentPartialUpdates_Integration`,
+  pool of 2, 12 requests). A body with no field is a read and writes nothing. `updated_at` is set by the table's
+  `touch_updated_at` trigger. No cache: the extension reads the settings once per panel session.
 
 ## Not here yet
 
@@ -62,6 +78,9 @@ Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module
 - Telemetry `user_registered` (`channel`): `channel` is validated but has no path to `telemetry.events` yet (CI-043 (6)).
 
 ## Tests
+
+`make test-fr FR=FR-PL-4` — settings: `settings_test.go` (normalisation, partial-update parsing) and
+`settings_integration_test.go` (defaults, partial update, invalid body, auth and ban, concurrency on a pool of 2).
 
 `make test-fr FR=FR-AC-1` — unit (`account_test.go`) and integration (`account_integration_test.go`, `-tags integration`,
 needs `YT_TEST_PG_DSN` and `YT_TEST_REDIS_ADDR`; skips without them).

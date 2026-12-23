@@ -89,8 +89,9 @@ func newHarness(t *testing.T, o opts) *harness {
 	v := &auth.JWT{Secret: testSecret, Redis: rdb, NS: n, Now: clk.Now, Log: log}
 	e := httpx.NewEngine(log)
 	httpx.Mount(e, []httpx.Module{Module(Deps{
-		Pool: pool, Redis: rdb, NS: n, Clock: clk, Verifier: v, Log: log, JWTSecret: testSecret,
-		Hasher: NewHasher(TestHashParams, 4),
+		Pool: pool, Redis: rdb, NS: n, Clock: clk, Verifier: v, Gates: auth.Gates{User: v, Accounts: poolStatus{pool}}, Log: log,
+		JWTSecret: testSecret,
+		Hasher:    NewHasher(TestHashParams, 4),
 	})})
 	return &harness{t: t, pool: pool, rdb: rdb, ns: n, clk: clk, verifier: v, logs: logs, e: e}
 }

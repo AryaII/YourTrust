@@ -24,6 +24,7 @@ type Deps struct {
 	NS        ns.NS
 	Clock     clock.Clock
 	Verifier  auth.Verifier // checks access tokens on logout and getMe
+	Gates     auth.Gates    // getSettings: Required; updateSettings: Active (banned → 403 ACCOUNT_BANNED)
 	Log       *slog.Logger
 	JWTSecret []byte      // YT_JWT_SECRET, the same key auth.JWT verifies with
 	Hasher    *Hasher     // nil: DefaultHashParams with GOMAXPROCS parallel hashes; tests pass TestHashParams
@@ -37,7 +38,7 @@ func NewService(d Deps) *Service {
 		h = NewHasher(DefaultHashParams, runtime.GOMAXPROCS(0))
 	}
 	return &Service{
-		Q: accountdb.New(d.Pool), Hasher: h, Tokens: &Tokens{Secret: d.JWTSecret, Clock: d.Clock},
+		Q: accountdb.New(d.Pool), Pool: d.Pool, Hasher: h, Tokens: &Tokens{Secret: d.JWTSecret, Clock: d.Clock},
 		Revoked: &Revocations{Redis: d.Redis, NS: d.NS},
 		Guard:   &LoginGuard{Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log, Key: guardKey(d.JWTSecret)},
 		Params:  params.New(d.Pool, d.Clock), Clock: d.Clock, Log: d.Log,
@@ -56,5 +57,5 @@ func guardKey(secret []byte) []byte {
 func Module(d Deps) httpx.Module {
 	svc := NewService(d)
 	h := &handlers{svc: svc, ipLimit: d.IPLimit, params: svc.Params}
-	return httpx.Module{Name: "account", Register: func(r *httpx.Routes) { h.routes(r, d.Verifier) }}
+	return httpx.Module{Name: "account", Register: func(r *httpx.Routes) { h.routes(r, d.Verifier, d.Gates) }}
 }
