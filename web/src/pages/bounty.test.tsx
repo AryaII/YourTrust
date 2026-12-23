@@ -264,7 +264,7 @@ describe('FR-BT-1 publish a bounty', { timeout: 20_000 }, () => {
     expect(sent[0]!.headers.get('Idempotency-Key')).toMatch(KEY);
   });
 
-  it('E1 a cost above the balance is a warning; the server decides (the fee and hold are server parameters)', async () => {
+  it('E1 a cost above the balance is a warning; the server decides (the balance can change before the request arrives)', async () => {
     const m = publishPage(240, {
       [CREATE]: () =>
         apiError(409, 'INSUFFICIENT_BALANCE', '积分不足', { details: { required: 241, available: 240 } }),
@@ -305,6 +305,16 @@ describe('FR-BT-1 publish a bounty', { timeout: 20_000 }, () => {
     await screen.findByTestId('publish-form');
     await waitFor(() => expect(m.to('GET', '/api/v1/wallet').length).toBeGreaterThan(reads));
     expect(await screen.findByText('服务暂时不可用，请稍后再试', {}, { timeout: 8000 })).toBeInTheDocument();
+  });
+
+  it('CI-C-004 no cost from default fees while the wallet (and its bounty_fees) could not be read', async () => {
+    publishPage(5000, { [WALLET]: () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用，请稍后再试') });
+    renderApp(PUBLISH);
+    const f = await screen.findByTestId('publish-form');
+    fill(f, { reward: '200' });
+    expect(await screen.findByText('服务暂时不可用，请稍后再试', {}, { timeout: 8000 })).toBeInTheDocument();
+    expect(screen.getByTestId('publish-cost')).toHaveTextContent('读取积分和费率后显示需要的积分');
+    expect(screen.getByTestId('publish-cost')).not.toHaveTextContent('发布费');
   });
 
   it('E1 E48 the server refuses for balance (another publish took it): its numbers and a top-up link', async () => {

@@ -169,9 +169,10 @@ export default function BountyPublishPage() {
   const mode = Form.useWatch('mode', form) ?? 'human';
   const rewardOk = typeof reward === 'number' && rewardError(reward) === null;
   // The fee and the hold percentage come from the server (`Wallet.bounty_fees`, CI-C-004 (4)); a server without
-  // the field gets the defaults.
+  // the field gets the defaults. No cost is shown before the wallet answered, so the defaults never stand in for
+  // numbers the server has not sent yet (or could not send).
   const fees = wallet.data?.bounty_fees ?? DEFAULT_BOUNTY_FEES;
-  const cost = rewardOk ? publishCost(reward, mode, fees) : null;
+  const cost = rewardOk && wallet.data ? publishCost(reward, mode, fees) : null;
   const available = wallet.data?.available;
   // E1 is decided by the server: the balance may change before the request arrives (a top-up, another publish,
   // E48) and the parameters may change too. So a cost above the balance is a warning, never a block.
@@ -360,7 +361,9 @@ export default function BountyPublishPage() {
               </Typography.Text>
             </Space>
           ) : (
-            <Typography.Text type="secondary">填写赏金后显示需要的积分</Typography.Text>
+            <Typography.Text type="secondary">
+              {wallet.data ? '填写赏金后显示需要的积分' : '读取积分和费率后显示需要的积分'}
+            </Typography.Text>
           )}
           <div>
             {wallet.isError ? (
