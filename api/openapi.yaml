@@ -989,7 +989,7 @@ paths:
       tags:
       - claims
       summary: AI 总结（投票后）
-      description: 403 before the caller voted credibility; 503 AI_UNAVAILABLE when no summary exists and the model is down.
+      description: '403 before the caller voted credibility. The summary is made in the background for the current evidence of the claim. While none exists for it yet (first reader, or the evidence changed) the answer is 503 AI_UNAVAILABLE with Retry-After in seconds, and reading is what requests it; the client retries after that many seconds, a few times, then shows AI 暂不可用. The same 503 is returned when the model is down (CI-B-013 (2)(3)).'
       security:
       - bearerAuth: []
       parameters:

@@ -6,6 +6,11 @@ Why you start now: M3 needs only the frozen contracts in `events/` and `api/`, p
 
 Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-3, E4, E54, E57, E58, E61, the §9 AI row), `docs/spec/architecture.md` §10, `docs/spec/milestone-plan.md` (M3), `events/topics.yaml`, `events/schemas/envelope.v1.json`, `events/schemas/domain-events.v1.json`, `events/examples/domain.examples.json`, `api/ai-service.openapi.yaml`, and the existing code: `ai-service/README.md`, `ai-service/yt_ai/consumer.py`, `ai-service/yt_ai/events.py`, `ai-service/yt_ai/config.py`, `ai-service/yt_ai/providers/base.py`, `ai-service/yt_ai/providers/fake.py`, `ai-service/tests/test_consumer.py`.
 
+## Update (owner, 2026-12-23, night): the dispatcher records the pre-check task; `round` is per taker
+1. **CI-A-013 (1)**: when the ai-task-dispatcher creates the `task_id` of a pre-check task, it calls `bounty.RecordPrecheckTask` (a1's function, which now writes `bounty_submissions.precheck_task_id`) in the same transaction as the outbox row of the task, so an `ai.task_failed` can be traced back to its submission. If a1's change is not merged yet, wait for it; do not write the column yourself.
+2. **CI-A-013 (2)**: `round` of `ai.precheck_requested` and `seq` of the pre-check input are the n-th submission of that taker on the bounty (1 to 3), not of the bounty. Nothing in ai-service should depend on more than echoing it; check and say so in the PR.
+3. Then the end-to-end check of the Update below (item 3 there), when both Go halves are merged.
+
 ## Update (owner, 2026-12-23, later): decisions on CI-D-003 and CI-D-004; your next PRs
 1. **CI-D-004**: the server calls `/v1/judge-same-claim` with a 3 s timeout, your 2.5 s default stays; the cache lives in ai-service only; add `sha256(title + snippet)` to the cache key, cache `ok` results only. Fix what differs in a small PR.
 2. **CI-D-003**: (1)(3) are in `api/internal.openapi.yaml` now (everything that is not a valid 200, 404 or 409 is transient; redirects are not followed; `seq` equals `round`): check your client against the new text. (2) `pyyaml` is approved but not in the offline cache yet: keep `tests/yaml_subset.py` until the owner tells you the cache was refreshed. (4) a1 adds `YT_AI_CONTENT_BASE_URL` to compose.

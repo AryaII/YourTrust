@@ -115,7 +115,7 @@ components:
       properties:
         bounty_id: {$ref: "#/components/schemas/Ulid"}
         submission_id: {$ref: "#/components/schemas/Ulid"}
-        seq: {type: integer, minimum: 1, maximum: 3, description: "which submission of the bounty this is"}
+        seq: {type: integer, minimum: 1, maximum: 3, description: "the n-th submission of this taker on this bounty (CI-A-013 (2)); equals round of ai.precheck_requested"}
         requirements: {type: string, minLength: 10, maxLength: 500, description: "bounties.acceptance_criteria (untrusted)"}
         note: {type: [string, "null"], maxLength: 1000, description: "the taker's note (untrusted)"}
         items:

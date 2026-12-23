@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # make smoke — health of the running compose stack (owner's host or CI; needs Docker):
-#   every service healthy, /healthz through Nginx, 44 tables + default telemetry partition + seed rows,
+#   every service healthy, /healthz through Nginx, 45 tables + default telemetry partition + seed rows,
 #   7 Kafka topics + .dlq, Kafka produce/consume round trip, MinIO bucket, Elasticsearch green.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -61,11 +61,11 @@ echo "$got429" | grep -q '"code":"RATE_LIMITED"' && pass "nginx: rate limit answ
 # 3. PostgreSQL: schema and seed (counts from db/schema-overview.md)
 q() { "${C[@]}" exec -T postgres sh -c 'psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' sh "$1"; }
 tables=$(q "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind in ('r','p') and not c.relispartition")
-[ "$tables" = 44 ] && pass "postgres: 44 tables" || fail "postgres: $tables tables (want 44)"
+[ "$tables" = 45 ] && pass "postgres: 45 tables" || fail "postgres: $tables tables (want 45)"
 part=$(q "select count(*) from pg_class where relname='telemetry_events_default' and relispartition")
 [ "$part" = 1 ] && pass "postgres: telemetry_events_default partition" || fail "postgres: default telemetry partition missing"
 cfg=$(q "select count(*) from config_params")
-[ "$cfg" = 90 ] && pass "postgres: 90 config_params" || fail "postgres: $cfg config_params (want 90)"
+[ "$cfg" = 91 ] && pass "postgres: 91 config_params" || fail "postgres: $cfg config_params (want 91)"
 acc=$(q "select count(*) from ledger_accounts")
 [ "$acc" = 3 ] && pass "postgres: 3 ledger accounts" || fail "postgres: $acc ledger accounts (want 3)"
 
