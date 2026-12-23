@@ -349,6 +349,44 @@ def test_fr_pl_3_over_length_twice_is_invalid_output_without_dlq(validator: Even
     assert_valid(rig, validator)
 
 
+@pytest.mark.parametrize("n_items", [2, 3], ids=["with-count-note", "without-count-note"])
+@pytest.mark.parametrize("blank", ["", "   ", "\n\t　"], ids=["empty", "spaces", "mixed-whitespace"])
+def test_fr_pl_3_empty_summary_twice_is_invalid_output_never_published(
+    blank: str, n_items: int, validator: EventValidator
+) -> None:
+    """CI-B-014: an empty or blank summary is never published as `ai.summary_completed` (contract `minLength: 1`);
+    after the single repair call it is `INVALID_OUTPUT`, not retryable, no DLQ, offset committed. With 2 items the
+    count note would make the text non-empty, with 3 there is no note: both paths are covered."""
+    provider = FakeProvider(script=[Reply({"summary": blank}), Reply({"summary": blank}), Reply({"summary": SUMMARY})])
+    rig = rig_for(provider, source(ITEMS[:n_items]))
+    feed(rig, summary_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+
+    assert len(provider.calls) == 2  # one repair attempt, never a third call
+    (ev,) = rig.results()
+    assert ev["event_type"] == "ai.task_failed"
+    assert ev["payload"]["error_code"] == "INVALID_OUTPUT" and ev["payload"]["retryable"] is False
+    assert ev["payload"]["task"] == "summary"
+    assert not [e for e in rig.results() if e["event_type"] == "ai.summary_completed"]
+    assert rig.pub.on(DLQ) == []
+    assert rig.kafka.committed() == 1
+    assert_valid(rig, validator)
+
+
+def test_fr_pl_3_contract_rejects_an_empty_summary(validator: EventValidator) -> None:
+    """The contract itself now says `minLength: 1` (CI-B-014): an empty summary event would not validate, so even a
+    bug that skipped the output check would be caught by the engine's outgoing-event validation (not tested here)."""
+    rig = rig_for(FakeProvider(script=[Reply({"summary": SUMMARY})]), source(ITEMS[:2]))
+    feed(rig, summary_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+    (ev,) = rig.results()
+    assert ev["event_type"] == "ai.summary_completed"
+    assert validator.errors(ev) == []
+    bad = json.loads(json.dumps(ev))
+    bad["payload"]["summary"] = ""
+    assert any("summary" in e for e in validator.errors(bad)), validator.errors(bad)
+
+
 def test_fr_pl_3_output_check() -> None:
     assert summary.CHECK.problems({"summary": SUMMARY}) == []
     assert summary.CHECK.problems({"summary": "  "}) == ["summary_not_blank"]
