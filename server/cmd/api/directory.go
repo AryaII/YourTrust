@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AryaII/yourtrust/server/internal/account"
 	"github.com/AryaII/yourtrust/server/internal/bounty"
 )
 
@@ -41,6 +42,49 @@ func (sqlDirectory) Nickname(ctx context.Context, tx pgx.Tx, userID string) (str
 		return "", fmt.Errorf("user %s: %w", userID, err)
 	}
 	return n, nil
+}
+
+// ClaimRefs reads id, title and domain of ids in one query, without a lock (the bounty hall; a read-only transaction
+// cannot take FOR SHARE).
+func (sqlDirectory) ClaimRefs(ctx context.Context, tx pgx.Tx, ids []string) (map[string]bounty.ClaimInfo, error) {
+	out := make(map[string]bounty.ClaimInfo, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT id, title, domain::text FROM claims WHERE id = ANY($1::bpchar[])`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("claim refs: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c bounty.ClaimInfo
+		if err := rows.Scan(&c.ID, &c.Title, &c.Domain); err != nil {
+			return nil, fmt.Errorf("claim refs: %w", err)
+		}
+		out[c.ID] = c
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("claim refs: %w", err)
+	}
+	return out, nil
+}
+
+// Nicknames delegates to module B's account.Directory (one read on the caller's transaction).
+func (sqlDirectory) Nicknames(ctx context.Context, tx pgx.Tx, userIDs []string) (map[string]string, error) {
+	return account.Directory{}.Nicknames(ctx, tx, userIDs)
+}
+
+// DomainClaimIDs reads the ids of every claim in domain (idx_claims_domain). Unbounded: CI-A-011.
+func (sqlDirectory) DomainClaimIDs(ctx context.Context, tx pgx.Tx, domain string) ([]string, error) {
+	rows, err := tx.Query(ctx, `SELECT id FROM claims WHERE domain = $1::yt_domain`, domain)
+	if err != nil {
+		return nil, fmt.Errorf("domain claims: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("domain claims: %w", err)
+	}
+	return ids, nil
 }
 
 // Taker reads users.kind and the user's score in domain (no row in user_domain_reputation → 0). No lock: a

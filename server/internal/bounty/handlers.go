@@ -8,10 +8,37 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AryaII/yourtrust/server/internal/platform/auth"
+	"github.com/AryaII/yourtrust/server/internal/platform/db"
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
 	"github.com/AryaII/yourtrust/server/internal/platform/idempotency"
+	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
+
+// listBounties: GET /bounties, the bounty hall (guest-callable). One read-only REPEATABLE READ transaction, so that
+// total and items come from one snapshot; the Directory reads run on it too.
+func (h *handlers) listBounties(c *gin.Context) {
+	f, err := ParseListQuery(c)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	ctx := c.Request.Context()
+	var page oapi.BountyPage
+	err = db.InTx(ctx, h.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"); err != nil {
+			return err
+		}
+		var err error
+		page, err = h.svc.List(ctx, tx, f)
+		return err
+	})
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, page)
+}
 
 // maxBody bounds request bodies of this module (acceptance_criteria is at most 500 characters).
 // A submission carries up to 10 evidence items (1000-character body, 2048-byte URL, 5 material keys each) and a
@@ -24,12 +51,14 @@ const (
 type handlers struct {
 	svc  *Service
 	idem *idempotency.Service
+	pool db.Beginner // read transactions of the bounty hall
 }
 
 // routes mounts the handlers. Every write uses g.Active(): a banned account gets 403 ACCOUNT_BANNED before any
 // idempotency, transaction or money work (CI-B-001, CI-A-002).
 func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	active := g.Active()
+	r.API.GET("/bounties", g.Optional(), h.listBounties) // guest-callable: FR-AC-8, CI-044
 	r.API.POST("/bounties", active, h.createBounty)
 	r.API.POST("/bounties/:bounty_id/cancel", active, h.cancelBounty)
 	r.API.POST("/bounties/:bounty_id/take", active, h.takeBounty)

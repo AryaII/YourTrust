@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -30,6 +32,28 @@ func TestLoadBrokersAndDurations(t *testing.T) {
 	require.Equal(t, []string{"a:1", "b:2"}, c.KafkaBrokers)
 	require.Equal(t, 3*time.Second, c.ShutdownTimeout)
 	require.Equal(t, 500*time.Millisecond, c.ReadyTimeout)
+}
+
+// CI-C-004 (1): the mock payment page is served only when YT_ENV is exactly dev or ci; unset or unknown is production.
+func TestFR_AC_3_MockGatewayFailClosed(t *testing.T) {
+	cases := map[string]bool{"dev": true, "ci": true, "": false, "prod": false, "production": false, "Dev": false, " dev": false, "staging": false}
+	for v, on := range cases {
+		c, err := load("api-server", env(map[string]string{"YT_PG_DSN": "x", "YT_ENV": v}))
+		require.NoError(t, err)
+		require.Equal(t, on, c.MockGateway, "YT_ENV=%q", v)
+	}
+	c, err := load("api-server", env(map[string]string{"YT_PG_DSN": "x"})) // variable not set at all
+	require.NoError(t, err)
+	require.False(t, c.MockGateway)
+
+	// compose must not turn an unset YT_ENV into dev (review finding: that would mount the page on any compose
+	// deployment without YT_ENV); .env.example, which dev and CI copy, sets dev explicitly.
+	compose, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "docker-compose.yml"))
+	require.NoError(t, err)
+	require.Contains(t, string(compose), "YT_ENV: ${YT_ENV:-prod}")
+	example, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".env.example"))
+	require.NoError(t, err)
+	require.Regexp(t, `(?m)^YT_ENV=dev$`, string(example))
 }
 
 func TestValidNS(t *testing.T) {

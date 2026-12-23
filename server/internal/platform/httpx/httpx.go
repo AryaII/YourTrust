@@ -27,6 +27,9 @@ var requestIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
 type Routes struct {
 	API   *gin.RouterGroup // /api/v1
 	Admin *gin.RouterGroup // /admin/api/v1
+	// Root is the engine itself, for the few routes outside the public API: the dev-only mock payment page
+	// (/mock-gateway/...). Nginx must route each such prefix explicitly (infra/nginx/nginx.conf).
+	Root *gin.RouterGroup
 }
 
 // Module is what every internal/<module> package hands to cmd/api: a name and a route registration function.
@@ -47,7 +50,7 @@ func NewEngine(log *slog.Logger) *gin.Engine {
 
 // Mount creates the route groups and lets every module register.
 func Mount(e *gin.Engine, mods []Module) *Routes {
-	r := &Routes{API: e.Group("/api/v1"), Admin: e.Group("/admin/api/v1")}
+	r := &Routes{API: e.Group("/api/v1"), Admin: e.Group("/admin/api/v1"), Root: &e.RouterGroup}
 	for _, m := range mods {
 		m.Register(r)
 	}

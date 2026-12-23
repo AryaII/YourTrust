@@ -10,6 +10,26 @@ import (
 	"time"
 )
 
+const countBounties = `-- name: CountBounties :one
+SELECT count(*) FROM bounties
+WHERE ($1::text IS NULL OR status = $1::text)
+  AND (NOT $2::bool OR claim_id = ANY($3::bpchar[]))
+`
+
+type CountBountiesParams struct {
+	Status   *string
+	ByClaim  bool
+	ClaimIds []string
+}
+
+// Same filters as ListBounties (BountyPage.total).
+func (q *Queries) CountBounties(ctx context.Context, arg CountBountiesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countBounties, arg.Status, arg.ByClaim, arg.ClaimIds)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countPublishedSince = `-- name: CountPublishedSince :one
 SELECT count(*) FROM bounties
 WHERE poster_id = $1 AND created_at >= $2::timestamptz AND created_at < $3::timestamptz
@@ -237,6 +257,74 @@ func (q *Queries) ListAcceptanceDue(ctx context.Context, arg ListAcceptanceDuePa
 	for rows.Next() {
 		var i ListAcceptanceDueRow
 		if err := rows.Scan(&i.ID, &i.DueAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listBounties = `-- name: ListBounties :many
+SELECT id, claim_id, poster_id, mode, reward, status, deadline, min_reputation, created_at FROM bounties
+WHERE ($1::text IS NULL OR status = $1::text)
+  AND (NOT $2::bool OR claim_id = ANY($3::bpchar[]))
+ORDER BY created_at DESC, id DESC
+LIMIT $5::int OFFSET $4::int
+`
+
+type ListBountiesParams struct {
+	Status   *string
+	ByClaim  bool
+	ClaimIds []string
+	Off      int32
+	Lim      int32
+}
+
+type ListBountiesRow struct {
+	ID            string
+	ClaimID       string
+	PosterID      string
+	Mode          string
+	Reward        int64
+	Status        string
+	Deadline      time.Time
+	MinReputation int16
+	CreatedAt     time.Time
+}
+
+// The bounty hall (listBounties, CI-C-004 (2)(5)): newest first, then id descending so that two bounties created in
+// the same instant keep their order across pages. A NULL status means every status. by_claim restricts the list to
+// claim_ids (the domain filter: the claim ids come from the Directory, this module never reads the claims table).
+// Uses idx_bounties_list when a status is given.
+func (q *Queries) ListBounties(ctx context.Context, arg ListBountiesParams) ([]ListBountiesRow, error) {
+	rows, err := q.db.Query(ctx, listBounties,
+		arg.Status,
+		arg.ByClaim,
+		arg.ClaimIds,
+		arg.Off,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListBountiesRow
+	for rows.Next() {
+		var i ListBountiesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ClaimID,
+			&i.PosterID,
+			&i.Mode,
+			&i.Reward,
+			&i.Status,
+			&i.Deadline,
+			&i.MinReputation,
+			&i.CreatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

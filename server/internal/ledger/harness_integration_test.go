@@ -34,6 +34,7 @@ type harness struct {
 	clk  *clock.Fake
 	svc  *Service
 	e    *gin.Engine
+	deps Deps // as mounted on e (mock payment page on, as in dev)
 }
 
 func newHarness(t *testing.T) *harness { return buildHarness(t, true, 0) }
@@ -66,11 +67,11 @@ func buildHarness(t *testing.T, withRedis bool, maxConns int32) *harness {
 	log := logging.NewTo(io.Discard, "api-server", "error")
 	d := Deps{
 		Pool: pool, Redis: rdb, NS: n, Clock: clk, Gates: authtest.Gates(&authtest.Accounts{}), Log: log,
-		GatewaySecret: testGatewaySecret, PayURL: "/mock-gateway/topup",
+		GatewaySecret: testGatewaySecret, PayURL: "/mock-gateway/topup", MockGateway: true,
 	}
 	e := httpx.NewEngine(log)
 	httpx.Mount(e, []httpx.Module{Module(d)})
-	return &harness{t: t, pool: pool, clk: clk, svc: NewService(d), e: e}
+	return &harness{t: t, pool: pool, clk: clk, svc: NewService(d), e: e, deps: d}
 }
 
 func (h *harness) user() string { return testenv.NewUser(h.t, h.pool, "human") }

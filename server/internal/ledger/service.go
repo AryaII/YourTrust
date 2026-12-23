@@ -118,6 +118,22 @@ func (s *Service) GetTopup(ctx context.Context, userID, orderID string) (oapi.To
 	return s.view(topupRow(row)), nil
 }
 
+// gatewayOrder reads an order for the mock payment page, whoever opens it: a payment page never knows the site's
+// user (the website keeps its token in memory). Unknown or malformed id → ErrNotFound.
+func (s *Service) gatewayOrder(ctx context.Context, orderID string) (topupOrder, error) {
+	if !ids.ValidULID(orderID) {
+		return topupOrder{}, yterr.ErrNotFound
+	}
+	row, err := ledgerdb.New(s.Pool).GetTopupOrder(ctx, orderID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return topupOrder{}, yterr.ErrNotFound
+	}
+	if err != nil {
+		return topupOrder{}, err
+	}
+	return topupRow(row), nil
+}
+
 // Signature is the mock gateway's HMAC-SHA256(order_id|gateway_ref|status, secret), lower-case hex.
 func Signature(secret []byte, orderID, gatewayRef, status string) string {
 	m := hmac.New(sha256.New, secret)

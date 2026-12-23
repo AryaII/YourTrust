@@ -5,7 +5,7 @@
 name: yourtrust
 
 x-go-env: &go-env
-  YT_ENV: ${YT_ENV:-dev}
+  YT_ENV: ${YT_ENV:-prod}   # fail closed: no YT_ENV = production (no mock payment page); .env.example sets dev
   YT_LOG_LEVEL: ${YT_LOG_LEVEL:-info}
   YT_PG_DSN: postgres://${POSTGRES_USER:-yt}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-yourtrust}?sslmode=disable
   YT_REDIS_ADDR: redis:6379

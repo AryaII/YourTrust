@@ -124,6 +124,23 @@ func TestNfrGw_EveryAPIRouteIsProxiedAndLimited(t *testing.T) {
 	require.Equal(t, []string{"yt_guest"}, zones(g.resolve(t, "/api/v2/anything")))
 }
 
+// TestNfrGw_MockGatewayReachesAPI (CI-C-004 (1)): the mock payment page and its pay action reach the API server
+// under the guest limit, at the path the server's default pay_url uses; nothing else under that name moves.
+func TestNfrGw_MockGatewayReachesAPI(t *testing.T) {
+	g := loadGateway(t)
+	require.Contains(t, readRepoFile(t, "server", "internal", "platform", "config", "config.go"),
+		`DefaultMockGatewayURL = "/mock-gateway/topup"`, "default pay_url base and page route")
+	require.Contains(t, readRepoFile(t, "server", "internal", "ledger", "mock_gateway.go"),
+		`action="/mock-gateway/topup/{{.ID}}/pay"`, "the page's form posts under the same prefix")
+	for _, uri := range []string{"/mock-gateway/topup/" + sampleID, "/mock-gateway/topup/" + sampleID + "/pay"} {
+		loc := g.resolve(t, uri)
+		require.Equal(t, [][]string{{"http://yt_api"}}, args1(loc, "proxy_pass"), uri)
+		require.Equal(t, []string{"yt_guest"}, zones(loc), uri)
+		require.Empty(t, loc.all("deny"), uri)
+	}
+	require.Equal(t, [][]string{{"http://yt_web"}}, args1(g.resolve(t, "/mock-gatewayx"), "proxy_pass"))
+}
+
 // TestNfrGw_ErrorBodies: what Nginx answers itself (429, 403, 502-504) is the standard error body with the
 // platform wording, so clients handle it like a server error.
 func TestNfrGw_ErrorBodies(t *testing.T) {
