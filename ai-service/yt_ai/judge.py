@@ -16,10 +16,11 @@ Rules:
 - The model never writes an id. It answers with the candidate's number (`match`, 0 = none) and code maps the number to
   the id, so an injected or invented id can never come back.
 - Page title, snippet, candidate titles and digests are untrusted and go only into `data` (providers/base.py rule).
-- Results are cached in memory for `YT_AI_JUDGE_CACHE_TTL_S` (24 h) under sha256(url_hash + sorted candidate ids), as
-  the contract says; only `ok` answers are cached and only when `url_hash` is given. Concurrent identical requests
-  share one model call. A cache hit reports 0 tokens (nothing was spent). Known risk (CI-D-004 (5)): title and
-  snippet are not in the key, so one user's manipulated `ok` answer reaches others; `YT_AI_JUDGE_CACHE_SIZE=0` = off.
+- Results are cached in memory, in ai-service only (CI-D-004 (2)), for `YT_AI_JUDGE_CACHE_TTL_S` (24 h) under
+  sha256(url_hash + sorted candidate ids + sha256(title + snippet)) (CI-D-004 (5)): the page text the user sent is
+  part of the key, so one user's (possibly manipulated) answer never reaches a request with other page text. Only
+  `ok` answers are cached and only when `url_hash` is given. Concurrent identical requests share one model call. A
+  cache hit reports 0 tokens (nothing was spent). `YT_AI_JUDGE_CACHE_SIZE=0` turns the cache off.
 - Budget: real token counts after each call; a call cancelled by the time limit is charged a ceiling estimate.
 - Logs carry counts, outcome, model, tokens and latency; never the url_hash, title, snippet or model output.
 
@@ -153,10 +154,20 @@ def estimate_tokens(req: CompletionRequest) -> int:
     return len(req.instructions) + len(json.dumps(req.data, ensure_ascii=False)) + req.max_output_tokens
 
 
-def cache_key(url_hash: str, candidate_ids: Sequence[str]) -> str:
-    """sha256(url_hash + candidate ids) (contract). Ids are sorted: the same set in another order is the same question;
-    ULIDs have a fixed length, so plain concatenation is unambiguous."""
-    return hashlib.sha256((url_hash + "".join(sorted(candidate_ids))).encode("ascii")).hexdigest()
+def page_text_hash(title: str, snippet: str | None) -> str:
+    """sha256(title + snippet) (CI-D-004 (5)). The two texts are joined as a JSON array, not by plain concatenation,
+    so moving characters between title and snippet (a different model input) gives a different hash. A missing
+    snippet is the same as an empty one, because the model sees "" for both."""
+    joined = json.dumps([title, snippet or ""], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()
+
+
+def cache_key(url_hash: str, candidate_ids: Sequence[str], title: str, snippet: str | None) -> str:
+    """sha256(url_hash + sorted candidate ids + sha256(title + snippet)) (contract, CI-D-004 (5)). Ids are sorted: the
+    same set in another order is the same question. url_hash is 64 hex characters, ULIDs and the page hash have fixed
+    lengths, so the concatenation is unambiguous."""
+    raw = url_hash + "".join(sorted(candidate_ids)) + page_text_hash(title, snippet)
+    return hashlib.sha256(raw.encode("ascii")).hexdigest()
 
 
 class _TTLCache:
@@ -213,7 +224,7 @@ class SameClaimJudge:
         n = len(inp.candidates)
         if inp.url_hash is None:
             return await self._judge(inp)
-        key = cache_key(inp.url_hash, [c.id for c in inp.candidates])
+        key = cache_key(inp.url_hash, [c.id for c in inp.candidates], inp.title, inp.snippet)
         cached = self._cache.get(key)
         if cached is not None:
             cached.update(tokens_in=0, tokens_out=0)

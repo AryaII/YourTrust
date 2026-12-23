@@ -113,14 +113,16 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
 - The model never sees or writes an id: it answers `{"match": 0..n, "reason": ≤200 chars}` and code maps `match` to
   the candidate id (0 → `null`), so an injected or invented id can never come back. Invalid → one repair call
   (constant instructions, same data, never the bad output).
-- Answers: 200 `ok`; 200 `timeout` when call + repair exceed `YT_AI_JUDGE_TIMEOUT_S` (default 2.5 s, must be < 8 s,
-  the server's client timeout); 200 `unavailable` when the output is still invalid after the repair; 503
-  `BUDGET_EXHAUSTED` (daily `YT_AI_DAILY_BUDGET_JUDGE` used up, no call); 503 `MODEL_UNAVAILABLE` (provider error,
-  no retry: the user is waiting). The Go side maps every non-`ok` to 「暂不可用」 (E15).
-- Cache: in memory, per process, `sha256(url_hash + sorted candidate ids)`, `YT_AI_JUDGE_CACHE_TTL_S` (24 h), LRU
-  `YT_AI_JUDGE_CACHE_SIZE`; only `ok` answers, only with `url_hash`; a hit reports 0 tokens. Identical concurrent
-  requests share one model call (a caller that disconnects does not cancel it). Risk: title and snippet are not in
-  the key, so one user's manipulated answer reaches others for 24 h (CI-D-004 (5); `YT_AI_JUDGE_CACHE_SIZE=0` = off).
+- Answers: 200 `ok`; 200 `timeout` when call + repair exceed `YT_AI_JUDGE_TIMEOUT_S` (default 2.5 s; config refuses
+  ≥ 3 s, the server's client timeout for this route, CI-D-004 (1)); 200 `unavailable` when the output is still
+  invalid after the repair; 503 `BUDGET_EXHAUSTED` (daily `YT_AI_DAILY_BUDGET_JUDGE` used up, no call); 503
+  `MODEL_UNAVAILABLE` (provider error, no retry: the user is waiting). The Go side maps every non-`ok` to 「暂不可用」 (E15).
+- Cache: only here, the server does not cache (CI-D-004 (2)); in memory, per process,
+  `sha256(url_hash + sorted candidate ids + sha256(title + snippet))` (CI-D-004 (5); title and snippet are joined as
+  a JSON array so the split between them counts; no snippet = empty snippet), `YT_AI_JUDGE_CACHE_TTL_S` (24 h), LRU
+  `YT_AI_JUDGE_CACHE_SIZE` (0 = off); only `ok` answers, only with `url_hash`; a hit reports 0 tokens. Identical
+  concurrent requests (same key, so same page text) share one model call (a caller that disconnects does not cancel
+  it). One user's page text therefore never decides the answer for a request with other page text.
 - Budget: a call cancelled by the time limit is charged a ceiling (prompt characters + output cap). An unexpected
   error answers 503 `MODEL_UNAVAILABLE`, never 500. A `reason` containing a link is invalid (code rule).
 - Logs: outcome, cache hit/miss, candidate count, model, tokens, latency. Never url_hash, title, snippet or output.
