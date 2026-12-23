@@ -10,7 +10,6 @@ import (
 	"crypto/subtle"
 	"log/slog"
 	"net/http"
-	"os"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,8 +27,7 @@ import (
 // HeaderInternalToken carries the shared secret of ai-service (securitySchemes.internalToken).
 const HeaderInternalToken = "X-Internal-Token"
 
-// internalTokenEnv names the shared secret. It is read here, not through config.Config (platform/config is agent
-// A's); move it there when A's route joins the group. Never logged.
+// internalTokenEnv names the shared secret (config.Config.AIServiceToken, checked by checkSecrets). Never logged.
 const internalTokenEnv = "AI_SERVICE_TOKEN"
 
 // requireInternalToken refuses (401 UNAUTHORIZED) a request whose X-Internal-Token is not token, and every request
@@ -60,11 +58,8 @@ func mountInternal(e gin.IRouter, token string, pool *pgxpool.Pool, clk clock.Cl
 
 // mountAll mounts everything serve exposes: the public modules (wire) and the internal group. serve and
 // TestFR_PL_3_ServeMountsInternal_Integration both call it, so the internal route cannot silently go missing.
-func mountAll(e *gin.Engine, cfg config.Config, token string, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
+func mountAll(e *gin.Engine, cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 	clk clock.Clock, log *slog.Logger) {
 	httpx.Mount(e, wire(cfg, pool, rdb, nsp, clk, log))
-	mountInternal(e, token, pool, clk, log)
+	mountInternal(e, cfg.AIServiceToken, pool, clk, log)
 }
-
-// internalToken reads the shared secret from the environment.
-func internalToken() string { return os.Getenv(internalTokenEnv) }

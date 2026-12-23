@@ -24,7 +24,8 @@ func TestFR_BT_5_ServeMountsPrecheckInput_Integration(t *testing.T) {
 	var logs syncBuf
 	log := logging.NewTo(&logs, "api-server", "debug")
 	e := httpx.NewEngine(log)
-	mountAll(e, config.Config{JWTSecret: testSecret, GatewaySecret: testSecret}, internalTestToken, pool, rdb, n, clock.Real{}, log)
+	mountAll(e, config.Config{JWTSecret: testSecret, GatewaySecret: testSecret, AIServiceToken: internalTestToken},
+		pool, rdb, n, clock.Real{}, log)
 
 	path := "/internal/ai/precheck-input/" + ids.NewULID()
 	require.Equal(t, http.StatusUnauthorized, internalGet(e, path, nil).Code)

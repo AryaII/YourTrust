@@ -215,6 +215,12 @@ func TestFR_BT_5_E61_ThirdFailureReopens_Integration(t *testing.T) {
 		assert.Equal(t, "precheck_failed", reason)
 		assert.Equal(t, string(ActorSystem), actor)
 
+		// B7 says the taker sees the reasons and may submit again: getBounty shows both
+		d := h.detailAs(taker, id)
+		require.Len(t, d.Submissions, round)
+		assert.Equal(t, []string{"证据未说明发布时间"}, d.Submissions[round-1].PrecheckReasons)
+		assert.Contains(t, d.AllowedActions, oapi.BountyDetailAllowedActionsSubmit)
+
 		subs = append(subs, h.resubmit(taker, id))
 		require.Equal(t, round+1, h.seqOf(subs[round]))
 	}
@@ -245,6 +251,14 @@ func TestFR_BT_5_E61_ThirdFailureReopens_Integration(t *testing.T) {
 	assert.Equal(t, int64(0), h.count(`SELECT count(*) FROM bounties WHERE taker_id=$1
 		AND status IN ('in_progress','ai_precheck','pending_acceptance','rejected','arbitrating')`, taker),
 		"the bounty no longer counts toward the old taker's unfinished limit (E51)")
+
+	// getBounty after the reopen: the old taker is a stranger now (no submissions, no take button); the poster still
+	// sees all three
+	old := h.detailAs(taker, id)
+	assert.Equal(t, oapi.BountyDetailMyRoleOther, old.MyRole)
+	assert.Empty(t, old.Submissions)
+	assert.NotContains(t, old.AllowedActions, oapi.BountyDetailAllowedActionsTake)
+	assert.Len(t, h.detailAs(poster, id).Submissions, 3)
 
 	// the old taker may not take it again (TAKER_EXCLUDED, CI-A-001)
 	w := h.take(taker, newKey(), id)

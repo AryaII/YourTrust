@@ -34,6 +34,16 @@ func TestLoadBrokersAndDurations(t *testing.T) {
 	require.Equal(t, 500*time.Millisecond, c.ReadyTimeout)
 }
 
+// CI-B-012 (3): AI_SERVICE_TOKEN is read into Config (its length is checked by the api binary's checkSecrets).
+func TestLoadInternalToken(t *testing.T) {
+	c, err := load("api-server", env(map[string]string{"YT_PG_DSN": "x"}))
+	require.NoError(t, err)
+	require.Empty(t, c.AIServiceToken)
+	c, err = load("api-server", env(map[string]string{"YT_PG_DSN": "x", "AI_SERVICE_TOKEN": "tok"}))
+	require.NoError(t, err)
+	require.Equal(t, "tok", c.AIServiceToken)
+}
+
 // CI-C-004 (1): the mock payment page is served only when YT_ENV is exactly dev or ci; unset or unknown is production.
 func TestFR_AC_3_MockGatewayFailClosed(t *testing.T) {
 	cases := map[string]bool{"dev": true, "ci": true, "": false, "prod": false, "production": false, "Dev": false, " dev": false, "staging": false}

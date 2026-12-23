@@ -197,7 +197,8 @@ advice: the result only picks one of four rules here.
 
 - **Input for ai-service** (`precheck_input.go`, `api/internal.openapi.yaml` `getPrecheckInput`): mounted by
   `cmd/api/internal_api.go` on `/internal/ai`, behind the shared `X-Internal-Token` check (constant-time, every request
-  refused when `AI_SERVICE_TOKEN` is empty); not under `/api/`, and Nginx answers 404 for `/internal/`
+  refused when `AI_SERVICE_TOKEN` is empty; the token is `config.Config.AIServiceToken`, and the API server refuses
+  to start when it is set but shorter than 32 bytes, CI-B-012 (3)); not under `/api/`, and Nginx answers 404 for `/internal/`
   (`TestNfrGw_InternalAPINeverRouted`). One read-only query: the submission (any state), its `seq`, the bounty's
   `acceptance_criteria` as `requirements`, the note, and the items in the taker's order with `material_count` (the
   files are not served). `note` and `source_url` are sent as `null` when absent. Unknown or malformed id: 404

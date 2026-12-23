@@ -24,7 +24,8 @@ func TestFR_PL_3_ServeMountsInternal_Integration(t *testing.T) {
 	var logs syncBuf
 	log := logging.NewTo(&logs, "api-server", "debug")
 	e := httpx.NewEngine(log)
-	mountAll(e, config.Config{JWTSecret: testSecret, GatewaySecret: testSecret}, internalTestToken, pool, rdb, n, clock.Real{}, log)
+	mountAll(e, config.Config{JWTSecret: testSecret, GatewaySecret: testSecret, AIServiceToken: internalTestToken},
+		pool, rdb, n, clock.Real{}, log)
 
 	claimID := testenv.NewClaim(t, pool, testenv.NewUser(t, pool, "human"), false).ID
 	path := "/internal/ai/evidence/" + claimID + "?evidence_hash=" + "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
