@@ -36,8 +36,14 @@ var quietLog = slog.New(slog.NewJSONHandler(io.Discard, nil))
 func submitted(t *testing.T, pool *pgxpool.Pool, seq int) (bountyID, subID string, src uuid.UUID) {
 	t.Helper()
 	bountyID, subID = awaitingPrecheck(t, pool)
-	_, err := pool.Exec(context.Background(), `UPDATE bounty_submissions SET seq = $2 WHERE id = $1`, subID, seq)
-	require.NoError(t, err)
+	// keep the shared database consistent: the bounty's submission_count equals the seq of its latest submission
+	require.NoError(t, db.InTx(context.Background(), pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(context.Background(), `UPDATE bounty_submissions SET seq = $2 WHERE id = $1`, subID, seq); err != nil {
+			return err
+		}
+		_, err := tx.Exec(context.Background(), `UPDATE bounties SET submission_count = $2 WHERE id = $1`, bountyID, seq)
+		return err
+	}))
 	return bountyID, subID, writeSubmitted(t, pool, bountyID, subID, seq)
 }
 
@@ -192,13 +198,18 @@ func TestFR_BT_5_DispatchNoTaskWhenSubmissionTakesNone_Integration(t *testing.T)
 		return n
 	}
 
-	// outcome already stored (as the pre-check timeout scan leaves it)
+	// outcome already stored, reached through the real path: dispatch, ai.task_failed, B9b; then a late source event
 	b, sub, src := submitted(t, pool, 1)
-	_, err := pool.Exec(ctx, `UPDATE bounty_submissions SET precheck_status = 'skipped' WHERE id = $1`, sub)
-	require.NoError(t, err)
 	require.NoError(t, d.Handle(ctx, kafka.Record{Value: envelopeFromOutbox(t, pool, src)}))
-	assert.Empty(t, tasksFor(t, pool, b))
-	assert.Equal(t, 1, processedHere(src))
+	first := tasksFor(t, pool, b)
+	require.Len(t, first, 1)
+	require.NoError(t, resultHandlerFailsTask(t, pool, first[0].Payload.TaskID))
+	status, _ := bountyState(t, pool, b)
+	require.Equal(t, "pending_acceptance", status)
+	late := writeSubmitted(t, pool, b, sub, 1)
+	require.NoError(t, d.Handle(ctx, kafka.Record{Value: envelopeFromOutbox(t, pool, late)}))
+	assert.Len(t, tasksFor(t, pool, b), 1, "no task after the outcome")
+	assert.Equal(t, 1, processedHere(late))
 
 	// a second source event for a submission that already has its task: still one task, the first one
 	b2, sub2, src2 := submitted(t, pool, 2)

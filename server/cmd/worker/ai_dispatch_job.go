@@ -162,7 +162,9 @@ func (a *aiDispatcher) Handle(ctx context.Context, r kafka.Record) error {
 		ctx = logging.WithRequestID(ctx, *env.RequestID)
 	}
 	w := outbox.Writer{Producer: outbox.ProducerWorker, Clock: a.Clock}
-	return db.InTx(ctx, a.Pool, func(tx pgx.Tx) error {
+	notRecorded := false
+	err := db.InTx(ctx, a.Pool, func(tx pgx.Tx) error {
+		notRecorded = false // InTx may run the function again
 		tag, err := tx.Exec(ctx, `INSERT INTO processed_events (consumer_group, event_id) VALUES ($1, $2)
 			ON CONFLICT DO NOTHING`, groupAITaskDispatcher, env.EventID)
 		if err != nil {
@@ -177,13 +179,17 @@ func (a *aiDispatcher) Handle(ctx context.Context, r kafka.Record) error {
 				return err
 			}
 			if !recorded {
-				a.logNotRecorded(ctx, p)
+				notRecorded = true
 				return nil
 			}
 		}
 		_, err = w.Write(ctx, tx, task)
 		return err
 	})
+	if err == nil && notRecorded {
+		a.logNotRecorded(ctx, task.Payload.(precheckRequested)) // after the commit: once per committed decision
+	}
+	return err
 }
 
 // logNotRecorded logs, by ids only, a bounty.submitted whose submission took no pre-check task.
