@@ -127,8 +127,24 @@
         "python": "test_fr_pl_3",
         "ts": "describe('FR-PL-3'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "20da108757095a3ed80fda8f918a32ebc54f265a",
+        "tests": [
+          "TestFR_PL_3_E57_RequestOnce_Integration",
+          "TestFR_PL_3_E57_NoRedisNeeded_Integration",
+          "TestFR_PL_3_E57_FailureWait",
+          "TestFR_PL_3_E57_RetryAfterSeconds",
+          "TestFR_PL_3_E58_VoteRequired_Integration",
+          "TestFR_PL_3_E58_WhoMaySee",
+          "test_fr_pl_3_e57_model_down_degrades_to_unavailable",
+          "test_fr_pl_3_e58_no_route_returns_a_summary",
+          "test_fr_pl_3_e2e_evidence_snapshot_from_the_real_route",
+          "test_fr_pl_3_e2e_summary_after_vote_through_kafka",
+          "test_fr_pl_3_e2e_claim_without_evidence_is_an_empty_snapshot"
+        ],
+        "journal": "docs/journal/entries/20261224-0040-d-ai-e2e-fr-bt-5-fr-pl-3.md"
+      }
     },
     {
       "id": "FR-PL-4",
@@ -883,8 +899,30 @@
         "python": "test_fr_bt_5",
         "ts": "describe('FR-BT-5'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "20da108757095a3ed80fda8f918a32ebc54f265a",
+        "tests": [
+          "TestFR_BT_5_E4_ReopenedBountyStaysFunded_Integration",
+          "TestFR_BT_5_E54_DispatchRecordsTaskForTaskFailed_Integration",
+          "TestFR_BT_5_E54_ResultHandlerTaskFailed_Integration",
+          "TestFR_BT_5_E54_TaskFailedSkipsPrecheck_Integration",
+          "TestFR_BT_5_E54_UnknownTask_Integration",
+          "TestFR_BT_5_E54_ParseTaskFailed",
+          "TestFR_BT_5_E61_ThirdFailureReopens_Integration",
+          "TestFR_BT_5_E61_NewTakerSubmitsThreeTimes_Integration",
+          "test_fr_bt_5_e4_e61_round_echoed_unchanged_no_round_state",
+          "test_fr_bt_5_e54_model_down_degrades_to_manual",
+          "test_fr_bt_5_e54_model_timeout_counts_as_unavailable",
+          "test_fr_bt_5_e54_precheck_handler_model_down_degrades_to_manual",
+          "test_fr_bt_5_e54_replayed_dlq_message_is_processed_again",
+          "test_fr_bt_5_e2e_precheck_input_from_the_real_route",
+          "test_fr_bt_5_e2e_unknown_submission_is_content_changed",
+          "test_fr_bt_5_e2e_wrong_token_is_content_unavailable",
+          "test_fr_bt_5_e2e_submission_prechecked_through_kafka"
+        ],
+        "journal": "docs/journal/entries/20261224-0040-d-ai-e2e-fr-bt-5-fr-pl-3.md"
+      }
     },
     {
       "id": "FR-BT-6",
