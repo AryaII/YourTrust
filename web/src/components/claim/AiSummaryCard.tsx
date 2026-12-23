@@ -17,13 +17,13 @@ const MAX_RETRIES = 5;
 const MIN_RETRY_MS = 1000;
 
 /**
- * A 503 with `Retry-After` means "being made, ask again in N seconds" (the first reader after a vote always
- * gets it). A 503 without it is the model being down, and any other failure will not change on its own.
+ * A 503 `AI_UNAVAILABLE` with `Retry-After` means "being made, ask again in N seconds" (the first reader after
+ * a vote always gets it). Without the header the model is down; any other failure will not change on its own.
  */
 function isBeingMade(error: unknown): boolean {
   if (error === null || error === undefined) return false;
   const e = asUiError(error);
-  return e.status === 503 && e.retryAfter !== undefined;
+  return e.status === 503 && e.code === 'AI_UNAVAILABLE' && e.retryAfter !== undefined;
 }
 
 function retry(failures: number, error: unknown): boolean {
@@ -57,31 +57,34 @@ export function AiSummaryCard({ claimId, detail }: { claimId: string; detail: Cl
     staleTime: 60_000,
   });
   if (!voted) return null;
-  const fetching = q.fetchStatus === 'fetching';
-  if (q.isError && !fetching && asUiError(q.error).status === 403) return null;
+  // 'paused' counts as running: a retry waits for the tab to be focused again before it asks.
+  const busy = q.fetchStatus !== 'idle';
+  if (q.isError && !busy && asUiError(q.error).status === 403) return null;
+
+  const generating = (
+    <Space data-testid="ai-generating">
+      <Spin size="small" />
+      <Typography.Text type="secondary">生成中</Typography.Text>
+    </Space>
+  );
+  const unavailable = (
+    <Space data-testid="ai-unavailable">
+      <Typography.Text type="secondary">AI 暂不可用</Typography.Text>
+      <Button size="small" onClick={() => void q.refetch()}>
+        重试
+      </Button>
+    </Space>
+  );
+  // A summary already on screen stays there while a newer one is being made or cannot be had.
+  const state = busy && isBeingMade(q.failureReason) ? generating : q.isError && !busy ? unavailable : null;
 
   let body;
-  if (fetching && isBeingMade(q.failureReason)) {
-    body = (
-      <Space data-testid="ai-generating">
-        <Spin size="small" />
-        <Typography.Text type="secondary">生成中</Typography.Text>
-      </Space>
-    );
-  } else if (q.isPending || (fetching && q.isError)) {
-    body = <Spin />;
-  } else if (q.isError) {
-    body = (
-      <Space data-testid="ai-unavailable">
-        <Typography.Text type="secondary">AI 暂不可用</Typography.Text>
-        <Button size="small" onClick={() => void q.refetch()}>
-          重试
-        </Button>
-      </Space>
-    );
+  if (q.data === undefined) {
+    body = state ?? <Spin />;
   } else {
     body = (
       <>
+        {state && <div style={{ marginBottom: 8 }}>{state}</div>}
         <Typography.Paragraph style={{ whiteSpace: 'pre-wrap' }}>{q.data.summary}</Typography.Paragraph>
         <Typography.Text type="secondary">
           {`根据 ${q.data.evidence_count} 条证据整理`}
