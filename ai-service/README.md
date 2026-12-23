@@ -11,7 +11,8 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
 | `yt_ai/engine.py` | task engine: dispatch, bounded pool, retry, commit watermark, DLQ, UUIDv5 event ids, duplicate cache (below) |
 | `yt_ai/consumer.py` | `ai.tasks` input: `parse` (pure classifier, reasons are fixed categories) and the aiokafka consumer factory |
 | `yt_ai/publisher.py` | `Publisher` protocol, `KafkaPublisher` (acks=all, idempotent), `MemoryPublisher` (tests) |
-| `yt_ai/content.py` | `ContentSource` protocol (task text; CI-D-001: Go internal API, not in the contract yet), `UnconfiguredContentSource` (prod: always an outage), fake |
+| `yt_ai/content.py` | `ContentSource` protocol (task text, CI-D-001), `PrecheckInput`, `PrecheckItem`, `EvidenceItem`, `UnconfiguredContentSource` (always an outage), fake |
+| `yt_ai/content_http.py` | `HttpContentSource`: client of the Go server's internal API `api/internal.openapi.yaml` (below) |
 | `yt_ai/tasks/precheck.py` | FR-BT-5 pre-check handler: prompt constants (`PROMPT_VERSION`), output schema, request building (below) |
 | `yt_ai/tasks/summary.py` | FR-PL-3 summary handler: prompt constants (`PROMPT_VERSION`), 300-character limit, count note (below) |
 | `yt_ai/tasks/common.py` | input caps (`cap_texts`), `OutputCheck` (JSON Schema + code rules), `complete_checked` (one repair call) |
@@ -47,21 +48,41 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
   `x-original-partition`, `x-original-offset`. Logs carry ids, counts, tokens, latency and categories, never text.
 - Settings (placeholders, CI-D-001): `YT_AI_WORKERS`, `YT_AI_RETRY_DELAYS_S`, `YT_AI_CALL_TIMEOUT_S`,
   `YT_AI_PRECHECK_MAX_OUTPUT_TOKENS`, `YT_AI_SUMMARY_MAX_OUTPUT_TOKENS`, `YT_AI_ITEM_MAX_CHARS`,
-  `YT_AI_INPUT_MAX_CHARS`, `YT_AI_DAILY_BUDGET_PRECHECK`, `YT_AI_DAILY_BUDGET_SUMMARY`.
+  `YT_AI_INPUT_MAX_CHARS`, `YT_AI_DAILY_BUDGET_PRECHECK`, `YT_AI_DAILY_BUDGET_SUMMARY`, `YT_AI_CONTENT_BASE_URL`.
+
+## Content source (`api/internal.openapi.yaml`, CI-D-001 (1)(2))
+
+- `precheck_input` → `GET /internal/ai/precheck-input/{submission_id}`; `evidence` →
+  `GET /internal/ai/evidence/{claim_id}?evidence_hash=…` (the hash from the task is echoed, never computed here).
+- Header `X-Internal-Token` = `AI_SERVICE_TOKEN`; base URL `YT_AI_CONTENT_BASE_URL` (default `http://server:8080`).
+  Both set → `HttpContentSource`; either empty → `UnconfiguredContentSource` (fail closed: every read is an outage).
+- 5 s total per request (send and body). Redirects are never followed (they would resend the token); proxies from
+  the environment are ignored (`trust_env=False`). Body cap 1 MB.
+- 404, 409 → `ContentChanged` (`INPUT_UNAVAILABLE`, not retryable, no DLQ). 5xx, timeout, connection error →
+  `ContentUnavailable` (retried, then `INPUT_UNAVAILABLE` retryable + DLQ). Not named by the contract (CI-D-003):
+  400, 401, any other status, a redirect, and a 200 that is not JSON, too large, off-schema or about other ids →
+  `ContentUnavailable` too: a config or server bug, so the task can be replayed from the DLQ after the fix.
+- The response schemas in the code are copies of the contract; `tests/test_content_http.py` loads the YAML (with
+  `tests/yaml_subset.py`, because PyYAML is not a dependency) and fails on drift. Its stub server follows the YAML
+  and validates every answer it sends; no test needs the Go server.
+- Logs: route, status, error type. Never the token or a body.
 
 ## Pre-check (FR-BT-5, `ai.precheck_requested` → `ai.precheck_completed`)
 
 - Question: does the submission meet the bounty's acceptance requirements (completeness, relevance, format)? Never
   whether the claim is true. `round` (1–3) is echoed; the return counter and reopen rule (E4, E61) are Go's.
-- Request: `instructions` is always the constant `INSTRUCTIONS` (or `REPAIR_INSTRUCTIONS` for the repair call); the
-  requirements text, submission text, `round` and `truncated` go only into `data`. Each text is cut to
-  `YT_AI_ITEM_MAX_CHARS`, all of them to `YT_AI_INPUT_MAX_CHARS`; output cap `YT_AI_PRECHECK_MAX_OUTPUT_TOKENS`.
+- Request: `instructions` is always the constant `INSTRUCTIONS` (or `REPAIR_INSTRUCTIONS` for the repair call);
+  `data` = `requirements`, `items` (`no`, `stance`, `body`, `source_url`, `material_count`, in the taker's order),
+  `note`, `round` (from the task, not the input's `seq`) and `truncated`. Each text is cut to `YT_AI_ITEM_MAX_CHARS`,
+  all of them to `YT_AI_INPUT_MAX_CHARS` in this priority: requirements, item bodies, note, source URLs. An item cut
+  to nothing stays in the list. Output cap `YT_AI_PRECHECK_MAX_OUTPUT_TOKENS`. Prompt version `precheck-v2`.
 - Output: `{"result": "pass"|"fail", "reasons": [≤10 strings of 1–300 chars]}`, no other keys; `fail` needs a
   reason, blank reasons are rejected. Invalid → one repair call with the same `data` (the bad output is never sent
   back) → still invalid → `INVALID_OUTPUT`. "Reasons in Chinese" is a prompt rule only, not checked in code (a URL
   or a quoted English title is a legitimate reason). Reasons can quote submission text: show them as plain text. Tokens of both calls count in the event and the budget.
 - Prompt change: bump `PROMPT_VERSION`, update the hashes in `tests/test_precheck.py` and write a journal line.
-- Injection suite: `tests/injection_cases.json` (16 cases, zh/en) × `tests/test_injection.py` (five structural
+- Injection suite: `tests/injection_cases.json` (18 cases, zh/en; the attack sits in the requirements, an item
+  body, the note or a source URL) × `tests/test_injection.py` (five structural
   checks per case, run against both pre-check and summary). It proves structure, not that a real model resists: a schema-valid manipulated answer cannot be
   detected by code; the Go side re-validates and the poster still accepts or rejects.
 
@@ -106,6 +127,7 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
 ```
 
 - One sample per JSONL line: `id`, `requirements`, `submission`, `round` (1–3, default 1), `label` (`pass`|`fail`).
+  `submission` becomes the body of one evidence item (stance `support`, no URL, no files, no note).
 - Each sample runs through the real `handle_precheck` (same prompt, caps, schema check, repair call, retries, budget);
   the model is whatever `YT_AI_PROVIDER` selects. With `fake`, every answer is "pass": the always-pass baseline.
 - stdout: one JSON line per sample (id, label, prediction, error code, tokens, calls) and a summary line

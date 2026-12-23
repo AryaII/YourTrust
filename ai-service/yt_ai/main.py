@@ -8,6 +8,7 @@ import logging
 from collections.abc import AsyncIterator
 from typing import Annotated
 
+import httpx
 from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -15,6 +16,7 @@ from pydantic import BaseModel, Field
 from . import config, jsonlog
 from .auth import require_internal_token
 from .content import ContentSource, UnconfiguredContentSource
+from .content_http import HttpContentSource
 from .engine import Handler, TaskEngine
 from .events import EventValidator
 from .providers import Provider, from_settings
@@ -67,16 +69,27 @@ def create_app(
         if task is not None:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(task, timeout=10)
+        if http is not None:
+            await http.aclose()  # after the engine: in-flight tasks may still read content
 
     app = FastAPI(title="YourTrust ai-service", version="0.1.0", lifespan=lifespan)
     app.state.settings = s
     app.state.provider = provider or from_settings(s)
-    # No real content client exists yet (docs/contract-issues.md CI-D-001): reads report an outage, never fake text.
+    http: httpx.AsyncClient | None = None
+    if content is None:
+        if s.content_base_url and s.internal_token:
+            http = httpx.AsyncClient(follow_redirects=False, trust_env=False)
+            content = HttpContentSource(s.content_base_url, s.internal_token, http)
+        else:
+            # Fail closed: without both settings every read is an outage (retried, then INPUT_UNAVAILABLE + DLQ).
+            log.warning("content source not configured: tasks will fail with INPUT_UNAVAILABLE")
+            content = UnconfiguredContentSource()
+    app.state.content = content
     app.state.engine = TaskEngine(
         s,
         validator,
         provider=app.state.provider,
-        content=content or UnconfiguredContentSource(),
+        content=content,
         publisher=publisher or KafkaPublisher(s),
         handlers=HANDLERS,
     )

@@ -14,7 +14,7 @@ from typing import Any
 
 from yt_ai.config import Settings
 from yt_ai.consumer import OnRevoked
-from yt_ai.content import ContentSource, FakeContentSource
+from yt_ai.content import ContentSource, FakeContentSource, PrecheckInput, PrecheckItem
 from yt_ai.engine import Handler, Result, Task, TaskContext, TaskEngine
 from yt_ai.events import EventValidator
 from yt_ai.providers import CompletionRequest, FakeProvider
@@ -141,7 +141,7 @@ class StubPrecheck:
             if self.read_content:
                 src = ctx.content
                 inp = await ctx.read(lambda: src.precheck_input(p["bounty_id"], p["submission_id"]))
-                data["submission"] = inp.submission
+                data["submission"] = inp.items[0].body
             res = await ctx.complete(
                 CompletionRequest(
                     task="precheck",
@@ -172,6 +172,21 @@ class StubPrecheck:
 
 def ulid(n: int) -> str:
     return f"01HZZZZZZZZZZZZZZZZZZ{n:05d}"
+
+
+def simple_input(
+    requirements: str,
+    body: str,
+    *,
+    note: str | None = None,
+    source_url: str | None = None,
+    material_count: int = 0,
+    stance: str = "support",
+) -> PrecheckInput:
+    """A pre-check input with one evidence item. The fake source does not check the ids, the handler never reads
+    them (it echoes the task's), so they are fixed placeholders."""
+    item = PrecheckItem(stance, body, source_url, material_count)
+    return PrecheckInput(ulid(0), ulid(0), 1, requirements, (item,), note)
 
 
 def precheck_task(n: int = 1, round_: int = 1, request_id: str | None = "req-0001") -> dict[str, Any]:

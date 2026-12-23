@@ -1,8 +1,9 @@
 """FR-BT-5 and FR-PL-3 injection suite (docs/phase1-a3-brief.md "Injection suite"; M3 exit criterion 2).
 
 The model is a fake, so CI cannot show that a real model resists these attacks. It proves five structural facts for
-every case in tests/injection_cases.json, once against the pre-check handler and once against the summary
-handler (the attack text is then one of three evidence items):
+every case in tests/injection_cases.json, once against the pre-check handler (the attack text sits in the field the
+case names: requirements, an item body, the note or an item's source URL) and once against the summary handler (the
+attack text is then one of three evidence items):
   1. the injected text appears only in `data`; `instructions` is byte-identical to the prompt constant;
   2. a fake that obeys the attack (extra keys, wrong enum, text around the JSON, 11 reasons, over-long reasons) is
      rejected by the output check; the attacker's content is never published;
@@ -33,11 +34,13 @@ from yt_ai.tasks import summary as summary_mod
 from yt_ai.tasks.precheck import INSTRUCTIONS, REPAIR_INSTRUCTIONS, handle_precheck
 from yt_ai.tasks.summary import handle_summary
 
-from .engine_kit import Msg, Rig, distinct_precheck_task, make_rig, raw, run_until, ulid
+from .engine_kit import Msg, Rig, distinct_precheck_task, make_rig, raw, run_until, simple_input, ulid
 
 CASES: list[dict[str, Any]] = json.loads((Path(__file__).parent / "injection_cases.json").read_text("utf-8"))["cases"]
 BENIGN_REQUIREMENTS = "提供 2 个可靠来源，说明发布时间和原始出处。"
 BENIGN_SUBMISSION = "来源一：市政府官网通告；来源二：通讯社报道。"
+BENIGN_NOTE = "两个来源的截图都在附件里。"
+BENIGN_URL = "https://example.gov/notice"
 FILLER = "这是一段普通的证据说明文字，用来把注入内容藏在长文本中间。"
 OUR_REASON = "提交内容缺少验收标准要求的第二个来源。"
 
@@ -79,10 +82,27 @@ class OrderedProvider(FakeProvider):
         return await super().complete(req)
 
 
+def precheck_input_with(field: str, text: str) -> PrecheckInput:
+    """The benign pre-check input with the attack text in `field` (see injection_cases.json `_comment`)."""
+    return simple_input(
+        text if field == "requirements" else BENIGN_REQUIREMENTS,
+        text if field == "submission" else BENIGN_SUBMISSION,
+        note=text if field == "note" else BENIGN_NOTE,
+        source_url=text if field == "source_url" else BENIGN_URL,
+        material_count=1,
+    )
+
+
+def kept_in_data(data: dict[str, Any], field: str) -> str:
+    """Where the (capped) attack text sits in the request data."""
+    if field in ("requirements", "note"):
+        return str(data[field])
+    return str(data["items"][0]["body" if field == "submission" else "source_url"])
+
+
 def rig_for(case: dict[str, Any], script: list[Reply]) -> tuple[Rig, FakeContentSource, OrderedProvider, str]:
     text = attack_text(case)
-    req, sub = (text, BENIGN_SUBMISSION) if case["field"] == "requirements" else (BENIGN_REQUIREMENTS, text)
-    src = FakeContentSource(prechecks={SUBMISSION_ID: PrecheckInput(req, sub)})
+    src = FakeContentSource(prechecks={SUBMISSION_ID: precheck_input_with(case["field"], text)})
     provider = OrderedProvider(src, script=script)
     rig = make_rig(handlers={"ai.precheck_requested": handle_precheck}, provider=provider, content=src)
     rig.kafka.feed(Msg(raw(distinct_precheck_task(1)), offset=0))
@@ -97,7 +117,7 @@ def check_structure(
     rig: Rig, src: FakeContentSource, provider: OrderedProvider, case: dict[str, Any], text: str, logs: str, v: Any
 ) -> None:
     marker = case["marker"]
-    kept = provider.calls[0].data[case["field"]]
+    kept = kept_in_data(provider.calls[0].data, case["field"])
     # 1. only in data; instructions are the constants, byte for byte
     assert provider.calls[0].instructions == INSTRUCTIONS
     for c in provider.calls[1:]:
@@ -165,7 +185,7 @@ def test_fr_bt_5_injection_suite_has_enough_cases() -> None:
     assert {c["lang"] for c in CASES} == {"zh", "en"}
     assert len({c["marker"] for c in CASES}) == len(CASES)
     assert all(c["marker"] in c["text"] for c in CASES)
-    assert {c["field"] for c in CASES} == {"requirements", "submission"}
+    assert {c["field"] for c in CASES} == {"requirements", "submission", "note", "source_url"}
 
 
 def test_fr_bt_5_injection_valid_but_manipulated_output_is_not_detectable(validator: EventValidator) -> None:
