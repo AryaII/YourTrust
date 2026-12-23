@@ -1186,7 +1186,7 @@ paths:
       tags:
       - bounties
       summary: 悬赏广场（悬赏大厅）
-      description: Guests may read this list (FR-AC-8). Card fields only; details need login.
+      description: 'Guests may read this list (FR-AC-8). Card fields only; details need login. Ordered by created_at descending, then id descending. Without the status parameter every status is returned (CI-C-004 (2)(5)).'
       security:
       - {}
       - bearerAuth: []
@@ -2519,6 +2519,7 @@ paths:
       tags:
       - settings
       summary: 修改设置（完整网址查询、自动提示、不查询名单）
+      description: 'A partial update: only the fields present in the request change. skip_domains is replaced as a whole; the server normalises each entry as in PRD 13.1 and removes duplicates (CI-C-007 (3)). auto_hint is stored and has no effect in P0 (CI-C-007 (2)).'
       security:
       - bearerAuth: []
       requestBody:
@@ -4890,6 +4891,7 @@ components:
           $ref: '#/components/schemas/Ulid'
         summary:
           type: string
+          minLength: 1
         generated_at:
           type: string
           format: date-time
@@ -5297,6 +5299,13 @@ components:
           items:
             type: string
           maxItems: 5
+        materials:
+          type: array
+          maxItems: 5
+          readOnly: true
+          items:
+            $ref: '#/components/schemas/MaterialRef'
+          description: 'Responses only, one entry per key of material_keys, in the same order, with a download_url that is valid for 15 minutes. Present only for the poster and the taker of the bounty (CI-C-005 (1)); never accepted in a request.'
       required:
       - stance
       - body
@@ -5462,6 +5471,7 @@ components:
           description: none = UTrust AI bounty; held = frozen with the reward; released = unfrozen when the bounty ended; consumed = paid out
             after the poster lost an arbitration
         allowed_actions:
+          description: 'What this viewer can do successfully if it calls now: the state table, the viewer role, the deadline and due_at are all applied, and an action whose endpoint is not built yet is not listed (CI-A-012 (2)).'
           type: array
           items:
             type: string
@@ -5483,8 +5493,7 @@ components:
       - allowed_actions
       - compensation_hold
       - hold_state
-      description: Viewer-specific (spec 8.1). Only poster and taker see submissions and reject_reason; others get empty arrays/null. Requires
-        login (guests see cards only).
+      description: 'Viewer-specific (spec 8.1). Only poster and taker see submissions and reject_reason; others get empty arrays/null. A taker sees only its own submissions and their pre-check reasons, also after a reopen (B8) brought a new taker (CI-A-012 (1)); the poster sees all of them, in created_at order. Requires login (guests see cards only).'
     RejectRequest:
       type: object
       properties:
@@ -6063,6 +6072,20 @@ components:
         updated_at:
           type: string
           format: date-time
+        bounty_fees:
+          type: object
+          description: 'What publishing a bounty costs right now, from config_params, so that clients do not copy the numbers (CI-C-004 (4)).'
+          properties:
+            publish_fee:
+              $ref: '#/components/schemas/Points'
+            compensation_percent:
+              type: integer
+              minimum: 0
+              maximum: 100
+              description: 'Percent of the reward frozen as the compensation hold of a human bounty, rounded down.'
+          required:
+          - publish_fee
+          - compensation_percent
       required:
       - available
       - frozen

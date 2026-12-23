@@ -6,6 +6,11 @@ Why you start now: M3 needs only the frozen contracts in `events/` and `api/`, p
 
 Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-3, E4, E54, E57, E58, E61, the §9 AI row), `docs/spec/architecture.md` §10, `docs/spec/milestone-plan.md` (M3), `events/topics.yaml`, `events/schemas/envelope.v1.json`, `events/schemas/domain-events.v1.json`, `events/examples/domain.examples.json`, `api/ai-service.openapi.yaml`, and the existing code: `ai-service/README.md`, `ai-service/yt_ai/consumer.py`, `ai-service/yt_ai/events.py`, `ai-service/yt_ai/config.py`, `ai-service/yt_ai/providers/base.py`, `ai-service/yt_ai/providers/fake.py`, `ai-service/tests/test_consumer.py`.
 
+## Update (owner, 2026-12-24): CI-D-005 and CI-B-014 are decided
+- compose now passes `YT_ENV` to ai-service (CI-D-005), so your host end-to-end check can reach B9 on the compose stack.
+- An empty summary is invalid (CI-B-014, `minLength: 1`): report `INVALID_OUTPUT`, never `ai.summary_completed` with an empty text. Add the test if it is missing.
+- Nothing else to build until the owner has run your end-to-end check on the host; then flip FR-BT-5 and FR-PL-3 if their `verification` is met.
+
 ## Update (owner, 2026-12-23, night): the dispatcher records the pre-check task; `round` is per taker
 1. **CI-A-013 (1)**: when the ai-task-dispatcher creates the `task_id` of a pre-check task, it calls `bounty.RecordPrecheckTask` (a1's function, which now writes `bounty_submissions.precheck_task_id`) in the same transaction as the outbox row of the task, so an `ai.task_failed` can be traced back to its submission. If a1's change is not merged yet, wait for it; do not write the column yourself.
 2. **CI-A-013 (2)**: `round` of `ai.precheck_requested` and `seq` of the pre-check input are the n-th submission of that taker on the bounty (1 to 3), not of the bounty. Nothing in ai-service should depend on more than echoing it; check and say so in the PR.
