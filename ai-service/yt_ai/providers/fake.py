@@ -49,18 +49,21 @@ class FakeProvider(Provider):
         canned: Mapping[str, dict[str, Any]] | None = None,
         model: str = "fake-1",
         script: Iterable[Step] | None = None,
+        record_calls: bool = True,
     ) -> None:
         """`canned` maps a task name to the output returned for it; other tasks get a digest of the input."""
         self._canned = dict(canned or {})
         self._model = model
         self._script: deque[Step] = deque(script or ())
         self.calls: list[CompletionRequest] = []
+        self._record = record_calls  # the app's instance does not record: `calls` would grow and hold user text
 
     def push(self, *steps: Step) -> None:
         self._script.extend(steps)
 
     async def complete(self, req: CompletionRequest) -> CompletionResult:
-        self.calls.append(req)
+        if self._record:
+            self.calls.append(req)
         step: Step | None = self._script.popleft() if self._script else None
         if isinstance(step, Wait):
             await step.gate.wait()

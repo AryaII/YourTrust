@@ -40,7 +40,7 @@ from yt_ai.judge import (
     page_text_hash,
 )
 from yt_ai.main import create_app
-from yt_ai.providers import FakeProvider
+from yt_ai.providers import FakeProvider, from_settings
 from yt_ai.providers.fake import Fail, Reply, Step, Wait
 
 from .conftest import ROOT, SCHEMAS, TOKEN
@@ -667,3 +667,11 @@ def test_fr_pl_6_injection_valid_but_manipulated_answer_is_not_detectable() -> N
     ans = asyncio.run(j.judge(inp))
     assert ans.body["same_claim_id"] == C1  # wrong, but well-formed: only a human can catch it
     assert ans.body["same_claim_id"] in {C1, C2}  # it is still always one of the request's own candidates
+
+
+def test_fr_pl_6_app_fake_provider_answers_ok_without_a_match() -> None:
+    """The provider the app builds for YT_AI_PROVIDER=fake answers `ok` with no match: valid, and never binds a page."""
+    with TestClient(create_app(settings(), provider=from_settings(Settings(deploy_env="ci")))) as c:
+        status, out = post(c)
+    assert status == 200
+    assert out["result"] == "ok" and out["same_claim_id"] is None

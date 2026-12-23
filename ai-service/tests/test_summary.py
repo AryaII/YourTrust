@@ -20,7 +20,7 @@ from yt_ai.content import EvidenceItem, FakeContentSource
 from yt_ai.engine import event_id
 from yt_ai.events import EventValidator
 from yt_ai.main import HANDLERS, create_app
-from yt_ai.providers import FakeProvider
+from yt_ai.providers import FAKE_ANSWERS, FakeProvider, from_settings
 from yt_ai.providers.fake import Fail, Reply
 from yt_ai.tasks import summary
 from yt_ai.tasks.summary import (
@@ -445,3 +445,17 @@ def test_fr_pl_3_evidence_source_recovers_within_retries() -> None:
 
     assert rig.sleep.delays == [1.0, 5.0]
     assert rig.results()[0]["payload"]["summary"] == SUMMARY
+
+
+def test_fr_pl_3_app_fake_provider_passes_the_handler(validator: EventValidator) -> None:
+    """The provider the app builds for YT_AI_PROVIDER=fake answers a valid summary (no INVALID_OUTPUT on the host)."""
+    provider = from_settings(Settings(deploy_env="dev"))
+    assert isinstance(provider, FakeProvider)
+    rig = rig_for(provider)
+    feed(rig, summary_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+    (ev,) = rig.results()
+    assert ev["event_type"] == "ai.summary_completed"
+    assert ev["payload"]["summary"] == FAKE_ANSWERS["summary"]["summary"]  # 3 items: no count note
+    assert provider.calls == []  # the app's instance records no calls (they would hold user text)
+    assert_valid(rig, validator)

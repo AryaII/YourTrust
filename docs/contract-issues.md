@@ -620,6 +620,14 @@ To add an entry, put it **directly above your own marker line** (`<!-- new entri
 **负责人决定（中文）。** 日期：2026-12-23。(1) 服务端调用 `/v1/judge-same-claim` 的超时是 3 秒（已写进 `api/ai-service.openapi.yaml`），ai-service 的默认值 2.5 秒不变。(2) 缓存只在 ai-service，服务端不再缓存。(3)(4) 同意，描述文字随下一个契约 PR。(5) 把 `sha256(title + snippet)` 加进缓存键。
 **Owner decision (English).** 2026-12-23. (1) The server calls `/v1/judge-same-claim` with a 3 s timeout (written into `api/ai-service.openapi.yaml`); the 2.5 s default of ai-service stays. (2) The cache lives in ai-service only; the server does not cache. (3)(4) Agreed; the description text comes with the next contract PR. (5) `sha256(title + snippet)` becomes part of the cache key.
 
+### CI-D-005 | open | agent a3 (FR-BT-5, FR-PL-3, FR-PL-6; ai-service fake model) | `docker-compose.yml` (service `ai-service`, `environment`), `.env.example` (`YT_ENV`)
+**问题（中文）。** 应用在 `YT_AI_PROVIDER=fake`（compose 和 `config.py` 的默认值）时用的假模型以前对每个任务回一个摘要字典，不符合任何输出 schema，所以整套 compose 上每次预审都是 `INVALID_OUTPUT` → Go 走 B9b，B9（通过）从来跑不到。我让假模型回合法的预设答案（预审 `pass`、占位总结、判断“无匹配”）。审查指出：生产环境如果忘了设 `YT_AI_PROVIDER`，这样会静默地让所有预审通过。所以预设答案只在 `YT_ENV` 正好是 `dev` 或 `ci` 时生效（与 Go 的模拟支付页同一规则），其他情况（包括未设置）仍然失败即关闭。但 compose 现在没有把 `YT_ENV` 传给 ai-service。
+**我的做法（中文）。** ai-service 读 `YT_ENV`（默认 `prod`）；compose 和 `.env.example` 不是我的文件，没有改。在加上这一行之前，宿主机端到端检查里预审那一项会以 `('pending_acceptance', 'skipped')` 失败，总结那一项一直是 503，其余 5 项不受影响。
+**建议（中文）。** 在 `docker-compose.yml` 的 `ai-service.environment` 加一行 `YT_ENV: ${YT_ENV:-prod}`（与 `x-go-env` 相同，失败即关闭）。`.env.example` 已有 `YT_ENV=dev`，不用改。
+**Problem (English).** With `YT_AI_PROVIDER=fake` (the default of compose and `config.py`) the app's fake model used to answer a digest dict that fits no output schema, so on the compose stack every pre-check ended `INVALID_OUTPUT` → Go B9b, and B9 (pass) never ran. I made the fake answer valid canned outputs (pre-check `pass`, a placeholder summary, judge "no match"). The review pointed out that a production deploy that forgets `YT_AI_PROVIDER` would then pass every pre-check silently. So the canned answers apply only when `YT_ENV` is exactly `dev` or `ci` (the same rule as the Go mock payment page); anything else, unset included, still fails closed. But compose does not pass `YT_ENV` to ai-service today.
+**What I did (English).** ai-service reads `YT_ENV` (default `prod`); compose and `.env.example` are not my files and are unchanged. Until the line is added, the pre-check step of the host end-to-end check fails with `('pending_acceptance', 'skipped')` and the summary step sees 503 throughout; the other 5 checks are not affected.
+**Proposal (English).** Add `YT_ENV: ${YT_ENV:-prod}` to `ai-service.environment` in `docker-compose.yml` (as in `x-go-env`, fail closed). `.env.example` already has `YT_ENV=dev`; no change there.
+
 <!-- new entries of agent D go above this line -->
 
 ## Entries - agent C, a4 (CI-C-nnn)
