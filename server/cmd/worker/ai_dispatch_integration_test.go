@@ -31,8 +31,18 @@ import (
 
 var quietLog = slog.New(slog.NewJSONHandler(io.Discard, nil))
 
+// submitted writes a bounty in ai_precheck with one pending submission of the given seq (the taker's n-th, CI-A-013
+// (2)) and its bounty.submitted outbox row; it returns the bounty, the submission and the source event id.
+func submitted(t *testing.T, pool *pgxpool.Pool, seq int) (bountyID, subID string, src uuid.UUID) {
+	t.Helper()
+	bountyID, subID = awaitingPrecheck(t, pool)
+	_, err := pool.Exec(context.Background(), `UPDATE bounty_submissions SET seq = $2 WHERE id = $1`, subID, seq)
+	require.NoError(t, err)
+	return bountyID, subID, writeSubmitted(t, pool, bountyID, subID, seq)
+}
+
 // writeSubmitted writes the bounty.submitted outbox row exactly as the bounty module does (topic, key, envelope).
-func writeSubmitted(t *testing.T, pool *pgxpool.Pool, bountyID string, seq int) uuid.UUID {
+func writeSubmitted(t *testing.T, pool *pgxpool.Pool, bountyID, subID string, seq int) uuid.UUID {
 	t.Helper()
 	ctx := logging.WithRequestID(context.Background(), "req-"+bountyID)
 	w := outbox.Writer{Producer: outbox.ProducerServer, Clock: clock.Real{}}
@@ -41,7 +51,7 @@ func writeSubmitted(t *testing.T, pool *pgxpool.Pool, bountyID string, seq int) 
 		var err error
 		id, err = w.Write(ctx, tx, outbox.Event{Topic: outbox.TopicBounty, EventType: eventBountySubmitted,
 			AggregateType: "bounty", AggregateID: bountyID, PartitionKey: bountyID,
-			Payload: bountySubmitted{BountyID: bountyID, SubmissionID: ids.NewULID(), Seq: seq}})
+			Payload: bountySubmitted{BountyID: bountyID, SubmissionID: subID, Seq: seq}})
 		return err
 	}))
 	return id
@@ -89,7 +99,7 @@ func tasksFor(t *testing.T, pool *pgxpool.Pool, bountyID string) []taskRow {
 }
 
 // checkTask asserts the envelope and payload of events/schemas (envelope.v1 and the ai.precheck_requested branch).
-func checkTask(t *testing.T, r taskRow, bountyID string, round int, source uuid.UUID) {
+func checkTask(t *testing.T, r taskRow, bountyID, subID string, round int, source uuid.UUID) {
 	t.Helper()
 	assert.Equal(t, topicAITasks, r.Topic)
 	assert.Equal(t, bountyID, r.Key)
@@ -106,7 +116,7 @@ func checkTask(t *testing.T, r taskRow, bountyID string, round int, source uuid.
 		"aggregate_id", "request_id", "producer", "payload"}, keys(r.Raw))
 	assert.ElementsMatch(t, []string{"task_id", "bounty_id", "submission_id", "round"}, keys(r.Raw["payload"].(map[string]any)))
 	assert.True(t, ids.ValidULID(r.Payload.TaskID))
-	assert.True(t, ids.ValidULID(r.Payload.SubmissionID))
+	assert.Equal(t, subID, r.Payload.SubmissionID)
 	assert.Equal(t, bountyID, r.Payload.BountyID)
 	assert.Equal(t, round, r.Payload.Round)
 	assert.Equal(t, map[string]string{"event-type": eventPrecheckRequest, "event-version": "1",
@@ -122,27 +132,94 @@ func keys(m map[string]any) []string {
 }
 
 func newDispatcher(pool db.Beginner) *aiDispatcher {
-	return &aiDispatcher{Pool: pool, Clock: clock.Real{}, NewID: ids.NewULID}
+	return &aiDispatcher{Pool: pool, Clock: clock.Real{}, NewID: ids.NewULID, Log: quietLog}
 }
 
 // Redelivery (the same Kafka record twice, as after a crash before the offset commit) writes one task; rounds 1–3 are
-// the submission's seq, unchanged.
+// the submission's seq (the taker's n-th submission, CI-A-013 (2)), unchanged.
 func TestFR_BT_5_DispatchRedeliveryWritesOneTask_Integration(t *testing.T) {
 	pool := testenv.PG(t)
 	d := newDispatcher(pool)
 	for _, seq := range []int{1, 2, 3} {
-		b := ids.NewULID()
-		src := writeSubmitted(t, pool, b, seq)
+		b, sub, src := submitted(t, pool, seq)
 		rec := kafka.Record{Value: envelopeFromOutbox(t, pool, src)}
 		require.NoError(t, d.Handle(context.Background(), rec))
 		require.NoError(t, d.Handle(context.Background(), rec))
 		got := tasksFor(t, pool, b)
 		require.Len(t, got, 1, "seq %d", seq)
-		checkTask(t, got[0], b, seq, src)
+		checkTask(t, got[0], b, sub, seq, src)
 	}
 }
 
-// AGENTS.md §8: the same event handled 12 times at once on a pool of 2 connections: no deadlock, one task.
+// resultHandlerFailsTask sends an ai.task_failed of a pre-check task through the ai-result-handler and reports
+// whether the bounty module found the task's submission: B9b applied, or the event refused as permanent.
+func resultHandlerFailsTask(t *testing.T, pool *pgxpool.Pool, taskID string) error {
+	t.Helper()
+	return newResultHandler(pool).Handle(context.Background(), resultRecord(t, uuid.New(), eventTaskFailed,
+		map[string]any{"task_id": taskID, "task": "precheck", "error_code": "MODEL_UNAVAILABLE", "retryable": true}))
+}
+
+// TestFR_BT_5_E54_DispatchRecordsTaskForTaskFailed_Integration (CI-A-013 (1)): the task the dispatcher writes is
+// recorded on its submission in the same transaction, so the ai.task_failed of that task, which carries only the
+// task_id, skips the pre-check (B9b) without any test-side RecordPrecheckTask.
+func TestFR_BT_5_E54_DispatchRecordsTaskForTaskFailed_Integration(t *testing.T) {
+	pool := testenv.PG(t)
+	b, sub, src := submitted(t, pool, 1)
+	require.NoError(t, newDispatcher(pool).Handle(context.Background(), kafka.Record{Value: envelopeFromOutbox(t, pool, src)}))
+	tasks := tasksFor(t, pool, b)
+	require.Len(t, tasks, 1)
+	checkTask(t, tasks[0], b, sub, 1, src)
+
+	require.NoError(t, resultHandlerFailsTask(t, pool, tasks[0].Payload.TaskID))
+	status, _ := bountyState(t, pool, b)
+	assert.Equal(t, "pending_acceptance", status)
+	var skipped bool
+	require.NoError(t, pool.QueryRow(context.Background(), `SELECT ai_precheck_skipped FROM bounties WHERE id=$1`, b).Scan(&skipped))
+	assert.True(t, skipped)
+}
+
+// A bounty.submitted whose submission cannot take a task (it has an outcome already, or another source event already
+// gave it one, or it does not exist) writes no task, is recorded as processed and is not an error, so the offset is
+// committed and no model budget is spent on a result nobody can apply.
+func TestFR_BT_5_DispatchNoTaskWhenSubmissionTakesNone_Integration(t *testing.T) {
+	pool := testenv.PG(t)
+	ctx := context.Background()
+	d := newDispatcher(pool)
+	processedHere := func(src uuid.UUID) int {
+		var n int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM processed_events WHERE consumer_group=$1 AND event_id=$2`,
+			groupAITaskDispatcher, src).Scan(&n))
+		return n
+	}
+
+	// outcome already stored (as the pre-check timeout scan leaves it)
+	b, sub, src := submitted(t, pool, 1)
+	_, err := pool.Exec(ctx, `UPDATE bounty_submissions SET precheck_status = 'skipped' WHERE id = $1`, sub)
+	require.NoError(t, err)
+	require.NoError(t, d.Handle(ctx, kafka.Record{Value: envelopeFromOutbox(t, pool, src)}))
+	assert.Empty(t, tasksFor(t, pool, b))
+	assert.Equal(t, 1, processedHere(src))
+
+	// a second source event for a submission that already has its task: still one task, the first one
+	b2, sub2, src2 := submitted(t, pool, 2)
+	require.NoError(t, d.Handle(ctx, kafka.Record{Value: envelopeFromOutbox(t, pool, src2)}))
+	dup := writeSubmitted(t, pool, b2, sub2, 2)
+	require.NoError(t, d.Handle(ctx, kafka.Record{Value: envelopeFromOutbox(t, pool, dup)}))
+	got := tasksFor(t, pool, b2)
+	require.Len(t, got, 1)
+	checkTask(t, got[0], b2, sub2, 2, src2)
+	assert.Equal(t, 1, processedHere(dup))
+
+	// unknown submission
+	b3 := ids.NewULID()
+	src3 := writeSubmitted(t, pool, b3, ids.NewULID(), 1)
+	require.NoError(t, d.Handle(ctx, kafka.Record{Value: envelopeFromOutbox(t, pool, src3)}))
+	assert.Empty(t, tasksFor(t, pool, b3))
+	assert.Equal(t, 1, processedHere(src3))
+}
+
+// AGENTS.md §8: on a pool of 2 connections, the same event handled 12 times at once, and 12 different source events
+// of one submission handled at once: no deadlock, one task each, and that task is the one recorded on the submission.
 func TestFR_BT_5_DispatchPoolOfTwoTwelveConcurrent_Integration(t *testing.T) {
 	testenv.PG(t)
 	cfg, err := pgxpool.ParseConfig(os.Getenv("YT_TEST_PG_DSN"))
@@ -151,22 +228,39 @@ func TestFR_BT_5_DispatchPoolOfTwoTwelveConcurrent_Integration(t *testing.T) {
 	small, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	require.NoError(t, err)
 	t.Cleanup(small.Close)
-	b := ids.NewULID()
-	rec := kafka.Record{Value: envelopeFromOutbox(t, small, writeSubmitted(t, small, b, 1))}
 	d := newDispatcher(small)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	var wg sync.WaitGroup
-	for i := 0; i < 12; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			assert.NoError(t, d.Handle(ctx, rec))
-		}()
+	run := func(recs []kafka.Record) {
+		var wg sync.WaitGroup
+		for _, rec := range recs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				assert.NoError(t, d.Handle(ctx, rec))
+			}()
+		}
+		wg.Wait()
+		require.NoError(t, ctx.Err())
 	}
-	wg.Wait()
-	require.NoError(t, ctx.Err())
+
+	b, _, src := submitted(t, small, 1)
+	same := make([]kafka.Record, 12)
+	for i := range same {
+		same[i] = kafka.Record{Value: envelopeFromOutbox(t, small, src)}
+	}
+	run(same)
 	assert.Len(t, tasksFor(t, small, b), 1)
+
+	b2, sub2, _ := submitted(t, small, 1)
+	distinct := make([]kafka.Record, 12)
+	for i := range distinct {
+		distinct[i] = kafka.Record{Value: envelopeFromOutbox(t, small, writeSubmitted(t, small, b2, sub2, 1))}
+	}
+	run(distinct)
+	got := tasksFor(t, small, b2)
+	require.Len(t, got, 1)
+	require.NoError(t, resultHandlerFailsTask(t, small, got[0].Payload.TaskID), "the written task is the recorded one")
 }
 
 // --- end to end through the namespace's real Kafka ---
@@ -341,8 +435,7 @@ func TestFR_BT_5_DispatchEndToEndRestartAndOutage_Integration(t *testing.T) {
 	tasksTopic := n.Topic(topicAITasks)
 	before := endOffsets(t, brokers[0], tasksTopic)
 
-	b := ids.NewULID()
-	src := writeSubmitted(t, pool, b, 2)
+	b, sub, src := submitted(t, pool, 2)
 	relayThroughOutage(t, pool, n, live, src, b)
 
 	d := newDispatcher(pool)
@@ -373,7 +466,7 @@ func TestFR_BT_5_DispatchEndToEndRestartAndOutage_Integration(t *testing.T) {
 
 	tasks := tasksFor(t, pool, b)
 	require.Len(t, tasks, 1, "exactly one ai.precheck_requested outbox row")
-	checkTask(t, tasks[0], b, 2, src)
+	checkTask(t, tasks[0], b, sub, 2, src)
 
 	relayThroughOutage(t, pool, n, live, tasks[0].ID, b)
 	var mine []kgo.Message

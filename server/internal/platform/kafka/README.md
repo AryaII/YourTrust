@@ -29,8 +29,13 @@ Jobs that use it (`cmd/worker`, registered from `init`): `outbox-relay` (`relay_
   and committed, so it does not block the partition. The dead-letter queue stays in M5 (CI-D-002 (8)). A shutdown
   never commits a message it did not finish.
 - **Dispatcher.** `processed_events (ai-task-dispatcher, event_id)` and the task's outbox row are written in one
-  transaction, so a redelivered source event writes nothing. `round` = the submission's `seq`. `bounty.published`
-  with `mode=ai` gives `ai.verify_requested` (unused until the AI-agent batch); other events write nothing.
+  transaction, so a redelivered source event writes nothing. A pre-check task is recorded on its submission in that
+  same transaction through `bounty.RecordPrecheckTask` (CI-A-013 (1)), so the `ai.task_failed` of the task, which
+  carries only the `task_id`, reaches B9b (E54). A submission that takes no task (it has a task or an outcome already,
+  or is unknown) gets none: the source event is marked processed, a WARN line with ids is logged, nothing is retried.
+  `round` = the submission's `seq`, the taker's n-th submission (CI-A-013 (2)), copied, never interpreted.
+  `bounty.published` with `mode=ai` gives `ai.verify_requested` (unused until the AI-agent batch); other events write
+  nothing.
 
 ## Limits (see CI-D-002)
 
