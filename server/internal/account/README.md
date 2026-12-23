@@ -64,7 +64,9 @@ Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module
   roles change only through `switchReviewer`. `skip_domains` is replaced as a whole (at most 200 entries of at most 255
   characters, the schema limits). Each entry is normalised as the extension's `normalizeSkipDomain` does (PRD 13.1):
   lower case, IDN → punycode (WHATWG profile), every leading `www.` and a trailing dot removed, a pasted address keeps
-  only its host, a leading `*.` is dropped, IPv6 in the WHATWG form. Then duplicates are removed (the first keeps its
+  only its host, a leading `*.` is dropped, IPv6 in the WHATWG form; the host is at most 253 characters, and a numeric
+host must be a canonical dotted quad (`127.1` or `0x7f.0.0.1` is 400: WHATWG rewrites them, so they would never match).
+Then duplicates are removed (the first keeps its
   place). Normalising a stored entry again changes nothing, so a list the extension already cleaned comes back as it
   was sent. Writing is two statements on the pool, no transaction: `INSERT … ON CONFLICT DO NOTHING` creates the row
   with the column defaults, then one `UPDATE … SET col = COALESCE($n, col)` changes the present fields under the row

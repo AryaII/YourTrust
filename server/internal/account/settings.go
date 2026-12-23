@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/net/idna"
 
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
@@ -26,7 +27,8 @@ import (
 // Limits of SettingsUpdate.skip_domains (api/openapi.yaml; PRD 13.1 不查询名单: at most 200 domains).
 const (
 	skipDomainsMax   = 200
-	skipDomainMaxLen = 255
+	skipDomainMaxLen = 255 // characters of one entry as sent (schema maxLength)
+	skipHostMaxLen   = 253 // the normalised host: DNS limit, the extension's HOST_RE
 )
 
 // Defaults of a user without a user_settings row: the column defaults of db/migrations/0001_init.up.sql
@@ -89,10 +91,27 @@ func normalizeSkipDomain(in string) (string, bool) {
 		a = strings.TrimPrefix(a, "www.")
 	}
 	a = strings.TrimSuffix(a, ".")
-	if a == "" || len(a) > skipDomainMaxLen || !hostRE.MatchString(a) {
+	if a == "" || len(a) > skipHostMaxLen || !hostRE.MatchString(a) {
 		return "", false
 	}
+	if endsInNumber(a) {
+		// WHATWG reads such a host as an IPv4 address and rewrites 127.1 or 0x7f.0.0.1 as 127.0.0.1; the extension
+		// compares page hosts in that form. Only the canonical dotted quad is accepted, so a stored entry always matches.
+		if ip := net.ParseIP(a); ip == nil || ip.To4() == nil || ip.String() != a {
+			return "", false
+		}
+	}
 	return a, true
+}
+
+// endsInNumber reports whether the last label is all digits or a 0x hex number (WHATWG "ends in a number").
+func endsInNumber(h string) bool {
+	last := h[strings.LastIndexByte(h, '.')+1:]
+	if strings.HasPrefix(last, "0x") {
+		last = last[2:]
+		return strings.Trim(last, "0123456789abcdef") == ""
+	}
+	return last != "" && strings.Trim(last, "0123456789") == ""
 }
 
 // ipv6String serialises an IPv6 address as WHATWG (and so the extension's URL parser) does: lower-case hex pieces
@@ -232,10 +251,13 @@ func (s *Service) UpdateSettings(ctx context.Context, userID string, p settingsP
 	if p.FullURLLookup == nil && p.AutoHint == nil && p.SkipDomains == nil {
 		return s.Settings(ctx, userID)
 	}
-	now := s.Clock.Now()
+	// created_at and updated_at come from the database (column defaults, then the trigger), one clock for both.
 	if _, err := s.Pool.Exec(ctx, `
-		INSERT INTO user_settings (id, user_id, created_at, updated_at) VALUES ($1, $2, $3, $3)
-		ON CONFLICT (user_id) DO NOTHING`, ids.NewULID(), userID, now); err != nil {
+		INSERT INTO user_settings (id, user_id) VALUES ($1, $2)
+		ON CONFLICT (user_id) DO NOTHING`, ids.NewULID(), userID); err != nil {
+		if pe := (*pgconn.PgError)(nil); errors.As(err, &pe) && pe.Code == "23503" { // the user row is gone
+			return oapi.Settings{}, yterr.ErrUnauthenticated
+		}
 		return oapi.Settings{}, fmt.Errorf("settings row %s: %w", userID, err)
 	}
 	var out oapi.Settings

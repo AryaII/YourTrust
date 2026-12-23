@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -162,6 +163,7 @@ func TestFR_PL_4_SettingsInvalidChangesNothing_Integration(t *testing.T) {
 		`{"full_url_lookup": false, "auto_hint": null}`,
 		`[]`,
 		`not json`,
+		`{"full_url_lookup": false, "skip_domains": ["` + strings.Repeat("a", maxSettingsBody) + `"]}`, // over the body limit
 	} {
 		w := h.do(http.MethodPut, "/api/v1/settings", tok, body)
 		require.Equal(t, http.StatusBadRequest, w.Code, "%s: %s", body, w.Body.String())

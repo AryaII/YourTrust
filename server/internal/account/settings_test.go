@@ -26,6 +26,10 @@ func TestFR_PL_4_NormalizeSkipDomain(t *testing.T) {
 		"例子.中国":                               "xn--fsqu00a.xn--fiqs8s",
 		"ＥＸＡＭＰＬＥ．ｃｏｍ":                         "example.com",
 		"192.168.0.1":                         "192.168.0.1",
+		"10.0.0.255:8080":                     "10.0.0.255",
+		"a.b2.cn":                             "a.b2.cn",
+		"2001:db8::1":                         "2001:db8::1",
+		strings.Repeat("a.", 126) + "c":       strings.Repeat("a.", 126) + "c",
 		"[2001:DB8:0:0:0:0:0:1]":              "2001:db8::1",
 		"http://[::ffff:1.2.3.4]:80/":         "::ffff:102:304",
 		"xn--fsqu00a.xn--fiqs8s":              "xn--fsqu00a.xn--fiqs8s",
@@ -45,6 +49,9 @@ func TestFR_PL_4_NormalizeSkipDomain(t *testing.T) {
 		"-example.com", "example-.com", "example..com", ".example.com", "http://", "https://:443/",
 		"example.com:port", "[2001:db8::1", "[fe80::1%25eth0]", strings.Repeat("a", 64) + ".com",
 		strings.Repeat("abcdefghi.", 26) + "com", "a\tb.com", "<script>.com",
+		strings.Repeat("a.", 126) + "cn", // 254 characters: over the 253 of a host name (the extension's HOST_RE)
+		// numeric hosts WHATWG rewrites as an IPv4 address: only the canonical dotted quad is stored
+		"127.1", "0x7f.0.0.1", "127.0.0.01", "1.2.3.4.5", "256.1.1.1", "a.b.123", "a.0x1f",
 	} {
 		got, valid := normalizeSkipDomain(in)
 		assert.False(t, valid, "%q gave %q", in, got)
@@ -106,10 +113,11 @@ func TestFR_PL_4_SettingsUpdateParse(t *testing.T) {
 	require.Nil(t, err, "200 entries are allowed")
 	assert.Len(t, p.SkipDomains, skipDomainsMax)
 
-	long := strings.Repeat("a.", 127) + "c" // 255 characters
+	host := strings.Repeat("a.", 125) + "c" // 251 characters
+	long := "www." + host                   // 255 characters as sent, the schema maximum
 	p, err = parseSettingsUpdate([]byte(`{"skip_domains": ["` + long + `"]}`))
 	require.Nil(t, err, "255 characters are allowed")
-	assert.Equal(t, []string{long}, p.SkipDomains)
+	assert.Equal(t, []string{host}, p.SkipDomains)
 
 	bad := map[string]struct {
 		body   string
@@ -125,6 +133,7 @@ func TestFR_PL_4_SettingsUpdateParse(t *testing.T) {
 		"string list":           {`{"skip_domains": "a.com"}`, []string{"skip_domains"}},
 		"201 entries":           {`{"skip_domains": [` + strings.Join(full, ",") + `, "x.cn"]}`, []string{"skip_domains"}},
 		"256 characters":        {`{"skip_domains": ["a` + long + `"]}`, []string{"skip_domains[0]"}},
+		"254-character host":    {`{"skip_domains": ["a.a` + host + `"]}`, []string{"skip_domains[0]"}},
 		"invalid entries named": {`{"skip_domains": ["a.com", "", "b c", "d.cn"], "auto_hint": 0}`, []string{"auto_hint", "skip_domains[1]", "skip_domains[2]"}},
 	}
 	for name, c := range bad {
