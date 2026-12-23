@@ -1,0 +1,156 @@
+package bounty
+
+// get.go: getBounty (GET /api/v1/bounties/{bounty_id}), the bounty detail by viewer (api/openapi.yaml BountyDetail,
+// PRD 8.1 "按请求人返回视角字段"). Login required: guests see the hall cards only (listBounties).
+//
+// Who sees what:
+//   - everyone logged in: the card (BountySummary), acceptance criteria, the taker (public nickname), the timeline,
+//     the counters and timers, the hold, and the actions their role may take now;
+//   - the poster, in addition: every submission and the reject reason;
+//   - the taker, in addition: their own submissions (after a reopen, B8, a new taker does not see the earlier taker's)
+//     and the reject reason;
+//   - anyone else: submissions [] and reject_reason null.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/AryaII/yourtrust/server/internal/bounty/bountydb"
+	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
+	"github.com/AryaII/yourtrust/server/internal/platform/ids"
+	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
+)
+
+// Get builds the BountyDetail of bountyID as callerID sees it. cfg is read before tx opens (SubmitConfig: the
+// submission limit decides whether "submit" is offered). tx should be a read-only REPEATABLE READ transaction, so the
+// row, the timeline and the submissions come from one snapshot; every read runs on tx, the Directory's included (no
+// second pool connection, AGENTS.md §8). Unknown or malformed id → 404.
+func (s *Service) Get(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, callerID, bountyID string, now time.Time) (oapi.BountyDetail, error) {
+	if !ids.ValidULID(bountyID) {
+		return oapi.BountyDetail{}, yterr.ErrNotFound
+	}
+	q := bountydb.New(tx)
+	b, err := q.GetBounty(ctx, bountyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return oapi.BountyDetail{}, yterr.ErrNotFound
+	}
+	if err != nil {
+		return oapi.BountyDetail{}, fmt.Errorf("get bounty: %w", err)
+	}
+
+	claims, err := s.Dir.ClaimRefs(ctx, tx, []string{b.ClaimID})
+	if err != nil {
+		return oapi.BountyDetail{}, err
+	}
+	claim, ok := claims[b.ClaimID]
+	if !ok { // bounties.claim_id is a foreign key: a missing claim is a broken directory, not a user error
+		return oapi.BountyDetail{}, fmt.Errorf("bounty %s: claim %s not in directory", b.ID, b.ClaimID)
+	}
+	users := []string{b.PosterID}
+	if b.TakerID != nil {
+		users = append(users, *b.TakerID)
+	}
+	nicks, err := s.Dir.Nicknames(ctx, tx, users)
+	if err != nil {
+		return oapi.BountyDetail{}, err
+	}
+	for _, u := range users {
+		if _, ok := nicks[u]; !ok {
+			return oapi.BountyDetail{}, fmt.Errorf("bounty %s: user %s not in directory", b.ID, u)
+		}
+	}
+	events, err := q.ListBountyEvents(ctx, b.ID)
+	if err != nil {
+		return oapi.BountyDetail{}, fmt.Errorf("bounty events: %w", err)
+	}
+
+	d := detail(b, claim, nicks[b.PosterID], callerID, events)
+	if b.TakerID != nil {
+		d.Taker = alloc(d.Taker)
+		d.Taker.Id, d.Taker.Nickname = *b.TakerID, nicks[*b.TakerID]
+	}
+	d.AllowedActions = viewerActions(b, d.MyRole, callerID, cfg, now)
+
+	if d.MyRole == oapi.BountyDetailMyRoleOther {
+		d.RejectReason = nil
+		return d, nil
+	}
+	subs, err := q.ListBountySubmissions(ctx, b.ID)
+	if err != nil {
+		return oapi.BountyDetail{}, fmt.Errorf("bounty submissions: %w", err)
+	}
+	for _, sub := range subs {
+		if d.MyRole == oapi.BountyDetailMyRoleTaker && sub.TakerID != callerID {
+			continue
+		}
+		out, err := submissionOf(sub)
+		if err != nil {
+			return oapi.BountyDetail{}, err
+		}
+		d.Submissions = append(d.Submissions, out)
+	}
+	return d, nil
+}
+
+// alloc returns a new zero value of the type p points to: the generated BountyDetail.taker is an anonymous struct,
+// and this avoids repeating its declaration (and its generated field names) here.
+func alloc[T any](_ *T) *T { return new(T) }
+
+// submissionOf converts a bounty_submissions row. evidence_refs holds the SubmissionEvidence list as Submit stored it;
+// the pre-check reasons are ai_precheck_result.reasons (written by the FR-BT-5 result handler), [] until then.
+func submissionOf(s bountydb.BountySubmission) (oapi.Submission, error) {
+	out := oapi.Submission{
+		Id: s.ID, Seq: int(s.Seq), Note: s.Note, PrecheckStatus: oapi.SubmissionPrecheckStatus(s.PrecheckStatus),
+		PrecheckReasons: []string{}, CreatedAt: s.CreatedAt.UTC(),
+	}
+	if err := json.Unmarshal(s.EvidenceRefs, &out.Evidence); err != nil {
+		return oapi.Submission{}, fmt.Errorf("submission %s: evidence_refs: %w", s.ID, err)
+	}
+	if len(s.AiPrecheckResult) > 0 {
+		var r struct {
+			Reasons []string `json:"reasons"`
+		}
+		if err := json.Unmarshal(s.AiPrecheckResult, &r); err != nil {
+			return oapi.Submission{}, fmt.Errorf("submission %s: ai_precheck_result: %w", s.ID, err)
+		}
+		if r.Reasons != nil {
+			out.PrecheckReasons = r.Reasons
+		}
+	}
+	return out, nil
+}
+
+// viewerActions narrows AllowedActions (state table × role) to what the caller can do right now, with the same guards
+// the action endpoints apply, so the page does not offer a button that can only fail:
+//   - take: before the deadline (B2), not an excluded taker (TAKER_EXCLUDED), and not an AI-only bounty (E60: only the
+//     AI account takes those, and it does not use the site). Reputation (E50) and the taker's open count (E51) are
+//     left to the take endpoint;
+//   - submit: not after the deadline (E53) and below the submission limit (B5);
+//   - reject: before due_at (the reject endpoint refuses at or after it; accept stays allowed until the scan runs);
+//   - request_arbitration and rate are not offered: their endpoints ship with arbitration (M7) and ratings (M5).
+func viewerActions(b bountydb.Bounty, role oapi.BountyDetailMyRole, callerID string, cfg SubmitConfig, now time.Time) []oapi.BountyDetailAllowedActions {
+	out := []oapi.BountyDetailAllowedActions{}
+	for _, a := range AllowedActions(Status(b.Status), role) {
+		ok := true
+		switch a {
+		case oapi.BountyDetailAllowedActionsTake:
+			ok = now.Before(b.Deadline) && !slices.Contains(b.ExcludedTakerIds, callerID) && b.Mode == ModeHuman
+		case oapi.BountyDetailAllowedActionsSubmit:
+			ok = !now.After(b.Deadline) && int64(b.SubmissionCount) < cfg.maxSubmissions
+		case oapi.BountyDetailAllowedActionsReject:
+			ok = b.DueAt != nil && now.Before(*b.DueAt)
+		case oapi.BountyDetailAllowedActionsRequestArbitration, oapi.BountyDetailAllowedActionsRate:
+			ok = false
+		}
+		if ok {
+			out = append(out, a)
+		}
+	}
+	return out
+}
