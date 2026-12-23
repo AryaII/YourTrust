@@ -14,7 +14,7 @@ TypeScript · Vite · React 18 · Ant Design 5 (same theme as `web/`).
 | `src/api/http.ts`                  | thin typed fetch client over the generated `paths`; error texts by `ErrorCode` (CI-C-006: `openapi-fetch` is not in this lock file)                                           |
 | `src/auth/session.ts`              | login, rotating refresh (token in `chrome.storage.local`, access token in memory), logout, 401 handling                                                                       |
 | `src/lookup/lookup.ts`             | FR-PL-1 request building (E23, E24, E25), 3 s limit (E13), 5 s reuse per tab in `chrome.storage.session`                                                                      |
-| `src/settings/privacy.ts`          | FR-PL-4 settings store (local for guests, account for users), skip-list normalising and matching                                                                              |
+| `src/settings/privacy.ts`          | FR-PL-4 settings store (guest copy and account copy, two keys), skip-list normalising and matching                                                                            |
 | `src/lib/telemetry.ts`             | plugin events `panel_opened`, `lookup_result`, `lookup_bind_confirmed`, `login_prompted`; `anon_id` only for guests; never URL, title or snippet                              |
 | `src/sidepanel/`                   | `App` (result states), `ClaimList` (cards, 「就是这条」), `EvidenceList` (3 items, no vote numbers), `LoginDialog` (FR-AC-8 prompt + login), `deps` (wiring, `readActiveTab`) |
 | `../testdata/url_normalize.json`   | shared table of cases (rules + expected output + hashes); the Go server must pass the same file                                                                               |
@@ -48,16 +48,23 @@ card. 「发起核实」 opens the website form `/claims/new?title=…&source_ur
 | Setting          | Effect                                                                                                                                                                                                                                                                                        |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 完整网址查询 off | E12: the lookup has no `url`, only `domain_hash`, title, snippet. 「就是这条」 is disabled (binding would send the URL) and 「发起核实」 gives the website the title only. Checked again at the click, so turning it off applies to a result already on screen.                               |
-| 自动提示 off     | Saved (`auto_hint`). The panel has no automatic hint today: it reads a page only when the user opens it (CI-C-007 (2)).                                                                                                                                                                       |
+| 自动提示 off     | Saved (`auto_hint`), no effect in P0 (CI-C-007 (2)); the note next to the switch says so. The panel reads a page only when the user opens it.                                                                                                                                                 |
 | 不查询名单       | E11: a listed site (and its subdomains, CI-C-007 (1)) is not read (checked on the tab URL before injection, and again on the URL read), no request, no `panel_opened` / `lookup_result`. At most 200; entries are lower case, punycode, no `www.`, scheme, port or path; full → 「名单已满」. |
 | 清除查询记录     | Removes the 5-second reused results of every tab, the `anon_id` (the guest id changes) and starts a new telemetry `session_id`. Telemetry is sent at once and never queued, so no stored events exist. The session is not touched.                                                            |
 
-Storage: a guest's settings are in `chrome.storage.local` (`yt.settings`) only. A signed-in user's settings are the
-account's (`getSettings` / `updateSettings`): read before the first lookup (at most 1 s, then the local copy; the
-wait counts against the 3-second limit of E13) and again at every sign-in, where they replace the local copy. If not
-even the local copy can be read in time, the panel shows E13 and reads and sends nothing. A change is sent first
-(changed fields only) and saved from the server's answer; a refusal shows the message and changes nothing. After
-logout the last account copy stays as the device's settings (CI-C-007 (4)). A result reused within 5 seconds is
+Storage: two copies in `chrome.storage.local`, under two keys (CI-C-007 (4)). The guest copy (`yt.settings`) is what
+a guest set and is never sent. The account copy (`yt.settings.account`, `{user_id, settings}`) is the account's
+(`getSettings` / `updateSettings`): read before the first lookup (at most 1 s, then the copy that applies so far; the
+wait counts against the 3-second limit of E13) and again at every sign-in, where the account wins. Which copy
+applies: signed in → the account copy of that user (the guest copy until it has been read); a stored session that
+cannot be restored right now (network, 5xx) → the account copy, but only if it belongs to the user of the stored
+token (`yt.refresh_token.user`, written and removed with the token), and edits are refused with a message; signed
+out → the guest copy. A read of the copies that overlaps a write is redone, so an old copy is never put back.
+Logout (here, in another window, or a refused refresh) deletes the account copy, so the next guest neither sees nor
+obeys the previous user's list; a fresh panel without a refresh token deletes a leftover one. If not even the local
+copies can be read in time, the panel shows E13 and reads and sends nothing. A change is sent first (changed fields
+only; `skip_domains` replaces the whole list, CI-C-007 (3)) and saved from the server's answer; a refusal shows the
+message and changes nothing. A result reused within 5 seconds is
 keyed with the full-URL setting, so turning it off asks again. 「清除查询记录」 in one window makes the other windows'
 panels drop the old `anon_id` and session too (storage change events).
 

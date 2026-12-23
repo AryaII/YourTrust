@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App, { MSG_SKIPPED } from './App';
-import { MSG_CLEARED } from './SettingsDrawer';
+import { MSG_AUTO_HINT_NOTE, MSG_CLEARED } from './SettingsDrawer';
 import {
   PAGE,
   claim,
@@ -15,7 +15,13 @@ import {
   type Handler,
 } from '../test/fakeApi';
 import { memoryStore } from '../lib/storage';
-import { DEFAULT_SETTINGS, SETTINGS_KEY, SETTINGS_WAIT_MS, SKIP_MAX } from '../settings/privacy';
+import {
+  ACCOUNT_SETTINGS_KEY,
+  DEFAULT_SETTINGS,
+  GUEST_SETTINGS_KEY,
+  SETTINGS_WAIT_MS,
+  SKIP_MAX,
+} from '../settings/privacy';
 import { ANON_ID_KEY, resetAnonId } from '../lib/telemetry';
 import { LOOKUP_TIMEOUT_MS, clearLookupRecords } from '../lookup/lookup';
 import { fakeClock } from '../test/clock';
@@ -37,7 +43,16 @@ const related = (): Handler => () =>
   );
 
 async function withLocal(t: ReturnType<typeof setup>, s: Partial<typeof DEFAULT_SETTINGS>) {
-  await t.local.set(SETTINGS_KEY, JSON.stringify({ ...DEFAULT_SETTINGS, ...s }));
+  await t.local.set(GUEST_SETTINGS_KEY, JSON.stringify({ ...DEFAULT_SETTINGS, ...s }));
+}
+
+async function storedGuest(t: ReturnType<typeof setup>) {
+  return JSON.parse((await t.local.get(GUEST_SETTINGS_KEY))!) as typeof DEFAULT_SETTINGS;
+}
+
+async function storedAccount(t: ReturnType<typeof setup>) {
+  return (JSON.parse((await t.local.get(ACCOUNT_SETTINGS_KEY))!) as { settings: typeof DEFAULT_SETTINGS })
+    .settings;
 }
 
 async function openSettings() {
@@ -107,7 +122,8 @@ describe('FR-PL-4', () => {
     const order = t.calls.map((c) => `${c.method} ${c.path}`).filter((k) => !k.includes('/auth/'));
     expect(order.indexOf(GET_SETTINGS)).toBeLessThan(order.indexOf(LOOKUP));
     expect((lookups(t.calls)[0]!.body as Record<string, string>).url).toBeUndefined();
-    expect(JSON.parse((await t.local.get(SETTINGS_KEY))!)).toMatchObject({ full_url_lookup: false });
+    expect(await storedAccount(t)).toMatchObject({ full_url_lookup: false });
+    expect(await storedGuest(t)).toMatchObject({ full_url_lookup: true });
     // 「发起核实」 hands the website the title only, not the address
     fireEvent.click(screen.getByRole('button', { name: '发起核实' }));
     await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
@@ -124,7 +140,7 @@ describe('FR-PL-4', () => {
     expect(screen.getByText('访客的设置只保存在本机。')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('switch', { name: '完整网址查询' }));
     await waitFor(() => expect(screen.getByRole('switch', { name: '完整网址查询' })).not.toBeChecked());
-    expect(JSON.parse((await t.local.get(SETTINGS_KEY))!)).toMatchObject({ full_url_lookup: false });
+    expect(await storedGuest(t)).toMatchObject({ full_url_lookup: false });
     expect(t.calls.filter((c) => c.path === '/api/v1/settings')).toHaveLength(0);
     expect(screen.getByRole('button', { name: '就是这条' })).toBeDisabled();
     // within the 5-second reuse: a result found with the URL is not reused once the URL is no longer sent
@@ -242,7 +258,7 @@ describe('FR-PL-4', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '移除 bank.example' }));
     await waitFor(() => expect(items()).toEqual([]));
-    expect(JSON.parse((await t.local.get(SETTINGS_KEY))!)).toMatchObject({ skip_domains: [] });
+    expect(await storedGuest(t)).toMatchObject({ skip_domains: [] });
   });
 
   it('a full list (200) shows 「名单已满」 and adds nothing', async () => {
@@ -259,7 +275,7 @@ describe('FR-PL-4', () => {
     // 「移除」 buttons costs about 0.8 s, which is most of this test.
     fireEvent.click(within(box.parentElement!).getByRole('button', { name: /^添\s?加$/ }));
     expect(await screen.findByRole('alert')).toHaveTextContent('名单已满');
-    expect(JSON.parse((await t.local.get(SETTINGS_KEY))!).skip_domains).toHaveLength(SKIP_MAX);
+    expect((await storedGuest(t)).skip_domains).toHaveLength(SKIP_MAX);
   });
 
   it('signed in: a change is sent to the account (changed field only); a refusal shows the message and keeps the old value', async () => {
@@ -279,6 +295,7 @@ describe('FR-PL-4', () => {
     await screen.findByText('暂无说法');
     await openSettings();
     expect(screen.getByText('设置保存在你的账号中，登录时以账号设置为准。')).toBeInTheDocument();
+    expect(screen.getByText(MSG_AUTO_HINT_NOTE)).toBeInTheDocument(); // CI-C-007 (2): stored, no effect in P0
     fireEvent.click(screen.getByRole('switch', { name: '自动提示' }));
     await waitFor(() => expect(screen.getByRole('switch', { name: '自动提示' })).not.toBeChecked());
     const put = t.calls.find((c) => c.method === 'PUT')!;
@@ -289,7 +306,32 @@ describe('FR-PL-4', () => {
     fireEvent.click(screen.getByRole('switch', { name: '完整网址查询' }));
     expect(await screen.findByText('账号已被封禁')).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: '完整网址查询' })).toBeChecked();
-    expect(JSON.parse((await t.local.get(SETTINGS_KEY))!)).toMatchObject({ full_url_lookup: true });
+    expect(await storedAccount(t)).toMatchObject({ full_url_lookup: true, auto_hint: false });
+  });
+
+  it('CI-C-007 (4) logging out in the panel shows the guest settings again and the next lookup obeys them', async () => {
+    const t = setup({
+      signedIn: true,
+      routes: {
+        [GET_SETTINGS]: () =>
+          json(200, { ...ACCOUNT, full_url_lookup: false, skip_domains: ['bank.example'] }),
+        'POST /api/v1/auth/logout': () => json(204, undefined),
+        [LOOKUP]: () => json(200, lookup({})),
+      },
+    });
+    await withLocal(t, { full_url_lookup: true });
+    render(<App deps={t.deps} />);
+    await screen.findByText('暂无说法');
+    expect((lookups(t.calls)[0]!.body as Record<string, string>).url).toBeUndefined();
+    await act(() => t.deps.session.logout());
+    await openSettings();
+    expect(screen.getByText('访客的设置只保存在本机。')).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: '完整网址查询' })).toBeChecked();
+    expect(screen.queryByText('bank.example')).toBeNull();
+    await waitFor(async () => expect(await t.local.get(ACCOUNT_SETTINGS_KEY)).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: /^重新查询$/ }));
+    await waitFor(() => expect(lookups(t.calls)).toHaveLength(2));
+    expect((lookups(t.calls)[1]!.body as Record<string, string>).url).toBe(PAGE.url);
   });
 
   it('「清除查询记录」: reused results, anon_id and the telemetry session are cleared; the guest id changes', async () => {

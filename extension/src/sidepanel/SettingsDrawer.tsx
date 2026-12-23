@@ -4,6 +4,7 @@ import { errorText } from '../api/http';
 import {
   MSG_SKIP_DUPLICATE,
   MSG_SKIP_FULL,
+  MSG_SETTINGS_LOCKED,
   MSG_SKIP_INVALID,
   SKIP_MAX,
   normalizeSkipDomain,
@@ -12,6 +13,9 @@ import {
 } from '../settings/privacy';
 
 export const MSG_CLEARED = '已清除查询记录';
+/** `auto_hint` is stored but has no effect in P0 (CI-C-007 (2)): the switch says so instead of promising a hint. */
+export const MSG_AUTO_HINT_NOTE =
+  '当前版本只保存这个选项，暂不生效：插件只在你打开侧边栏时读取页面并查询，不会主动提示。';
 
 /**
  * Privacy settings (FR-PL-4): full-URL lookup, automatic hints, the skip list, 「清除查询记录」. Every text the user
@@ -76,7 +80,11 @@ export function SettingsDrawer({
     <Drawer title="隐私设置" open={open} onClose={onClose} width="100%" destroyOnClose>
       <Space direction="vertical" size="large" style={{ width: '100%' }}>
         <Typography.Text type="secondary">
-          {signedIn ? '设置保存在你的账号中，登录时以账号设置为准。' : '访客的设置只保存在本机。'}
+          {signedIn
+            ? '设置保存在你的账号中，登录时以账号设置为准。'
+            : settings.isLocked()
+              ? MSG_SETTINGS_LOCKED
+              : '访客的设置只保存在本机。'}
         </Typography.Text>
         {error && <Alert type="error" showIcon message={error} />}
 
@@ -106,7 +114,7 @@ export function SettingsDrawer({
             />
           </Space>
           <Typography.Paragraph type="secondary" style={{ margin: '4px 0 0' }}>
-            关闭后插件不会主动提示当前页面的说法。插件只在你打开侧边栏时查询。
+            {MSG_AUTO_HINT_NOTE}
           </Typography.Paragraph>
         </div>
 

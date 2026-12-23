@@ -14,6 +14,8 @@ import type { KeyValueStore } from '../lib/storage';
  * - Only a missing token means guest (CI-044).
  */
 export const REFRESH_TOKEN_KEY = 'yt.refresh_token';
+/** The user id of the stored refresh token (not a secret; written and removed together with the token). */
+export const REFRESH_TOKEN_USER_KEY = 'yt.refresh_token.user';
 const REFRESH_LOCK = 'yt.auth.refresh';
 const EXPIRY_SKEW_MS = 30_000;
 
@@ -108,6 +110,7 @@ export class ExtSession {
     this.accessToken = pair.access_token;
     this.accessExpiresAt = this.now() + pair.expires_in * 1000;
     await this.store.set(REFRESH_TOKEN_KEY, pair.refresh_token);
+    await this.store.set(REFRESH_TOKEN_USER_KEY, pair.user.id);
     this.set({ status: 'user', user: pair.user });
   }
 
@@ -117,6 +120,23 @@ export class ExtSession {
     if (r.error) return r.error;
     await this.signIn(r.data);
     return null;
+  }
+
+  /** Whether a refresh token is stored on this device: false only after logout or a refused refresh (CI-044). */
+  async hasStoredLogin(): Promise<boolean> {
+    return !!(await this.store.get(REFRESH_TOKEN_KEY));
+  }
+
+  /**
+   * The id of the user the stored refresh token belongs to, or null (no token, or a token stored before the id was
+   * kept). Lets the privacy settings tell whose account copy applies while the session is not restored yet.
+   */
+  async storedLoginUserId(): Promise<string | null> {
+    const [rt, uid] = await Promise.all([
+      this.store.get(REFRESH_TOKEN_KEY),
+      this.store.get(REFRESH_TOKEN_USER_KEY),
+    ]);
+    return rt && uid ? uid : null;
   }
 
   /** Revokes the refresh token on the server (best effort) and always clears the local session. */
@@ -138,7 +158,10 @@ export class ExtSession {
   private async clear(removeStored: boolean) {
     this.accessToken = null;
     this.accessExpiresAt = 0;
-    if (removeStored) await this.store.remove(REFRESH_TOKEN_KEY);
+    if (removeStored) {
+      await this.store.remove(REFRESH_TOKEN_KEY);
+      await this.store.remove(REFRESH_TOKEN_USER_KEY);
+    }
     this.set({ status: 'guest', user: null });
   }
 
