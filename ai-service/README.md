@@ -119,7 +119,10 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
   no retry: the user is waiting). The Go side maps every non-`ok` to 「暂不可用」 (E15).
 - Cache: in memory, per process, `sha256(url_hash + sorted candidate ids)`, `YT_AI_JUDGE_CACHE_TTL_S` (24 h), LRU
   `YT_AI_JUDGE_CACHE_SIZE`; only `ok` answers, only with `url_hash`; a hit reports 0 tokens. Identical concurrent
-  requests share one model call (a caller that disconnects does not cancel it).
+  requests share one model call (a caller that disconnects does not cancel it). Risk: title and snippet are not in
+  the key, so one user's manipulated answer reaches others for 24 h (CI-D-004 (5); `YT_AI_JUDGE_CACHE_SIZE=0` = off).
+- Budget: a call cancelled by the time limit is charged a ceiling (prompt characters + output cap). An unexpected
+  error answers 503 `MODEL_UNAVAILABLE`, never 500. A `reason` containing a link is invalid (code rule).
 - Logs: outcome, cache hit/miss, candidate count, model, tokens, latency. Never url_hash, title, snippet or output.
 - Variables: `YT_AI_JUDGE_TIMEOUT_S`, `YT_AI_JUDGE_MAX_OUTPUT_TOKENS`, `YT_AI_DAILY_BUDGET_JUDGE`,
   `YT_AI_JUDGE_CACHE_TTL_S`, `YT_AI_JUDGE_CACHE_SIZE`.

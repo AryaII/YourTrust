@@ -10,6 +10,7 @@ Outcomes (HTTP status, body):
 - 200 `unavailable`: the output failed the schema after one repair call.
 - 503 `BUDGET_EXHAUSTED`: today's `judge_same_claim` budget is used up; no model call is made (E15).
 - 503 `MODEL_UNAVAILABLE`: the provider could not be called. No retry: the user is waiting; they can press again.
+  Any unexpected error gives the same answer (never a 500 outside the contract); only its type is logged.
 
 Rules:
 - The model never writes an id. It answers with the candidate's number (`match`, 0 = none) and code maps the number to
@@ -17,7 +18,9 @@ Rules:
 - Page title, snippet, candidate titles and digests are untrusted and go only into `data` (providers/base.py rule).
 - Results are cached in memory for `YT_AI_JUDGE_CACHE_TTL_S` (24 h) under sha256(url_hash + sorted candidate ids), as
   the contract says; only `ok` answers are cached and only when `url_hash` is given. Concurrent identical requests
-  share one model call. A cache hit reports 0 tokens (nothing was spent).
+  share one model call. A cache hit reports 0 tokens (nothing was spent). Known risk (CI-D-004 (5)): title and
+  snippet are not in the key, so one user's manipulated `ok` answer reaches others; `YT_AI_JUDGE_CACHE_SIZE=0` = off.
+- Budget: real token counts after each call; a call cancelled by the time limit is charged a ceiling estimate.
 - Logs carry counts, outcome, model, tokens and latency; never the url_hash, title, snippet or model output.
 
 Prompts are constants with a version; a change must change `PROMPT_VERSION`, the snapshot hashes in tests/test_judge.py
@@ -28,7 +31,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
+import re
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -47,6 +52,7 @@ Clock = Callable[[], datetime]
 TASK = "judge_same_claim"
 PROMPT_VERSION = "judge-v1"
 MAX_REASON_CHARS = 200
+_URL_RE = re.compile(r"https?://|www\.", re.IGNORECASE)
 
 INSTRUCTIONS = """\
 你是一个说法检索助手。用户正在看一个网页，平台检索到了最多 3 条已有的“说法”作为候选。\
@@ -118,6 +124,8 @@ def output_check(n_candidates: int) -> OutputCheck:
         {
             "match_is_a_candidate": lambda o: o["match"] <= n_candidates,
             "reason_not_blank": lambda o: bool(o["reason"].strip()),
+            # the reason is shown to users; a link in it could only come from page text (review of FR-PL-6)
+            "reason_has_no_url": lambda o: not _URL_RE.search(o["reason"]),
         },
     )
 
@@ -138,6 +146,11 @@ def build_request(inp: JudgeInput, s: Settings) -> CompletionRequest:
         max_output_tokens=s.judge_max_output_tokens,
         timeout_s=s.judge_timeout_s,
     )
+
+
+def estimate_tokens(req: CompletionRequest) -> int:
+    """Upper bound of a call's cost when its real token counts are unknown."""
+    return len(req.instructions) + len(json.dumps(req.data, ensure_ascii=False)) + req.max_output_tokens
 
 
 def cache_key(url_hash: str, candidate_ids: Sequence[str]) -> str:
@@ -233,6 +246,9 @@ class SameClaimJudge:
             body: dict[str, Any] = {"result": "unavailable", "same_claim_id": None, "reason": None}
             body.update(model=e.model, tokens_in=e.tokens_in, tokens_out=e.tokens_out)
             return self._answer(200, body, n, started)
+        except Exception as e:  # a bug or an unwrapped provider error: still an answer inside the contract
+            log.warning("judge failed", extra={"error_type": type(e).__name__})
+            return self._answer(503, {"code": ErrorCode.MODEL_UNAVAILABLE.value}, n, started)
         match = int(res.output["match"])
         return self._answer(
             200,
@@ -286,6 +302,11 @@ class SameClaimJudge:
         self.budget.check(TASK)  # raises BUDGET_EXHAUSTED: no call is made
         try:
             res = await self._provider.complete(req)
+        except asyncio.CancelledError:
+            # Cancelled by the time limit: the vendor may bill the call anyway. Charge a ceiling (one token per
+            # character of the prompt plus the output cap), so a model that is always slow still uses up the budget.
+            self.budget.add(TASK, estimate_tokens(req))
+            raise
         except ProviderError:
             log.warning("judge model call failed", extra={"error_type": "ProviderError"})
             raise TaskFailed(ErrorCode.MODEL_UNAVAILABLE, retryable=True, dlq=False) from None
