@@ -49,7 +49,13 @@ func seededLimit(t *testing.T, key string) int {
 		for _, m := range seed.FindAllStringSubmatch(string(b), -1) {
 			found = append(found, m[1])
 		}
-		require.NotContains(t, string(b), "UPDATE config_params", "%s changes a seeded value: teach seededLimit", f)
+		// a later statement that touches this key with UPDATE (plain, or INSERT ... ON CONFLICT DO UPDATE) would make
+		// the seed above stale; statements about other keys are not this test's business
+		for _, stmt := range strings.Split(string(b), ";") {
+			if strings.Contains(stmt, "'"+key+"'") {
+				require.NotRegexp(t, `(?i)\bupdate\b`, stmt, "%s changes %s: teach seededLimit", f, key)
+			}
+		}
 	}
 	require.Len(t, found, 1, "config_params %s must be seeded exactly once", key)
 	n, err := strconv.Atoi(found[0])

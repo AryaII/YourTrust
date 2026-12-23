@@ -22,7 +22,9 @@ Known gap (CI-A-009): a request with any `Authorization` header is outside the g
 general per-user limit yet (`ratelimit.user_per_minute` is unread, CI-A-009 (2b), a1's next PR). Until then such
 traffic is held only by `yt_ip` (1200/min per address) and, on `/events` and the login-type routes, by their own
 zones. Behind the Docker port mapping every client looks like the bridge gateway (172.x), so in dev all clients share
-each per-address bucket (production needs the real client address, `docs/deferred.md` row 14).
+each per-address bucket (production needs the real client address, `docs/deferred.md` row 14). A load or e2e run
+through the gateway is therefore capped at about 20 requests per second (burst 100) in total: it would measure
+`yt_ip`, not the service, so `make perf` should target `server:8080` directly or account for the limit.
 
 `make smoke` does not drive `yt_ip` to 429 (it would need about 1300 requests in a minute); the config test above is
 the proof, and section 2b proves that a zone's 429 has the standard body.
