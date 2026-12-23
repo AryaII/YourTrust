@@ -114,7 +114,7 @@ def test_eval_agreement_through_the_real_precheck_handler() -> None:
     assert (s["prompt_version"], s["model"]) == (precheck.PROMPT_VERSION, "fake-1")
     # The real handler built the requests: constant instructions, the sample text only in data, round echoed.
     assert fake.calls[0].instructions == precheck.INSTRUCTIONS
-    assert fake.calls[0].data["requirements"] == SECRET_REQ and fake.calls[0].data["submission"] == SECRET_SUB
+    assert fake.calls[0].data["requirements"] == SECRET_REQ and fake.calls[0].data["items"][0]["body"] == SECRET_SUB
     assert fake.calls[2].data["round"] == 2
     assert fake.calls[4].instructions == precheck.REPAIR_INSTRUCTIONS
 

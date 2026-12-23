@@ -22,7 +22,7 @@ import pytest
 
 from yt_ai.config import Settings
 from yt_ai.consumer import Consumer, OnRevoked
-from yt_ai.content import FakeContentSource, PrecheckInput
+from yt_ai.content import FakeContentSource
 from yt_ai.engine import TaskEngine, event_id
 from yt_ai.events import EventValidator
 from yt_ai.ns import NS
@@ -31,7 +31,7 @@ from yt_ai.publisher import KafkaPublisher
 from yt_ai.tasks.precheck import handle_precheck
 
 from .conftest import SCHEMAS
-from .engine_kit import PASS, precheck_task
+from .engine_kit import PASS, precheck_task, simple_input
 
 pytestmark = pytest.mark.integration
 
@@ -132,7 +132,7 @@ async def _round_trip(brokers: list[str], ns_name: str, validator: EventValidato
             s,
             validator,
             provider=FakeProvider(canned={"precheck": PASS}),
-            content=FakeContentSource(prechecks={sid: PrecheckInput("提供 2 个可靠来源。", "来源一、来源二。")}),
+            content=FakeContentSource(prechecks={sid: simple_input("提供 2 个可靠来源。", "来源一、来源二。")}),
             publisher=KafkaPublisher(s),
             handlers={"ai.precheck_requested": handle_precheck},
             consumer_factory=factory,

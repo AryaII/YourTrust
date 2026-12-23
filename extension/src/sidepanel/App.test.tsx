@@ -20,6 +20,8 @@ import {
 import { memoryStore } from '../lib/storage';
 import type { Evidence } from '../api/types';
 import { getAnonId } from '../lib/telemetry';
+import { LOOKUP_TIMEOUT_MS } from '../lookup/lookup';
+import { fakeClock } from '../test/clock';
 
 const CLOSE = new RegExp('close|关闭', 'i');
 
@@ -36,6 +38,7 @@ function evidenceFor(items: (claimId: string) => Evidence[]): Handler {
 const three = evidenceFor((id) => [1, 2, 3].map((n) => evidence(id, n)));
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -485,11 +488,18 @@ describe('review fixes', () => {
         [LOOKUP]: () => json(200, lookup({})),
       },
     });
+    const tick = fakeClock();
+    const start = performance.now();
     render(<App deps={t.deps} />);
+    // Not before the limit (500 ms margin: the fake clock also moves with real time while the panel renders) …
+    await tick(start + LOOKUP_TIMEOUT_MS - 500 - performance.now());
+    expect(screen.queryByText('暂时无法查询，请稍后重试')).not.toBeInTheDocument();
+    // … and right at it: no more than 100 ms of fake time after the limit.
+    await tick(start + LOOKUP_TIMEOUT_MS - performance.now());
     expect(
-      await screen.findByText('暂时无法查询，请稍后重试', undefined, { timeout: 5000 }),
+      await screen.findByText('暂时无法查询，请稍后重试', undefined, { timeout: 100 }),
     ).toBeInTheDocument();
-  }, 10_000);
+  });
 
   it('FR-AC-8 a signed-in user whose refresh is slower than the page read sends no anon_id', async () => {
     let release!: () => void;
@@ -505,7 +515,7 @@ describe('review fixes', () => {
       },
     });
     render(<App deps={t.deps} />);
-    await new Promise((r) => setTimeout(r, 50)); // the page read and panel_opened happen while the refresh waits
+    await act(() => new Promise((r) => setTimeout(r, 50))); // the page read and panel_opened happen while the refresh waits
     await act(async () => release());
     await screen.findByText('暂无说法');
     await waitFor(() => expect(events(t.calls)).toHaveLength(2));

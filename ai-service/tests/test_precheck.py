@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from yt_ai.content import FakeContentSource, PrecheckInput
+from yt_ai.content import FakeContentSource, PrecheckInput, PrecheckItem
 from yt_ai.engine import event_id
 from yt_ai.events import EventValidator
 from yt_ai.main import HANDLERS
@@ -34,6 +34,7 @@ from .engine_kit import (
     precheck_task,
     raw,
     run_until,
+    simple_input,
     ulid,
 )
 
@@ -45,9 +46,9 @@ PASS = {"result": "pass", "reasons": []}
 # Snapshot of the prompts (architecture §10.3: regression on each prompt change). Changing a prompt must change
 # PROMPT_VERSION and these hashes on purpose, and add a journal line.
 PROMPT_SNAPSHOT = {
-    "version": "precheck-v1",
-    "instructions": "96b9b8a0b6bfcb9765f791ca91530e090a93aea9175b5e2450ede6dce107abdb",
-    "repair": "6632779ab736c835c3511d1842cc08e5fbbbd71d1d178891a3d569c981772937",
+    "version": "precheck-v2",  # v2: items/note/source_url/material_count from api/internal.openapi.yaml
+    "instructions": "dbda5c47feae036bcb3ec180d0a80ac587e59ddbd48666e513d5d732854f6aa1",
+    "repair": "a05602494d17a3a78f66a8a068e55b8073f32bc592a51d826e18214859662aa7",
 }
 
 
@@ -56,7 +57,7 @@ def run(coro: Any) -> Any:
 
 
 def content(n: int = 1, requirements: str = REQUIREMENTS, submission: str = SUBMISSION) -> FakeContentSource:
-    return FakeContentSource(prechecks={ulid(n): PrecheckInput(requirements, submission)})
+    return FakeContentSource(prechecks={ulid(n): simple_input(requirements, submission)})
 
 
 def rig_for(provider: FakeProvider, src: FakeContentSource | None = None, **settings: Any) -> Rig:
@@ -99,7 +100,7 @@ def test_fr_bt_5_handler_is_registered_in_the_app() -> None:
 # ── happy path ──────────────────────────────────────────────────────────────────────────────────────────────────────
 def test_fr_bt_5_precheck_pass_published(validator: EventValidator) -> None:
     provider = FakeProvider(model="model-from-config", script=[Reply(PASS, tokens_in=120, tokens_out=8)])
-    src = FakeContentSource(prechecks={ulid(2001): PrecheckInput(REQUIREMENTS, SUBMISSION)})
+    src = FakeContentSource(prechecks={ulid(2001): simple_input(REQUIREMENTS, SUBMISSION)})
     rig = rig_for(provider, src, clock=FakeClock(step=timedelta(milliseconds=250)))
     feed(rig, distinct_precheck_task(1, round_=2))  # task, bounty and submission ids all differ
     run(run_until(rig, lambda: len(rig.results()) == 1))
@@ -137,7 +138,13 @@ def test_fr_bt_5_precheck_request_separates_instructions_and_data() -> None:
     (req,) = provider.calls
     assert req.task == "precheck"
     assert req.instructions == INSTRUCTIONS
-    assert req.data == {"requirements": REQUIREMENTS, "submission": SUBMISSION, "round": 1, "truncated": False}
+    assert req.data == {
+        "requirements": REQUIREMENTS,
+        "items": [{"no": 1, "stance": "support", "body": SUBMISSION, "source_url": None, "material_count": 0}],
+        "note": None,
+        "round": 1,
+        "truncated": False,
+    }
     assert REQUIREMENTS not in req.instructions and SUBMISSION not in req.instructions
     assert req.response_schema == RESPONSE_SCHEMA
     assert req.max_output_tokens == 321
@@ -148,7 +155,7 @@ def test_fr_bt_5_precheck_request_separates_instructions_and_data() -> None:
 def test_fr_bt_5_e4_e61_round_echoed_unchanged_no_round_state(validator: EventValidator) -> None:
     """Rounds 3, 1, 2 arrive out of order for the same submission text; each result echoes its own round, and round 3
     failing is an ordinary `fail` result: the reopen rule (E4, E61) is Go's, not ours."""
-    src = FakeContentSource(prechecks={ulid(n): PrecheckInput(REQUIREMENTS, SUBMISSION) for n in (1, 2, 3)})
+    src = FakeContentSource(prechecks={ulid(n): simple_input(REQUIREMENTS, SUBMISSION) for n in (1, 2, 3)})
     provider = FakeProvider(script=[Reply(FAIL), Reply(FAIL), Reply(FAIL)])
     rig = rig_for(provider, src, workers=1)
     rig.kafka.feed(
@@ -292,7 +299,7 @@ def test_fr_bt_5_precheck_input_is_capped_before_the_request() -> None:
 
     (req,) = provider.calls
     assert req.data["requirements"] == "要" * 20
-    assert req.data["submission"] == "交" * 5
+    assert req.data["items"][0]["body"] == "交" * 5
     assert req.data["truncated"] is True
 
 
@@ -306,3 +313,76 @@ def test_fr_bt_5_precheck_content_changed_is_input_unavailable_without_model_cal
     assert provider.calls == []
     (ev,) = rig.results()
     assert ev["payload"]["error_code"] == "INPUT_UNAVAILABLE" and ev["payload"]["retryable"] is False
+
+
+def test_fr_bt_5_precheck_request_carries_every_field_of_the_internal_api() -> None:
+    """Items keep the taker's order and their stance, source URL and material count; the note is data too."""
+    inp = PrecheckInput(
+        ulid(1),
+        ulid(1),
+        2,
+        REQUIREMENTS,
+        (
+            PrecheckItem("support", "官网通告原文。", "https://example.gov/notice", 2),
+            PrecheckItem("refute", "转载文章改动了数字。", None, 0),
+        ),
+        "第二个来源的截图在附件里。",
+    )
+    provider = FakeProvider(script=[Reply(PASS)])
+    rig = rig_for(provider, FakeContentSource(prechecks={ulid(1): inp}))
+    feed(rig, precheck_task(1, round_=3))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+
+    (req,) = provider.calls
+    assert req.data == {
+        "requirements": REQUIREMENTS,
+        "items": [
+            {
+                "no": 1,
+                "stance": "support",
+                "body": "官网通告原文。",
+                "source_url": "https://example.gov/notice",
+                "material_count": 2,
+            },
+            {"no": 2, "stance": "refute", "body": "转载文章改动了数字。", "source_url": None, "material_count": 0},
+        ],
+        "note": "第二个来源的截图在附件里。",
+        "round": 3,  # the task's round is echoed; the input's `seq` (2 here) is not used
+        "truncated": False,
+    }
+    assert rig.results()[0]["payload"]["round"] == 3
+    for text in ("官网通告原文", "转载文章", "截图在附件", "example.gov"):
+        assert text not in req.instructions
+
+
+def test_fr_bt_5_precheck_caps_cut_note_and_urls_before_bodies() -> None:
+    """Priority under the total cap: requirements, then bodies, then the note, then the URLs. A body cut to nothing
+    keeps its item (the count matters for completeness)."""
+    inp = PrecheckInput(
+        ulid(1),
+        ulid(1),
+        1,
+        "要" * 10,
+        (PrecheckItem("support", "甲" * 10, "u" * 10, 1), PrecheckItem("refute", "乙" * 10, "v" * 10, 0)),
+        "注" * 10,
+    )
+    provider = FakeProvider(script=[Reply(PASS), Reply(PASS)])
+    rig = rig_for(provider, FakeContentSource(prechecks={ulid(1): inp}), item_max_chars=10, input_max_chars=35)
+    feed(rig, precheck_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+
+    d = provider.calls[0].data
+    assert d["requirements"] == "要" * 10
+    assert [i["body"] for i in d["items"]] == ["甲" * 10, "乙" * 10]
+    assert d["note"] == "注" * 5
+    assert [i["source_url"] for i in d["items"]] == ["", ""]  # cut to nothing, but still a string: it was given
+    assert [i["material_count"] for i in d["items"]] == [1, 0]
+    assert d["truncated"] is True
+
+    inp2 = PrecheckInput(ulid(2), ulid(2), 1, "要" * 10, (PrecheckItem("support", "甲" * 10),))
+    rig2 = rig_for(provider, FakeContentSource(prechecks={ulid(2): inp2}), item_max_chars=10, input_max_chars=15)
+    feed(rig2, precheck_task(2))
+    run(run_until(rig2, lambda: len(rig2.results()) == 1))
+    d2 = provider.calls[1].data
+    assert d2["items"] == [{"no": 1, "stance": "support", "body": "甲" * 5, "source_url": None, "material_count": 0}]
+    assert d2["note"] is None

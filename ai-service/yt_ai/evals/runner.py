@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 
 from ..budget import BudgetGuard
 from ..config import Settings
-from ..content import FakeContentSource, PrecheckInput
+from ..content import FakeContentSource, PrecheckInput, PrecheckItem
 from ..engine import Task, TaskContext, utc_now
 from ..errors import TaskFailed
 from ..providers import Provider
@@ -149,7 +149,11 @@ async def run_precheck(
     )
     report = EvalReport(task="precheck", prompt_version=PROMPT_VERSION, model="")
     for s in samples:
-        content = FakeContentSource(prechecks={_SUBMISSION_ID: PrecheckInput(s.requirements, s.submission)})
+        # A sample's `submission` is one evidence item; the stance does not change what the pre-check asks.
+        inp = PrecheckInput(
+            _BOUNTY_ID, _SUBMISSION_ID, s.round, s.requirements, (PrecheckItem("support", s.submission),)
+        )
+        content = FakeContentSource(prechecks={_SUBMISSION_ID: inp})
         task = Task(
             event_type="ai.precheck_requested",
             name="precheck",
