@@ -1,5 +1,6 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { focusManager } from '@tanstack/react-query';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
 import { CLAIM_ID, comment, detail, evidence, page } from '../test/claims';
 import { apiError, json, mockFetch, tokenPair, USER, type Call, type Handler } from '../test/fetchMock';
@@ -769,5 +770,143 @@ describe('FR-PL-3 AI summary only after a credibility vote', { timeout: 20_000 }
     expect(screen.getByTestId('credibility-bar')).toBeInTheDocument();
     expect(await screen.findByText('证据说明 1')).toBeInTheDocument();
     expect(btn(screen.getByTestId('vote-buttons'), NOT_CREDIBLE)).toBeEnabled();
+  });
+});
+
+/**
+ * CI-B-013 (2): the retries of the summary drive the clock instead of sleeping. Timers still run with real time
+ * (shouldAdvanceTime, so findBy* keep polling), and `tick` jumps ahead at once. Each request records the fake
+ * time it was sent at, so the spacing is checked exactly, whatever real time a slow runner adds.
+ */
+describe('FR-PL-3 AI summary retries while it is being made', { timeout: 20_000 }, () => {
+  afterEach(() => {
+    focusManager.setFocused(undefined);
+    vi.useRealTimers();
+  });
+
+  function clock() {
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+    return async (ms: number) => {
+      await act(() => vi.advanceTimersByTimeAsync(ms));
+    };
+  }
+  /** Request times (fake clock) of the summary. */
+  const sentAt: number[] = [];
+  beforeEach(() => void sentAt.splice(0));
+  const timed = (h: () => Response) => () => {
+    sentAt.push(Date.now());
+    return h();
+  };
+  const making = (seconds: string) =>
+    timed(() => apiError(503, 'AI_UNAVAILABLE', 'AI 暂时不可用', {}, { 'Retry-After': seconds }));
+  const ok = (summary = SUMMARY_BODY.summary) => timed(() => json(200, { ...SUMMARY_BODY, summary }));
+  const gaps = () => sentAt.slice(1).map((t, i) => t - sentAt[i]!);
+
+  it('E57 503 with Retry-After: 「生成中」, asked again after Retry-After seconds, then the summary', async () => {
+    signedIn(claimPage(VOTED, { [SUMMARY]: [making('3'), making('3'), ok()] }));
+    const tick = clock();
+    renderApp(PATH);
+    expect(await screen.findByTestId('ai-generating')).toHaveTextContent('生成中');
+    expect(sentAt).toHaveLength(1);
+    await tick(3100);
+    await waitFor(() => expect(sentAt).toHaveLength(2));
+    expect(screen.getByTestId('ai-generating')).toBeInTheDocument();
+    await tick(3100);
+    expect(await screen.findByText(SUMMARY_BODY.summary)).toBeInTheDocument();
+    expect(sentAt).toHaveLength(3);
+    for (const g of gaps()) expect(g).toBeGreaterThanOrEqual(3000);
+    expect(screen.queryByTestId('ai-generating')).toBeNull();
+    expect(screen.queryByTestId('ai-unavailable')).toBeNull();
+  });
+
+  it('E57 at most 5 retries, never more often than once a second (Retry-After: 0); then 「AI 暂不可用」 and 重试 starts again', async () => {
+    signedIn(claimPage(VOTED, { [SUMMARY]: making('0') }));
+    const tick = clock();
+    renderApp(PATH);
+    await screen.findByTestId('ai-generating');
+    for (let n = 1; n <= 5; n++) {
+      await tick(1100);
+      await waitFor(() => expect(sentAt).toHaveLength(n + 1));
+    }
+    for (const g of gaps()) expect(g).toBeGreaterThanOrEqual(1000);
+    const card = await screen.findByTestId('ai-unavailable');
+    expect(card).toHaveTextContent('AI 暂不可用');
+    await tick(60_000);
+    // 1 request + 5 retries, then nothing on its own.
+    expect(sentAt).toHaveLength(6);
+    // The rest of the page works as usual.
+    expect(btn(screen.getByTestId('vote-buttons'), NOT_CREDIBLE)).toBeEnabled();
+    fireEvent.click(within(card).getByRole('button', { name: /重\s*试/ }));
+    await waitFor(() => expect(sentAt).toHaveLength(7));
+    expect(await screen.findByTestId('ai-generating')).toBeInTheDocument();
+  });
+
+  it('E57 503 without Retry-After (model down): no automatic retry; 重试 asks again', async () => {
+    signedIn(
+      claimPage(VOTED, {
+        [SUMMARY]: [timed(() => apiError(503, 'AI_UNAVAILABLE', 'AI 暂时不可用')), ok()],
+      }),
+    );
+    const tick = clock();
+    renderApp(PATH);
+    const card = await screen.findByTestId('ai-unavailable');
+    expect(screen.queryByTestId('ai-generating')).toBeNull();
+    await tick(60_000);
+    expect(sentAt).toHaveLength(1);
+    fireEvent.click(within(card).getByRole('button', { name: /重\s*试/ }));
+    expect(await screen.findByText(SUMMARY_BODY.summary)).toBeInTheDocument();
+    expect(sentAt).toHaveLength(2);
+  });
+
+  it('E57 a 503 SERVICE_UNAVAILABLE with Retry-After is not a summary being made: no automatic retry', async () => {
+    signedIn(
+      claimPage(VOTED, {
+        [SUMMARY]: timed(() =>
+          apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用', {}, { 'Retry-After': '1' }),
+        ),
+      }),
+    );
+    const tick = clock();
+    renderApp(PATH);
+    await screen.findByTestId('ai-unavailable');
+    await tick(10_000);
+    expect(sentAt).toHaveLength(1);
+  });
+
+  it('E57 a summary already shown stays while a newer one is being made', async () => {
+    signedIn(
+      claimPage(VOTED, {
+        [SUMMARY]: [ok(), making('1'), ok('新的整理')],
+        [VOTE]: () => json(200, { like: false, credibility: 'not_credible' }),
+      }),
+    );
+    const tick = clock();
+    renderApp(PATH);
+    expect(await screen.findByText(SUMMARY_BODY.summary)).toBeInTheDocument();
+    // Changing the credibility vote asks for the summary again.
+    fireEvent.click(btn(await voteBox(), NOT_CREDIBLE));
+    expect(await screen.findByTestId('ai-generating')).toBeInTheDocument();
+    expect(screen.getByText(SUMMARY_BODY.summary)).toBeInTheDocument();
+    await tick(1100);
+    expect(await screen.findByText('新的整理')).toBeInTheDocument();
+    expect(screen.queryByTestId('ai-generating')).toBeNull();
+  });
+
+  it('E57 in a background tab the retry waits, and the card keeps saying 「生成中」', async () => {
+    signedIn(claimPage(VOTED, { [SUMMARY]: [making('2'), ok()] }));
+    const tick = clock();
+    renderApp(PATH);
+    await screen.findByTestId('ai-generating');
+    act(() => focusManager.setFocused(false));
+    await tick(10_000);
+    expect(sentAt).toHaveLength(1);
+    expect(screen.getByTestId('ai-generating')).toBeInTheDocument();
+    expect(screen.queryByTestId('ai-unavailable')).toBeNull();
+    act(() => focusManager.setFocused(true));
+    expect(await screen.findByText(SUMMARY_BODY.summary)).toBeInTheDocument();
+    expect(sentAt).toHaveLength(2);
   });
 });

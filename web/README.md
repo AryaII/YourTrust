@@ -87,8 +87,14 @@ the telemetry enum has no evidence trigger, CI-C-003). Every POST carries an `Id
 - `CommentForm` (`createComment`): 1 to 500 characters, trimmed; comments never go into the evidence list.
 - `AiSummaryCard` (`getAiSummary`): requested only for a signed-in user who has cast a credibility vote (or when
   the server sets `ai_summary_available`); before that nothing is requested or shown (E58), and a 403 is treated
-  the same way. Any failure shows 「AI 暂不可用」 while the rest of the page works (E57). Plain text, with the
-  evidence count and the note 「AI 只整理证据，不判断说法真假。」
+  the same way. While the server makes the summary it answers 503 `AI_UNAVAILABLE` with `Retry-After`: the card
+  shows 「生成中」 and asks again after that many seconds (at least 1 s), at most 5 times per request (CI-B-013 (2));
+  in a background tab the retry waits for focus and the card keeps 「生成中」. Retries used up, a 503 without
+  `Retry-After` (the model is down: no automatic retry), any other 503 code, or any other failure show 「AI 暂不可用」
+  with 「重试」, while the rest of the page works (E57). A summary already shown stays on screen, with the state
+  above it, while a newer one is being made or cannot be had. Plain text, with the evidence count and the
+  note 「AI 只整理证据，不判断说法真假。」 The side panel shows no AI summary (FR-PL-2, thin client), so it has
+  no retry to add.
 
 ## Wallet, top-up and bounties (FR-AC-3, FR-BT-1)
 

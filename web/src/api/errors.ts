@@ -66,7 +66,7 @@ export interface UiError {
   message: string;
   status?: number;
   requestId?: string;
-  /** Seconds from `Retry-After` on 429. */
+  /** Seconds from `Retry-After` (429, and the 503 of `getAiSummary` while the summary is being made). */
   retryAfter?: number;
   /** Field-level errors: `VALIDATION_FAILED` `details.fields`, or a field-bound code such as `EMAIL_TAKEN`. */
   fields: FieldError[];
@@ -88,8 +88,10 @@ function fieldsOf(code: ErrorCode, message: string, details: unknown): FieldErro
 /** `error` and `response` as openapi-fetch returns them. */
 export function toUiError(error: unknown, response?: Response): UiError {
   const status = response?.status;
-  const ra = Number(response?.headers.get('Retry-After'));
-  const retryAfter = Number.isFinite(ra) && ra > 0 ? Math.ceil(ra) : undefined;
+  // Present means "retry later": `Retry-After: 0` is kept as 0; a missing or unreadable header is undefined.
+  const raw = response?.headers.get('Retry-After')?.trim();
+  const ra = raw ? Number(raw) : NaN;
+  const retryAfter = Number.isFinite(ra) && ra >= 0 ? Math.ceil(ra) : undefined;
   if (isApiError(error)) {
     const known = error.code in FALLBACK_MESSAGE;
     const message = error.message || (known ? FALLBACK_MESSAGE[error.code] : FALLBACK_MESSAGE.INTERNAL);
