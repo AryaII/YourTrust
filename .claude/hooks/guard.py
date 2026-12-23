@@ -140,6 +140,16 @@ def check_file_tool(name, inp, ws, cwd):
     return None
 
 
+def current_branch(ws):
+    """Branch name read from .git/HEAD (no subprocess); '' when detached or unreadable."""
+    try:
+        with open(os.path.join(ws, ".git", "HEAD"), encoding="utf-8") as f:
+            head = f.read().strip()
+    except OSError:
+        return ""
+    return head[len("ref: refs/heads/"):] if head.startswith("ref: refs/heads/") else ""
+
+
 def segments(cmd):
     return [s.strip() for s in re.split(r"&&|\|\||[;|\n]", cmd) if s.strip()]
 
@@ -191,6 +201,11 @@ def check_bash(cmd, ws, cwd):
         flags = "".join(a for a in w[1:] if a.startswith("-"))
         is_write = (head in WRITE_CMDS or (head == "sed" and re.search(r"-\w*i", flags))
                     or (head == "git" and args[:1] and args[0] in GIT_WRITE_SUBS))
+        # an agent never commits on main: its pull request would be empty and the work would exist in this clone only
+        if (head == "git" and args[:1] and args[0] in ("commit", "cherry-pick", "revert") and not OWNER
+                and current_branch(ws) in ("main", "master")):
+            return ("you are on main: agents never commit here. Run `git switch <your agent branch>` as a separate "
+                    "command first (uncommitted changes come with you), then commit")
         if head == "rm" and re.search(r"[rRf]", flags):
             for a in args:
                 full = realpath(a, cwd)

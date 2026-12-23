@@ -127,6 +127,14 @@ OWNER_ALLOW = [
     ("Bash", dict(command="sed -i 's/a/b/' api/openapi.yaml")),
 ]
 
+
+
+def set_branch(name):
+    with open(os.path.join(WS, ".git", "HEAD"), "w") as f:
+        f.write(f"ref: refs/heads/{name}\n")
+
+
+set_branch("agent/x")
 bad = 0
 for tool, inp in ALLOW:
     code, msg = run(tool, **inp)
@@ -143,11 +151,28 @@ for tool, inp in OWNER_ALLOW:
     if code != 0:
         bad += 1
         print(f"FAIL (owner should be allowed) {tool} {inp}: {msg}")
+# no commit on main for an agent; fine on the agent branch, fine for the owner, and reading on main stays allowed
+extra = 0
+set_branch("main")
+for cmd, owner, want in (
+    ("git add -A && git commit -m 'feat: x'", False, 2),
+    ("git commit --amend --no-edit", False, 2),
+    ("git cherry-pick abc1234", False, 2),
+    ("git status && git log --oneline -3", False, 0),
+    ("git switch agent/x", False, 0),
+    ("git commit -m 'docs: x'", True, 0),
+):
+    extra += 1
+    code, msg = run("Bash", owner=owner, command=cmd)
+    if code != want:
+        bad += 1
+        print(f"FAIL (on main, owner={owner}, want exit {want}) {cmd}: {msg}")
+set_branch("agent/x")
 # garbage input blocks
 p = subprocess.run([sys.executable, GUARD], input="not json", text=True, capture_output=True)
 if p.returncode != 2:
     bad += 1
     print("FAIL: bad input must block")
-total = len(ALLOW) + len(BLOCK) + len(OWNER_ALLOW) + 1
+total = len(ALLOW) + len(BLOCK) + len(OWNER_ALLOW) + extra + 1
 print(f"guard tests: {total - bad}/{total} passed")
 sys.exit(1 if bad else 0)

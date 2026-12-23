@@ -140,6 +140,11 @@ jobs:
       - run: npm run build
       - name: generated API types are up to date
         run: npm run gen:api && git diff --exit-code src/api/schema.d.ts
+      # compose-smoke builds this image only on main and on PRs that touch infrastructure files, so a web-only PR could
+      # break the image and stay green (#54: a test imported ../../../testdata, which the image did not copy).
+      - name: the web image builds
+        working-directory: .
+        run: docker build -f web/Dockerfile -t yt-web-check .
 
   extension:
     runs-on: ubuntu-24.04

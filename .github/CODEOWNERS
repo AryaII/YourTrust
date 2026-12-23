@@ -14,6 +14,7 @@
 /docs/conventions.md            @ARYAII
 /docs/doc-sync-map.md           @ARYAII
 /tools/contract_check.py        @ARYAII
+/tools/owner/                   @ARYAII
 
 # safety kit and pipeline
 /.claude/                       @ARYAII
