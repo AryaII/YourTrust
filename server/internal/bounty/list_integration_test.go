@@ -131,6 +131,23 @@ func TestFR_BT_1_ListBountiesStablePaging_Integration(t *testing.T) {
 	}
 }
 
+// The order key is created_at, not the id: ULIDs follow real time, so make created_at disagree with id order (the
+// oldest id gets the newest created_at, the newest id the oldest) and the list must follow created_at.
+func TestFR_BT_1_ListBountiesOrderIsCreatedAtNotID_Integration(t *testing.T) {
+	h := newHarness(t)
+	b1, b2, b3, b4 := h.hall() // ids ascend b1 < b2 < b3 < b4
+	require.Less(t, b1, b4)
+	_, err := h.pool.Exec(context.Background(), `UPDATE bounties SET created_at = $2 WHERE id = $1`, b1, h.clk.Now().Add(time.Hour))
+	require.NoError(t, err)
+	_, err = h.pool.Exec(context.Background(), `UPDATE bounties SET created_at = $2 WHERE id = $1`, b4, h.clk.Now().Add(-time.Hour))
+	require.NoError(t, err)
+
+	_, got := h.listIDs("", "")
+	assert.Equal(t, []string{b1, b3, b2, b4}, got)
+	_, got = h.listIDs("", "&status=open")
+	assert.Equal(t, []string{b1, b4}, got)
+}
+
 // Malformed query parameters: 400 VALIDATION_FAILED naming each field; a sent but invalid token is 401 even on
 // this guest-callable read (CI-044).
 func TestFR_BT_1_ListBountiesValidation_Integration(t *testing.T) {

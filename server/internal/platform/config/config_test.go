@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -43,6 +45,15 @@ func TestFR_AC_3_MockGatewayFailClosed(t *testing.T) {
 	c, err := load("api-server", env(map[string]string{"YT_PG_DSN": "x"})) // variable not set at all
 	require.NoError(t, err)
 	require.False(t, c.MockGateway)
+
+	// compose must not turn an unset YT_ENV into dev (review finding: that would mount the page on any compose
+	// deployment without YT_ENV); .env.example, which dev and CI copy, sets dev explicitly.
+	compose, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "docker-compose.yml"))
+	require.NoError(t, err)
+	require.Contains(t, string(compose), "YT_ENV: ${YT_ENV:-prod}")
+	example, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".env.example"))
+	require.NoError(t, err)
+	require.Regexp(t, `(?m)^YT_ENV=dev$`, string(example))
 }
 
 func TestValidNS(t *testing.T) {

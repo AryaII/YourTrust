@@ -35,6 +35,11 @@ type Config struct {
 	MockGateway bool
 }
 
+// DefaultMockGatewayURL is the default of YT_MOCK_GATEWAY_URL and the route prefix of the mock payment page
+// (ledger.MockGatewayPath). The page is always mounted at this prefix, so YT_MOCK_GATEWAY_URL may only change the
+// origin in front of it (for example https://localhost:8443/mock-gateway/topup), never the path.
+const DefaultMockGatewayURL = "/mock-gateway/topup"
+
 // MockGatewayEnvs are the YT_ENV values that serve the mock payment page.
 var MockGatewayEnvs = map[string]bool{"dev": true, "ci": true}
 
@@ -60,7 +65,7 @@ func load(svc string, get func(string) string) (Config, error) {
 		MigrationsDir:  def(get("YT_MIGRATIONS_DIR"), "../db/migrations"),
 		JWTSecret:      get("YT_JWT_SECRET"),
 		GatewaySecret:  get("YT_GATEWAY_SECRET"),
-		MockGatewayURL: def(get("YT_MOCK_GATEWAY_URL"), "/mock-gateway/topup"),
+		MockGatewayURL: def(get("YT_MOCK_GATEWAY_URL"), DefaultMockGatewayURL),
 		MockGateway:    MockGatewayEnvs[get("YT_ENV")],
 	}
 	var err error

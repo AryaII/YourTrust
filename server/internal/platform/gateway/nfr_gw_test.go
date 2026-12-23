@@ -129,7 +129,9 @@ func TestNfrGw_EveryAPIRouteIsProxiedAndLimited(t *testing.T) {
 func TestNfrGw_MockGatewayReachesAPI(t *testing.T) {
 	g := loadGateway(t)
 	require.Contains(t, readRepoFile(t, "server", "internal", "platform", "config", "config.go"),
-		`def(get("YT_MOCK_GATEWAY_URL"), "/mock-gateway/topup")`, "default pay_url base")
+		`DefaultMockGatewayURL = "/mock-gateway/topup"`, "default pay_url base and page route")
+	require.Contains(t, readRepoFile(t, "server", "internal", "ledger", "mock_gateway.go"),
+		`action="/mock-gateway/topup/{{.ID}}/pay"`, "the page's form posts under the same prefix")
 	for _, uri := range []string{"/mock-gateway/topup/" + sampleID, "/mock-gateway/topup/" + sampleID + "/pay"} {
 		loc := g.resolve(t, uri)
 		require.Equal(t, [][]string{{"http://yt_api"}}, args1(loc, "proxy_pass"), uri)

@@ -52,7 +52,9 @@ Worker job `topup-close-scan` (`cmd/worker/ledger_jobs.go`, every 30 s): `pendin
 | `POST /mock-gateway/topup/{order_id}/pay` | The server builds the callback (`gateway_ref` = `mock-{order_id}`, `status=success`), signs it with `YT_GATEWAY_SECRET` and runs the same `Service.Callback` as the API callback, so the browser never sees the secret. Success → 303 to the page; a second press is the E43 paid branch (one credit); a closed or expired order → 409 page with the callback's message |
 
 Mounted only when `config.MockGateway` is true: `YT_ENV` exactly `dev` or `ci`. **Fail closed**: an unset, empty or
-unknown `YT_ENV` counts as production and the routes do not exist (engine 404). Nginx routes `/mock-gateway/` to the
+unknown `YT_ENV` counts as production and the routes do not exist (engine 404); `docker-compose.yml` falls back to
+`prod` when `YT_ENV` is missing (`.env.example`, which dev and CI copy, sets `dev`). The route prefix is
+`config.DefaultMockGatewayURL`; `YT_MOCK_GATEWAY_URL` may only add an origin in front of it, not change the path. Nginx routes `/mock-gateway/` to the
 server under the guest limit (`TestNfrGw_MockGatewayReachesAPI`). Headers: `no-store`, `X-Frame-Options: DENY`, a
 CSP that allows only inline style and same-origin form posts. The pay action has no CSRF token: another site can make
 a dev browser pay a dev order, which only credits that order's owner with dev points; acceptable for a dev-only page.

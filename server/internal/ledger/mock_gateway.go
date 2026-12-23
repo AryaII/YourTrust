@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/AryaII/yourtrust/server/internal/platform/config"
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
@@ -23,8 +24,9 @@ import (
 // order's owner. The gateway reference is derived from the order id, so a second press, a reload or two tabs credit
 // once (the paid branch of Callback, E43).
 
-// MockGatewayPath is the route prefix of the page; config.MockGatewayURL defaults to it.
-const MockGatewayPath = "/mock-gateway/topup"
+// MockGatewayPath is the route prefix of the page, the same constant YT_MOCK_GATEWAY_URL defaults to. Changing that
+// variable may only put an origin in front of this path (config.DefaultMockGatewayURL).
+const MockGatewayPath = config.DefaultMockGatewayURL
 
 // mockRefPrefix + order id is the gateway_ref of a mock payment (≤ 64 characters).
 const mockRefPrefix = "mock-"

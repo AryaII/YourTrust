@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
@@ -78,5 +80,34 @@ func TestFR_BT_1_SQLDirectoryHall_Integration(t *testing.T) {
 	assert.Equal(t, nick, p.Items[0].Poster.Nickname)
 	for _, it := range p.Items {
 		assert.Equal(t, oapi.DomainFinance, it.Claim.Domain)
+	}
+}
+
+// The production adapter's hall reads run on the list transaction: with a pool of 2 connections, 12 concurrent
+// lists (every Directory method used: domain filter, claim refs, nicknames) all answer 200 within the deadline.
+func TestFR_BT_1_SQLDirectoryHallPoolBound_Integration(t *testing.T) {
+	h := newDirHarness(t, 2)
+	poster := h.fundedUser(1000)
+	for i := 0; i < 3; i++ {
+		w := h.publish(poster, testenv.NewClaim(t, h.pool, poster, false).ID)
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	codes := make([]int, 12)
+	for i := range codes {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/bounties?domain=health&page_size=50", nil)
+			rec := httptest.NewRecorder()
+			h.e.ServeHTTP(rec, req)
+			codes[i] = rec.Code
+		}(i)
+	}
+	wg.Wait()
+	for i, c := range codes {
+		assert.Equal(t, http.StatusOK, c, "request %d", i)
 	}
 }
