@@ -1,8 +1,11 @@
 package claim
 
 import (
+	"math"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -43,9 +46,37 @@ func TestFR_PL_3_SummaryCompletedSchema(t *testing.T) {
 		"model":     func(p *SummaryCompleted) { p.Model += "m" },
 		"tokens":    func(p *SummaryCompleted) { p.TokensOut = -1 },
 		"not utf-8": func(p *SummaryCompleted) { p.Summary = "\xff" },
+		"tokens_in": func(p *SummaryCompleted) { p.TokensIn = math.MaxInt32 + 1 }, // the column is integer
 	} {
 		p := ok
 		mut(&p)
 		require.ErrorIs(t, p.Validate(), ErrInvalidResult, name)
+	}
+	require.NoError(t, ValidateFailure("01JFQ0000000000000000000T1", ""), "error_code has no minLength")
+	require.ErrorIs(t, ValidateFailure("x", "INTERNAL"), ErrInvalidResult)
+	require.ErrorIs(t, ValidateFailure("01JFQ0000000000000000000T1", strings.Repeat("字", 65)), ErrInvalidResult)
+}
+
+// TestFR_PL_3_E57_FailureWait: after ai-service's retryable codes the same hash waits SummaryRetryWait, after any
+// other code (or an unknown or empty one) SummaryFailedWait; the server's own end states do not wait.
+func TestFR_PL_3_E57_FailureWait(t *testing.T) {
+	for code, want := range map[string]time.Duration{
+		"MODEL_UNAVAILABLE": SummaryRetryWait, "BUDGET_EXHAUSTED": SummaryRetryWait, "INPUT_UNAVAILABLE": SummaryRetryWait,
+		"INVALID_OUTPUT": SummaryFailedWait, "UNSUPPORTED_TASK": SummaryFailedWait, "INTERNAL": SummaryFailedWait,
+		"SOMETHING_NEW": SummaryFailedWait, "": SummaryFailedWait,
+		CodeTimedOut: 0, CodeStale: 0, CodeSuperseded: 0,
+	} {
+		require.Equal(t, want, failureWait(code), code)
+	}
+}
+
+// TestFR_PL_3_E57_RetryAfterSeconds: Retry-After is whole seconds, rounded up, at least 1.
+func TestFR_PL_3_E57_RetryAfterSeconds(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		10 * time.Second: "10", 1500 * time.Millisecond: "2", time.Millisecond: "1", 0: "1", -time.Second: "1",
+	} {
+		e := summaryUnavailable(d)
+		require.Equal(t, http.StatusServiceUnavailable, e.Status)
+		require.Equal(t, want, e.Headers["Retry-After"], d.String())
 	}
 }

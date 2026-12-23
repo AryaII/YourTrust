@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -19,29 +20,40 @@ import (
 // fakeSummaries records what the job applied and answers with res/err.
 type fakeSummaries struct {
 	completed []claim.SummaryCompleted
-	failed    []string // task_id/error_code/retryable
+	failed    []string // task_id/error_code
 	res       string
 	err       error
 }
 
-func (f *fakeSummaries) Completed(_ context.Context, p claim.SummaryCompleted) (string, error) {
+func (f *fakeSummaries) Completed(_ context.Context, _ pgx.Tx, p claim.SummaryCompleted) (string, error) {
 	f.completed = append(f.completed, p)
-	if f.err != nil {
-		return "", f.err
-	}
-	if err := p.Validate(); err != nil {
-		return "", err
-	}
-	return f.res, nil
+	return f.res, f.err
 }
 
-func (f *fakeSummaries) Failed(_ context.Context, taskID, code string, retryable bool) (string, error) {
-	r := "false"
-	if retryable {
-		r = "true"
-	}
-	f.failed = append(f.failed, taskID+"/"+code+"/"+r)
+func (f *fakeSummaries) Failed(_ context.Context, _ pgx.Tx, taskID, code string) (string, error) {
+	f.failed = append(f.failed, taskID+"/"+code)
 	return f.res, f.err
+}
+
+// memOnce is an in-memory onceTx: an event_id is recorded only when fn succeeds (the transaction commits); err, when
+// set, fails before fn (the database is down).
+type memOnce struct {
+	ids map[uuid.UUID]bool
+	err error
+}
+
+func (m *memOnce) Once(_ context.Context, id uuid.UUID, fn func(tx pgx.Tx) error) (bool, error) {
+	if m.err != nil {
+		return false, m.err
+	}
+	if m.ids[id] {
+		return true, nil
+	}
+	if err := fn(nil); err != nil {
+		return false, err
+	}
+	m.ids[id] = true
+	return false, nil
 }
 
 const (
@@ -64,10 +76,11 @@ func failedMsg(task string) string {
 
 // newAIResults is the shared ai-result-handler job (agent A's aiResultHandler) with the summary handler on the fake;
 // no pool and no bounty service, so a pre-check result that reached the database would panic.
-func newAIResults(f *fakeSummaries) (*aiResultHandler, *bytes.Buffer) {
+func newAIResults(f *fakeSummaries) (*aiResultHandler, *memOnce, *bytes.Buffer) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&buf, nil))
-	return &aiResultHandler{Log: log, Summaries: &aiSummaryHandler{Log: log, Summaries: f}}, &buf
+	once := &memOnce{ids: map[uuid.UUID]bool{}}
+	return &aiResultHandler{Log: log, Summaries: &aiSummaryHandler{Log: log, Summaries: f, Tx: once}}, once, &buf
 }
 
 func handle(a *aiResultHandler, v string) error {
@@ -75,23 +88,23 @@ func handle(a *aiResultHandler, v string) error {
 }
 
 // TestFR_PL_3_ResultRoutesSummary: ai.summary_completed reaches the summary store with every field; ai.task_failed
-// with task=summary reaches Failed with its retryable flag.
+// with task=summary reaches Failed with its error code.
 func TestFR_PL_3_ResultRoutesSummary(t *testing.T) {
 	f := &fakeSummaries{res: claim.ResultApplied}
-	a, _ := newAIResults(f)
+	a, _, _ := newAIResults(f)
 	require.NoError(t, handle(a, summaryMsg("")))
 	require.Equal(t, []claim.SummaryCompleted{{TaskID: resTask, ClaimID: resClaim, EvidenceHash: resHash, Summary: "整理",
 		Model: "m", TokensIn: 1, TokensOut: 2}}, f.completed)
-	require.NoError(t, handle(a, failedMsg("summary")))
-	require.Equal(t, []string{resTask + "/INVALID_OUTPUT/false"}, f.failed)
+	require.NoError(t, handle(a, strings.Replace(failedMsg("summary"), "0b1c3c58", "1b1c3c58", 1)))
+	require.Equal(t, []string{resTask + "/INVALID_OUTPUT"}, f.failed)
 }
 
 // TestFR_PL_3_ResultOtherTasksSkipped: results nobody handles yet (verify, screen) are logged and committed, never
-// applied as summaries; pre-check results stay with the pre-check handler (here its parser refuses the empty
-// payload) and never reach the summary handler.
+// applied as summaries and never recorded in processed_events (the handler added later still sees a replay);
+// pre-check results stay with the pre-check handler (here its parser refuses the empty payload).
 func TestFR_PL_3_ResultOtherTasksSkipped(t *testing.T) {
 	f := &fakeSummaries{}
-	a, logs := newAIResults(f)
+	a, once, logs := newAIResults(f)
 	for _, v := range []string{
 		resEnv + `"event_type":"ai.verify_completed","payload":{}}`,
 		resEnv + `"event_type":"ai.screen_completed","payload":{}}`,
@@ -101,6 +114,7 @@ func TestFR_PL_3_ResultOtherTasksSkipped(t *testing.T) {
 		require.NoError(t, handle(a, v))
 	}
 	assert.Equal(t, 4, strings.Count(logs.String(), "without a handler yet"))
+	assert.Empty(t, once.ids, "nothing recorded as processed")
 	for _, v := range []string{
 		resEnv + `"event_type":"ai.precheck_completed","payload":{}}`,
 		strings.Replace(failedMsg("precheck"), resTask, "not-a-ulid", 1),
@@ -112,9 +126,11 @@ func TestFR_PL_3_ResultOtherTasksSkipped(t *testing.T) {
 	assert.Equal(t, 4, strings.Count(logs.String(), "without a handler yet"), "pre-check results are not logged as unhandled")
 }
 
-// TestFR_PL_3_ResultMalformedIsPermanent: a message that can never be applied is Permanent (logged and committed).
+// TestFR_PL_3_ResultMalformedIsPermanent: a message that can never be applied is Permanent (logged and committed),
+// and it is refused before any transaction.
 func TestFR_PL_3_ResultMalformedIsPermanent(t *testing.T) {
-	a, _ := newAIResults(&fakeSummaries{res: claim.ResultApplied})
+	f := &fakeSummaries{res: claim.ResultApplied}
+	a, once, _ := newAIResults(f)
 	for name, v := range map[string]string{
 		"not json":       `{"event_type":`,
 		"no type":        resEnv + `"payload":{}}`,
@@ -125,6 +141,8 @@ func TestFR_PL_3_ResultMalformedIsPermanent(t *testing.T) {
 		"long summary":   strings.Replace(summaryMsg(""), "整理", strings.Repeat("字", claim.SummaryMaxChars+1), 1),
 		"version 2":      strings.Replace(summaryMsg(""), `"event_version":1`, `"event_version":2`, 1),
 		"failed extra":   strings.Replace(failedMsg("summary"), `"retryable":false`, `"retryable":false,"x":1`, 1),
+		"failed task id": strings.Replace(failedMsg("summary"), resTask, "x", 1),
+		"failed long":    strings.Replace(failedMsg("summary"), "INVALID_OUTPUT", strings.Repeat("E", 65), 1),
 		"no event_id":    strings.Replace(summaryMsg(""), `"event_id":"0b1c3c58-62c4-4a7e-9a52-0d6c8f4d2b11",`, "", 1),
 		"no summary":     strings.Replace(summaryMsg(""), `"summary":"整理",`, "", 1),
 		"null model":     strings.Replace(summaryMsg(""), `"model":"m"`, `"model":null`, 1),
@@ -134,75 +152,60 @@ func TestFR_PL_3_ResultMalformedIsPermanent(t *testing.T) {
 	} {
 		assert.True(t, kafka.IsPermanent(handle(a, v)), name)
 	}
+	assert.Empty(t, f.completed)
+	assert.Empty(t, f.failed)
+	assert.Empty(t, once.ids)
 }
 
-// TestFR_PL_3_ResultStoreErrors: Redis failing loses only the summary (logged, committed); PostgreSQL failing is
-// retried (the error is returned, not Permanent).
+// TestFR_PL_3_ResultStoreErrors: a database error is returned (not Permanent), so the consumer retries without
+// committing; the event_id is not recorded, so the retry applies it. An invalid result found by the store is Permanent.
 func TestFR_PL_3_ResultStoreErrors(t *testing.T) {
-	a, _ := newAIResults(&fakeSummaries{err: claim.ErrSummaryStore})
-	require.NoError(t, handle(a, summaryMsg("")))
 	pg := errors.New("connection refused")
-	a, _ = newAIResults(&fakeSummaries{err: pg})
+	f := &fakeSummaries{err: pg}
+	a, once, _ := newAIResults(f)
 	err := handle(a, summaryMsg(""))
 	require.ErrorIs(t, err, pg)
 	require.False(t, kafka.IsPermanent(err))
+	require.Empty(t, once.ids)
+	f.err, f.res = nil, claim.ResultApplied
+	require.NoError(t, handle(a, summaryMsg("")))
+	require.Len(t, f.completed, 2, "the retry is applied")
+
+	once.err = pg
+	err = handle(a, strings.Replace(summaryMsg(""), "0b1c3c58", "1b1c3c58", 1))
+	require.ErrorIs(t, err, pg)
+	require.False(t, kafka.IsPermanent(err))
+
+	b, _, _ := newAIResults(&fakeSummaries{err: claim.ErrInvalidResult})
+	require.True(t, kafka.IsPermanent(handle(b, summaryMsg(""))))
 }
 
 // TestFR_PL_3_ResultLogsNoSummaryText: the summary text (derived from evidence bodies) never reaches a log line.
 func TestFR_PL_3_ResultLogsNoSummaryText(t *testing.T) {
-	a, logs := newAIResults(&fakeSummaries{res: claim.ResultApplied})
+	a, _, logs := newAIResults(&fakeSummaries{res: claim.ResultApplied})
 	require.NoError(t, handle(a, strings.Replace(summaryMsg(""), "整理", "秘密证据内容", 1)))
 	require.NotContains(t, logs.String(), "秘密证据内容")
 }
 
-// memMarks is an in-memory eventMarks; err, when set, fails both calls.
-type memMarks struct {
-	ids map[uuid.UUID]bool
-	err error
-}
-
-func (m *memMarks) Seen(_ context.Context, id uuid.UUID) (bool, error) { return m.ids[id], m.err }
-
-func (m *memMarks) Mark(_ context.Context, id uuid.UUID) error {
-	if m.err != nil {
-		return m.err
-	}
-	m.ids[id] = true
-	return nil
-}
-
-// TestFR_PL_3_ResultDedupeByEventID: an event_id applied once is skipped on redelivery (CI-D-001 (5)); another
-// event_id is applied; a result that was skipped for lack of a route or failed is not marked; a mark store that fails
-// does not stop the apply (the task state still deduplicates).
+// TestFR_PL_3_ResultDedupeByEventID: an event_id applied once is skipped on redelivery (CI-D-001 (5),
+// processed_events); another event_id is applied.
 func TestFR_PL_3_ResultDedupeByEventID(t *testing.T) {
 	f := &fakeSummaries{res: claim.ResultApplied}
-	marks := &memMarks{ids: map[uuid.UUID]bool{}}
-	a, _ := newAIResults(f)
-	a.Summaries.Seen = marks
+	a, once, logs := newAIResults(f)
 	for range 3 {
 		require.NoError(t, handle(a, summaryMsg("")))
 	}
 	require.Len(t, f.completed, 1)
+	require.Equal(t, 2, strings.Count(logs.String(), "already applied"))
 	require.NoError(t, handle(a, strings.Replace(summaryMsg(""), "0b1c3c58", "1b1c3c58", 1)))
 	require.Len(t, f.completed, 2)
-
-	require.NoError(t, handle(a, strings.Replace(resEnv, "0b1c3c58", "2b1c3c58", 1)+`"event_type":"ai.verify_completed","payload":{}}`))
-	f.err = errors.New("connection refused")
-	require.Error(t, handle(a, strings.Replace(summaryMsg(""), "0b1c3c58", "3b1c3c58", 1)))
-	require.Len(t, marks.ids, 2, "only applied events are marked")
-
-	g := &fakeSummaries{res: claim.ResultApplied}
-	b, _ := newAIResults(g)
-	b.Summaries.Seen = &memMarks{ids: map[uuid.UUID]bool{}, err: errors.New("redis down")}
-	require.NoError(t, handle(b, summaryMsg("")))
-	require.NoError(t, handle(b, summaryMsg("")))
-	require.Len(t, g.completed, 2, "without marks both deliveries reach the task-state check")
+	require.Len(t, once.ids, 2)
 }
 
 // TestFR_PL_3_ResultEmptyErrorCode: error_code has no minLength in the schema, so an empty code is a valid failure.
 func TestFR_PL_3_ResultEmptyErrorCode(t *testing.T) {
 	f := &fakeSummaries{res: claim.ResultFailed}
-	a, _ := newAIResults(f)
+	a, _, _ := newAIResults(f)
 	require.NoError(t, handle(a, strings.Replace(failedMsg("summary"), `"INVALID_OUTPUT"`, `""`, 1)))
-	require.Equal(t, []string{resTask + "//false"}, f.failed)
+	require.Equal(t, []string{resTask + "/"}, f.failed)
 }

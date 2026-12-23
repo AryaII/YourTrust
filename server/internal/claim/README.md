@@ -13,7 +13,7 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
 | `getHotClaims` | `GET /api/v1/claims/hot` | FR-CL-1. `gates.Optional()`: guests allowed, a token that is sent but bad → 401. `page` (default 1; not a positive integer → 400); `hot.page_size` (20) per page, `hot.top_n` (100) in all, a page past the list is empty (conventions §5). Order `hot_score DESC`, then newest. `total` = claims in the list. Redis ZSET first; Redis down, absent or the ZSET empty → `claims.hot_score` (E35). 200 `ClaimPage` |
 | `createClaim` | `POST /api/v1/claims` | `gates.Active()` (banned → 403 `ACCOUNT_BANNED`), `Idempotency-Key`. Title trimmed, 5–120 characters, no control characters; `domain` from the 9 codes; `source_url` optional (normalised with `lookup.NormalizeURL`); `via` optional, default `web` (CI-B-001). 201 `ClaimDetail` |
 | `getClaim` | `GET /api/v1/claims/{claim_id}` | `gates.Optional()`: guests allowed, a token that is sent but bad → 401. Malformed or unknown id → 404. A folded claim is shown to its author only (PRD 13 "仅作者和后台"); others get 404. 200 `ClaimDetail` |
-| `getAiSummary` | `GET /api/v1/claims/{claim_id}/ai-summary` | FR-PL-3 server side (`summary.go`). `gates.Required()` (login-only read; guest → 401). Malformed or unknown id → 404; a folded claim only for its creator (as `getClaim`). Only a caller with a credibility vote, or the creator (CI-C-003 (3)), may read it; anyone else → 403 `VOTE_REQUIRED_FOR_SUMMARY` with no summary (E58). 200 `AiSummary` when a summary of the claim's **current** `evidence_hash` is stored; otherwise one `ai.summary_requested` is written (at most one task in flight per claim) and the answer is 503 `AI_UNAVAILABLE` + `Retry-After: 10` (E57), as it is when Redis is absent or down. `Cache-Control: private, no-store`. `ClaimDetail.ai_summary_available` is true for exactly these callers |
+| `getAiSummary` | `GET /api/v1/claims/{claim_id}/ai-summary` | FR-PL-3 server side (`summary.go`). `gates.Required()` (login-only read; guest → 401). Malformed or unknown id → 404; a folded claim only for its creator (as `getClaim`). Only a caller with a credibility vote, or the creator (CI-C-003 (3)), may read it; anyone else → 403 `VOTE_REQUIRED_FOR_SUMMARY` with no summary (E58). 200 `AiSummary` when a summary of the claim's **current** `evidence_hash` is stored (`ai_summary_tasks`); otherwise reading requests one (one `ai.summary_requested`; at most one live task per claim and hash) and the answer is 503 `AI_UNAVAILABLE` + `Retry-After` (10 s while it is being made; the seconds left after a failure) (E57, CI-B-013 (2)(3)). Redis is not used. `Cache-Control: private, no-store`. `ClaimDetail.ai_summary_available` is true for exactly these callers |
 | `listComments` | `GET /api/v1/claims/{claim_id}/comments` | `gates.Optional()`. Visible comments, newest first (`created_at DESC, id DESC`); `page`, `page_size` (≤ 50), depth ≤ 10 000; folded comments hidden; same 404 rules as `getClaim` |
 | `bindClaimSource` | `POST /api/v1/claims/{claim_id}/sources` | FR-PL-5; contract tag `lookup`, served here because this module owns `claim_sources`. `gates.Active()` (guest → 401, E14; banned → 403). No `Idempotency-Key`: the natural key `(url_hash, claim_id)` makes it idempotent (E27). `url` required, ≤ 2048 characters, http(s), normalised with `lookup.NormalizeURL` and `lookup.strip_params`; `via` `manual`/`ai`; `candidate_rank` optional 1–5 (both checked, not stored). Unknown or malformed claim 404; folded claim 409 `CLAIM_FOLDED` for its author, 404 for others. `lookup.bind_per_hour` (20) confirms per user in any hour, the 21st is 429 `BIND_RATE_LIMITED` + `Retry-After` (E28). 200 `BindSourceResponse` (`bound` always true) |
 | `createComment` | `POST /api/v1/claims/{claim_id}/comments` | `gates.Active()`, `Idempotency-Key`. Body trimmed, 1–500 characters, `\r\n` → `\n`, line break and tab allowed, other control characters and bidi overrides/isolates refused, a body of only white space or invisible format characters (U+200B…) counts as empty. Malformed or unknown claim 404 (conventions §1); folded claim: 409 `CLAIM_FOLDED` (E34) for its author, 404 for anyone else (same as `getClaim`). AI accounts may comment. More than `ratelimit.comment_per_user_per_minute` (10) executed comments of one user in any 60 s → 429 `RATE_LIMITED` + `Retry-After` (NFR-SEC; applied inside the idempotency function, so replays never count). 201 `Comment` |
@@ -187,34 +187,54 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   by `RegisterInternal` on the group that `cmd/api/internal_api.go` puts behind `X-Internal-Token`
   (`AI_SERVICE_TOKEN`; SHA-256 digests compared with `subtle.ConstantTimeCompare`; an empty variable refuses
   everything). The module knows nothing about the token, so A's `getPrecheckInput` joins the same group.
-- **AI summary** (`summary.go`, FR-PL-3 server side, CI-D-001 (5), CI-B-013). Storage is a Redis stand-in (no table
-  in the contract): `yt:ai:summary:<claim_id>` (the stored summary with its `evidence_hash`, 7 days ±10%),
-  `yt:ai:summary:task:<claim_id>` (the claim's latest task: `task_id`, hash, state `pending|done|stale|failed`,
-  5 minutes ±10%, 1 hour after a `retryable=false` failure) and `yt:ai:task:<task_id>` → claim, with `:ended`
-  appended after the task's terminal result (7 days ±10%; for `ai.task_failed`, which carries only the task id, and
-  for late results). Every change is one Lua script, so it is atomic.
-  - *Read* (`Service.AiSummary`): page cache for visibility and creator, `Votes.Mine` on the pool, then the current
-    snapshot hash (its own read transaction), then Redis. A stored summary is served only when its hash is the
-    current one, so new or folded evidence hides it at once.
-  - *Request* (`requestSummary`): `reserveTaskScript` sets a new pending record unless a task is pending or the last
-    task (done, stale or failed) was for the same hash; one of many concurrent readers wins. The winner writes
+- **AI summary** (`summary.go`, FR-PL-3 server side, CI-D-001 (5), CI-B-013). Store: `ai_summary_tasks`
+  (migration 0007, owned by this module), one row per task: `pending` → `done` (summary, model, `evidence_count`,
+  `tokens_in`, `tokens_out`; `finished_at` is `generated_at`) or `failed` (`error_code`). The unique index
+  `uq_ai_summary_tasks_live` allows one row that has not failed per (claim, hash). The SQL is plain pgx in
+  `summary.go` (no `sqlc` binary in the sandbox; precedent CI-D-002 (4)); it can move into `queries/claim.sql` with
+  the next `make gen`. Every write to one claim's rows first takes
+  `pg_advisory_xact_lock(hashtext('ai_summary_tasks'), hashtext(claim_id))`, so the request, result and failure
+  of one claim never interleave.
+  - *Read* (`Service.AiSummary`): page cache for visibility and creator, `Votes.Mine` on the pool, the current
+    snapshot hash (its own read transaction), then one indexed query for the row of (claim, current hash) that has
+    not failed, else the latest failed one. `done` → 200. `pending` younger than `SummaryTaskTimeout` (5 min) → 503
+    `AI_UNAVAILABLE` + `Retry-After: 10` (CI-B-013 (2): one model call takes at most 8 s, `YT_AI_CALL_TIMEOUT_S`,
+    plus about a second for the two outbox hops). `failed` and still inside its wait → 503 with `Retry-After` = the
+    seconds left (up to 300 or 3600): not capped on purpose, because nothing changes before then; a client whose
+    retry budget is shorter shows 「AI 暂不可用」 at once instead of retrying in vain. Otherwise the read requests a summary (CI-B-013 (3)) and answers 503 + `Retry-After: 10`. New or
+    folded evidence changes the hash, so an old summary stops being served at once; if the evidence returns to a
+    hash that has a summary, that summary is served again.
+  - *Request* (`requestSummary`, one transaction): take the lock and decide again on the transaction (a failure or
+    result that committed since the read is seen, so a failure's wait is never skipped); close a `pending` row of this hash older than 5 min as
+    `failed`/`TIMED_OUT`; insert a new `pending` row (`ON CONFLICT ... DO NOTHING`); only if it was inserted, write
     `ai.summary_requested` (topic `ai.tasks`, aggregate `claim`, key `claim_id`, payload `task_id`, `claim_id`,
-    `evidence_hash`) in its own transaction; if that fails, the record is released.
+    `evidence_hash`). Row and message commit together; of many concurrent readers exactly one inserts.
+  - *Wait after a failure* (`failureWait`): `MODEL_UNAVAILABLE`, `BUDGET_EXHAUSTED`, `INPUT_UNAVAILABLE` (sent by
+    ai-service with `retryable=true`, CI-D-001 (3)) → 5 min; any other code, also an unknown or empty one → 1 hour.
+    The server's own codes `TIMED_OUT`, `STALE`, `SUPERSEDED` → no wait. `retryable` is not stored: the only code
+    sent both ways, `INPUT_UNAVAILABLE`, is `retryable=false` only when the content changed, and then the hash is no
+    longer current anyway.
   - *Results* (`SummaryResults`, used by `cmd/worker/ai_result_summary.go`, the summary part of the one
-    `ai-result-handler` job in `ai_result_job.go`): `Completed`
-    stores the summary only when the task is the pending one and its echoed hash equals both the task's and the
-    claim's current hash (`evidence_count` = the items of that hash); `Failed` ends the pending task. A *late*
-    result (its record expired under a backlog, or a newer task replaced it) is still stored when the server sent
-    that task for this claim, it never ended, its hash is the current one and no summary of that hash exists yet;
-    without this a backlog longer than 5 minutes would drop every result. A second terminal result, a replay, a task
-    never sent, or an old hash changes nothing (`duplicate`, `unknown`, `stale`). Deduplication: the job skips an
-    `event_id` it applied before (`yt:ai:result:seen:<event_id>`, 8 days ±10%, longer than the topic's 168 h), and
-    the task state catches the rest. No `processed_events`: the effect is in Redis, which a PostgreSQL transaction
-    cannot cover (CI-B-013). Known costs: a reader that computed an older hash just as a newer task ended can send
-    one extra task (its result is stale, never served); every read hashes all active evidence bodies (fine for
-    today's claim sizes; an evidence version counter would avoid it). A Redis error while applying is
-    logged and skipped (summaries are recomputable); a PostgreSQL error is retried by the consumer. Results the job
-    has no route for yet (pre-check: A, FR-BT-5; verify, screen) are logged at WARN and committed.
+    `ai-result-handler` job in `ai_result_job.go`, CI-B-013 (4)). Both run on the worker's transaction that also
+    inserts the `processed_events` row of the `event_id`, so the mark and the effect commit together and a
+    redelivery writes nothing. `Completed` stores the summary only when the task was sent for this claim, has no
+    terminal result yet (`pending`, or `failed`/`TIMED_OUT`), and the echoed hash equals the task's and the claim's
+    current hash; otherwise `unknown`, `duplicate` or `stale` (the row ends as `failed`/`STALE`). A *late* result of
+    a `TIMED_OUT` task is still stored while its hash is current and no summary of it exists (a backlog longer than
+    5 min must not drop every result); the newer `pending` task of that hash then ends as `SUPERSEDED`. An empty or
+    blank `summary` (the schema has no `minLength`, CI-B-014) is never served: the task ends as `INVALID_OUTPUT`. `Failed`
+    ends a task with no terminal result yet with ai-service's `error_code`. One terminal result per `task_id`
+    (CI-D-001 (5)). A database error is retried by the consumer (offset not committed); a payload that fails its
+    schema is Permanent (logged, committed). Results the job has no route for yet (verify, screen) are logged at
+    WARN and committed, with no `processed_events` row.
+  - *No Redis*: nothing of the summary is in Redis. A Redis read cache in front of the table was allowed (owner,
+    CI-B-013) but not built: a read already computes the snapshot hash in PostgreSQL, and the extra indexed query is
+    cheap. If one is added, the rule is: key by (claim, hash), cache only `done` rows (they never change), never
+    cache `pending` or `failed`, so nothing needs invalidating. Known costs: a reader that computed an older hash
+    just before new evidence can send one extra task (its result is `stale`, never served); every read hashes all
+    active evidence bodies (fine for today's claim sizes; an evidence version counter would avoid it).
+    Follow-up: no retention yet. `failed` rows and rows of old hashes stay; a later cleanup job may delete them
+    after some days (keep `done` rows, which an evidence change can make current again).
 - **Cross-module**: `api.go` declares `UserDirectory` (`cmd/api` passes `account.Directory{}`) and `Votes` (`cmd/api`
   passes `claimVotes`, an adapter over `vote.Reader`); `hot.go` declares `HotVotes` (`cmd/worker` passes `hotVotes`,
   an adapter over `vote.Reader.Activity`). This module never reads `users` or `votes` itself.
@@ -266,18 +286,28 @@ empty claim, folded evidence left out, id order, 409 on a stale hash after a bod
 materials not hashed, 404 unknown id, folded claim served, responses validated against the YAML, pool of 2 with 12
 reads). `cmd/api`: `TestFR_PL_3_InternalToken*` (no, empty, wrong, prefix, longer, `Bearer` token → 401; unset
 variable refuses everything; the token never logged) and `TestFR_PL_3_InternalRouteMounted`. The AI summary:
-unit `TestFR_PL_3_E58_WhoMaySee`, `TestFR_PL_3_SummaryCompletedSchema`; integration `TestFR_PL_3_E58_VoteRequired`
-(guest 401, stranger and liker 403 with nothing asked for, `ai_summary_available` per caller, creator allowed),
-`FoldedClaim`, `E57_RequestOnce` (one task with the current hash, outbox topic, key and payload), `ConcurrentReaders_OneTask`
-(pool of 2, 12 readers, one task), `CompletedServed` (`AiSummary` schema, folded evidence not counted, a redelivery and
-a later failure ignored), `StaleResults` (new evidence before the result, a replaced task, an unknown task, a mismatched
-echo), `NewEvidenceHidesSummary` (votes keep the hash, folding evidence changes it), `TaskFailed` (retryable and not:
-TTL, no new request for the same hash, new evidence asks at once), `LateResult` (stored after the record expired;
-not after a failure, not twice, not for an old hash; empty `error_code` accepted), `E57_RedisDown` (no Redis and a
-dead Redis → 503 fast, 403 still, nothing asked). `cmd/worker`: `TestFR_PL_3_Result*` (routing, other tasks skipped,
-malformed messages Permanent including missing required keys, Redis errors skipped and PostgreSQL errors retried, no
-summary text in logs, dedupe by `event_id`, empty `error_code`) and `TestFR_PL_3_ResultHandlerHandledTwice_Integration`
-(handler called twice directly, no Kafka; the `event_id` mark and its TTL).
+unit `TestFR_PL_3_E58_WhoMaySee`, `TestFR_PL_3_SummaryCompletedSchema` (also `ValidateFailure`, tokens within
+`integer`), `TestFR_PL_3_E57_FailureWait`, `TestFR_PL_3_E57_RetryAfterSeconds`; integration
+`TestFR_PL_3_E58_VoteRequired` (guest 401, stranger and liker 403 with nothing asked for, `ai_summary_available` per
+caller, creator allowed), `FoldedClaim`, `E57_RequestOnce` (one task with the current hash, its `pending` row, outbox
+topic, key and payload; no second task before the timeout), `ConcurrentReaders_OneTask` (pool of 2, 12 readers, one
+task; after a timeout again exactly one `TIMED_OUT` and one new task), `CompletedServed` (`AiSummary` schema, folded
+evidence not counted, tokens stored, a redelivery and a later failure ignored), `StaleResults` (new evidence before the
+result, an unknown task, a task of another claim, a mismatched echo → `STALE` and asked again),
+`NewEvidenceHidesSummary` (votes keep the hash, folding evidence changes it, unfolding serves the old summary again),
+`LateResult` (late result of a timed-out task stored and the newer task `SUPERSEDED`; not when the newer one answered
+first, not after ai-service's failure, not for an old hash; empty `error_code` accepted), `ConcurrentResults` (late and
+newer result at once on a pool of 2, 5 rounds: exactly one stored), `TaskFailed` (retryable and not: `Retry-After` =
+seconds left, no new request during the wait, one after it, new evidence asks at once), `E57_NoRedisNeeded` (no Redis
+and a dead Redis: requested, stored and served), `ReaderAndLateResult` (12 readers and a late result at once on a
+pool of 2, 5 rounds: no 500, one live row, served), `FailureSeenAfterLock` (a failure committed before the lock keeps
+its wait), `EmptySummary` (empty and blank → `INVALID_OUTPUT`, 503). `cmd/worker`: `TestFR_PL_3_Result*` (routing, other tasks skipped and
+not marked, malformed messages Permanent before any transaction including missing required keys, database errors
+retried and not marked, no summary text in logs, dedupe by `event_id`, empty `error_code`),
+`TestFR_PL_3_ResultHandlerHandledTwice_Integration` (handler called twice directly, no Kafka: one `processed_events`
+row per `event_id`, stored once, a later failure changes nothing), `TestFR_PL_3_ResultHandlerConcurrent_Integration`
+(12 deliveries at once on a pool of 2: three event_ids of one task, one mark each, one terminal result) and `TestFR_PL_3_ResultHandlerRollsBack_Integration`
+(a failed apply leaves no `processed_events` row; the retry applies).
 
 `make test-fr FR=FR-PL-5`: `TestFR_PL_5_*` (unit: `ParseBind` accepted and refused bodies, the folded rule;
 integration: bind with row, event and schema, E27 repeat by the same and another user and E27 20-way race (one row,

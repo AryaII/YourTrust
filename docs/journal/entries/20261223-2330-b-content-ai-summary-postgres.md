@@ -1,0 +1,10 @@
+# AI 总结从 Redis 搬到 PostgreSQL：并发测试发现唯一索引冲突 / AI summary moved from Redis to PostgreSQL: a concurrency test found a unique-index clash
+- agent: b-content
+- feature: CI-B-013 (1)–(5)，FR-PL-3 服务端（E57、E58）/ CI-B-013 (1)–(5), FR-PL-3 server side (E57, E58)
+- type: bug found and fixed + trade-off
+- context（中）：迁移 0007 的 `ai_summary_tasks`（每个任务一行，每个说法和哈希最多一个未失败的任务）取代 Redis 记录；worker 在同一事务里写 `processed_events` 和结果。/ (EN) `ai_summary_tasks` of migration 0007 (one row per task, at most one live task per claim and hash) replaces the Redis records; the worker writes `processed_events` and the result in one transaction.
+- problem（中）：超时任务的迟到结果和同一哈希新任务的结果同时到达时，两个事务都通过检查，第二个写 `done` 撞上 `uq_ai_summary_tasks_live`，返回 500。/ (EN) When the late result of a timed-out task and the newer task's result for the same hash arrived together, both transactions passed their checks and the second `done` write hit `uq_ai_summary_tasks_live`: a 500.
+- how found: `TestFR_PL_3_ConcurrentResults_Integration`（2 个连接的池，两个结果同时应用）第一次运行就失败。/ (EN) failed on its first run (pool of 2, both results applied at once).
+- fix / choice（中）：同一说法的所有写入（请求、结果、失败）先取 `pg_advisory_xact_lock(hashtext('ai_summary_tasks'), hashtext(claim_id))`，按说法串行；读不加锁。没选：捕获 23505 后重试（事务已中止，还要 savepoint），也没选锁 `claims` 行（会挡住投票和证据写入）。失败后的等待按 `error_code` 定（可重试 5 分钟，其他 1 小时），不存 `retryable`；没有读缓存，原因写在 README。/ (EN) Every write of one claim (request, result, failure) first takes that advisory lock, so they run one at a time per claim; reads take no lock. Not taken: catching 23505 and retrying (the transaction is aborted, a savepoint would be needed), or locking the `claims` row (it would block votes and evidence writes). The wait after a failure follows `error_code` (retryable 5 min, others 1 h) and `retryable` is not stored; no read cache, the README says why.
+- result（中）：同一测试连跑 15 次全绿；超时后 12 个读者并发仍只发 1 个新任务。/ (EN) The test passed 15 runs in a row; after a timeout, 12 concurrent readers still send exactly one new task.
+- follow-up（中）：SQL 是手写 pgx（沙箱没有 sqlc），以后放进 `queries/claim.sql`。/ (EN) The SQL is hand-written pgx (no sqlc in the sandbox); it moves into `queries/claim.sql` later.

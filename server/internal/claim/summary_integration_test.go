@@ -8,16 +8,19 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	goredis "github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/internal/account"
 	"github.com/AryaII/yourtrust/server/internal/platform/auth/authtest"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	"github.com/AryaII/yourtrust/server/internal/platform/db"
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
@@ -25,16 +28,40 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
 )
 
-// needSummaryRedis skips a test that needs the namespace's Redis (the summary store) when YT_TEST_REDIS_ADDR is unset.
-func needSummaryRedis(t *testing.T, h *harness) {
-	t.Helper()
-	if h.pages.Redis == nil {
-		t.Skip("YT_TEST_REDIS_ADDR not set")
-	}
+// complete applies p on its own transaction, as the worker does (without the processed_events row).
+func (h *harness) complete(p SummaryCompleted) string {
+	h.t.Helper()
+	var res string
+	require.NoError(h.t, db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
+		var err error
+		res, err = (&SummaryResults{Clock: h.clk}).Completed(context.Background(), tx, p)
+		return err
+	}))
+	return res
 }
 
-func (h *harness) results() *SummaryResults {
-	return &SummaryResults{Pool: h.pool, Redis: h.pages.Redis, NS: h.pages.NS, Clock: h.clk}
+// fail applies an ai.task_failed of a summary task on its own transaction.
+func (h *harness) fail(taskID, code string) string {
+	h.t.Helper()
+	var res string
+	require.NoError(h.t, db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
+		var err error
+		res, err = (&SummaryResults{Clock: h.clk}).Failed(context.Background(), tx, taskID, code)
+		return err
+	}))
+	return res
+}
+
+// taskRow returns status and error_code of a task.
+func (h *harness) taskRow(taskID any) (status, code string) {
+	h.t.Helper()
+	var c *string
+	require.NoError(h.t, h.pool.QueryRow(context.Background(),
+		`SELECT status, error_code FROM ai_summary_tasks WHERE task_id = $1`, taskID).Scan(&status, &c))
+	if c != nil {
+		code = *c
+	}
+	return status, code
 }
 
 // addEvidence inserts one evidence item directly (createEvidence has its own tests) and returns its id.
@@ -69,12 +96,18 @@ func (h *harness) currentHash(claimID string) string {
 	return snap.EvidenceHash
 }
 
-// require503 checks E57's answer: 503 AI_UNAVAILABLE with Retry-After and no summary.
+// require503 checks E57's answer while a summary is being made: 503 AI_UNAVAILABLE, Retry-After 10, no summary.
 func require503(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	require503After(t, w, SummaryRetryAfter)
+}
+
+// require503After is E57's answer with Retry-After = secs.
+func require503After(t *testing.T, w *httptest.ResponseRecorder, secs int) {
 	t.Helper()
 	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
 	require.Equal(t, string(oapi.AIUNAVAILABLE), errorOf(t, w).Code)
-	require.Equal(t, "10", w.Header().Get("Retry-After"))
+	require.Equal(t, strconv.Itoa(secs), w.Header().Get("Retry-After"))
 	require.NotContains(t, w.Body.String(), `"summary"`)
 }
 
@@ -88,7 +121,6 @@ func completed(task map[string]any, summary string) SummaryCompleted {
 // a guest gets 401. ai_summary_available says the same on getClaim.
 func TestFR_PL_3_E58_VoteRequired_Integration(t *testing.T) {
 	h := newHarness(t, 0, nil)
-	needSummaryRedis(t, h)
 	creator, stranger, liker := h.user(), h.user(), h.user()
 	c := testenv.NewClaim(t, h.pool, creator, false)
 	h.vote(c.ID, liker, "like", "like")
@@ -120,7 +152,6 @@ func TestFR_PL_3_E58_VoteRequired_Integration(t *testing.T) {
 // getClaim); the creator may still read its summary.
 func TestFR_PL_3_FoldedClaim_Integration(t *testing.T) {
 	h := newHarness(t, 0, nil)
-	needSummaryRedis(t, h)
 	creator, voter := h.user(), h.user()
 	c := testenv.NewClaim(t, h.pool, creator, true)
 	h.vote(c.ID, voter, "credibility", "credible")
@@ -129,17 +160,18 @@ func TestFR_PL_3_FoldedClaim_Integration(t *testing.T) {
 }
 
 // TestFR_PL_3_E57_RequestOnce_Integration: with no summary of the current evidence the voter gets 503 AI_UNAVAILABLE
-// (E57) and exactly one ai.summary_requested is written, carrying the claim's current evidence_hash; reading again
-// while it is in flight asks nothing more.
+// with Retry-After 10 (E57, CI-B-013 (2)), and exactly one ai.summary_requested is written, carrying the claim's
+// current evidence_hash, in the same transaction as its pending ai_summary_tasks row; reading again while it is in
+// flight asks nothing more.
 func TestFR_PL_3_E57_RequestOnce_Integration(t *testing.T) {
 	h := newHarness(t, 0, nil)
-	needSummaryRedis(t, h)
 	creator, voter := h.user(), h.user()
 	c := testenv.NewClaim(t, h.pool, creator, false)
 	h.addEvidence(c.ID, creator, "support", "官方通报原文", "active")
 	h.vote(c.ID, voter, "credibility", "credible")
 
 	require503(t, h.summary(voter, c.ID))
+	h.clk.Advance(SummaryTaskTimeout - time.Second)
 	require503(t, h.summary(voter, c.ID))
 	tasks := h.summaryTasks(c.ID)
 	require.Len(t, tasks, 1)
@@ -147,6 +179,8 @@ func TestFR_PL_3_E57_RequestOnce_Integration(t *testing.T) {
 	require.True(t, ids.ValidULID(tasks[0]["task_id"].(string)))
 	require.Equal(t, c.ID, tasks[0]["claim_id"])
 	require.Equal(t, h.currentHash(c.ID), tasks[0]["evidence_hash"])
+	status, _ := h.taskRow(tasks[0]["task_id"])
+	require.Equal(t, taskPending, status)
 
 	var aggType, topic, key string
 	require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT payload->>'aggregate_type', topic, partition_key
@@ -155,10 +189,10 @@ func TestFR_PL_3_E57_RequestOnce_Integration(t *testing.T) {
 }
 
 // TestFR_PL_3_ConcurrentReaders_OneTask_Integration: 12 voters reading at once on a pool of 2 connections all get an
-// answer (no pool deadlock, AGENTS.md §8) and exactly one task is asked for.
+// answer (no pool deadlock, AGENTS.md §8) and exactly one task is asked for (uq_ai_summary_tasks_live). The same
+// holds when the pending task has timed out: exactly one reader closes it and asks again.
 func TestFR_PL_3_ConcurrentReaders_OneTask_Integration(t *testing.T) {
 	h := newHarness(t, 2, nil)
-	needSummaryRedis(t, h)
 	creator := h.user()
 	c := testenv.NewClaim(t, h.pool, creator, false)
 	h.addEvidence(c.ID, creator, "refute", "辟谣文章", "active")
@@ -167,28 +201,39 @@ func TestFR_PL_3_ConcurrentReaders_OneTask_Integration(t *testing.T) {
 		voters[i] = h.user()
 		h.vote(c.ID, voters[i], "credibility", "credible")
 	}
-	var wg sync.WaitGroup
-	codes := make([]int, len(voters))
-	for i, u := range voters {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			codes[i] = h.summary(u, c.ID).Code
-		}()
+	readAll := func() {
+		var wg sync.WaitGroup
+		codes := make([]int, len(voters))
+		for i, u := range voters {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				codes[i] = h.summary(u, c.ID).Code
+			}()
+		}
+		wg.Wait()
+		for _, code := range codes {
+			require.Equal(t, http.StatusServiceUnavailable, code)
+		}
 	}
-	wg.Wait()
-	for _, code := range codes {
-		require.Equal(t, http.StatusServiceUnavailable, code)
-	}
+	readAll()
 	require.Len(t, h.summaryTasks(c.ID), 1)
+
+	h.clk.Advance(SummaryTaskTimeout)
+	readAll()
+	tasks := h.summaryTasks(c.ID)
+	require.Len(t, tasks, 2, "the timed-out task is replaced once")
+	status, code := h.taskRow(tasks[0]["task_id"])
+	require.Equal(t, []string{taskFailed, CodeTimedOut}, []string{status, code})
+	status, _ = h.taskRow(tasks[1]["task_id"])
+	require.Equal(t, taskPending, status)
 }
 
 // TestFR_PL_3_CompletedServed_Integration: the result of the task in flight is stored and served to voters and the
-// creator (AiSummary schema, evidence_count of the hashed set). A redelivery, and a failure after it, change nothing:
-// one terminal result per task_id (CI-D-001 (5)).
+// creator (AiSummary schema, evidence_count of the hashed set, tokens kept). A redelivery, and a failure after it,
+// change nothing: one terminal result per task_id (CI-D-001 (5)).
 func TestFR_PL_3_CompletedServed_Integration(t *testing.T) {
 	h := newHarness(t, 0, nil)
-	needSummaryRedis(t, h)
 	creator, voter := h.user(), h.user()
 	c := testenv.NewClaim(t, h.pool, creator, false)
 	h.addEvidence(c.ID, creator, "support", "一", "active")
@@ -197,11 +242,8 @@ func TestFR_PL_3_CompletedServed_Integration(t *testing.T) {
 	h.vote(c.ID, voter, "credibility", "credible")
 	require503(t, h.summary(voter, c.ID))
 	task := h.summaryTasks(c.ID)[0]
-	ctx := context.Background()
 
-	res, err := h.results().Completed(ctx, completed(task, "支持方提到一；反对方提到二。"))
-	require.NoError(t, err)
-	require.Equal(t, ResultApplied, res)
+	require.Equal(t, ResultApplied, h.complete(completed(task, "支持方提到一；反对方提到二。")))
 	for _, u := range []string{voter, creator} {
 		w := h.summary(u, c.ID)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -212,206 +254,325 @@ func TestFR_PL_3_CompletedServed_Integration(t *testing.T) {
 			EvidenceCount: 2, GeneratedAt: h.clk.Now().UTC().Truncate(time.Millisecond)}, s)
 		require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
 	}
+	var tin, tout int
+	require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT tokens_in, tokens_out FROM ai_summary_tasks
+		WHERE task_id = $1`, task["task_id"]).Scan(&tin, &tout))
+	require.Equal(t, []int{10, 20}, []int{tin, tout}, "CI-B-013 (5)")
 
-	res, err = h.results().Completed(ctx, completed(task, "重放的另一段文字"))
-	require.NoError(t, err)
-	require.Equal(t, ResultDuplicate, res)
-	res, err = h.results().Failed(ctx, task["task_id"].(string), "MODEL_UNAVAILABLE", true)
-	require.NoError(t, err)
-	require.Equal(t, ResultDuplicate, res)
+	require.Equal(t, ResultDuplicate, h.complete(completed(task, "重放的另一段文字")))
+	require.Equal(t, ResultDuplicate, h.fail(task["task_id"].(string), "MODEL_UNAVAILABLE"))
+	h.clk.Advance(SummaryTaskTimeout + SummaryFailedWait)
 	w := h.summary(voter, c.ID)
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Contains(t, w.Body.String(), "支持方提到一")
-	require.Len(t, h.summaryTasks(c.ID), 1, "a served summary asks for nothing")
+	require.Len(t, h.summaryTasks(c.ID), 1, "a served summary asks for nothing, however old")
 }
 
 // TestFR_PL_3_StaleResults_Integration: a result for a hash that is no longer the claim's is not stored, and the next
-// reader asks for the new hash; a result of a task that is not in flight (replaced, or never sent) is ignored.
+// reader asks for the new hash; a result of a task that was never sent, or sent for another claim, is ignored.
 func TestFR_PL_3_StaleResults_Integration(t *testing.T) {
 	h := newHarness(t, 0, nil)
-	needSummaryRedis(t, h)
 	creator, voter := h.user(), h.user()
 	c := testenv.NewClaim(t, h.pool, creator, false)
 	h.vote(c.ID, voter, "credibility", "credible")
 	require503(t, h.summary(voter, c.ID))
 	old := h.summaryTasks(c.ID)[0]
 	require.Equal(t, EvidenceHash(nil), old["evidence_hash"], "no evidence: the hash of the empty string")
-	ctx := context.Background()
 
 	h.addEvidence(c.ID, voter, "support", "新证据", "active")
-	res, err := h.results().Completed(ctx, completed(old, "旧证据的总结"))
-	require.NoError(t, err)
-	require.Equal(t, ResultStale, res)
+	require.Equal(t, ResultStale, h.complete(completed(old, "旧证据的总结")))
+	status, code := h.taskRow(old["task_id"])
+	require.Equal(t, []string{taskFailed, CodeStale}, []string{status, code})
 	require503(t, h.summary(voter, c.ID))
 	tasks := h.summaryTasks(c.ID)
 	require.Len(t, tasks, 2)
 	require.Equal(t, h.currentHash(c.ID), tasks[1]["evidence_hash"])
 	require.NotEqual(t, old["evidence_hash"], tasks[1]["evidence_hash"])
 
-	res, err = h.results().Completed(ctx, completed(old, "旧证据的总结"))
-	require.NoError(t, err)
-	require.Equal(t, ResultDuplicate, res, "the old task already had its terminal result (stale)")
+	require.Equal(t, ResultDuplicate, h.complete(completed(old, "旧证据的总结")), "the old task already ended (stale)")
 	never := completed(tasks[1], "伪造的")
 	never.TaskID = ids.NewULID()
-	res, err = h.results().Completed(ctx, never)
-	require.NoError(t, err)
-	require.Equal(t, ResultUnknown, res)
-	res, err = h.results().Failed(ctx, ids.NewULID(), "INTERNAL", false)
-	require.NoError(t, err)
-	require.Equal(t, ResultUnknown, res)
+	require.Equal(t, ResultUnknown, h.complete(never))
+	other := completed(tasks[1], "别的说法")
+	other.ClaimID = testenv.NewClaim(t, h.pool, creator, false).ID
+	require.Equal(t, ResultUnknown, h.complete(other), "a task of another claim")
+	require.Equal(t, ResultUnknown, h.fail(ids.NewULID(), "INTERNAL"))
 
 	// An echoed hash that differs from the task's is never stored, even if it equals the current one.
 	odd := completed(tasks[1], "错位的")
 	odd.EvidenceHash = EvidenceHash([]SnapshotItem{{EvidenceID: "x", Stance: "support", Body: "y"}})
-	res, err = h.results().Completed(ctx, odd)
-	require.NoError(t, err)
-	require.Equal(t, ResultStale, res)
+	require.Equal(t, ResultStale, h.complete(odd))
 	require503(t, h.summary(voter, c.ID))
+	require.Len(t, h.summaryTasks(c.ID), 3, "a stale end asks again at once")
 }
 
 // TestFR_PL_3_NewEvidenceHidesSummary_Integration: a stored summary is served only while the claim's evidence still
 // has its hash. New evidence hides it at once and asks for a new one; folding evidence counts too, while a vote or a
-// comment does not change the hash.
+// comment does not change the hash. When the evidence returns to a hash that has a summary, it is served again.
 func TestFR_PL_3_NewEvidenceHidesSummary_Integration(t *testing.T) {
 	h := newHarness(t, 0, nil)
-	needSummaryRedis(t, h)
 	creator, voter := h.user(), h.user()
 	c := testenv.NewClaim(t, h.pool, creator, false)
 	first := h.addEvidence(c.ID, creator, "support", "一", "active")
 	h.vote(c.ID, voter, "credibility", "credible")
 	require503(t, h.summary(voter, c.ID))
-	_, err := h.results().Completed(context.Background(), completed(h.summaryTasks(c.ID)[0], "总结一"))
-	require.NoError(t, err)
+	require.Equal(t, ResultApplied, h.complete(completed(h.summaryTasks(c.ID)[0], "总结一")))
 	h.vote(c.ID, h.user(), "credibility", "not_credible")
 	require.Equal(t, http.StatusOK, h.summary(voter, c.ID).Code, "votes do not change the evidence hash")
 
-	_, err = h.pool.Exec(context.Background(), `UPDATE evidences SET status = 'folded' WHERE id = $1`, first)
+	ctx := context.Background()
+	_, err := h.pool.Exec(ctx, `UPDATE evidences SET status = 'folded' WHERE id = $1`, first)
 	require.NoError(t, err)
 	require503(t, h.summary(voter, c.ID))
 	tasks := h.summaryTasks(c.ID)
 	require.Len(t, tasks, 2)
 	require.Equal(t, EvidenceHash(nil), tasks[1]["evidence_hash"])
+
+	_, err = h.pool.Exec(ctx, `UPDATE evidences SET status = 'active' WHERE id = $1`, first)
+	require.NoError(t, err)
+	w := h.summary(voter, c.ID)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), "总结一")
 }
 
-// TestFR_PL_3_LateResult_Integration (review finding 2): a result that arrives after its in-flight record expired
-// (a backlog longer than SummaryTaskTTL) or after a newer task replaced it is still stored when its hash is the
-// current one and no summary of that hash exists; it is ignored when the task already ended (failed before), when a
-// summary of the hash is already stored, and when its hash is old.
+// TestFR_PL_3_LateResult_Integration: a pending task that gets no result within SummaryTaskTimeout is closed as
+// TIMED_OUT by the next reader, who asks again. A late result of the timed-out task is still stored when its hash is
+// current and no summary of it exists (a backlog must not drop every result); the newer task is then SUPERSEDED. It
+// is ignored when a summary of the hash already exists, when its hash is old, and after ai-service's own failure.
 func TestFR_PL_3_LateResult_Integration(t *testing.T) {
 	h := newHarness(t, 0, nil)
-	needSummaryRedis(t, h)
-	ctx := context.Background()
-	rdb, n := h.pages.Redis, h.pages.NS
 	creator, voter := h.user(), h.user()
+
+	// Late but current: stored; the newer pending task of the same hash is superseded.
 	c := testenv.NewClaim(t, h.pool, creator, false)
 	h.vote(c.ID, voter, "credibility", "credible")
-
-	// Record expired, then a new task for the same hash was sent; the first task's result arrives late.
 	require503(t, h.summary(voter, c.ID))
-	first := h.summaryTasks(c.ID)[0]
-	require.NoError(t, rdb.Del(ctx, SummaryTaskKey(n, c.ID)).Err())
+	h.clk.Advance(SummaryTaskTimeout)
 	require503(t, h.summary(voter, c.ID))
-	second := h.summaryTasks(c.ID)[1]
-	res, err := h.results().Completed(ctx, completed(first, "迟到但仍是当前哈希"))
-	require.NoError(t, err)
-	require.Equal(t, ResultApplied, res)
-	require.Equal(t, http.StatusOK, h.summary(voter, c.ID).Code)
-	res, err = h.results().Completed(ctx, completed(first, "重放"))
-	require.NoError(t, err)
-	require.Equal(t, ResultDuplicate, res, "the late task is ended now")
-	res, err = h.results().Completed(ctx, completed(second, "第二个任务"))
-	require.NoError(t, err)
-	require.Equal(t, ResultApplied, res, "the pending task of the same hash still ends normally")
+	tasks := h.summaryTasks(c.ID)
+	require.Len(t, tasks, 2)
+	first, second := tasks[0], tasks[1]
+	require.Equal(t, ResultApplied, h.complete(completed(first, "迟到但仍是当前哈希")))
+	status, code := h.taskRow(second["task_id"])
+	require.Equal(t, []string{taskFailed, CodeSuperseded}, []string{status, code})
+	w := h.summary(voter, c.ID)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), "迟到但仍是当前哈希")
+	require.Equal(t, ResultDuplicate, h.complete(completed(first, "重放")), "the late task is ended now")
+	require.Equal(t, ResultDuplicate, h.complete(completed(second, "第二个任务")), "superseded")
 
-	// A task that failed, whose record then expired, never gets a summary stored afterwards.
+	// The newer task answered first: the late result of the timed-out one is not needed.
 	c2 := testenv.NewClaim(t, h.pool, creator, false)
 	h.vote(c2.ID, voter, "credibility", "credible")
 	require503(t, h.summary(voter, c2.ID))
-	task := h.summaryTasks(c2.ID)[0]
-	res, err = h.results().Failed(ctx, task["task_id"].(string), "", true)
-	require.NoError(t, err)
-	require.Equal(t, ResultFailed, res, "an empty error_code is a valid failure")
-	require.NoError(t, rdb.Del(ctx, SummaryTaskKey(n, c2.ID)).Err())
-	res, err = h.results().Completed(ctx, completed(task, "失败之后又到的结果"))
-	require.NoError(t, err)
-	require.Equal(t, ResultDuplicate, res, "one terminal result per task_id")
-	res, err = h.results().Failed(ctx, task["task_id"].(string), "INTERNAL", false)
-	require.NoError(t, err)
-	require.Equal(t, ResultDuplicate, res)
+	h.clk.Advance(SummaryTaskTimeout)
+	require503(t, h.summary(voter, c2.ID))
+	tasks = h.summaryTasks(c2.ID)
+	require.Equal(t, ResultApplied, h.complete(completed(tasks[1], "第二个先到")))
+	require.Equal(t, ResultDuplicate, h.complete(completed(tasks[0], "第一个迟到")))
+	require.Contains(t, h.summary(voter, c2.ID).Body.String(), "第二个先到")
 
-	// Late with an old hash: ignored.
+	// ai-service's failure of a timed-out task is its terminal result; nothing of it is stored afterwards.
 	c3 := testenv.NewClaim(t, h.pool, creator, false)
 	h.vote(c3.ID, voter, "credibility", "credible")
 	require503(t, h.summary(voter, c3.ID))
-	old := h.summaryTasks(c3.ID)[0]
-	require.NoError(t, rdb.Del(ctx, SummaryTaskKey(n, c3.ID)).Err())
-	h.addEvidence(c3.ID, voter, "support", "新证据", "active")
-	res, err = h.results().Completed(ctx, completed(old, "旧哈希"))
-	require.NoError(t, err)
-	require.Equal(t, ResultUnknown, res)
+	h.clk.Advance(SummaryTaskTimeout)
 	require503(t, h.summary(voter, c3.ID))
+	task := h.summaryTasks(c3.ID)[0]
+	require.Equal(t, ResultFailed, h.fail(task["task_id"].(string), ""), "an empty error_code is a valid failure")
+	require.Equal(t, ResultDuplicate, h.complete(completed(task, "失败之后又到的结果")), "one terminal result per task_id")
+	require.Equal(t, ResultDuplicate, h.fail(task["task_id"].(string), "INTERNAL"))
+
+	// Late with an old hash: stale.
+	c4 := testenv.NewClaim(t, h.pool, creator, false)
+	h.vote(c4.ID, voter, "credibility", "credible")
+	require503(t, h.summary(voter, c4.ID))
+	old := h.summaryTasks(c4.ID)[0]
+	h.clk.Advance(SummaryTaskTimeout)
+	h.addEvidence(c4.ID, voter, "support", "新证据", "active")
+	require503(t, h.summary(voter, c4.ID))
+	require.Equal(t, ResultStale, h.complete(completed(old, "旧哈希")))
+	require503(t, h.summary(voter, c4.ID))
 }
 
-// TestFR_PL_3_TaskFailed_Integration: a failed task ends its record; readers get 503 and the same evidence is not sent
-// again until the record expires (SummaryTaskTTL; SummaryFailedTTL for retryable=false). New evidence asks at once.
+// TestFR_PL_3_ConcurrentResults_Integration: the late result of a timed-out task and the result of the newer task of
+// the same hash, applied at once on a pool of 2: exactly one is stored, the other is a duplicate.
+func TestFR_PL_3_ConcurrentResults_Integration(t *testing.T) {
+	h := newHarness(t, 2, nil)
+	creator, voter := h.user(), h.user()
+	for range 5 {
+		c := testenv.NewClaim(t, h.pool, creator, false)
+		h.vote(c.ID, voter, "credibility", "credible")
+		require503(t, h.summary(voter, c.ID))
+		h.clk.Advance(SummaryTaskTimeout)
+		require503(t, h.summary(voter, c.ID))
+		tasks := h.summaryTasks(c.ID)
+		require.Len(t, tasks, 2)
+		res := make([]string, 2)
+		var wg sync.WaitGroup
+		for i, task := range tasks {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				res[i] = h.complete(completed(task, "并发"))
+			}()
+		}
+		wg.Wait()
+		require.ElementsMatch(t, []string{ResultApplied, ResultDuplicate}, res)
+		var done int
+		require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT count(*) FROM ai_summary_tasks
+			WHERE claim_id = $1 AND status = 'done'`, c.ID).Scan(&done))
+		require.Equal(t, 1, done)
+	}
+}
+
+// TestFR_PL_3_TaskFailed_Integration: a failed task ends; readers get 503 with Retry-After = the seconds left of the
+// wait, and the same evidence is not sent again before it: SummaryRetryWait after a retryable code, SummaryFailedWait
+// after any other. New evidence asks at once.
 func TestFR_PL_3_TaskFailed_Integration(t *testing.T) {
-	ctx := context.Background()
-	for _, retryable := range []bool{true, false} {
+	for code, wait := range map[string]time.Duration{"MODEL_UNAVAILABLE": SummaryRetryWait, "INVALID_OUTPUT": SummaryFailedWait} {
 		h := newHarness(t, 0, nil)
-		needSummaryRedis(t, h)
 		creator, voter := h.user(), h.user()
 		c := testenv.NewClaim(t, h.pool, creator, false)
 		h.vote(c.ID, voter, "credibility", "credible")
 		require503(t, h.summary(voter, c.ID))
 		task := h.summaryTasks(c.ID)[0]
 
-		res, err := h.results().Failed(ctx, task["task_id"].(string), "MODEL_UNAVAILABLE", retryable)
-		require.NoError(t, err)
-		require.Equal(t, ResultFailed, res)
-		res, err = h.results().Completed(ctx, completed(task, "失败后才到的结果"))
-		require.NoError(t, err)
-		require.Equal(t, ResultDuplicate, res, "one terminal result per task")
+		require.Equal(t, ResultFailed, h.fail(task["task_id"].(string), code), code)
+		require.Equal(t, ResultDuplicate, h.complete(completed(task, "失败后才到的结果")), "one terminal result per task")
+		require503After(t, h.summary(voter, c.ID), int(wait.Seconds()))
+		h.clk.Advance(wait - time.Second)
+		require503After(t, h.summary(voter, c.ID), 1)
+		require.Len(t, h.summaryTasks(c.ID), 1, "%s: the same hash is not asked again during the wait", code)
+		h.clk.Advance(time.Second)
 		require503(t, h.summary(voter, c.ID))
-		require.Len(t, h.summaryTasks(c.ID), 1, "the same hash is not asked again while the failure is recorded")
+		require.Len(t, h.summaryTasks(c.ID), 2, "%s: asked again after the wait", code)
 
-		ttl, err := h.pages.Redis.PTTL(ctx, SummaryTaskKey(h.pages.NS, c.ID)).Result()
-		require.NoError(t, err)
-		if retryable {
-			require.LessOrEqual(t, ttl, SummaryTaskTTL+SummaryTaskTTL/10)
-		} else {
-			require.Greater(t, ttl, SummaryTaskTTL*2, "retryable=false keeps the record about SummaryFailedTTL")
-		}
-
+		require.Equal(t, ResultFailed, h.fail(h.summaryTasks(c.ID)[1]["task_id"].(string), code))
 		h.addEvidence(c.ID, creator, "refute", "新证据", "active")
 		require503(t, h.summary(voter, c.ID))
-		require.Len(t, h.summaryTasks(c.ID), 2, "new evidence: asked at once")
+		require.Len(t, h.summaryTasks(c.ID), 3, "%s: new evidence: asked at once", code)
 	}
 }
 
-// TestFR_PL_3_E57_RedisDown_Integration: without the summary store (no Redis configured, or Redis not answering) a
-// voter gets 503 AI_UNAVAILABLE quickly and nothing is asked for; E58 still holds; the claim page works (E57).
-func TestFR_PL_3_E57_RedisDown_Integration(t *testing.T) {
+// TestFR_PL_3_E57_NoRedisNeeded_Integration: the summary store is PostgreSQL (CI-B-013 (1)), so with no Redis
+// configured, or Redis not answering, a voter still gets the request (503) and then the summary; E58 still holds.
+func TestFR_PL_3_E57_NoRedisNeeded_Integration(t *testing.T) {
 	pool := testenv.PG(t)
 	down := goredis.NewClient(&goredis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, DialTimeout: 50 * time.Millisecond})
 	t.Cleanup(func() { _ = down.Close() })
-	creator, voter := testenv.NewUser(t, pool, "human"), testenv.NewUser(t, pool, "human")
-	stranger := testenv.NewUser(t, pool, "human")
-	c := testenv.NewClaim(t, pool, creator, false)
-	_, err := pool.Exec(context.Background(), `INSERT INTO votes (id, claim_id, user_id, kind, value) VALUES ($1, $2, $3, 'credibility', 'credible')`,
-		ids.NewULID(), c.ID, voter)
-	require.NoError(t, err)
 	for name, rdb := range map[string]*goredis.Client{"nil": nil, "down": down} {
+		creator, voter := testenv.NewUser(t, pool, "human"), testenv.NewUser(t, pool, "human")
+		stranger := testenv.NewUser(t, pool, "human")
+		c := testenv.NewClaim(t, pool, creator, false)
+		_, err := pool.Exec(context.Background(), `INSERT INTO votes (id, claim_id, user_id, kind, value) VALUES ($1, $2, $3, 'credibility', 'credible')`,
+			ids.NewULID(), c.ID, voter)
+		require.NoError(t, err)
 		log := logging.NewTo(io.Discard, "api-server", "error")
-		d := Deps{Pool: pool, Redis: rdb, Clock: clock.Real{}, Gates: authtest.Gates(&authtest.Accounts{}), Log: log,
+		clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
+		d := Deps{Pool: pool, Redis: rdb, Clock: clk, Gates: authtest.Gates(&authtest.Accounts{}), Log: log,
 			Users: account.Directory{}, Votes: votesAdapter{}}
 		e := httpx.NewEngine(log)
 		httpx.Mount(e, []httpx.Module{Module(d)})
-		h := &harness{t: t, pool: pool, e: e}
+		h := &harness{t: t, pool: pool, e: e, clk: clk}
 		start := time.Now()
 		require503(t, h.summary(voter, c.ID))
 		require.Less(t, time.Since(start), 2*time.Second, name)
 		require.Equal(t, http.StatusForbidden, h.summary(stranger, c.ID).Code, name)
 		require.True(t, h.detail(voter, c.ID).AiSummaryAvailable, name)
-		require.Empty(t, h.summaryTasks(c.ID), name)
+		tasks := h.summaryTasks(c.ID)
+		require.Len(t, tasks, 1, name)
+		require.Equal(t, ResultApplied, h.complete(completed(tasks[0], "没有 Redis 也能存")), name)
+		require.Equal(t, http.StatusOK, h.summary(voter, c.ID).Code, name)
+	}
+}
+
+// liveRows counts the rows of claimID that have not failed, and the done ones.
+func (h *harness) liveRows(claimID string) (live, done int) {
+	h.t.Helper()
+	require.NoError(h.t, h.pool.QueryRow(context.Background(), `SELECT count(*) FILTER (WHERE status <> 'failed'),
+		count(*) FILTER (WHERE status = 'done') FROM ai_summary_tasks WHERE claim_id = $1`, claimID).Scan(&live, &done))
+	return live, done
+}
+
+// TestFR_PL_3_ReaderAndLateResult_Integration (review 3): 12 readers close a timed-out task and ask again while that
+// task's late result arrives, on a pool of 2, in 5 rounds. Whatever the order, nobody gets a 500, the late result is
+// stored, at most one row of the claim is live, and the summary is served afterwards.
+func TestFR_PL_3_ReaderAndLateResult_Integration(t *testing.T) {
+	h := newHarness(t, 2, nil)
+	creator := h.user()
+	voters := make([]string, 12)
+	for i := range voters {
+		voters[i] = h.user()
+	}
+	for range 5 {
+		c := testenv.NewClaim(t, h.pool, creator, false)
+		for _, u := range voters {
+			h.vote(c.ID, u, "credibility", "credible")
+		}
+		require503(t, h.summary(voters[0], c.ID))
+		late := h.summaryTasks(c.ID)[0]
+		h.clk.Advance(SummaryTaskTimeout)
+		var wg sync.WaitGroup
+		codes := make([]int, len(voters))
+		var res string
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res = h.complete(completed(late, "迟到的结果"))
+		}()
+		for i, u := range voters {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				codes[i] = h.summary(u, c.ID).Code
+			}()
+		}
+		wg.Wait()
+		require.Equal(t, ResultApplied, res)
+		for _, code := range codes {
+			require.Contains(t, []int{http.StatusOK, http.StatusServiceUnavailable}, code)
+		}
+		live, done := h.liveRows(c.ID)
+		require.Equal(t, []int{1, 1}, []int{live, done}, "only the done row is live")
+		require.LessOrEqual(t, len(h.summaryTasks(c.ID)), 2, "at most one new task")
+		require.Equal(t, http.StatusOK, h.summary(voters[0], c.ID).Code)
+	}
+}
+
+// TestFR_PL_3_FailureSeenAfterLock_Integration (review 4): a failure that commits after a reader saw a timed-out
+// pending task but before it took the lock is seen again under the lock: no new task, Retry-After = the wait left.
+func TestFR_PL_3_FailureSeenAfterLock_Integration(t *testing.T) {
+	h := newHarness(t, 0, nil)
+	creator, voter := h.user(), h.user()
+	c := testenv.NewClaim(t, h.pool, creator, false)
+	h.vote(c.ID, voter, "credibility", "credible")
+	require503(t, h.summary(voter, c.ID))
+	task := h.summaryTasks(c.ID)[0]
+	h.clk.Advance(SummaryTaskTimeout)
+	// The reader has read "pending, timed out"; now the failure commits, then the reader's transaction runs.
+	require.Equal(t, ResultFailed, h.fail(task["task_id"].(string), "INVALID_OUTPUT"))
+	svc := NewService(Deps{Pool: h.pool, Clock: h.clk})
+	wait, err := svc.requestSummary(context.Background(), c.ID, task["evidence_hash"].(string))
+	require.NoError(t, err)
+	require.Equal(t, SummaryFailedWait, wait)
+	require.Len(t, h.summaryTasks(c.ID), 1, "the failure's wait is kept")
+}
+
+// TestFR_PL_3_EmptySummary_Integration (review 5, CI-B-014): an empty or blank summary is never served as 200; the
+// task ends as INVALID_OUTPUT and the same evidence waits SummaryFailedWait.
+func TestFR_PL_3_EmptySummary_Integration(t *testing.T) {
+	h := newHarness(t, 0, nil)
+	creator, voter := h.user(), h.user()
+	for _, text := range []string{"", " \n\t"} {
+		c := testenv.NewClaim(t, h.pool, creator, false)
+		h.vote(c.ID, voter, "credibility", "credible")
+		require503(t, h.summary(voter, c.ID))
+		task := h.summaryTasks(c.ID)[0]
+		require.Equal(t, ResultFailed, h.complete(completed(task, text)))
+		status, code := h.taskRow(task["task_id"])
+		require.Equal(t, []string{taskFailed, "INVALID_OUTPUT"}, []string{status, code})
+		require503After(t, h.summary(voter, c.ID), int(SummaryFailedWait.Seconds()))
+		require.Equal(t, ResultDuplicate, h.complete(completed(task, "之后的结果")))
 	}
 }

@@ -29,7 +29,6 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/kafka"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
-	ytredis "github.com/AryaII/yourtrust/server/internal/platform/redis"
 )
 
 // Names from events/topics.yaml and events/schemas/domain-events.v1.json.
@@ -55,15 +54,12 @@ func init() {
 
 func runAIResultHandler(ctx context.Context, d Deps) error {
 	n := ns.NS(d.Cfg.NS)
-	rdb := ytredis.New(ytredis.Options{Addr: d.Cfg.RedisAddr, Username: d.Cfg.RedisUsername, Password: d.Cfg.RedisPassword})
-	defer func() { _ = rdb.Close() }()
 	f := kafka.NewReader(d.Cfg.KafkaBrokers, n.Topic(topicAIResults), n.Group(groupAIResultHandler))
 	defer func() { _ = f.Close() }()
 	log := d.Log.With("job", groupAIResultHandler)
 	clk := clock.Real{}
 	h := &aiResultHandler{Pool: d.Pool, Svc: bounty.NewService(bounty.Deps{Pool: d.Pool, Clock: clk}), Clock: clk, Log: log,
-		Summaries: &aiSummaryHandler{Log: log, Summaries: &claim.SummaryResults{Pool: d.Pool, Redis: rdb, NS: n, Clock: clk},
-			Seen: redisMarks{rdb: rdb, ns: n}}}
+		Summaries: &aiSummaryHandler{Log: log, Summaries: &claim.SummaryResults{Clock: clk}, Tx: processedTx{Pool: d.Pool}}}
 	c := &kafka.Consumer{Group: groupAIResultHandler, Fetcher: f, Handle: h.Handle, Log: log}
 	return c.Run(ctx)
 }
