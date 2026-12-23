@@ -190,15 +190,21 @@ func (r *Relay) Pass(ctx context.Context) (PassResult, error) {
 // partition. A single row larger than MaxBatchBytes can never be sent: it is left pending and logged at ERROR, so it
 // does not stall every other row behind it.
 //
-// Order: created_at is now() of the writing transaction, i.e. its START, and ctid only orders rows of one transaction
-// in practice. Two transactions on one aggregate that commit in the other order than they began can therefore be
-// relayed in the wrong order if both rows are pending together (CI-D-002 (7) asks for a sequence column).
+// Order: seq (migration 0004, CI-D-002 (7)). seq is taken at INSERT, after the writing transaction holds the business
+// row lock, so two changes of one aggregate get seq in the order they happened, even when the later transaction
+// began first. A lower seq whose transaction has not committed yet is invisible here. That is safe per key only when
+// the writers hold an exclusive lock on the aggregate row (bounty: FOR UPDATE or a versioned UPDATE), because the
+// later change then waits for that commit. Writers that only take FOR SHARE (vote.cast, evidence.submitted,
+// comment.created on the claims row) do not block each other, so their rows go out in commit order, which can differ
+// from seq order; those events do not depend on each other's order. (Before 0004 the order was
+// created_at, which is now(), the START of the writing transaction, so it could reverse one aggregate.)
+// The partial unique index idx_outbox_pending_seq serves this query.
 func claim(ctx context.Context, tx pgx.Tx, limit int, log *slog.Logger) ([]outboxRow, error) {
 	q, err := tx.Query(ctx, `
 		SELECT id, topic, partition_key, payload, headers
 		FROM outbox_events
 		WHERE status = 'pending'
-		ORDER BY created_at, ctid
+		ORDER BY seq
 		LIMIT $1
 		FOR UPDATE SKIP LOCKED`, limit)
 	if err != nil {

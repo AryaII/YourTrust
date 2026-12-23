@@ -69,7 +69,7 @@ type taskRow struct {
 func tasksFor(t *testing.T, pool *pgxpool.Pool, bountyID string) []taskRow {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `SELECT id, topic, partition_key, payload, headers FROM outbox_events
-		WHERE aggregate_id = $1 AND event_type = $2 ORDER BY created_at`, bountyID, eventPrecheckRequest)
+		WHERE aggregate_id = $1 AND event_type = $2 ORDER BY seq`, bountyID, eventPrecheckRequest)
 	require.NoError(t, err)
 	defer rows.Close()
 	var out []taskRow
