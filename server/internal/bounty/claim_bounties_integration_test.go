@@ -100,7 +100,7 @@ func TestCI_B_004_ClaimBountyIDs_Integration(t *testing.T) {
 // CI-A-006 (1): every in-flight status is listed, however long ago it was published (a bounty in arbitration for
 // weeks stays on the claim page). The statuses after in_progress are set directly on a taken bounty, as in the
 // FR-BT-6 illegal-state test. Two bounties published at the same instant are ordered by id, descending (on a claim of
-// their own). (B8, reopen to open, is refused by Apply until FR-BT-5 and cannot be built here yet.)
+// their own). (A bounty reopened by B8 is covered in precheck_integration_test.go.)
 func TestCI_A_006_ClaimBountyIDsInFlightAndTieBreak_Integration(t *testing.T) {
 	h := newHarness(t)
 	t0 := h.clk.Now()

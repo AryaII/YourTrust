@@ -17,6 +17,7 @@ import (
 
 	goredis "github.com/redis/go-redis/v9"
 
+	"github.com/AryaII/yourtrust/server/internal/bounty"
 	"github.com/AryaII/yourtrust/server/internal/claim"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 	"github.com/AryaII/yourtrust/server/internal/platform/config"
@@ -54,6 +55,7 @@ func mountInternal(e gin.IRouter, token string, pool *pgxpool.Pool, clk clock.Cl
 	}
 	g := e.Group("/internal/ai", requireInternalToken(token))
 	claim.RegisterInternal(g, claim.Deps{Pool: pool, Clock: clk, Log: log})
+	bounty.RegisterInternal(g, bounty.InternalDeps{Pool: pool})
 }
 
 // mountAll mounts everything serve exposes: the public modules (wire) and the internal group. serve and

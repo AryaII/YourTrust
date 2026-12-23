@@ -190,6 +190,43 @@ every body checked against `BountyDetail` in `api/openapi.yaml`; reject reason b
 exclusion; a new taker after a reopen does not see the earlier taker's submission; 404; `mode=ai`; 12 reads on a
 2-connection pool), unit `TestFR_BT_3_GetBountyViewerActions`. The guest matrix in `cmd/api` checks the 401.
 
+## AI pre-check, Go half (FR-BT-5) — B7, B8, B9, B9b and `GET /internal/ai/precheck-input/{submission_id}`
+
+FR-BT-5 is agent D's feature (ai-service decides pass or fail); this module owns the state changes. AI output is
+advice: the result only picks one of four rules here.
+
+- **Input for ai-service** (`precheck_input.go`, `api/internal.openapi.yaml` `getPrecheckInput`): mounted by
+  `cmd/api/internal_api.go` on `/internal/ai`, behind the shared `X-Internal-Token` check (constant-time, every request
+  refused when `AI_SERVICE_TOKEN` is empty); not under `/api/`, and Nginx answers 404 for `/internal/`
+  (`TestNfrGw_InternalAPINeverRouted`). One read-only query: the submission (any state), its `seq`, the bounty's
+  `acceptance_criteria` as `requirements`, the note, and the items in the taker's order with `material_count` (the
+  files are not served). `note` and `source_url` are sent as `null` when absent. Unknown or malformed id: 404
+  `NOT_FOUND` (`InternalError`). The structs are hand-written; `TestFR_BT_5_PrecheckInputMatchesContract` checks them
+  against the YAML.
+- **Results** (`precheck.go`), called by the `ai-result-handler` consumer (`cmd/worker/ai_result_job.go`, group of
+  `events/topics.yaml` on `ai.results`). One transaction per event: `processed_events` row, bounty row lock, then
+  submission row lock (the order Submit uses), the transition (event row, `bounty.status_changed` outbox row), and the
+  outcome on the submission (`precheck_status`, `ai_precheck_result` with task id, result, reasons, model, tokens).
+  - `ai.precheck_completed` pass → **B9** (`due_at = now + 48 h`); fail with `pre_check_count < 2` → **B7**
+    (`in_progress`, `pre_check_count + 1`); fail with 2 earlier failures → **B8** (`open`, taker cleared and appended to
+    `excluded_taker_ids`, deadline unchanged, submissions kept, `pre_check_count = 3`; E4, E61). `Apply` enforces the
+    B7/B8 split on `pre_check_count` itself.
+  - `ai.task_failed` with `task=precheck` → **B9b** (`ai_precheck_skipped`, `due_at = now + 48 h`; E54), for any error
+    code. The submission is found through `RecordPrecheckTask` (`api.go`), which the ai-task-dispatcher must call when
+    it writes the task (CI-A-013 (1), not wired yet: until then such an event is logged and skipped).
+  - Applied at most once per submission (CI-D-001 (5)): a duplicate, a replay, an old round, a result from another task
+    than the recorded one, or a result after the bounty left `ai_precheck` is ignored and writes nothing. Ids that do
+    not fit together (unknown, other bounty, round ≠ seq) are `ErrPrecheckMismatch` → the consumer skips the message
+    (`kafka.Permanent`). Summary, verify and screen results are left alone (no `processed_events` row).
+- Open (CI-A-013): after B8 a new taker cannot submit (`seq` 1–3 per bounty); no timeout exit from `ai_precheck` if
+  ai-service never answers. The reasons are shown by `getBounty` (`submissions[].precheck_reasons`).
+
+Tests: `TestFR_BT_5_*` in this package (B9, B7×2 then B8 with the old taker refused, E4 money still frozen and a new
+taker, E54 for two error codes and a late result, unknown task, `RecordPrecheckTask`, duplicates and stale results,
+mismatched ids, 12 concurrent results on a 2-connection pool, the input endpoint), in `cmd/worker` (payload schema,
+other events skipped, the handler end to end with `processed_events`) and in `cmd/api` (token check, mounted by
+`mountAll`).
+
 ## Bounty hall (FR-BT-1, FR-AC-8) — `GET /api/v1/bounties` (`list.go`)
 
 Guest-callable (`Gates.Optional()`: no `Authorization` header is a guest; a header with a bad token is 401
@@ -247,6 +284,7 @@ go test -tags integration -race -run FR_BT_4 ./internal/bounty/                 
 make test-fr FR=FR-BT-4
 go test -tags integration -race -run FR_BT_6 ./internal/bounty/                    # accept, reject, auto-accept scan, E55
 make test-fr FR=FR-BT-6
+go test -tags integration -race -run FR_BT_5 ./internal/bounty/ ./cmd/worker/ ./cmd/api/  # pre-check results, input API
 go test -tags integration -race -run TestNfrConc ./internal/bounty/                # NFR-CONC suite (not reachable by make test-fr, CI-A-007)
 go test -tags integration -race -run TestNfrCons ./cmd/api/                       # NFR-CONS part (a): reconcile + replay (CI-A-008)
 ```

@@ -9,6 +9,7 @@ has no runtime code: its tests read the config without Docker and hold it to the
 | Rate limits by IP, 429 `RATE_LIMITED` + `Retry-After`: guests 120/min, `POST /events` 30/min, login-type 10/min (seeded `config_params`, conventions §7) | `limit_req_zone`, `@yt_rate_limited` | `TestNfrGw_RateLimitZones`, `TestNfrGw_ErrorBodies` |
 | HTTPS termination: 443 TLS 1.2/1.3, HTTP/2, port 80 → 301; self-signed dev certificate | `listen 443 ssl`, `gen-cert.sh` | `TestNfrGw_TLSTermination`, `TestNfrGw_GenCertMakesUsableCertificate` |
 | Admin console and API only from loopback/private addresses (403 `FORBIDDEN`; production list: CI-A-009) | `allow`/`deny` | `TestNfrGw_AdminAllowList` |
+| Internal API (`api/internal.openapi.yaml`) never routed: every `/internal/` path → 404 `NOT_FOUND` from Nginx itself, no upstream (`^~`, so no regex location wins) | `location ^~ /internal/` | `TestNfrGw_InternalAPINeverRouted` |
 | Upstream down: API 503 `SERVICE_UNAVAILABLE` (JSON), site 503 static maintenance page | `@yt_unavailable`, `@yt_maintenance` | `TestNfrGw_ErrorBodies`, `TestNfrGw_MaintenancePage` |
 | `X-Request-ID` kept or generated; `X-Forwarded-For` overwritten at the edge; timeouts; POST never retried; gzip (off on token responses) | `http` block | `TestNfrGw_ProxyHeadersTimeoutsGzip` |
 

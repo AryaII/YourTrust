@@ -158,3 +158,44 @@ SELECT * FROM bounty_events WHERE bounty_id = @bounty_id ORDER BY created_at, id
 -- name: ListBountySubmissions :many
 -- getBounty submissions, in submission order (uq_bounty_submissions). The caller decides who may see which.
 SELECT * FROM bounty_submissions WHERE bounty_id = @bounty_id ORDER BY seq;
+
+-- name: GetPrecheckInput :one
+-- getPrecheckInput (api/internal.openapi.yaml, CI-D-001 (1)): one submission and its bounty's acceptance criteria.
+-- Served for a submission in any state; read-only, no lock.
+SELECT s.id, s.bounty_id, s.seq, s.evidence_refs, s.note, b.acceptance_criteria
+FROM bounty_submissions s JOIN bounties b ON b.id = s.bounty_id
+WHERE s.id = @id;
+
+-- name: RecordPrecheckTask :execrows
+-- Remembers which ai.precheck_requested task checks this submission, so that ai.task_failed (which carries only the
+-- task_id) can be mapped back to it (docs/contract-issues.md CI-A-013 (1)). Only while the result is still open and
+-- no task is recorded: a redelivered dispatch writes nothing.
+UPDATE bounty_submissions
+SET ai_precheck_result = jsonb_build_object('task_id', @task_id::text), updated_at = @now::timestamptz
+WHERE id = @id AND precheck_status = 'pending' AND ai_precheck_result IS NULL;
+
+-- name: FindSubmissionByPrecheckTask :many
+-- The submission a pre-check task was recorded for (RecordPrecheckTask). Not indexed: it serves only ai.task_failed
+-- of a pre-check (E54), which is rare (CI-A-013 (1) proposes a column with an index).
+SELECT id, bounty_id FROM bounty_submissions WHERE ai_precheck_result ->> 'task_id' = @task_id::text LIMIT 2;
+
+-- name: LockSubmission :one
+-- Taken after the bounty row lock (the order Submit uses), never before.
+SELECT * FROM bounty_submissions WHERE id = @id FOR UPDATE;
+
+-- name: SetPrecheckOutcome :execrows
+-- Stores the pre-check outcome (pass, fail or skipped) once: a submission whose outcome is already stored is left
+-- alone. The result object is merged into what RecordPrecheckTask stored (the task_id).
+UPDATE bounty_submissions
+SET precheck_status = @precheck_status, updated_at = @now::timestamptz,
+    ai_precheck_result = COALESCE(ai_precheck_result, '{}'::jsonb) || @result::jsonb
+WHERE id = @id AND precheck_status = 'pending';
+
+-- name: RecordPrecheckFailure :execrows
+-- B7 and B8 (docs/state-machines.md §1): pre_check_count + 1; B8 also appends the old taker to excluded_taker_ids
+-- (E61). Runs right after TransitionBounty on the same locked row.
+UPDATE bounties
+SET pre_check_count = pre_check_count + 1,
+    excluded_taker_ids = CASE WHEN @exclude::bool THEN array_append(excluded_taker_ids, @old_taker::bpchar)
+                              ELSE excluded_taker_ids END
+WHERE id = @id;

@@ -42,7 +42,7 @@ func rejectBody() map[string]any { return map[string]any{"reason": validRejectRe
 
 // awaitingAcceptance brings a mode=human bounty of reward to pending_acceptance the way production does: publish,
 // take and submit through the API, then B9 (precheck passed) through the transition function the ai-result-handler
-// will call (FR-BT-5, M3). due_at = clock + 48 h.
+// calls (FR-BT-5). due_at = clock + 48 h.
 func (h *harness) awaitingAcceptance(reward int64) (poster, taker, id string) {
 	h.t.Helper()
 	poster, taker, id = h.inProgress(reward)

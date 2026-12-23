@@ -64,6 +64,37 @@ func (q *Queries) CountTakerUnfinished(ctx context.Context, takerID string) (int
 	return count, err
 }
 
+const findSubmissionByPrecheckTask = `-- name: FindSubmissionByPrecheckTask :many
+SELECT id, bounty_id FROM bounty_submissions WHERE ai_precheck_result ->> 'task_id' = $1::text LIMIT 2
+`
+
+type FindSubmissionByPrecheckTaskRow struct {
+	ID       string
+	BountyID string
+}
+
+// The submission a pre-check task was recorded for (RecordPrecheckTask). Not indexed: it serves only ai.task_failed
+// of a pre-check (E54), which is rare (CI-A-013 (1) proposes a column with an index).
+func (q *Queries) FindSubmissionByPrecheckTask(ctx context.Context, taskID string) ([]FindSubmissionByPrecheckTaskRow, error) {
+	rows, err := q.db.Query(ctx, findSubmissionByPrecheckTask, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FindSubmissionByPrecheckTaskRow
+	for rows.Next() {
+		var i FindSubmissionByPrecheckTaskRow
+		if err := rows.Scan(&i.ID, &i.BountyID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getBounty = `-- name: GetBounty :one
 SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at FROM bounties WHERE id = $1
 `
@@ -96,6 +127,37 @@ func (q *Queries) GetBounty(ctx context.Context, id string) (Bounty, error) {
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getPrecheckInput = `-- name: GetPrecheckInput :one
+SELECT s.id, s.bounty_id, s.seq, s.evidence_refs, s.note, b.acceptance_criteria
+FROM bounty_submissions s JOIN bounties b ON b.id = s.bounty_id
+WHERE s.id = $1
+`
+
+type GetPrecheckInputRow struct {
+	ID                 string
+	BountyID           string
+	Seq                int16
+	EvidenceRefs       []byte
+	Note               *string
+	AcceptanceCriteria string
+}
+
+// getPrecheckInput (api/internal.openapi.yaml, CI-D-001 (1)): one submission and its bounty's acceptance criteria.
+// Served for a submission in any state; read-only, no lock.
+func (q *Queries) GetPrecheckInput(ctx context.Context, id string) (GetPrecheckInputRow, error) {
+	row := q.db.QueryRow(ctx, getPrecheckInput, id)
+	var i GetPrecheckInputRow
+	err := row.Scan(
+		&i.ID,
+		&i.BountyID,
+		&i.Seq,
+		&i.EvidenceRefs,
+		&i.Note,
+		&i.AcceptanceCriteria,
 	)
 	return i, err
 }
@@ -802,6 +864,29 @@ func (q *Queries) LockResponseDue(ctx context.Context, arg LockResponseDueParams
 	return items, nil
 }
 
+const lockSubmission = `-- name: LockSubmission :one
+SELECT id, bounty_id, taker_id, seq, evidence_refs, note, precheck_status, ai_precheck_result, created_at, updated_at FROM bounty_submissions WHERE id = $1 FOR UPDATE
+`
+
+// Taken after the bounty row lock (the order Submit uses), never before.
+func (q *Queries) LockSubmission(ctx context.Context, id string) (BountySubmission, error) {
+	row := q.db.QueryRow(ctx, lockSubmission, id)
+	var i BountySubmission
+	err := row.Scan(
+		&i.ID,
+		&i.BountyID,
+		&i.TakerID,
+		&i.Seq,
+		&i.EvidenceRefs,
+		&i.Note,
+		&i.PrecheckStatus,
+		&i.AiPrecheckResult,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const lockTakerTake = `-- name: LockTakerTake :exec
 SELECT pg_advisory_xact_lock(hashtextextended('bounty:take:' || $1::text, 0))
 `
@@ -812,6 +897,82 @@ SELECT pg_advisory_xact_lock(hashtextextended('bounty:take:' || $1::text, 0))
 func (q *Queries) LockTakerTake(ctx context.Context, takerID string) error {
 	_, err := q.db.Exec(ctx, lockTakerTake, takerID)
 	return err
+}
+
+const recordPrecheckFailure = `-- name: RecordPrecheckFailure :execrows
+UPDATE bounties
+SET pre_check_count = pre_check_count + 1,
+    excluded_taker_ids = CASE WHEN $1::bool THEN array_append(excluded_taker_ids, $2::bpchar)
+                              ELSE excluded_taker_ids END
+WHERE id = $3
+`
+
+type RecordPrecheckFailureParams struct {
+	Exclude  bool
+	OldTaker string
+	ID       string
+}
+
+// B7 and B8 (docs/state-machines.md §1): pre_check_count + 1; B8 also appends the old taker to excluded_taker_ids
+// (E61). Runs right after TransitionBounty on the same locked row.
+func (q *Queries) RecordPrecheckFailure(ctx context.Context, arg RecordPrecheckFailureParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordPrecheckFailure, arg.Exclude, arg.OldTaker, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const recordPrecheckTask = `-- name: RecordPrecheckTask :execrows
+UPDATE bounty_submissions
+SET ai_precheck_result = jsonb_build_object('task_id', $1::text), updated_at = $2::timestamptz
+WHERE id = $3 AND precheck_status = 'pending' AND ai_precheck_result IS NULL
+`
+
+type RecordPrecheckTaskParams struct {
+	TaskID string
+	Now    time.Time
+	ID     string
+}
+
+// Remembers which ai.precheck_requested task checks this submission, so that ai.task_failed (which carries only the
+// task_id) can be mapped back to it (docs/contract-issues.md CI-A-013 (1)). Only while the result is still open and
+// no task is recorded: a redelivered dispatch writes nothing.
+func (q *Queries) RecordPrecheckTask(ctx context.Context, arg RecordPrecheckTaskParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordPrecheckTask, arg.TaskID, arg.Now, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setPrecheckOutcome = `-- name: SetPrecheckOutcome :execrows
+UPDATE bounty_submissions
+SET precheck_status = $1, updated_at = $2::timestamptz,
+    ai_precheck_result = COALESCE(ai_precheck_result, '{}'::jsonb) || $3::jsonb
+WHERE id = $4 AND precheck_status = 'pending'
+`
+
+type SetPrecheckOutcomeParams struct {
+	PrecheckStatus string
+	Now            time.Time
+	Result         []byte
+	ID             string
+}
+
+// Stores the pre-check outcome (pass, fail or skipped) once: a submission whose outcome is already stored is left
+// alone. The result object is merged into what RecordPrecheckTask stored (the task_id).
+func (q *Queries) SetPrecheckOutcome(ctx context.Context, arg SetPrecheckOutcomeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setPrecheckOutcome,
+		arg.PrecheckStatus,
+		arg.Now,
+		arg.Result,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setSubmissionCount = `-- name: SetSubmissionCount :execrows
