@@ -16,3 +16,5 @@ export type LookupResponse = Schemas['LookupResponse'];
 export type LookupCandidate = Schemas['LookupCandidate'];
 export type TokenPair = Schemas['TokenPair'];
 export type UserMe = Schemas['UserMe'];
+export type Settings = Schemas['Settings'];
+export type SettingsUpdate = Schemas['SettingsUpdate'];

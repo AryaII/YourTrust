@@ -1,0 +1,9 @@
+# Extension privacy settings: what a setting must stop, and when it is read / 插件隐私设置：设置要拦住什么、什么时候读取
+- agent: c-frontend · feature: FR-PL-4 (E11, E12, E13) · type: trade-off, bug
+- context / 背景: side-panel settings: full-URL lookup off, skip list, 清除查询记录; guests local, users in the account (account wins at sign-in). / 侧边栏设置：关闭完整网址、不查询名单、清除查询记录；访客存本机，登录用户存账号（登录时以账号为准）。
+- decision / 决定: the skip list is checked on the tab URL before the content script is injected, and again on the URL read; a listed site sends no request and no lookup event. With full-URL off, 「就是这条」 and the `source_url` of 「发起核实」 are blocked too, because both would hand over the URL. / 注入前按标签页地址查名单，读页后再查一次；关闭完整网址时也禁用绑定和发起核实里的网址，因为它们同样会送出网址。
+- trade-off / 取舍: the account settings are read before each first lookup (≤ 1 s, then the local copy), and that wait counts against the 3 s of E13. If not even the local copy can be read, nothing is sent: the defaults would send what the user turned off. / 查询前先读账号设置（最多 1 秒，否则用本机副本），计入 E13 的 3 秒；本机副本也读不到就不发，因为默认值会发出用户关掉的东西。
+- how found / 怎么发现: the clean-context review found 4 bugs: same-user re-login kept guest edits (`pulledFor` not reset); other windows kept the old anon_id after a clear; `load()` was outside the timeout; the 5 s reuse ignored the full-URL setting. / 独立审查发现：同一用户重新登录不重读账号；其他窗口清除后仍用旧 anon_id；读本机设置不在超时里；5 秒复用不看完整网址开关。
+- fix / 修复: reset on every sign-in, `onAnonIdReplaced` via storage change events, the whole `resolve()` raced, reuse key `#no-url`; each has a test. The web nwsapi cache fix was copied into the extension tests (suite 34 s → 10 s). / 每次登录重读；存储变化事件通知其他窗口；整体超时；复用键带标记；每条都有测试。插件测试也加上 nwsapi 缓存修复（34 s → 10 s）。
+- result / 结果: 170 extension tests pass (33 FR-PL-4); lint, typecheck, build green. / 插件 170 个测试通过（FR-PL-4 33 个）。
+- follow-up / 后续: CI-C-007 (subdomains, `auto_hint` meaning, partial update, settings after logout). / 见 CI-C-007。

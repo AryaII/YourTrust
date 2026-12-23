@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { UnsupportedPageError, readActiveTab } from './deps';
+import { SkippedPageError, UnsupportedPageError, readActiveTab } from './deps';
 
 function stubChrome(tab: { id?: number; url?: string }, inject: () => Promise<unknown> = async () => []) {
   const executeScript = vi.fn(inject);
@@ -39,5 +39,22 @@ describe('FR-PL-2', () => {
       tabId: 5,
     });
     expect(c.executeScript).toHaveBeenCalledWith({ target: { tabId: 5 }, files: ['content-script.js'] });
+  });
+});
+
+describe('FR-PL-4', () => {
+  it('E11 a tab on the skip list is refused before anything is injected, so the page is not read', async () => {
+    const c = stubChrome({ id: 3, url: 'https://news.example.com/a' });
+    const guard = vi.fn(() => true);
+    await expect(readActiveTab(guard)).rejects.toBeInstanceOf(SkippedPageError);
+    expect(guard).toHaveBeenCalledWith('https://news.example.com/a');
+    expect(c.executeScript).not.toHaveBeenCalled();
+    expect(c.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('a tab that is not on the list is read as before', async () => {
+    const c = stubChrome({ id: 3, url: 'https://example.org/' });
+    await readActiveTab(() => false);
+    expect(c.executeScript).toHaveBeenCalled();
   });
 });
