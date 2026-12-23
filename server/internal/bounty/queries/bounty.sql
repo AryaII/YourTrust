@@ -145,3 +145,16 @@ LIMIT @lim::int OFFSET @off::int;
 SELECT count(*) FROM bounties
 WHERE (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
   AND (NOT @by_claim::bool OR claim_id = ANY(@claim_ids::bpchar[]));
+
+-- name: GetBounty :one
+-- getBounty: the bounty row without a lock (a read-only transaction).
+SELECT * FROM bounties WHERE id = @id;
+
+-- name: ListBountyEvents :many
+-- getBounty timeline: every transition of one bounty, oldest first (idx_bounty_events_bounty); id breaks ties of
+-- events written in the same instant.
+SELECT * FROM bounty_events WHERE bounty_id = @bounty_id ORDER BY created_at, id;
+
+-- name: ListBountySubmissions :many
+-- getBounty submissions, in submission order (uq_bounty_submissions). The caller decides who may see which.
+SELECT * FROM bounty_submissions WHERE bounty_id = @bounty_id ORDER BY seq;
