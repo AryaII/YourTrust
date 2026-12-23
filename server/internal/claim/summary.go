@@ -25,6 +25,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -78,6 +79,9 @@ const (
 	// CodeSuperseded: a late result of a timed-out task for the same hash was stored first; this task's result is not
 	// needed any more.
 	CodeSuperseded = "SUPERSEDED"
+	// CodeEmptySummary: ai.summary_completed with an empty or blank summary is treated as ai-service's INVALID_OUTPUT
+	// (same code, so the same SummaryFailedWait).
+	CodeEmptySummary = "INVALID_OUTPUT"
 )
 
 // retryableCodes are the error codes of ai-service that it reports with retryable=true (CI-D-001 (3)).
@@ -192,29 +196,47 @@ func (s *Service) AiSummary(ctx context.Context, v Viewer, claimID string) (oapi
 	if err != nil {
 		return out, err
 	}
-	now := s.Clock.Now()
-	if ok {
-		switch row.Status {
-		case taskDone:
-			return oapi.AiSummary{ClaimId: claimID, Summary: deref(row.Summary), Model: deref(row.Model),
-				EvidenceCount: int(deref(row.EvidenceCount)), GeneratedAt: deref(row.FinishedAt).UTC()}, nil
-		case taskPending:
-			if now.Sub(row.RequestedAt) < SummaryTaskTimeout {
-				return out, summaryUnavailable(SummaryRetryAfter * time.Second)
-			}
-		case taskFailed:
-			if row.FinishedAt != nil {
-				if left := row.FinishedAt.Add(failureWait(deref(row.ErrorCode))).Sub(now); left > 0 {
-					return out, summaryUnavailable(left)
-				}
+	if ok && row.Status == taskDone {
+		return oapi.AiSummary{ClaimId: claimID, Summary: deref(row.Summary), Model: deref(row.Model),
+			EvidenceCount: int(deref(row.EvidenceCount)), GeneratedAt: deref(row.FinishedAt).UTC()}, nil
+	}
+	if wait := waitFor(row, ok, s.Clock.Now()); wait > 0 {
+		return out, summaryUnavailable(wait)
+	}
+	wait, err := s.requestSummary(ctx, claimID, snap.EvidenceHash)
+	if err != nil {
+		return out, err
+	}
+	return out, summaryUnavailable(wait)
+}
+
+// waitFor decides a read whose row (ok: one exists) is not done: > 0 is the Retry-After of a 503 without a new
+// request (a task in flight: SummaryRetryAfter; inside the wait after a failure: the time left); 0 means ask now.
+// The time left after a failure can be up to SummaryFailedWait (1 h): it says honestly that nothing changes before
+// then, and a client whose retry budget is shorter shows 「AI 暂不可用」 at once instead of retrying in vain.
+func waitFor(row summaryRow, ok bool, now time.Time) time.Duration {
+	if !ok {
+		return 0
+	}
+	switch row.Status {
+	case taskDone:
+		return SummaryRetryAfter * time.Second // a summary is there: the next read serves it
+	case taskPending:
+		if now.Sub(row.RequestedAt) < SummaryTaskTimeout {
+			return SummaryRetryAfter * time.Second
+		}
+	case taskFailed:
+		if row.FinishedAt != nil {
+			if left := row.FinishedAt.Add(failureWait(deref(row.ErrorCode))).Sub(now); left > 0 {
+				return left
 			}
 		}
 	}
-	if err := s.requestSummary(ctx, claimID, snap.EvidenceHash); err != nil {
-		return out, err
-	}
-	return out, summaryUnavailable(SummaryRetryAfter * time.Second)
+	return 0
 }
+
+// summaryNow is the time written into ai_summary_tasks: UTC, millisecond precision (generated_at is served as is).
+func summaryNow(c clock.Clock) time.Time { return c.Now().UTC().Truncate(time.Millisecond) }
 
 func deref[T any](p *T) T {
 	var zero T
@@ -228,12 +250,23 @@ func deref[T any](p *T) T {
 // SummaryTaskTimeout is closed as TIMED_OUT, then a new pending row is inserted unless a task that has not failed
 // exists (a concurrent reader's, or a summary stored since the read); only the reader whose row was inserted writes
 // the ai.summary_requested outbox row, in the same transaction, so a task row without its message never exists.
-func (s *Service) requestSummary(ctx context.Context, claimID, hash string) error {
-	now := s.Clock.Now().UTC()
+// After the lock the decision is made again on tx (review): a failure or a result that committed between the read
+// and the lock is seen, so a failure's wait is never skipped. Returns the Retry-After of the 503.
+func (s *Service) requestSummary(ctx context.Context, claimID, hash string) (time.Duration, error) {
+	now := summaryNow(s.Clock)
 	taskID := ids.NewULID()
-	return db.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+	wait := SummaryRetryAfter * time.Second
+	err := db.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		if err := lockClaimSummaries(ctx, tx, claimID); err != nil {
 			return err
+		}
+		row, ok, err := latestSummaryTask(ctx, tx, claimID, hash)
+		if err != nil {
+			return err
+		}
+		if w := waitFor(row, ok, now); w > 0 {
+			wait = w
+			return nil
 		}
 		if _, err := tx.Exec(ctx, `UPDATE ai_summary_tasks SET status = 'failed', error_code = $3, finished_at = $4
 			WHERE claim_id = $1 AND evidence_hash = $2 AND status = 'pending' AND requested_at <= $5`,
@@ -258,6 +291,7 @@ func (s *Service) requestSummary(ctx context.Context, claimID, hash string) erro
 		}
 		return nil
 	})
+	return wait, err
 }
 
 // SummaryCompleted is the ai.summary_completed payload (additionalProperties: false).
@@ -370,11 +404,20 @@ func (r *SummaryResults) Completed(ctx context.Context, tx pgx.Tx, p SummaryComp
 	if !t.open() {
 		return ResultDuplicate, nil
 	}
+	now := summaryNow(r.Clock)
+	if strings.TrimSpace(p.Summary) == "" {
+		// The schema has no minLength (CI-B-014): an empty summary would be served as 200 with no text. It ends the
+		// task as INVALID_OUTPUT, so the same evidence waits SummaryFailedWait like any other unusable answer.
+		if _, err := tx.Exec(ctx, `UPDATE ai_summary_tasks SET status = 'failed', error_code = $2, finished_at = $3,
+			tokens_in = $4, tokens_out = $5 WHERE task_id = $1`, p.TaskID, CodeEmptySummary, now, p.TokensIn, p.TokensOut); err != nil {
+			return "", fmt.Errorf("ai_summary_tasks empty: %w", err)
+		}
+		return ResultFailed, nil
+	}
 	snap, err := SnapshotOn(ctx, tx, p.ClaimID)
 	if err != nil {
 		return "", err // errUnknownClaim cannot happen: the task row references the claim
 	}
-	now := r.Clock.Now().UTC().Truncate(time.Millisecond)
 	if p.EvidenceHash != t.Hash || p.EvidenceHash != snap.EvidenceHash {
 		if _, err := tx.Exec(ctx, `UPDATE ai_summary_tasks SET status = 'failed', error_code = $2, finished_at = $3,
 			tokens_in = $4, tokens_out = $5 WHERE task_id = $1`, p.TaskID, CodeStale, now, p.TokensIn, p.TokensOut); err != nil {
@@ -435,7 +478,7 @@ func (r *SummaryResults) Failed(ctx context.Context, tx pgx.Tx, taskID, errorCod
 		return ResultDuplicate, nil
 	}
 	if _, err := tx.Exec(ctx, `UPDATE ai_summary_tasks SET status = 'failed', error_code = $2, finished_at = $3
-		WHERE task_id = $1`, taskID, errorCode, r.Clock.Now().UTC()); err != nil {
+		WHERE task_id = $1`, taskID, errorCode, summaryNow(r.Clock)); err != nil {
 		return "", fmt.Errorf("ai_summary_tasks failed: %w", err)
 	}
 	return ResultFailed, nil

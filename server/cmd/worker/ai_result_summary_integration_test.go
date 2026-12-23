@@ -5,11 +5,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/internal/account"
@@ -98,6 +100,77 @@ func TestFR_PL_3_ResultHandlerHandledTwice_Integration(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT status, tokens_in, tokens_out FROM ai_summary_tasks WHERE task_id = $1`,
 		task["task_id"]).Scan(&status, &tin, &tout))
 	require.Equal(t, []any{"done", 7, 9}, []any{status, tin, tout}, "the failure after the result changed nothing")
+}
+
+// TestFR_PL_3_ResultHandlerConcurrent_Integration (review 2, AGENTS.md §8): 12 deliveries at once on a pool of 2
+// connections: one ai.summary_completed delivered 6 times, another event_id with the same task 3 times, and the
+// task's ai.task_failed 3 times. No deadlock, no error, one processed_events row per event_id, exactly one terminal
+// result: the summary is stored once, or the failure wins and nothing is stored.
+func TestFR_PL_3_ResultHandlerConcurrent_Integration(t *testing.T) {
+	base := testenv.PG(t)
+	ctx := context.Background()
+	cfg := base.Config()
+	cfg.MaxConns = 2
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	creator := testenv.NewUser(t, pool, "human")
+	svc := claim.NewService(claim.Deps{Pool: pool, Clock: clock.Real{}, Log: quietLog, Votes: claimVotes{},
+		Users: account.Directory{}})
+	viewer := claim.Viewer{LoggedIn: true, UserID: creator, Kind: "human"}
+	h := newResultHandler(pool)
+	h.Summaries = &aiSummaryHandler{Log: quietLog, Summaries: &claim.SummaryResults{Clock: clock.Real{}},
+		Tx: processedTx{Pool: pool}}
+	for range 3 {
+		c := testenv.NewClaim(t, pool, creator, false)
+		_, err := svc.AiSummary(ctx, viewer, c.ID)
+		require.ErrorContains(t, err, "AI_UNAVAILABLE")
+		var env []byte
+		require.NoError(t, pool.QueryRow(ctx, `SELECT payload FROM outbox_events WHERE aggregate_id = $1 AND event_type = $2`,
+			c.ID, claim.EventSummaryRequested).Scan(&env))
+		var req struct{ Payload map[string]any }
+		require.NoError(t, json.Unmarshal(env, &req))
+		taskID, hash := req.Payload["task_id"].(string), req.Payload["evidence_hash"].(string)
+		doneMsg := func(id uuid.UUID) []byte {
+			return []byte(`{"event_id":"` + id.String() + `","event_type":"ai.summary_completed","event_version":1,` +
+				`"payload":{"task_id":"` + taskID + `","claim_id":"` + c.ID + `","evidence_hash":"` + hash +
+				`","summary":"并发投递","model":"m","tokens_in":1,"tokens_out":1}}`)
+		}
+		a, b, f := uuid.New(), uuid.New(), uuid.New()
+		failMsg := []byte(`{"event_id":"` + f.String() + `","event_type":"ai.task_failed","event_version":1,` +
+			`"payload":{"task_id":"` + taskID + `","task":"summary","error_code":"MODEL_UNAVAILABLE","retryable":true}}`)
+		var msgs [][]byte
+		for range 6 {
+			msgs = append(msgs, doneMsg(a))
+		}
+		for range 3 {
+			msgs = append(msgs, doneMsg(b), failMsg)
+		}
+		var wg sync.WaitGroup
+		errs := make([]error, len(msgs))
+		for i, m := range msgs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				errs[i] = h.Handle(ctx, kafka.Record{Value: m})
+			}()
+		}
+		wg.Wait()
+		for _, e := range errs {
+			require.NoError(t, e)
+		}
+		var marks int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM processed_events WHERE consumer_group = $1
+			AND event_id = ANY($2)`, groupAIResultHandler, []uuid.UUID{a, b, f}).Scan(&marks))
+		require.Equal(t, 3, marks)
+		var status string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM ai_summary_tasks WHERE task_id = $1`, taskID).Scan(&status))
+		require.Contains(t, []string{"done", "failed"}, status)
+		var done int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM ai_summary_tasks WHERE claim_id = $1 AND status = 'done'`,
+			c.ID).Scan(&done))
+		require.LessOrEqual(t, done, 1)
+	}
 }
 
 // TestFR_PL_3_ResultHandlerRollsBack_Integration: when applying fails, neither the processed_events row nor the effect

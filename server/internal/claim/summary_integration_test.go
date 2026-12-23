@@ -486,3 +486,93 @@ func TestFR_PL_3_E57_NoRedisNeeded_Integration(t *testing.T) {
 		require.Equal(t, http.StatusOK, h.summary(voter, c.ID).Code, name)
 	}
 }
+
+// liveRows counts the rows of claimID that have not failed, and the done ones.
+func (h *harness) liveRows(claimID string) (live, done int) {
+	h.t.Helper()
+	require.NoError(h.t, h.pool.QueryRow(context.Background(), `SELECT count(*) FILTER (WHERE status <> 'failed'),
+		count(*) FILTER (WHERE status = 'done') FROM ai_summary_tasks WHERE claim_id = $1`, claimID).Scan(&live, &done))
+	return live, done
+}
+
+// TestFR_PL_3_ReaderAndLateResult_Integration (review 3): 12 readers close a timed-out task and ask again while that
+// task's late result arrives, on a pool of 2, in 5 rounds. Whatever the order, nobody gets a 500, the late result is
+// stored, at most one row of the claim is live, and the summary is served afterwards.
+func TestFR_PL_3_ReaderAndLateResult_Integration(t *testing.T) {
+	h := newHarness(t, 2, nil)
+	creator := h.user()
+	voters := make([]string, 12)
+	for i := range voters {
+		voters[i] = h.user()
+	}
+	for range 5 {
+		c := testenv.NewClaim(t, h.pool, creator, false)
+		for _, u := range voters {
+			h.vote(c.ID, u, "credibility", "credible")
+		}
+		require503(t, h.summary(voters[0], c.ID))
+		late := h.summaryTasks(c.ID)[0]
+		h.clk.Advance(SummaryTaskTimeout)
+		var wg sync.WaitGroup
+		codes := make([]int, len(voters))
+		var res string
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res = h.complete(completed(late, "迟到的结果"))
+		}()
+		for i, u := range voters {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				codes[i] = h.summary(u, c.ID).Code
+			}()
+		}
+		wg.Wait()
+		require.Equal(t, ResultApplied, res)
+		for _, code := range codes {
+			require.Contains(t, []int{http.StatusOK, http.StatusServiceUnavailable}, code)
+		}
+		live, done := h.liveRows(c.ID)
+		require.Equal(t, []int{1, 1}, []int{live, done}, "only the done row is live")
+		require.LessOrEqual(t, len(h.summaryTasks(c.ID)), 2, "at most one new task")
+		require.Equal(t, http.StatusOK, h.summary(voters[0], c.ID).Code)
+	}
+}
+
+// TestFR_PL_3_FailureSeenAfterLock_Integration (review 4): a failure that commits after a reader saw a timed-out
+// pending task but before it took the lock is seen again under the lock: no new task, Retry-After = the wait left.
+func TestFR_PL_3_FailureSeenAfterLock_Integration(t *testing.T) {
+	h := newHarness(t, 0, nil)
+	creator, voter := h.user(), h.user()
+	c := testenv.NewClaim(t, h.pool, creator, false)
+	h.vote(c.ID, voter, "credibility", "credible")
+	require503(t, h.summary(voter, c.ID))
+	task := h.summaryTasks(c.ID)[0]
+	h.clk.Advance(SummaryTaskTimeout)
+	// The reader has read "pending, timed out"; now the failure commits, then the reader's transaction runs.
+	require.Equal(t, ResultFailed, h.fail(task["task_id"].(string), "INVALID_OUTPUT"))
+	svc := NewService(Deps{Pool: h.pool, Clock: h.clk})
+	wait, err := svc.requestSummary(context.Background(), c.ID, task["evidence_hash"].(string))
+	require.NoError(t, err)
+	require.Equal(t, SummaryFailedWait, wait)
+	require.Len(t, h.summaryTasks(c.ID), 1, "the failure's wait is kept")
+}
+
+// TestFR_PL_3_EmptySummary_Integration (review 5, CI-B-014): an empty or blank summary is never served as 200; the
+// task ends as INVALID_OUTPUT and the same evidence waits SummaryFailedWait.
+func TestFR_PL_3_EmptySummary_Integration(t *testing.T) {
+	h := newHarness(t, 0, nil)
+	creator, voter := h.user(), h.user()
+	for _, text := range []string{"", " \n\t"} {
+		c := testenv.NewClaim(t, h.pool, creator, false)
+		h.vote(c.ID, voter, "credibility", "credible")
+		require503(t, h.summary(voter, c.ID))
+		task := h.summaryTasks(c.ID)[0]
+		require.Equal(t, ResultFailed, h.complete(completed(task, text)))
+		status, code := h.taskRow(task["task_id"])
+		require.Equal(t, []string{taskFailed, "INVALID_OUTPUT"}, []string{status, code})
+		require503After(t, h.summary(voter, c.ID), int(SummaryFailedWait.Seconds()))
+		require.Equal(t, ResultDuplicate, h.complete(completed(task, "之后的结果")))
+	}
+}

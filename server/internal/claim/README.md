@@ -200,10 +200,12 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
     not failed, else the latest failed one. `done` → 200. `pending` younger than `SummaryTaskTimeout` (5 min) → 503
     `AI_UNAVAILABLE` + `Retry-After: 10` (CI-B-013 (2): one model call takes at most 8 s, `YT_AI_CALL_TIMEOUT_S`,
     plus about a second for the two outbox hops). `failed` and still inside its wait → 503 with `Retry-After` = the
-    seconds left. Otherwise the read requests a summary (CI-B-013 (3)) and answers 503 + `Retry-After: 10`. New or
+    seconds left (up to 300 or 3600): not capped on purpose, because nothing changes before then; a client whose
+    retry budget is shorter shows 「AI 暂不可用」 at once instead of retrying in vain. Otherwise the read requests a summary (CI-B-013 (3)) and answers 503 + `Retry-After: 10`. New or
     folded evidence changes the hash, so an old summary stops being served at once; if the evidence returns to a
     hash that has a summary, that summary is served again.
-  - *Request* (`requestSummary`, one transaction): close a `pending` row of this hash older than 5 min as
+  - *Request* (`requestSummary`, one transaction): take the lock and decide again on the transaction (a failure or
+    result that committed since the read is seen, so a failure's wait is never skipped); close a `pending` row of this hash older than 5 min as
     `failed`/`TIMED_OUT`; insert a new `pending` row (`ON CONFLICT ... DO NOTHING`); only if it was inserted, write
     `ai.summary_requested` (topic `ai.tasks`, aggregate `claim`, key `claim_id`, payload `task_id`, `claim_id`,
     `evidence_hash`). Row and message commit together; of many concurrent readers exactly one inserts.
@@ -219,7 +221,8 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
     terminal result yet (`pending`, or `failed`/`TIMED_OUT`), and the echoed hash equals the task's and the claim's
     current hash; otherwise `unknown`, `duplicate` or `stale` (the row ends as `failed`/`STALE`). A *late* result of
     a `TIMED_OUT` task is still stored while its hash is current and no summary of it exists (a backlog longer than
-    5 min must not drop every result); the newer `pending` task of that hash then ends as `SUPERSEDED`. `Failed`
+    5 min must not drop every result); the newer `pending` task of that hash then ends as `SUPERSEDED`. An empty or
+    blank `summary` (the schema has no `minLength`, CI-B-014) is never served: the task ends as `INVALID_OUTPUT`. `Failed`
     ends a task with no terminal result yet with ai-service's `error_code`. One terminal result per `task_id`
     (CI-D-001 (5)). A database error is retried by the consumer (offset not committed); a payload that fails its
     schema is Permanent (logged, committed). Results the job has no route for yet (verify, screen) are logged at
@@ -230,6 +233,8 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
     cache `pending` or `failed`, so nothing needs invalidating. Known costs: a reader that computed an older hash
     just before new evidence can send one extra task (its result is `stale`, never served); every read hashes all
     active evidence bodies (fine for today's claim sizes; an evidence version counter would avoid it).
+    Follow-up: no retention yet. `failed` rows and rows of old hashes stay; a later cleanup job may delete them
+    after some days (keep `done` rows, which an evidence change can make current again).
 - **Cross-module**: `api.go` declares `UserDirectory` (`cmd/api` passes `account.Directory{}`) and `Votes` (`cmd/api`
   passes `claimVotes`, an adapter over `vote.Reader`); `hot.go` declares `HotVotes` (`cmd/worker` passes `hotVotes`,
   an adapter over `vote.Reader.Activity`). This module never reads `users` or `votes` itself.
@@ -294,11 +299,14 @@ result, an unknown task, a task of another claim, a mismatched echo → `STALE` 
 first, not after ai-service's failure, not for an old hash; empty `error_code` accepted), `ConcurrentResults` (late and
 newer result at once on a pool of 2, 5 rounds: exactly one stored), `TaskFailed` (retryable and not: `Retry-After` =
 seconds left, no new request during the wait, one after it, new evidence asks at once), `E57_NoRedisNeeded` (no Redis
-and a dead Redis: requested, stored and served). `cmd/worker`: `TestFR_PL_3_Result*` (routing, other tasks skipped and
+and a dead Redis: requested, stored and served), `ReaderAndLateResult` (12 readers and a late result at once on a
+pool of 2, 5 rounds: no 500, one live row, served), `FailureSeenAfterLock` (a failure committed before the lock keeps
+its wait), `EmptySummary` (empty and blank → `INVALID_OUTPUT`, 503). `cmd/worker`: `TestFR_PL_3_Result*` (routing, other tasks skipped and
 not marked, malformed messages Permanent before any transaction including missing required keys, database errors
 retried and not marked, no summary text in logs, dedupe by `event_id`, empty `error_code`),
 `TestFR_PL_3_ResultHandlerHandledTwice_Integration` (handler called twice directly, no Kafka: one `processed_events`
-row per `event_id`, stored once, a later failure changes nothing) and `TestFR_PL_3_ResultHandlerRollsBack_Integration`
+row per `event_id`, stored once, a later failure changes nothing), `TestFR_PL_3_ResultHandlerConcurrent_Integration`
+(12 deliveries at once on a pool of 2: three event_ids of one task, one mark each, one terminal result) and `TestFR_PL_3_ResultHandlerRollsBack_Integration`
 (a failed apply leaves no `processed_events` row; the retry applies).
 
 `make test-fr FR=FR-PL-5`: `TestFR_PL_5_*` (unit: `ParseBind` accepted and refused bodies, the folded rule;
