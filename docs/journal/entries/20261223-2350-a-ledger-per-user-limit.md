@@ -1,0 +1,7 @@
+# 按用户限流挂在验证器上 / The per-user limit rides on the verifier
+
+- agent: a-ledger (a1) · feature: NFR-SEC per-user limit, CI-A-009 (2b) · type: design trade-off + found a gap
+- context（中）：`ratelimit.user_per_minute`（600/分钟）要在认证之后按用户 id 限流；认证中间件是按路由挂的，模块 account 还直接用 `auth.Required(v)`。/ (EN) `ratelimit.user_per_minute` (600/min) must limit by user id after authentication; auth is mounted per route, and module account calls `auth.Required(v)` directly.
+- decision（中）：`auth.Limited(v, …)` 包一层验证器，四个中间件在接受令牌之后、封禁检查之前调用限流；cmd/api 只包一次，B 的目录一行不改，所有带令牌的路由都覆盖。复用 `claim.Limiter`（Lua 滑动窗口；Redis 不可用时进程内减半，架构 11.3）。/ (EN) `auth.Limited(v, …)` wraps the verifier; all four middlewares admit the caller right after accepting a token, before the ban check. cmd/api wraps once, B's directories are untouched, every token-taking route is covered. Reuses `claim.Limiter` (Lua sliding window; in-process at half the limit when Redis is down, architecture 11.3).
+- proof（中）：遍历所有挂载路由的测试发现 `searchClaims` 契约允许令牌但没挂认证中间件，所以不受限：记为 CI-A-014，测试里固定为待修例外，修好后测试会提醒删除。/ (EN) The walk over every mounted route found `searchClaims` accepts a token in the contract but mounts no auth middleware, so it is not limited: filed CI-A-014; the test pins it as a pending exception that fails once fixed.
+- cost（中）：每个带令牌的请求多一次 Redis 调用；CI-A-002 的“网关只发一条 Redis 命令”断言改为两条。/ (EN) One more Redis call per request with a token; the CI-A-002 "one Redis command at the gate" assertion is now two.

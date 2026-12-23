@@ -14,14 +14,22 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 	"github.com/AryaII/yourtrust/server/internal/platform/config"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
+	"github.com/AryaII/yourtrust/server/internal/platform/params"
 )
 
 // newGates builds the one auth.Gates of the API: the user and admin access-token verifiers (same key, aud user or
 // admin, same revocation list) and the account-status reader for RequireActive. wire passes it to the modules.
-func newGates(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS, clk clock.Clock, log *slog.Logger) auth.Gates {
+//
+// Both verifiers carry the per-user request limit (auth.Limited, ratelimit.user_per_minute, CI-A-009 (2b)) on lim,
+// so every route that authenticates is limited, also the ones a module mounts with auth.Required(gates.User).
+func newGates(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS, clk clock.Clock, log *slog.Logger,
+	lim auth.RateLimiter) auth.Gates {
+	p := params.New(pool, clk)
 	return auth.Gates{
-		User:     &auth.JWT{Secret: []byte(cfg.JWTSecret), Redis: rdb, NS: nsp, Now: clk.Now, Log: log},
-		Admin:    &auth.JWT{Secret: []byte(cfg.JWTSecret), Audience: "admin", Redis: rdb, NS: nsp, Now: clk.Now, Log: log},
+		User: auth.Limited(&auth.JWT{Secret: []byte(cfg.JWTSecret), Redis: rdb, NS: nsp, Now: clk.Now, Log: log},
+			auth.ActionUser, lim, p),
+		Admin: auth.Limited(&auth.JWT{Secret: []byte(cfg.JWTSecret), Audience: "admin", Redis: rdb, NS: nsp, Now: clk.Now, Log: log},
+			auth.ActionAdmin, lim, p),
 		Accounts: sqlAccountStatus{Pool: pool},
 		Log:      log,
 	}

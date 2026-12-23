@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/internal/account"
+	"github.com/AryaII/yourtrust/server/internal/claim"
 	"github.com/AryaII/yourtrust/server/internal/platform/auth"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 	"github.com/AryaII/yourtrust/server/internal/platform/config"
@@ -93,7 +94,7 @@ func TestAuthGates_Integration(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.Real{}
 	cfg := config.Config{JWTSecret: testSecret, GatewaySecret: testSecret}
-	g := newGates(cfg, pool, rdb, n, clk, logging.NewTo(io.Discard, "api-server", "error"))
+	g := newGates(cfg, pool, rdb, n, clk, logging.NewTo(io.Discard, "api-server", "error"), &claim.Limiter{Redis: rdb, NS: n, Clock: clk})
 	e := probeEngine(g, pool)
 
 	tok := &account.Tokens{Secret: []byte(testSecret), Clock: clk}
@@ -245,7 +246,7 @@ func TestAuthGates_RequireActiveSmallPool_Integration(t *testing.T) {
 
 	clk := clock.Real{}
 	cfg := config.Config{JWTSecret: testSecret, GatewaySecret: testSecret}
-	e := probeEngine(newGates(cfg, pool, nil, "", clk, logging.NewTo(io.Discard, "api-server", "error")), pool)
+	e := probeEngine(newGates(cfg, pool, nil, "", clk, logging.NewTo(io.Discard, "api-server", "error"), &claim.Limiter{Clock: clk}), pool)
 	tok := &account.Tokens{Secret: []byte(testSecret), Clock: clk}
 
 	type res struct {
