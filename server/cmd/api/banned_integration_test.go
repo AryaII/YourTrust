@@ -27,8 +27,9 @@ var aWrites = []string{
 
 // TestCI_A_002_BannedWritesRefused_Integration: on the production wiring, a banned account (users.status, read from
 // PostgreSQL) gets 403 ACCOUNT_BANNED "账号已被封禁" on every write of module A while its access token is still valid.
-// The gate answers after exactly one query (the status read) and one Redis command (the revocation check): no
-// idempotency key, transaction, ledger posting or outbox row. The contract lists the code for each operation. An
+// The gate answers after exactly one query (the status read) and two Redis commands (the revocation check and the
+// per-user limit script, CI-A-009 (2b); the limit parameter is cached by then): no idempotency key, transaction,
+// ledger posting or outbox row. The contract lists the code for each operation. An
 // active account on the same route is not refused by the gate.
 func TestCI_A_002_BannedWritesRefused_Integration(t *testing.T) {
 	testenv.PG(t)
@@ -55,6 +56,12 @@ func TestCI_A_002_BannedWritesRefused_Integration(t *testing.T) {
 	for _, r := range mountedRoutes(t, e, c) {
 		byID[r.Op.ID] = r
 	}
+	// one admitted request first: it fills the gate's params cache (ratelimit.user_per_minute) and loads the limit
+	// script into Redis, so the counts below are those of a warm gate
+	warm, err := tok.Issue(testenv.NewUser(t, pool, "human"), "human", 0, time.Hour)
+	require.NoError(t, err)
+	w, _ := call(e, http.MethodGet, "/api/v1/wallet", "Bearer "+warm.Access)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	for _, id := range aWrites {
 		t.Run(id, func(t *testing.T) {
 			r, ok := byID[id]
@@ -78,7 +85,7 @@ func TestCI_A_002_BannedWritesRefused_Integration(t *testing.T) {
 			checkErrorBody(t, c, r, w)
 			require.EqualValues(t, 1, dbc.queries.Load(), "%s: only the status read may run", id)
 			if rdb != nil {
-				require.EqualValues(t, 1, rc.cmds.Load(), "%s: only the revocation check may reach Redis", id)
+				require.EqualValues(t, 2, rc.cmds.Load(), "%s: only the revocation check and the user limit may reach Redis", id)
 			}
 			var keys int
 			require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM idempotency_keys WHERE user_id = $1`, banned).Scan(&keys))

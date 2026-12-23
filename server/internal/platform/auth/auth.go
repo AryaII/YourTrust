@@ -10,6 +10,10 @@
 //	Admin          the admin API /admin/api/v1, except its own login
 //
 // Gates bundles them; cmd/api builds one and passes it to the modules.
+//
+// The per-user request limit (ratelimit.user_per_minute, CI-A-009 (2b)) rides on the Verifier: cmd/api wraps its
+// verifiers with Limited, and every middleware above applies the limit right after it has accepted a token. So a
+// route is limited whenever it authenticates, whichever way its module mounts the middleware (see ratelimit.go).
 package auth
 
 import (
@@ -102,7 +106,7 @@ func Required(v Verifier) gin.HandlerFunc {
 			return
 		}
 		p, ok := authenticate(c, v, tok)
-		if !ok {
+		if !ok || !admit(c, v, p) {
 			return
 		}
 		setPrincipal(c, p)
@@ -122,7 +126,7 @@ func Optional(v Verifier) gin.HandlerFunc {
 			return
 		}
 		p, ok := authenticate(c, v, tok)
-		if !ok {
+		if !ok || !admit(c, v, p) {
 			return
 		}
 		setPrincipal(c, p)
@@ -145,8 +149,8 @@ const StatusBanned = "banned"
 var ErrUnknownAccount = errors.New("unknown account")
 
 // RequireActive is Required plus the ban check, for every write (CI-B-001): no header → 401 LOGIN_REQUIRED; a bad
-// token → 401 UNAUTHENTICATED; an account that does not exist → 401 UNAUTHENTICATED; a banned account → 403
-// ACCOUNT_BANNED. The status is read on every request, before the handler opens a transaction (one short pool read,
+// token → 401 UNAUTHENTICATED; over the per-user limit → 429 RATE_LIMITED (Limited); an account that does not exist →
+// 401 UNAUTHENTICATED; a banned account → 403 ACCOUNT_BANNED. The status is read on every request, before the handler opens a transaction (one short pool read,
 // never inside db.InTx). A read error is 500 and the request is not served: a ban must not be skipped; the cause is
 // logged to log (may be nil), never the token.
 func RequireActive(v Verifier, s AccountStatus, log *slog.Logger) gin.HandlerFunc {
@@ -160,7 +164,7 @@ func RequireActive(v Verifier, s AccountStatus, log *slog.Logger) gin.HandlerFun
 			return
 		}
 		p, ok := authenticate(c, v, tok)
-		if !ok {
+		if !ok || !admit(c, v, p) { // before the status read: a refused request costs no database work
 			return
 		}
 		status, err := s.Status(c.Request.Context(), p.UserID)
@@ -204,6 +208,9 @@ func Admin(admin, user Verifier) gin.HandlerFunc {
 				return
 			}
 			httpx.WriteError(c, yterr.ErrUnauthenticated.Wrap(err))
+			return
+		}
+		if !admit(c, admin, p) {
 			return
 		}
 		setPrincipal(c, p)

@@ -18,10 +18,10 @@ Run: `cd server && go test -run TestNfrGw ./internal/platform/gateway/` (`make t
 `TestNfrGw` naming yet, CI-A-007). The running gateway is checked by `make smoke` section 2b (redirect, request id,
 admin reachable from a private address, a real 429 body), which the CI job `compose-smoke` runs.
 
-Known gap (CI-A-009): a request with any `Authorization` header is outside the guest zone, and the server has no
-general per-user limit yet (`ratelimit.user_per_minute` is unread, CI-A-009 (2b), a1's next PR). Until then such
-traffic is held only by `yt_ip` (1200/min per address) and, on `/events` and the login-type routes, by their own
-zones. Behind the Docker port mapping every client looks like the bridge gateway (172.x), so in dev all clients share
+A request with any `Authorization` header is outside the guest zone (CI-A-009). A forged header is still under
+`yt_ip` (1200/min per address, `TestNfrGw_EveryRequestUnderIPZone`), and the server refuses it with 401 before it
+counts anywhere. A token the server accepts counts against the per-user limit `ratelimit.user_per_minute` (600/min per
+user id, CI-A-009 (2b), `server/internal/platform/auth/ratelimit.go`; one gap: `searchClaims`, CI-A-014 (1)). Behind the Docker port mapping every client looks like the bridge gateway (172.x), so in dev all clients share
 each per-address bucket (production needs the real client address, `docs/deferred.md` row 14). A load or e2e run
 through the gateway is therefore capped at about 20 requests per second (burst 100) in total: it would measure
 `yt_ip`, not the service, so `make perf` should target `server:8080` directly or account for the limit.

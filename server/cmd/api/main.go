@@ -59,12 +59,12 @@ func modules(ad account.Deps, cd claim.Deps, vd vote.Deps, lkd lookup.Deps, ld l
 // needs auth.Optional, auth.RequireActive or auth.Admin takes the gates (a Deps field of type auth.Gates) and
 // mounts gates.Optional(), gates.Active() or gates.AdminOnly().
 func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS, clk clock.Clock, log *slog.Logger) []httpx.Module {
-	gates := newGates(cfg, pool, rdb, nsp, clk, log)
+	// one sliding-window limiter for the per-user request limit of the gates, the per-address auth limits and the
+	// per-user vote limit (keys differ by action); module claim builds its own for its routes
+	limiter := &claim.Limiter{Redis: rdb, NS: nsp, Clock: clk, Log: log}
+	gates := newGates(cfg, pool, rdb, nsp, clk, log, limiter)
 	verifier := gates.User
 	mats, uploads := materialStore(nsp, log)
-	// one sliding-window limiter for the per-address auth limits and the per-user vote limit (keys differ by action);
-	// module claim builds its own for its routes
-	limiter := &claim.Limiter{Redis: rdb, NS: nsp, Clock: clk, Log: log}
 	return modules(account.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Log: log, JWTSecret: []byte(cfg.JWTSecret),
 		IPLimit: limiter,
