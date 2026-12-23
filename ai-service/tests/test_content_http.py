@@ -365,6 +365,29 @@ def test_fr_bt_5_server_error_is_content_unavailable(stub: Stub, status: int) ->
         read_evidence(stub)
 
 
+@pytest.mark.parametrize(
+    "error_body",
+    [
+        {"code": "INTERNAL", "message": "db down"},  # InternalError, `INTERNAL` added to the enum (CI-B-012 (1))
+        {"code": "INTERNAL", "message": "服务器内部错误", "request_id": "r-1"},  # the public `Error` object
+        {"error": {"code": "INTERNAL"}},  # any other shape: the client does not parse a 5xx body
+    ],
+)
+def test_fr_bt_5_server_error_body_is_not_parsed(stub: Stub, error_body: dict[str, Any]) -> None:
+    """CI-D-003: a 5xx body may be the public `Error` object instead of `InternalError`; either way it is transient."""
+    stub.prechecks[SUBMISSION] = precheck_body()
+    for read in (read_precheck, read_evidence):
+        stub.forced.append(Answer(500, error_body, raw=True))
+        with pytest.raises(ContentUnavailable, match="http 500"):
+            read(stub)
+
+
+def test_fr_bt_5_internal_error_enum_has_internal() -> None:
+    """The contract's `InternalError.code` now lists `INTERNAL` (CI-B-012 (1)); the stub may answer with it."""
+    enum = CONTRACT["components"]["schemas"]["InternalError"]["properties"]["code"]["enum"]
+    assert "INTERNAL" in enum
+
+
 def test_fr_bt_5_timeout_is_content_unavailable(stub: Stub) -> None:
     stub.prechecks[SUBMISSION] = precheck_body()
     stub.forced.append(Answer(200, precheck_body(), delay_s=1.0))

@@ -40,9 +40,9 @@ class Settings(BaseModel):
     input_max_chars: int = Field(default=12000, ge=1)  # YT_AI_INPUT_MAX_CHARS: cap for all untrusted text of a task
     daily_budget_precheck: int = Field(default=500_000, ge=0)  # YT_AI_DAILY_BUDGET_PRECHECK: tokens in+out per day
     daily_budget_summary: int = Field(default=500_000, ge=0)  # YT_AI_DAILY_BUDGET_SUMMARY: tokens in+out per day
-    # FR-PL-6 "AI 帮我判断" (synchronous HTTP, yt_ai/judge.py). The Go server's client timeout is 8 s
-    # (api/ai-service.openapi.yaml), architecture §9 says 3 s: the default answers `timeout` before either (CI-D-004).
-    judge_timeout_s: float = Field(default=2.5, gt=0, lt=8)  # YT_AI_JUDGE_TIMEOUT_S: call + repair, wall time
+    # FR-PL-6 "AI 帮我判断" (synchronous HTTP, yt_ai/judge.py). The Go server calls this route with a 3 s client
+    # timeout (api/ai-service.openapi.yaml, CI-D-004 (1)): our own limit must end first so `timeout` still arrives.
+    judge_timeout_s: float = Field(default=2.5, gt=0, lt=3)  # YT_AI_JUDGE_TIMEOUT_S: call + repair, wall time
     judge_max_output_tokens: int = Field(default=256, ge=1)  # YT_AI_JUDGE_MAX_OUTPUT_TOKENS
     daily_budget_judge: int = Field(default=500_000, ge=0)  # YT_AI_DAILY_BUDGET_JUDGE: tokens in+out per day
     judge_cache_ttl_s: float = Field(default=86_400.0, ge=0, le=604_800)  # YT_AI_JUDGE_CACHE_TTL_S: 24 h; 0 = off
