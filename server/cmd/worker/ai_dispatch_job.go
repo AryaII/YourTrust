@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AryaII/yourtrust/server/internal/bounty"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
@@ -41,9 +43,9 @@ func runAIDispatcher(ctx context.Context, d Deps) error {
 	n := ns.NS(d.Cfg.NS)
 	f := kafka.NewReader(d.Cfg.KafkaBrokers, n.Topic(topicBountyEvents), n.Group(groupAITaskDispatcher))
 	defer func() { _ = f.Close() }()
-	disp := &aiDispatcher{Pool: d.Pool, Clock: clock.Real{}, NewID: ids.NewULID}
-	c := &kafka.Consumer{Group: groupAITaskDispatcher, Fetcher: f, Handle: disp.Handle,
-		Log: d.Log.With("job", groupAITaskDispatcher)}
+	log := d.Log.With("job", groupAITaskDispatcher)
+	disp := &aiDispatcher{Pool: d.Pool, Clock: clock.Real{}, NewID: ids.NewULID, Log: log}
+	c := &kafka.Consumer{Group: groupAITaskDispatcher, Fetcher: f, Handle: disp.Handle, Log: log}
 	return c.Run(ctx)
 }
 
@@ -57,10 +59,21 @@ func runAIDispatcher(ctx context.Context, d Deps) error {
 // The task is an outbox row with a new task_id, written in the same transaction as the processed_events row of the
 // source event_id: a redelivered or replayed source event writes nothing, and the relay publishes the task like any
 // other row, so a Kafka outage between this group and ai.tasks loses nothing either.
+//
+// A pre-check task is also recorded on its submission (bounty.RecordPrecheckTask, docs/contract-issues.md CI-A-013
+// (1)) in that same transaction, so the ai.task_failed of the task, which carries only the task_id, finds its
+// submission (B9b, E54). If the submission takes no task (it already has a task or a pre-check outcome, for example
+// the pre-check timeout scan skipped it while this group lagged, or it does not exist), no task is written: a task
+// nobody can trace would only spend model budget on a result the bounty module ignores. The source event still
+// counts as processed.
+//
+// round is copied from the event's seq: the n-th submission of this taker on the bounty (CI-A-013 (2)); the
+// dispatcher does not interpret it.
 type aiDispatcher struct {
 	Pool  db.Beginner
 	Clock clock.Clock
 	NewID func() string
+	Log   *slog.Logger
 }
 
 // envelopeIn is the part of the domain envelope (events/schemas/envelope.v1.json) the dispatcher reads.
@@ -149,7 +162,9 @@ func (a *aiDispatcher) Handle(ctx context.Context, r kafka.Record) error {
 		ctx = logging.WithRequestID(ctx, *env.RequestID)
 	}
 	w := outbox.Writer{Producer: outbox.ProducerWorker, Clock: a.Clock}
-	return db.InTx(ctx, a.Pool, func(tx pgx.Tx) error {
+	notRecorded := false
+	err := db.InTx(ctx, a.Pool, func(tx pgx.Tx) error {
+		notRecorded = false // InTx may run the function again
 		tag, err := tx.Exec(ctx, `INSERT INTO processed_events (consumer_group, event_id) VALUES ($1, $2)
 			ON CONFLICT DO NOTHING`, groupAITaskDispatcher, env.EventID)
 		if err != nil {
@@ -158,7 +173,30 @@ func (a *aiDispatcher) Handle(ctx context.Context, r kafka.Record) error {
 		if tag.RowsAffected() == 0 {
 			return nil // already dispatched
 		}
+		if p, ok := task.Payload.(precheckRequested); ok {
+			recorded, err := bounty.RecordPrecheckTask(ctx, tx, p.SubmissionID, p.TaskID, a.Clock.Now())
+			if err != nil {
+				return err
+			}
+			if !recorded {
+				notRecorded = true
+				return nil
+			}
+		}
 		_, err = w.Write(ctx, tx, task)
 		return err
 	})
+	if err == nil && notRecorded {
+		a.logNotRecorded(ctx, task.Payload.(precheckRequested)) // after the commit: once per committed decision
+	}
+	return err
+}
+
+// logNotRecorded logs, by ids only, a bounty.submitted whose submission took no pre-check task.
+func (a *aiDispatcher) logNotRecorded(ctx context.Context, p precheckRequested) {
+	if a.Log == nil {
+		return
+	}
+	a.Log.WarnContext(ctx, "precheck task not dispatched: the submission has a task or an outcome already, or is unknown",
+		"bounty_id", p.BountyID, "submission_id", p.SubmissionID, "round", p.Round)
 }
