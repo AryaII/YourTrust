@@ -13,6 +13,7 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
 | `getHotClaims` | `GET /api/v1/claims/hot` | FR-CL-1. `gates.Optional()`: guests allowed, a token that is sent but bad → 401. `page` (default 1; not a positive integer → 400); `hot.page_size` (20) per page, `hot.top_n` (100) in all, a page past the list is empty (conventions §5). Order `hot_score DESC`, then newest. `total` = claims in the list. Redis ZSET first; Redis down, absent or the ZSET empty → `claims.hot_score` (E35). 200 `ClaimPage` |
 | `createClaim` | `POST /api/v1/claims` | `gates.Active()` (banned → 403 `ACCOUNT_BANNED`), `Idempotency-Key`. Title trimmed, 5–120 characters, no control characters; `domain` from the 9 codes; `source_url` optional (normalised with `lookup.NormalizeURL`); `via` optional, default `web` (CI-B-001). 201 `ClaimDetail` |
 | `getClaim` | `GET /api/v1/claims/{claim_id}` | `gates.Optional()`: guests allowed, a token that is sent but bad → 401. Malformed or unknown id → 404. A folded claim is shown to its author only (PRD 13 "仅作者和后台"); others get 404. 200 `ClaimDetail` |
+| `getAiSummary` | `GET /api/v1/claims/{claim_id}/ai-summary` | FR-PL-3 server side (`summary.go`). `gates.Required()` (login-only read; guest → 401). Malformed or unknown id → 404; a folded claim only for its creator (as `getClaim`). Only a caller with a credibility vote, or the creator (CI-C-003 (3)), may read it; anyone else → 403 `VOTE_REQUIRED_FOR_SUMMARY` with no summary (E58). 200 `AiSummary` when a summary of the claim's **current** `evidence_hash` is stored; otherwise one `ai.summary_requested` is written (at most one task in flight per claim) and the answer is 503 `AI_UNAVAILABLE` + `Retry-After: 10` (E57), as it is when Redis is absent or down. `Cache-Control: private, no-store`. `ClaimDetail.ai_summary_available` is true for exactly these callers |
 | `listComments` | `GET /api/v1/claims/{claim_id}/comments` | `gates.Optional()`. Visible comments, newest first (`created_at DESC, id DESC`); `page`, `page_size` (≤ 50), depth ≤ 10 000; folded comments hidden; same 404 rules as `getClaim` |
 | `bindClaimSource` | `POST /api/v1/claims/{claim_id}/sources` | FR-PL-5; contract tag `lookup`, served here because this module owns `claim_sources`. `gates.Active()` (guest → 401, E14; banned → 403). No `Idempotency-Key`: the natural key `(url_hash, claim_id)` makes it idempotent (E27). `url` required, ≤ 2048 characters, http(s), normalised with `lookup.NormalizeURL` and `lookup.strip_params`; `via` `manual`/`ai`; `candidate_rank` optional 1–5 (both checked, not stored). Unknown or malformed claim 404; folded claim 409 `CLAIM_FOLDED` for its author, 404 for others. `lookup.bind_per_hour` (20) confirms per user in any hour, the 21st is 429 `BIND_RATE_LIMITED` + `Retry-After` (E28). 200 `BindSourceResponse` (`bound` always true) |
 | `createComment` | `POST /api/v1/claims/{claim_id}/comments` | `gates.Active()`, `Idempotency-Key`. Body trimmed, 1–500 characters, `\r\n` → `\n`, line break and tab allowed, other control characters and bidi overrides/isolates refused, a body of only white space or invisible format characters (U+200B…) counts as empty. Malformed or unknown claim 404 (conventions §1); folded claim: 409 `CLAIM_FOLDED` (E34) for its author, 404 for anyone else (same as `getClaim`). AI accounts may comment. More than `ratelimit.comment_per_user_per_minute` (10) executed comments of one user in any 60 s → 429 `RATE_LIMITED` + `Retry-After` (NFR-SEC; applied inside the idempotency function, so replays never count). 201 `Comment` |
@@ -186,6 +187,25 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   by `RegisterInternal` on the group that `cmd/api/internal_api.go` puts behind `X-Internal-Token`
   (`AI_SERVICE_TOKEN`; SHA-256 digests compared with `subtle.ConstantTimeCompare`; an empty variable refuses
   everything). The module knows nothing about the token, so A's `getPrecheckInput` joins the same group.
+- **AI summary** (`summary.go`, FR-PL-3 server side, CI-D-001 (5), CI-B-013). Storage is a Redis stand-in (no table
+  in the contract): `yt:ai:summary:<claim_id>` (the stored summary with its `evidence_hash`, 7 days ±10%),
+  `yt:ai:summary:task:<claim_id>` (the claim's latest task: `task_id`, hash, state `pending|done|stale|failed`,
+  5 minutes ±10%, 1 hour after a `retryable=false` failure) and `yt:ai:task:<task_id>` → claim (for
+  `ai.task_failed`, which carries only the task id). Every change is one Lua script, so it is atomic.
+  - *Read* (`Service.AiSummary`): page cache for visibility and creator, `Votes.Mine` on the pool, then the current
+    snapshot hash (its own read transaction), then Redis. A stored summary is served only when its hash is the
+    current one, so new or folded evidence hides it at once.
+  - *Request* (`requestSummary`): `reserveTaskScript` sets a new pending record unless a task is pending or the last
+    task (done, stale or failed) was for the same hash; one of many concurrent readers wins. The winner writes
+    `ai.summary_requested` (topic `ai.tasks`, aggregate `claim`, key `claim_id`, payload `task_id`, `claim_id`,
+    `evidence_hash`) in its own transaction; if that fails, the record is released.
+  - *Results* (`SummaryResults`, used by `cmd/worker/ai_result_job.go`, group `ai-result-handler`): `Completed`
+    stores the summary only when the task is the pending one and its echoed hash equals both the task's and the
+    claim's current hash (`evidence_count` = the items of that hash); `Failed` ends the pending task. A second
+    terminal result, a replay, or a task not in flight changes nothing (`duplicate`, `unknown`). No
+    `processed_events`: the effect is in Redis, so idempotency is the task state. A Redis error while applying is
+    logged and skipped (summaries are recomputable); a PostgreSQL error is retried by the consumer. Results the job
+    has no route for yet (pre-check: A, FR-BT-5; verify, screen) are logged at WARN and committed.
 - **Cross-module**: `api.go` declares `UserDirectory` (`cmd/api` passes `account.Directory{}`) and `Votes` (`cmd/api`
   passes `claimVotes`, an adapter over `vote.Reader`); `hot.go` declares `HotVotes` (`cmd/worker` passes `hotVotes`,
   an adapter over `vote.Reader.Activity`). This module never reads `users` or `votes` itself.
@@ -236,7 +256,17 @@ change the hash, separators; 400 cases checked against `InternalError` of `api/i
 empty claim, folded evidence left out, id order, 409 on a stale hash after a body, stance or fold change, links and
 materials not hashed, 404 unknown id, folded claim served, responses validated against the YAML, pool of 2 with 12
 reads). `cmd/api`: `TestFR_PL_3_InternalToken*` (no, empty, wrong, prefix, longer, `Bearer` token → 401; unset
-variable refuses everything; the token never logged) and `TestFR_PL_3_InternalRouteMounted`.
+variable refuses everything; the token never logged) and `TestFR_PL_3_InternalRouteMounted`. The AI summary:
+unit `TestFR_PL_3_E58_WhoMaySee`, `TestFR_PL_3_SummaryCompletedSchema`; integration `TestFR_PL_3_E58_VoteRequired`
+(guest 401, stranger and liker 403 with nothing asked for, `ai_summary_available` per caller, creator allowed),
+`FoldedClaim`, `E57_RequestOnce` (one task with the current hash, outbox topic, key and payload), `ConcurrentReaders_OneTask`
+(pool of 2, 12 readers, one task), `CompletedServed` (`AiSummary` schema, folded evidence not counted, a redelivery and
+a later failure ignored), `StaleResults` (new evidence before the result, a replaced task, an unknown task, a mismatched
+echo), `NewEvidenceHidesSummary` (votes keep the hash, folding evidence changes it), `TaskFailed` (retryable and not:
+TTL, no new request for the same hash, new evidence asks at once), `E57_RedisDown` (no Redis and a dead Redis → 503
+fast, 403 still, nothing asked). `cmd/worker`: `TestFR_PL_3_Result*` (routing, other tasks skipped, malformed messages
+Permanent, Redis errors skipped and PostgreSQL errors retried, no summary text in logs) and
+`TestFR_PL_3_ResultHandlerDeliveredTwice_Integration`.
 
 `make test-fr FR=FR-PL-5`: `TestFR_PL_5_*` (unit: `ParseBind` accepted and refused bodies, the folded rule;
 integration: bind with row, event and schema, E27 repeat by the same and another user and E27 20-way race (one row,

@@ -44,6 +44,7 @@ func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.POST("/claims", g.Active(), h.createClaim)
 	r.API.GET("/claims/hot", g.Optional(), h.getHotClaims) // static segment: gin matches it before :claim_id
 	r.API.GET("/claims/:claim_id", g.Optional(), h.getClaim)
+	r.API.GET("/claims/:claim_id/ai-summary", g.Required(), h.getAiSummary) // FR-PL-3: login-only read
 	r.API.GET("/claims/:claim_id/comments", g.Optional(), h.listComments)
 	r.API.POST("/claims/:claim_id/comments", g.Active(), h.createComment)
 	r.API.GET("/claims/:claim_id/evidences", g.Optional(), h.listEvidences)
@@ -90,6 +91,30 @@ func (h *handlers) getClaim(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, d)
+}
+
+// getAiSummary: GET /claims/{claim_id}/ai-summary → 200 AiSummary for a caller who cast a credibility vote, or the
+// creator; 403 VOTE_REQUIRED_FOR_SUMMARY otherwise (E58); 503 AI_UNAVAILABLE while no summary of the current evidence
+// exists (E57). A malformed id is 404 like an unknown one (the contract has no 400 here).
+func (h *handlers) getAiSummary(c *gin.Context) {
+	claimID := c.Param("claim_id")
+	if !ids.ValidULID(claimID) {
+		httpx.WriteError(c, errNotFound)
+		return
+	}
+	ctx := c.Request.Context()
+	v, err := h.viewer(ctx)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	sum, err := h.svc.AiSummary(ctx, v, claimID)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.JSON(http.StatusOK, sum)
 }
 
 // parsePage validates page and page_size (conventions §5: page ≥ 1, page_size 1–50, default 20). Depth is capped at
