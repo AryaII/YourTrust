@@ -43,6 +43,19 @@ describe('FR-AC-1 error display by ErrorCode', () => {
     expect(errorText(e)).toContain('15 分钟');
   });
 
+  it('E57 Retry-After on 503: 0 is kept, a missing or unreadable header is undefined', () => {
+    const ai = body('AI_UNAVAILABLE', 'AI 暂时不可用');
+    expect(toUiError(ai, res(503, { 'Retry-After': '10' })).retryAfter).toBe(10);
+    expect(toUiError(ai, res(503, { 'Retry-After': '0' })).retryAfter).toBe(0);
+    expect(toUiError(ai, res(503)).retryAfter).toBeUndefined();
+    expect(toUiError(ai, res(503, { 'Retry-After': 'soon' })).retryAfter).toBeUndefined();
+    expect(toUiError(ai, res(503, { 'Retry-After': '-1' })).retryAfter).toBeUndefined();
+    // 0 on a 429 shows the message without a wait time.
+    expect(errorText(toUiError(body('RATE_LIMITED', '请求过于频繁'), res(429, { 'Retry-After': '0' })))).toBe(
+      '请求过于频繁',
+    );
+  });
+
   it('E41 ACCOUNT_BANNED keeps the server text', () => {
     const e = toUiError(body('ACCOUNT_BANNED', '账号已被封禁'), res(403));
     expect(e.code).toBe('ACCOUNT_BANNED');

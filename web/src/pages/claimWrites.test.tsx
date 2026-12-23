@@ -1,5 +1,5 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
 import { CLAIM_ID, comment, detail, evidence, page } from '../test/claims';
 import { apiError, json, mockFetch, tokenPair, USER, type Call, type Handler } from '../test/fetchMock';
@@ -769,5 +769,88 @@ describe('FR-PL-3 AI summary only after a credibility vote', { timeout: 20_000 }
     expect(screen.getByTestId('credibility-bar')).toBeInTheDocument();
     expect(await screen.findByText('证据说明 1')).toBeInTheDocument();
     expect(btn(screen.getByTestId('vote-buttons'), NOT_CREDIBLE)).toBeEnabled();
+  });
+});
+
+/**
+ * CI-B-013 (2): the retries of the summary drive the clock instead of sleeping. Timers still run with real time
+ * (shouldAdvanceTime, so findBy* keep polling), and `tick` jumps ahead at once; the checks keep at least 500 ms
+ * between a jump and the moment the next request is due, for the real time a slow runner adds.
+ */
+describe('FR-PL-3 AI summary retries while it is being made', { timeout: 20_000 }, () => {
+  afterEach(() => vi.useRealTimers());
+
+  function clock() {
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+    return async (ms: number) => {
+      await act(() => vi.advanceTimersByTimeAsync(ms));
+    };
+  }
+  const making = (seconds: string) =>
+    apiError(503, 'AI_UNAVAILABLE', 'AI 暂时不可用', {}, { 'Retry-After': seconds });
+  const reads = (m: { to: (method: string, path: string) => Call[] }) =>
+    m.to('GET', `/api/v1/claims/${CLAIM_ID}/ai-summary`).length;
+
+  it('E57 503 with Retry-After: 「生成中」, asked again after Retry-After seconds, then the summary', async () => {
+    const m = signedIn(
+      claimPage(VOTED, { [SUMMARY]: [() => making('3'), () => making('3'), () => json(200, SUMMARY_BODY)] }),
+    );
+    const tick = clock();
+    renderApp(PATH);
+    expect(await screen.findByTestId('ai-generating')).toHaveTextContent('生成中');
+    expect(reads(m)).toBe(1);
+    await tick(2000);
+    expect(reads(m)).toBe(1);
+    await tick(1500);
+    await waitFor(() => expect(reads(m)).toBe(2));
+    expect(screen.getByTestId('ai-generating')).toBeInTheDocument();
+    await tick(3500);
+    expect(await screen.findByText(SUMMARY_BODY.summary)).toBeInTheDocument();
+    expect(reads(m)).toBe(3);
+    expect(screen.queryByTestId('ai-generating')).toBeNull();
+    expect(screen.queryByTestId('ai-unavailable')).toBeNull();
+  });
+
+  it('E57 at most 5 retries, never more often than once a second (Retry-After: 0); then 「AI 暂不可用」 and 重试 starts again', async () => {
+    const m = signedIn(claimPage(VOTED, { [SUMMARY]: () => making('0') }));
+    const tick = clock();
+    renderApp(PATH);
+    await screen.findByTestId('ai-generating');
+    expect(reads(m)).toBe(1);
+    for (let n = 1; n <= 5; n++) {
+      await tick(400);
+      expect(reads(m)).toBe(n); // not before a second has passed
+      await tick(700);
+      await waitFor(() => expect(reads(m)).toBe(n + 1));
+    }
+    const card = await screen.findByTestId('ai-unavailable');
+    expect(card).toHaveTextContent('AI 暂不可用');
+    await tick(60_000);
+    expect(reads(m)).toBe(6); // 1 request + 5 retries, then nothing on its own
+    // The rest of the page works as usual.
+    expect(btn(screen.getByTestId('vote-buttons'), NOT_CREDIBLE)).toBeEnabled();
+    fireEvent.click(within(card).getByRole('button', { name: /重\s*试/ }));
+    await waitFor(() => expect(reads(m)).toBe(7));
+    expect(await screen.findByTestId('ai-generating')).toBeInTheDocument();
+  });
+
+  it('E57 503 without Retry-After (model down): no automatic retry; 重试 asks again', async () => {
+    const m = signedIn(
+      claimPage(VOTED, {
+        [SUMMARY]: [() => apiError(503, 'AI_UNAVAILABLE', 'AI 暂时不可用'), () => json(200, SUMMARY_BODY)],
+      }),
+    );
+    const tick = clock();
+    renderApp(PATH);
+    const card = await screen.findByTestId('ai-unavailable');
+    expect(screen.queryByTestId('ai-generating')).toBeNull();
+    await tick(60_000);
+    expect(reads(m)).toBe(1);
+    fireEvent.click(within(card).getByRole('button', { name: /重\s*试/ }));
+    expect(await screen.findByText(SUMMARY_BODY.summary)).toBeInTheDocument();
+    expect(reads(m)).toBe(2);
   });
 });

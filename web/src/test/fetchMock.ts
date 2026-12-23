@@ -23,8 +23,14 @@ export function json(status: number, body: unknown, headers: Record<string, stri
   });
 }
 
-export function apiError(status: number, code: string, message: string, extra: Record<string, unknown> = {}) {
-  return json(status, { code, message, request_id: 'req-test', ...extra });
+export function apiError(
+  status: number,
+  code: string,
+  message: string,
+  extra: Record<string, unknown> = {},
+  headers: Record<string, string> = {},
+) {
+  return json(status, { code, message, request_id: 'req-test', ...extra }, headers);
 }
 
 export function mockFetch(handlers: Record<string, Handler | Handler[]>) {
