@@ -28,7 +28,10 @@ export function credibilityPercent(s: ClaimStats): { credible: number; notCredib
  */
 export function likePercent(s: ClaimStats): number | null {
   if (s.participant_count <= 0) return null;
-  return Math.min(100, Math.round((s.like_count * 100) / s.participant_count));
+  if (s.like_count <= 0) return 0;
+  if (s.like_count >= s.participant_count) return 100;
+  // Some but not all liked: never show 0% next to 「1 人喜欢」 nor 100% while someone did not like it.
+  return Math.min(99, Math.max(1, Math.round((s.like_count * 100) / s.participant_count)));
 }
 
 /** Length in characters (code points), as JSON Schema `maxLength` counts. */

@@ -166,7 +166,7 @@ describe('FR-CL-3 claim page', () => {
     expect(like.textContent).not.toMatch(/%|\d/);
   });
 
-  it('like % is like_count ÷ participant_count, rounded; none without participants; credibility counts never enter it', () => {
+  it('like % is like_count ÷ participant_count, rounded; none without participants; the credibility counts are not read', () => {
     const base = { credible_count: 0, not_credible_count: 0, like_count: 12, participant_count: 50 };
     expect(likePercent(base)).toBe(24);
     expect(likePercent({ ...base, like_count: 1, participant_count: 3 })).toBe(33);
@@ -174,6 +174,14 @@ describe('FR-CL-3 claim page', () => {
     expect(likePercent({ ...base, like_count: 0, participant_count: 0 })).toBeNull();
     // A credibility vote by someone who already liked changes no like input: the like bar stays put.
     expect(likePercent({ ...base, credible_count: 40, not_credible_count: 9 })).toBe(24);
+    // A new person's first credibility vote raises the base, so the like % falls: the owner's chosen base.
+    expect(likePercent({ ...base, credible_count: 1, participant_count: 51 })).toBe(24);
+    expect(likePercent({ ...base, like_count: 1, participant_count: 2 })).toBe(50);
+    expect(likePercent({ ...base, like_count: 1, participant_count: 3 })).toBe(33);
+    // Some but not all liked: 1..99, so the % never contradicts the count beside it.
+    expect(likePercent({ ...base, like_count: 1, participant_count: 300 })).toBe(1);
+    expect(likePercent({ ...base, like_count: 199, participant_count: 200 })).toBe(99);
+    expect(likePercent({ ...base, like_count: 200, participant_count: 200 })).toBe(100);
     // Never above 100, even if a stale cached count were inconsistent.
     expect(likePercent({ ...base, like_count: 7, participant_count: 4 })).toBe(100);
   });
