@@ -30,6 +30,9 @@ type Config struct {
 	JWTSecret       string        // YT_JWT_SECRET: HS256 key of the access token (secret, never logged)
 	GatewaySecret   string        // YT_GATEWAY_SECRET: HMAC key of the mock payment gateway callback (secret, never logged)
 	MockGatewayURL  string        // YT_MOCK_GATEWAY_URL: base of TopupOrder.pay_url (the mock gateway page)
+	// AIServiceToken is AI_SERVICE_TOKEN, the X-Internal-Token shared with ai-service (api/internal.openapi.yaml,
+	// CI-B-012 (3)); secret, never logged. Empty is allowed and means every /internal/ai request is refused.
+	AIServiceToken string
 	// MockGateway serves the mock payment page (CI-C-004 (1)). Fail closed: only YT_ENV exactly "dev" or "ci" turns
 	// it on; an unset, empty or unknown YT_ENV counts as production, even though Env then defaults to "dev".
 	MockGateway bool
@@ -66,6 +69,7 @@ func load(svc string, get func(string) string) (Config, error) {
 		JWTSecret:      get("YT_JWT_SECRET"),
 		GatewaySecret:  get("YT_GATEWAY_SECRET"),
 		MockGatewayURL: def(get("YT_MOCK_GATEWAY_URL"), DefaultMockGatewayURL),
+		AIServiceToken: get("AI_SERVICE_TOKEN"),
 		MockGateway:    MockGatewayEnvs[get("YT_ENV")],
 	}
 	var err error

@@ -62,7 +62,8 @@ func lockForTransition(ctx context.Context, tx pgx.Tx, id string) (bountydb.Boun
 //
 //  1. look the rule up; a pair not in the table → 409 ILLEGAL_STATE_TRANSITION, nothing written;
 //  2. conditional UPDATE on (status, version), version+1, hold_state released/consumed when the rule ends the hold,
-//     taker_id set to actorID by B2 (take) and kept otherwise (B8 is refused until FR-BT-5);
+//     taker_id set to actorID by B2 (take), cleared by B8 (reopen) and kept otherwise; B7 and B8 also count the
+//     failed pre-check (pre_check_count + 1) and B8 appends the old taker to excluded_taker_ids;
 //  3. bounty_events row (who, when, from, to, reason);
 //  4. the rule's ledger postings with their deterministic keys (P-RELEASE skipped when hold_state is 'none');
 //  5. bounty.status_changed outbox row.
@@ -107,9 +108,9 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Tri
 		return bountydb.Bounty{}, err
 	}
 
-	// taker_id: B2 sets it to the actor; B8 (reopen) must clear it and append the old taker to excluded_taker_ids,
-	// which ships with FR-BT-5 (M3), so it is refused here rather than reopening with the old taker still set (the
-	// database allows an open row with a taker). Every other rule keeps it.
+	// taker_id: B2 sets it to the actor; B8 (reopen, E61) clears it and appends the old taker to excluded_taker_ids
+	// below. Every other rule keeps it. B7 and B8 split the pre-check failures on pre_check_count (failures so far):
+	// B7 only while it is below PrecheckReturns, B8 only from there on (docs/state-machines.md §1 guards).
 	taker := b.TakerID
 	switch t {
 	case TrigTake:
@@ -117,8 +118,18 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Tri
 			return bountydb.Bounty{}, fmt.Errorf("transition %s %s: take without a taker", rule.ID, b.ID)
 		}
 		taker = actorID
+	case TrigPrecheckFailed:
+		if b.PreCheckCount >= PrecheckReturns {
+			return bountydb.Bounty{}, yterr.ErrIllegalState
+		}
 	case TrigPrecheckFailedFinal:
-		return bountydb.Bounty{}, fmt.Errorf("transition %s %s: reopen (taker reset) not implemented before FR-BT-5", rule.ID, b.ID)
+		if b.PreCheckCount < PrecheckReturns {
+			return bountydb.Bounty{}, yterr.ErrIllegalState
+		}
+		if b.TakerID == nil {
+			return bountydb.Bounty{}, fmt.Errorf("transition %s %s: reopen without a taker", rule.ID, b.ID)
+		}
+		taker = nil
 	}
 
 	cols, err := ruleColumns(b, rule, now, eff)
@@ -140,6 +151,25 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Tri
 	}
 	if err != nil {
 		return bountydb.Bounty{}, fmt.Errorf("transition %s %s: %w", rule.ID, b.ID, err)
+	}
+
+	if t == TrigPrecheckFailed || t == TrigPrecheckFailedFinal { // pre_check_count + 1; B8 also excludes the old taker
+		final := t == TrigPrecheckFailedFinal
+		old := ""
+		if final {
+			old = *b.TakerID
+		}
+		n, err := q.RecordPrecheckFailure(ctx, bountydb.RecordPrecheckFailureParams{ID: b.ID, Exclude: final, OldTaker: old})
+		if err != nil {
+			return bountydb.Bounty{}, fmt.Errorf("transition %s %s: precheck failure: %w", rule.ID, b.ID, err)
+		}
+		if n != 1 {
+			return bountydb.Bounty{}, fmt.Errorf("transition %s %s: precheck failure: %d rows updated", rule.ID, b.ID, n)
+		}
+		nb.PreCheckCount++
+		if final {
+			nb.ExcludedTakerIds = append(append([]string(nil), nb.ExcludedTakerIds...), old)
+		}
 	}
 
 	fromStr := string(from)

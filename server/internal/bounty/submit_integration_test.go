@@ -260,7 +260,7 @@ func TestFR_BT_4_SubmitIllegalStates_Integration(t *testing.T) {
 	h.requireSubmitRefused(h.submit(taker, newKey(), id, validSubmission()), http.StatusConflict, oapi.ILLEGALSTATETRANSITION, id, poster, taker, before)
 }
 
-// After a pre-check return (B7, driven by the domain function until FR-BT-5), the next submission is seq 2 and the
+// After a pre-check return (B7, driven here by the transition function), the next submission is seq 2 and the
 // count follows; the first row stays.
 func TestFR_BT_4_ResubmitAfterReturn_Integration(t *testing.T) {
 	h := newHarness(t)

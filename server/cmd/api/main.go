@@ -144,11 +144,20 @@ const MinSecretBytes = 32
 
 // checkSecrets refuses to start with a missing or short secret. Without them every login-only endpoint would answer
 // 401 and every top-up callback 500; a short key is guessable. Only names and lengths are reported, never values.
+// AI_SERVICE_TOKEN may be empty (every internal request is then refused), but when it is set it must be as long as
+// the others (CI-B-012 (3)).
 func checkSecrets(cfg config.Config) error {
 	var bad []string
-	for _, s := range []struct{ name, val string }{
-		{"YT_JWT_SECRET", cfg.JWTSecret}, {"YT_GATEWAY_SECRET", cfg.GatewaySecret},
+	for _, s := range []struct {
+		name, val string
+		optional  bool
+	}{
+		{"YT_JWT_SECRET", cfg.JWTSecret, false}, {"YT_GATEWAY_SECRET", cfg.GatewaySecret, false},
+		{"AI_SERVICE_TOKEN", cfg.AIServiceToken, true},
 	} {
+		if s.optional && s.val == "" {
+			continue
+		}
 		if len(s.val) < MinSecretBytes {
 			bad = append(bad, fmt.Sprintf("%s (%d bytes)", s.name, len(s.val)))
 		}
@@ -177,7 +186,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		"redis":    func(ctx context.Context) error { return ytredis.Ping(ctx, rdb) },
 		"kafka":    func(ctx context.Context) error { return kafka.Ping(ctx, cfg.KafkaBrokers) },
 	})
-	mountAll(e, cfg, internalToken(), pool, rdb, ns.NS(cfg.NS), clock.Real{}, log)
+	mountAll(e, cfg, pool, rdb, ns.NS(cfg.NS), clock.Real{}, log)
 
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: e, ReadHeaderTimeout: cfg.ReadyTimeout * 5}
 	errc := make(chan error, 1)
