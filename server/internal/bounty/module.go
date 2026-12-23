@@ -37,7 +37,7 @@ func NewService(d Deps) *Service {
 		mats = NoMaterials{}
 	}
 	return &Service{
-		Materials: mats, Poster: ledger.NewPoster(d.Clock, outbox.ProducerServer), Params: params.New(d.Pool, d.Clock), Clock: d.Clock,
+		Materials: mats, Log: d.Log, Poster: ledger.NewPoster(d.Clock, outbox.ProducerServer), Params: params.New(d.Pool, d.Clock), Clock: d.Clock,
 		Out: outbox.Writer{Producer: outbox.ProducerServer, Clock: d.Clock}, Dir: d.Directory,
 	}
 }

@@ -254,6 +254,10 @@ func (s *Service) verifyMaterials(ctx context.Context, callerID string, evidence
 		}
 		mats, err := s.Materials.Verify(ctx, callerID, *ev.MaterialKeys)
 		if err != nil {
+			if errors.Is(err, ErrMaterialsUnavailable) {
+				// the client sees only a 400; keep the store's cause for the operator (no keys, no bodies)
+				s.warn(ctx, "bounty materials: object store unavailable", "err", err.Error())
+			}
 			return nil, materialError(i, err)
 		}
 		if len(mats) != len(*ev.MaterialKeys) {
@@ -280,6 +284,23 @@ func materialError(i int, err error) error {
 	return fmt.Errorf("verify materials of item %d: %w", i, err)
 }
 
+// submitAllowed is steps 2–5 of Submit on row b.
+func submitAllowed(b bountydb.Bounty, cfg SubmitConfig, callerID string, now time.Time) error {
+	if b.TakerID == nil || *b.TakerID != callerID {
+		return yterr.ErrForbidden
+	}
+	if Status(b.Status) != StatusInProgress {
+		return yterr.ErrIllegalState
+	}
+	if now.After(b.Deadline) { // B5: now ≤ deadline (both ends inclusive)
+		return errDeadlinePassed
+	}
+	if int64(b.SubmissionCount) >= cfg.maxSubmissions {
+		return yterr.ErrIllegalState
+	}
+	return nil
+}
+
 // Submit is B5 (FR-BT-4, E52, E53): the taker submits evidence. One transaction (the idempotency one), in this order:
 //
 //  1. lock the bounty row (unknown or malformed id → 404);
@@ -294,8 +315,23 @@ func materialError(i int, err error) error {
 // in has been validated by ParseSubmit (E52) before the transaction. Every refusal returns before anything is
 // written; an error after step 6 rolls back the whole transaction.
 func (s *Service) Submit(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, callerID, bountyID string, in SubmitInput, now time.Time) (oapi.BountyStatusResult, error) {
-	// The material keys are checked against the object store before the bounty row is locked (network I/O, no pool
-	// connection): a key that is not the caller's usable object → 400, nothing written.
+	// Steps 1–5 run first on an unlocked read, so 404, 403 and 409 keep their precedence over a refused material and
+	// a refused request costs no object-store round trip. Then the material keys are checked against the object
+	// store before the row is locked (network I/O, no pool connection): a key that is not the caller's usable
+	// object → 400, nothing written. Under the lock steps 1–5 are checked again (the row may have moved meanwhile).
+	if !ids.ValidULID(bountyID) {
+		return oapi.BountyStatusResult{}, yterr.ErrNotFound
+	}
+	peek, err := bountydb.New(tx).GetBounty(ctx, bountyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return oapi.BountyStatusResult{}, yterr.ErrNotFound
+	}
+	if err != nil {
+		return oapi.BountyStatusResult{}, fmt.Errorf("get bounty: %w", err)
+	}
+	if err := submitAllowed(peek, cfg, callerID, now); err != nil {
+		return oapi.BountyStatusResult{}, err
+	}
 	stored, err := s.verifyMaterials(ctx, callerID, in.Evidence)
 	if err != nil {
 		return oapi.BountyStatusResult{}, err
@@ -304,17 +340,8 @@ func (s *Service) Submit(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, calle
 	if err != nil {
 		return oapi.BountyStatusResult{}, err
 	}
-	if b.TakerID == nil || *b.TakerID != callerID {
-		return oapi.BountyStatusResult{}, yterr.ErrForbidden
-	}
-	if Status(b.Status) != StatusInProgress {
-		return oapi.BountyStatusResult{}, yterr.ErrIllegalState
-	}
-	if now.After(b.Deadline) { // B5: now ≤ deadline (both ends inclusive)
-		return oapi.BountyStatusResult{}, errDeadlinePassed
-	}
-	if int64(b.SubmissionCount) >= cfg.maxSubmissions {
-		return oapi.BountyStatusResult{}, yterr.ErrIllegalState
+	if err := submitAllowed(b, cfg, callerID, now); err != nil {
+		return oapi.BountyStatusResult{}, err
 	}
 	refs, err := json.Marshal(stored)
 	if err != nil {

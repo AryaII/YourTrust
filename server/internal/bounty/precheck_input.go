@@ -94,7 +94,8 @@ func LoadPrecheckInput(ctx context.Context, q bountydb.DBTX, submissionID string
 	if err != nil {
 		return PrecheckInput{}, fmt.Errorf("precheck input: %w", err)
 	}
-	// evidence_refs holds the SubmissionEvidence list exactly as ParseSubmit validated it (Submit).
+	// evidence_refs holds the storedEvidence list Submit wrote: the items as ParseSubmit validated them plus
+	// material_meta, which this decoding ignores (only the number of material keys goes to the AI).
 	var refs []oapi.SubmissionEvidence
 	if err := json.Unmarshal(row.EvidenceRefs, &refs); err != nil {
 		return PrecheckInput{}, fmt.Errorf("precheck input %s: evidence_refs: %w", submissionID, err)

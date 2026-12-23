@@ -90,7 +90,7 @@ func (s *Service) Get(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, callerID
 		if d.MyRole == oapi.BountyDetailMyRoleTaker && sub.TakerID != callerID {
 			continue
 		}
-		out, err := submissionOf(ctx, sub, s.Materials)
+		out, err := s.submissionOf(ctx, sub)
 		if err != nil {
 			return oapi.BountyDetail{}, err
 		}
@@ -107,16 +107,18 @@ func alloc[T any](_ *T) *T { return new(T) }
 // evidence_refs holds the storedEvidence list as Submit stored it: each item with material keys gets materials, one
 // MaterialRef per key in the same order, with a download link signed now (CI-C-005 (1)); mats signs locally, so this
 // takes no second connection inside the read transaction. An item stored before the material metadata existed has
-// no materials. The pre-check reasons are ai_precheck_result.reasons (written by the FR-BT-5 result handler), []
+// no materials. When a link cannot be signed (object store unconfigured or broken) that item is shown without
+// materials and the cause is logged at WARN: the page, its actions and the other items still load (architecture
+// 11.3, degrade). The pre-check reasons are ai_precheck_result.reasons (written by the FR-BT-5 result handler), []
 // until then.
-func submissionOf(ctx context.Context, s bountydb.BountySubmission, mats Materials) (oapi.Submission, error) {
+func (s *Service) submissionOf(ctx context.Context, row bountydb.BountySubmission) (oapi.Submission, error) {
 	out := oapi.Submission{
-		Id: s.ID, Seq: int(s.Seq), Note: s.Note, PrecheckStatus: oapi.SubmissionPrecheckStatus(s.PrecheckStatus),
-		PrecheckReasons: []string{}, CreatedAt: s.CreatedAt.UTC(),
+		Id: row.ID, Seq: int(row.Seq), Note: row.Note, PrecheckStatus: oapi.SubmissionPrecheckStatus(row.PrecheckStatus),
+		PrecheckReasons: []string{}, CreatedAt: row.CreatedAt.UTC(),
 	}
 	var stored []storedEvidence
-	if err := json.Unmarshal(s.EvidenceRefs, &stored); err != nil {
-		return oapi.Submission{}, fmt.Errorf("submission %s: evidence_refs: %w", s.ID, err)
+	if err := json.Unmarshal(row.EvidenceRefs, &stored); err != nil {
+		return oapi.Submission{}, fmt.Errorf("submission %s: evidence_refs: %w", row.ID, err)
 	}
 	out.Evidence = make([]oapi.SubmissionEvidence, 0, len(stored))
 	for i, st := range stored {
@@ -125,26 +127,31 @@ func submissionOf(ctx context.Context, s bountydb.BountySubmission, mats Materia
 		if ev.MaterialKeys != nil && len(st.MaterialMeta) > 0 {
 			keys := *ev.MaterialKeys
 			if len(keys) != len(st.MaterialMeta) {
-				return oapi.Submission{}, fmt.Errorf("submission %s item %d: %d keys, %d materials", s.ID, i, len(keys), len(st.MaterialMeta))
+				return oapi.Submission{}, fmt.Errorf("submission %s item %d: %d keys, %d materials", row.ID, i, len(keys), len(st.MaterialMeta))
 			}
 			refs := make([]oapi.MaterialRef, 0, len(keys))
 			for j, m := range st.MaterialMeta {
-				u, err := mats.DownloadURL(ctx, keys[j])
+				u, err := s.Materials.DownloadURL(ctx, keys[j])
 				if err != nil {
-					return oapi.Submission{}, fmt.Errorf("submission %s item %d: material download url: %w", s.ID, i, err)
+					s.warn(ctx, "bounty materials: download link not signed, item shown without materials",
+						"submission_id", row.ID, "item", i, "err", err.Error())
+					refs = nil
+					break
 				}
 				refs = append(refs, oapi.MaterialRef{Id: m.ID, Mime: m.Mime, SizeBytes: int(m.Size), DownloadUrl: u})
 			}
-			ev.Materials = &refs
+			if refs != nil {
+				ev.Materials = &refs
+			}
 		}
 		out.Evidence = append(out.Evidence, ev)
 	}
-	if len(s.AiPrecheckResult) > 0 {
+	if len(row.AiPrecheckResult) > 0 {
 		var r struct {
 			Reasons []string `json:"reasons"`
 		}
-		if err := json.Unmarshal(s.AiPrecheckResult, &r); err != nil {
-			return oapi.Submission{}, fmt.Errorf("submission %s: ai_precheck_result: %w", s.ID, err)
+		if err := json.Unmarshal(row.AiPrecheckResult, &r); err != nil {
+			return oapi.Submission{}, fmt.Errorf("submission %s: ai_precheck_result: %w", row.ID, err)
 		}
 		if r.Reasons != nil {
 			out.PrecheckReasons = r.Reasons

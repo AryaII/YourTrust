@@ -90,10 +90,15 @@ time → 409 `BOUNTY_DEADLINE_PASSED` (E53; `now == deadline` is accepted, B5 sa
 pending`) → `submission_count + 1` → outbox `bounty.submitted {bounty_id, submission_id, seq}`; the
 `ai-task-dispatcher` turns it into `ai.precheck_requested` (`events/topics.yaml`; owner open, CI-A-004). Material keys
 are checked for shape by `ParseSubmit`, then against the object store before the row is locked (`Materials.Verify`
-as the caller, CI-A-004 (4)): a key that is not the taker's usable object → 400 on `evidence[i].material_keys` (rule
+as the caller, CI-A-004 (4)), and only after an unlocked read of the row passed the 404/403/409 checks above (they are
+repeated under the lock), so those answers keep their precedence and a refused request costs no object-store call.
+A replay returns the stored answer without asking the store. A key that is not the taker's usable object → 400 on `evidence[i].material_keys` (rule
 `material_key`); no object store or the store down → 400, rule `unavailable` (submit with a source link instead).
 `evidence_refs` stores each item with `material_meta` (`id` minted at submit, `mime`, `size_bytes`, in key order),
-which `getBounty` turns into `materials`.
+which `getBounty` turns into `materials`. Unlike claim evidence (`uq_evidence_materials_object_key`, CI-B-006 (5)),
+there is no one-use rule for an object here: the keys live only in this JSON, so a taker may attach the same own
+upload to several submissions (ownership is still checked by `Verify`). The store's cause of an `unavailable` is
+logged at WARN (no keys).
 
 **Materials interface.** `Materials` (in `api.go`: `Verify`, `DownloadURL`) is this module's view of claim's object
 store; `cmd/api/materials.go` adapts `claim.MaterialVerifier` to it (`bountyMaterials`), so bounty never imports claim.
@@ -191,8 +196,9 @@ malformed id: 404. The body reuses `detail()`, the builder publish already uses.
 - **Materials** (CI-C-005 (1)): for the poster and the taker, each evidence item with `material_keys` gets `materials`,
   one `MaterialRef` per key in the same order, with a `download_url` signed at read time and valid 15 minutes
   (`Materials.DownloadURL`, local signing, no network and no second connection inside the transaction). Nobody else
-  gets submissions at all. Items stored before `material_meta` existed show their keys without `materials`; a stored
-  material that cannot be signed (object store unconfigured) fails the read with 500.
+  gets submissions at all. Items stored before `material_meta` existed show their keys without `materials`; an item
+  whose links cannot be signed (object store unconfigured) is shown without `materials` and logged at WARN, and the
+  rest of the page loads (degrade, architecture 11.3).
 - **`allowed_actions`** (`viewerActions`): the state table's actions for the role, minus what the action endpoint would
   refuse now: `take` only before the deadline, not for an excluded taker and not on a `mode=ai` bounty; `submit` not
   after the deadline and below the limit; `reject` only before `due_at`. `request_arbitration` (M7) and `rate` (M5) are

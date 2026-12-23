@@ -197,6 +197,32 @@ func TestFR_BT_4_E52_MaterialRefused_Integration(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }
 
+// The object store is asked only after 404, 403 and 409 have passed: with a store that refuses everything, a
+// non-taker still gets 403, an unknown bounty 404, a late submit 409 BOUNTY_DEADLINE_PASSED, a wrong status 409, and
+// the store is never called for any of them.
+func TestFR_BT_4_MaterialCheckPrecedence_Integration(t *testing.T) {
+	h := newHarness(t)
+	h.clk.Set(pastBase())
+	poster, taker, id := h.inProgress(10)
+	_, takerB, late := h.inProgress(10)
+	_, takerC, moved := h.inProgress(10)
+	_, err := h.pool.Exec(context.Background(), `UPDATE bounties SET status='ai_precheck' WHERE id=$1`, moved)
+	require.NoError(t, err)
+	h.mats.err = ErrMaterialsUnavailable
+
+	assert.Equal(t, http.StatusForbidden, h.submit(poster, newKey(), id, validSubmission()).Code)
+	assert.Equal(t, http.StatusForbidden, h.submit(h.user(), newKey(), id, validSubmission()).Code)
+	assert.Equal(t, http.StatusNotFound, h.submit(taker, newKey(), ids.NewULID(), validSubmission()).Code)
+	w := h.submit(takerC, newKey(), moved, validSubmission())
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.Equal(t, string(oapi.ILLEGALSTATETRANSITION), errCode(t, w))
+	h.clk.Set(h.deadlineOf(late).Add(time.Second))
+	w = h.submit(takerB, newKey(), late, validSubmission())
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.Equal(t, string(oapi.BOUNTYDEADLINEPASSED), errCode(t, w))
+	assert.Empty(t, h.mats.calls, "no object-store call for a request refused earlier")
+}
+
 // E53: by server time, a submit at exactly the deadline is accepted (B5: now ≤ deadline) and one a second later is
 // refused with 409 BOUNTY_DEADLINE_PASSED, writing nothing; the deadline scan then refunds that bounty (B6).
 func TestFR_BT_4_E53_SubmitAfterDeadline_Integration(t *testing.T) {
@@ -258,12 +284,16 @@ func TestFR_BT_4_SubmitReplay_Integration(t *testing.T) {
 		first := h.submit(taker, key, id, validSubmission())
 		require.Equal(t, http.StatusOK, first.Code, first.Body.String())
 		after := h.subSnap(id, poster, taker)
+		// a replay returns the stored answer without asking the object store again, even when it is down now
+		h.mats.err = ErrMaterialsUnavailable
+		calls := len(h.mats.calls)
 		for i := 0; i < 3; i++ {
 			again := h.submit(taker, key, id, validSubmission())
 			require.Equal(t, http.StatusOK, again.Code, again.Body.String())
 			assert.JSONEq(t, first.Body.String(), again.Body.String())
 			assert.Equal(t, "true", again.Header().Get(idempotency.HeaderReplayed))
 		}
+		assert.Len(t, h.mats.calls, calls, "replay does not verify materials again")
 		assert.Equal(t, after, h.subSnap(id, poster, taker), "replay changes nothing (redis=%v)", withRedis)
 		assert.EqualValues(t, 1, after.submissions)
 		h.requireSubmitRefused(h.submit(taker, newKey(), id, validSubmission()), http.StatusConflict, oapi.ILLEGALSTATETRANSITION, id, poster, taker, after)

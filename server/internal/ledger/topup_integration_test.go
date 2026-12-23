@@ -74,7 +74,6 @@ func TestFR_AC_3_TopupCreditsAvailable(t *testing.T) {
 	requireLedgerInvariants(t, h.pool)
 }
 
-// E42: amount not an integer or outside 10–5000 yuan → 400 VALIDATION_FAILED, no order created.
 // getWallet returns bounty_fees from config_params (CI-C-004 (4)): publish_fee = bounty.publish_fee, and
 // compensation_percent = the sum of the three arbitration.compensation_pct_* shares (1 and 10 + 9 + 1 = 20 by the
 // seed), for a user without accounts too.
@@ -94,6 +93,7 @@ func TestFR_AC_3_WalletBountyFees(t *testing.T) {
 	require.Equal(t, map[string]any{"publish_fee": float64(fee), "compensation_percent": float64(pct)}, wal["bounty_fees"])
 }
 
+// E42: amount not an integer or outside 10–5000 yuan → 400 VALIDATION_FAILED, no order created.
 func TestFR_AC_3_E42_AmountOutOfRangeOrNotInteger(t *testing.T) {
 	h := newHarness(t)
 	u := h.user()

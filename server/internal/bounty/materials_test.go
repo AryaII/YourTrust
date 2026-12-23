@@ -107,7 +107,7 @@ func TestFR_BT_6_SubmissionMaterials(t *testing.T) {
 		                 {"id":"01HZZZZZZZZZZZZZZZZZZZZZZ2","mime":"application/pdf","size_bytes":9}]},
 		{"stance":"refute","body":"old","material_keys":["k/old"]}]`
 	row := bountydb.BountySubmission{ID: "S", EvidenceRefs: []byte(refs)}
-	sub, err := submissionOf(context.Background(), row, &fakeMaterials{})
+	sub, err := (&Service{Materials: &fakeMaterials{}}).submissionOf(context.Background(), row)
 	require.NoError(t, err)
 	require.Len(t, sub.Evidence, 2)
 	require.NotNil(t, sub.Evidence[0].Materials)
@@ -118,8 +118,13 @@ func TestFR_BT_6_SubmissionMaterials(t *testing.T) {
 	assert.Nil(t, sub.Evidence[1].Materials)
 	assert.Equal(t, []string{"k/old"}, *sub.Evidence[1].MaterialKeys)
 
-	_, err = submissionOf(context.Background(), row, NoMaterials{})
-	assert.ErrorIs(t, err, ErrMaterialsUnavailable, "a stored material that cannot be linked fails the read")
+	// degrade: a link that cannot be signed drops that item's materials only; the rest of the submission loads
+	sub, err = (&Service{Materials: NoMaterials{}}).submissionOf(context.Background(), row)
+	require.NoError(t, err)
+	require.Len(t, sub.Evidence, 2)
+	assert.Nil(t, sub.Evidence[0].Materials)
+	assert.Equal(t, []string{"k/1", "k/22"}, *sub.Evidence[0].MaterialKeys)
+	assert.Equal(t, "b", sub.Evidence[0].Body)
 }
 
 // Wallet.bounty_fees (module ledger) reads the same config_params keys that publishing (B1) charges by.
