@@ -105,7 +105,7 @@ only after the compose line of CI-D-005; until then check (2) fails with `('pend
 
 The same script also runs without Docker, against the middleware of one namespace (how a3 ran it on 2026-12-24,
 `7 passed, 0 failed`, the evidence of FR-BT-5 and FR-PL-3 in `docs/features.json`): build `server/cmd/api` and
-`server/cmd/worker`, run `api migrate up`, then start three processes with the namespace's `YT_*` settings plus
+`server/cmd/worker`, run `api migrate up` from `server/` (or set `YT_MIGRATIONS_DIR`), then start three processes with the namespace's `YT_*` settings plus
 `YT_ENV=dev`, one random `AI_SERVICE_TOKEN` shared by api and ai-service, and a random `YT_JWT_SECRET`: `api serve`
 with `YT_HTTP_ADDR=127.0.0.1:18080`, the worker with `YT_HTTP_ADDR=127.0.0.1:18081`, and
 `.venv/bin/python -m uvicorn --factory yt_ai.main:app_from_env --port 18000` with

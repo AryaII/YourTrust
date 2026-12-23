@@ -141,8 +141,7 @@
           "test_fr_pl_3_e58_no_route_returns_a_summary",
           "test_fr_pl_3_e2e_evidence_snapshot_from_the_real_route",
           "test_fr_pl_3_e2e_summary_after_vote_through_kafka",
-          "test_fr_pl_3_e2e_claim_without_evidence_is_an_empty_snapshot",
-          "all 72 Go TestFR_BT_5_*/TestFR_PL_3_* pass with -tags integration (0 skipped); 386 Python test_fr_bt_5_*/test_fr_pl_3_* pass; tests/test_e2e_stack.py: 7 passed, 0 failed"
+          "test_fr_pl_3_e2e_claim_without_evidence_is_an_empty_snapshot"
         ],
         "journal": "docs/journal/entries/20261224-0040-d-ai-e2e-fr-bt-5-fr-pl-3.md"
       }
@@ -920,8 +919,7 @@
           "test_fr_bt_5_e2e_precheck_input_from_the_real_route",
           "test_fr_bt_5_e2e_unknown_submission_is_content_changed",
           "test_fr_bt_5_e2e_wrong_token_is_content_unavailable",
-          "test_fr_bt_5_e2e_submission_prechecked_through_kafka",
-          "all 72 Go TestFR_BT_5_*/TestFR_PL_3_* pass with -tags integration (0 skipped); 386 Python test_fr_bt_5_*/test_fr_pl_3_* pass; tests/test_e2e_stack.py: 7 passed, 0 failed"
+          "test_fr_bt_5_e2e_submission_prechecked_through_kafka"
         ],
         "journal": "docs/journal/entries/20261224-0040-d-ai-e2e-fr-bt-5-fr-pl-3.md"
       }
