@@ -14,7 +14,7 @@ TypeScript · Vite · React 18 · Ant Design 5 (same theme as `web/`).
 | `src/api/http.ts`                  | thin typed fetch client over the generated `paths`; error texts by `ErrorCode` (CI-C-006: `openapi-fetch` is not in this lock file)                                           |
 | `src/auth/session.ts`              | login, rotating refresh (token in `chrome.storage.local`, access token in memory), logout, 401 handling                                                                       |
 | `src/lookup/lookup.ts`             | FR-PL-1 request building (E23, E24, E25), 3 s limit (E13), 5 s reuse per tab in `chrome.storage.session`                                                                      |
-| `src/settings/privacy.ts`          | FR-PL-4 settings store (local for guests, account for users), skip-list normalising and matching |
+| `src/settings/privacy.ts`          | FR-PL-4 settings store (local for guests, account for users), skip-list normalising and matching                                                                              |
 | `src/lib/telemetry.ts`             | plugin events `panel_opened`, `lookup_result`, `lookup_bind_confirmed`, `login_prompted`; `anon_id` only for guests; never URL, title or snippet                              |
 | `src/sidepanel/`                   | `App` (result states), `ClaimList` (cards, 「就是这条」), `EvidenceList` (3 items, no vote numbers), `LoginDialog` (FR-AC-8 prompt + login), `deps` (wiring, `readActiveTab`) |
 | `../testdata/url_normalize.json`   | shared table of cases (rules + expected output + hashes); the Go server must pass the same file                                                                               |
@@ -53,10 +53,13 @@ card. 「发起核实」 opens the website form `/claims/new?title=…&source_ur
 | 清除查询记录     | Removes the 5-second reused results of every tab, the `anon_id` (the guest id changes) and starts a new telemetry `session_id`. Telemetry is sent at once and never queued, so no stored events exist. The session is not touched.                                                            |
 
 Storage: a guest's settings are in `chrome.storage.local` (`yt.settings`) only. A signed-in user's settings are the
-account's (`getSettings` / `updateSettings`): read once per panel before the first lookup (at most 1 s, then the local
-copy; the wait counts against the 3-second limit of E13) and at sign-in, where they replace the local copy. A change
-is sent first (changed fields only) and saved from the server's answer; a refusal shows the message and changes
-nothing. After logout the last account copy stays as the device's settings.
+account's (`getSettings` / `updateSettings`): read before the first lookup (at most 1 s, then the local copy; the
+wait counts against the 3-second limit of E13) and again at every sign-in, where they replace the local copy. If not
+even the local copy can be read in time, the panel shows E13 and reads and sends nothing. A change is sent first
+(changed fields only) and saved from the server's answer; a refusal shows the message and changes nothing. After
+logout the last account copy stays as the device's settings (CI-C-007 (4)). A result reused within 5 seconds is
+keyed with the full-URL setting, so turning it off asks again. 「清除查询记录」 in one window makes the other windows'
+panels drop the old `anon_id` and session too (storage change events).
 
 ```bash
 npm run lint && npm run typecheck && npm test && npm run build   # load dist/ as an unpacked extension

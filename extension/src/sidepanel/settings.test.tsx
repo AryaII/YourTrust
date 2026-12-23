@@ -2,10 +2,22 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App, { MSG_SKIPPED } from './App';
 import { MSG_CLEARED } from './SettingsDrawer';
-import { PAGE, claim, err, events, json, lookup, lookups, setup, type Handler } from '../test/fakeApi';
+import {
+  PAGE,
+  claim,
+  err,
+  events,
+  json,
+  lookup,
+  lookups,
+  setup,
+  sharedStore,
+  type Handler,
+} from '../test/fakeApi';
 import { memoryStore } from '../lib/storage';
 import { DEFAULT_SETTINGS, SETTINGS_KEY, SKIP_MAX } from '../settings/privacy';
-import { ANON_ID_KEY } from '../lib/telemetry';
+import { ANON_ID_KEY, resetAnonId } from '../lib/telemetry';
+import { clearLookupRecords } from '../lookup/lookup';
 
 const LOOKUP = 'POST /api/v1/claims/lookup';
 const GET_SETTINGS = 'GET /api/v1/settings';
@@ -113,16 +125,17 @@ describe('FR-PL-4', () => {
     expect(JSON.parse((await t.local.get(SETTINGS_KEY))!)).toMatchObject({ full_url_lookup: false });
     expect(t.calls.filter((c) => c.path === '/api/v1/settings')).toHaveLength(0);
     expect(screen.getByRole('button', { name: '就是这条' })).toBeDisabled();
-    await t.deps.cache.remove('yt.lookup.7'); // past the 5-second reuse, so the server is asked again
+    // within the 5-second reuse: a result found with the URL is not reused once the URL is no longer sent
     fireEvent.click(screen.getByRole('button', { name: /^重新查询$/ }));
     await waitFor(() => expect(lookups(t.calls)).toHaveLength(2));
     expect((lookups(t.calls)[1]!.body as Record<string, string>).url).toBeUndefined();
   });
 
-  it('「不查询当前网站」 adds the host; 「重新查询」 then sends nothing', async () => {
+  it('E11 「不查询当前网站」 adds the host; the result leaves the screen and 「重新查询」 sends nothing', async () => {
     const t = setup({ routes: { [LOOKUP]: () => json(200, lookup({})) } });
     render(<App deps={t.deps} />);
     await screen.findByText('暂无说法');
+    expect(screen.getByRole('button', { name: '发起核实' })).toBeInTheDocument();
     await openSettings();
     fireEvent.click(screen.getByRole('button', { name: /不查询当前网站（example\.com）/ }));
     await waitFor(() =>
@@ -131,9 +144,74 @@ describe('FR-PL-4', () => {
       ]),
     );
     expect(screen.queryByRole('button', { name: /不查询当前网站/ })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /^重新查询$/ }));
     expect(await screen.findByText(MSG_SKIPPED)).toBeInTheDocument();
+    expect(screen.queryByText('暂无说法')).toBeNull();
+    expect(screen.queryByRole('button', { name: '发起核实' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^重新查询$/ }));
+    await settle();
+    expect(screen.getByText(MSG_SKIPPED)).toBeInTheDocument();
     expect(lookups(t.calls)).toHaveLength(1);
+  });
+
+  it('E13 signed in, the account settings request hangs: the lookup still runs with the local copy, inside 3 s', async () => {
+    const t = setup({
+      signedIn: true,
+      routes: {
+        [GET_SETTINGS]: () => new Promise<Response>(() => undefined),
+        [LOOKUP]: () => json(200, lookup({})),
+      },
+    });
+    await withLocal(t, { full_url_lookup: false });
+    const at = Date.now();
+    render(<App deps={t.deps} />);
+    expect(await screen.findByText('暂无说法', undefined, { timeout: 3000 })).toBeInTheDocument();
+    expect(Date.now() - at).toBeLessThan(3000);
+    expect((lookups(t.calls)[0]!.body as Record<string, string>).url).toBeUndefined(); // the local copy was obeyed
+  });
+
+  it('E13 the local settings cannot be read: the 3-second message, and the page is not read or looked up', async () => {
+    const t = setup({ routes: { [LOOKUP]: () => json(200, lookup({})) } });
+    t.local.get = () => new Promise<string | null>(() => undefined);
+    render(<App deps={t.deps} />);
+    expect(
+      await screen.findByText('暂时无法查询，请稍后重试', undefined, { timeout: 3000 }),
+    ).toBeInTheDocument();
+    expect(t.read).not.toHaveBeenCalled();
+    expect(lookups(t.calls)).toHaveLength(0);
+  });
+
+  it('review 2: 「清除查询记录」 in one window makes another window drop the old anon_id and session', async () => {
+    const shared = sharedStore();
+    const a = setup({ routes: { [LOOKUP]: () => json(200, lookup({})) }, local: shared.window() });
+    const b = setup({ routes: { [LOOKUP]: () => json(200, lookup({})) }, local: shared.window() });
+    a.deps.telemetry.track({ name: 'panel_opened', props: { domain_hash: '0123456789abcdef' } });
+    await waitFor(() => expect(events(a.calls)).toHaveLength(1));
+    b.deps.telemetry.track({ name: 'panel_opened', props: { domain_hash: '0123456789abcdef' } });
+    await waitFor(() => expect(events(b.calls)).toHaveLength(1));
+    const old = events(b.calls)[0]!.anon_id!;
+    expect(events(a.calls)[0]!.anon_id).toBe(old);
+    const oldSession = (
+      b.calls.find((c) => c.path === '/api/v1/events')!.body as { events: { session_id: string }[] }
+    ).events[0]!.session_id;
+
+    await clearLookupRecords({
+      cache: a.deps.cache,
+      local: a.deps.local,
+      telemetry: a.deps.telemetry,
+      resetAnonId,
+    });
+    await settle();
+    b.deps.telemetry.track({ name: 'panel_opened', props: { domain_hash: '0123456789abcdef' } });
+    await waitFor(() => expect(events(b.calls)).toHaveLength(2));
+    const next = events(b.calls)[1] as { anon_id?: string };
+    const nextSession = (
+      b.calls.filter((c) => c.path === '/api/v1/events')[1]!.body as {
+        events: { session_id: string }[];
+      }
+    ).events[0]!.session_id;
+    expect(next.anon_id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(next.anon_id).not.toBe(old);
+    expect(nextSession).not.toBe(oldSession);
   });
 
   it('the skip list: typed domains are normalised; bad input, duplicates and a full list are refused; remove works', async () => {

@@ -36,9 +36,13 @@ export function getAnonId(store: KeyValueStore): Promise<string> {
   if (!p) {
     p = (async () => {
       const v = await store.get(ANON_ID_KEY);
-      if (v && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v)) return v;
+      if (v && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v)) {
+        known.set(store, v);
+        return v;
+      }
       const id = uuidV4();
       await store.set(ANON_ID_KEY, id);
+      known.set(store, id);
       return id;
     })();
     anonIds.set(store, p);
@@ -50,7 +54,37 @@ export function getAnonId(store: KeyValueStore): Promise<string> {
 /** 「清除查询记录」 (FR-PL-4, 12.4): the stored anon_id is removed; the next guest event gets a new one. */
 export async function resetAnonId(store: KeyValueStore): Promise<void> {
   anonIds.delete(store);
+  known.delete(store);
   await store.remove(ANON_ID_KEY);
+}
+
+/** The anon_id this panel uses, once read or created. */
+const known = new WeakMap<KeyValueStore, string>();
+const watchers = new WeakMap<KeyValueStore, Set<() => void>>();
+
+/**
+ * Calls `fn` when another panel (another window) cleared or replaced the anon_id this panel uses, so this panel stops
+ * sending the old one and starts a new session (review 2). This panel's own changes do not call it.
+ */
+export function onAnonIdReplaced(store: KeyValueStore, fn: () => void): () => void {
+  let set = watchers.get(store);
+  if (!set) {
+    const fns = new Set<() => void>();
+    set = fns;
+    watchers.set(store, fns);
+    store.onChange?.((key) => {
+      if (key !== ANON_ID_KEY) return;
+      void store.get(ANON_ID_KEY).then((v) => {
+        const k = known.get(store);
+        if (k === undefined || v === k) return;
+        anonIds.delete(store);
+        known.delete(store);
+        fns.forEach((f) => f());
+      });
+    });
+  }
+  set.add(fn);
+  return () => set.delete(fn);
 }
 
 export interface Telemetry {
@@ -70,6 +104,10 @@ export function makeTelemetry(deps: {
   // One panel = one session, but never across a guest/user change: a shared session_id would link the anon_id to
   // the account (12.4, review 2).
   let current: { guest: boolean; id: string } | null = null;
+  // another window's 「清除查询记录」: new anon_id, so a new session too
+  onAnonIdReplaced(deps.store, () => {
+    current = null;
+  });
   const sessionIdFor = (guest: boolean) => {
     if (!current || current.guest !== guest) current = { guest, id: uuidV4() };
     return current.id;

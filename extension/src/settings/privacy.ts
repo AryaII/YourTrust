@@ -101,7 +101,8 @@ export class PrivacySettingsStore {
   private loaded: Promise<void> | null = null;
   /** The user whose account settings were read in this panel; another user (or none) reads again. */
   private pulledFor: string | null = null;
-  private pulling: Promise<boolean> | null = null;
+  private pulling: { uid: string; p: Promise<boolean> } | null = null;
+  private localRead = false;
   private readonly listeners = new Set<() => void>();
 
   constructor(
@@ -113,6 +114,11 @@ export class PrivacySettingsStore {
   ) {
     deps.store.onChange?.((key) => {
       if (key === SETTINGS_KEY) void this.readLocal();
+    });
+    // Every sign-in reads the account again, even for the same user: a guest may have changed the local copy in
+    // between, and 13.1 says the account wins at sign-in (review 1).
+    deps.session.subscribe(() => {
+      if (this.userId() !== this.pulledFor) this.pulledFor = null;
     });
   }
 
@@ -136,6 +142,7 @@ export class PrivacySettingsStore {
     } catch {
       parsed = null;
     }
+    this.localRead = true;
     this.set(clean(parsed));
   }
 
@@ -150,36 +157,50 @@ export class PrivacySettingsStore {
     return this.loaded;
   }
 
-  /** Signed in: read the account settings once per user and replace the local copy. False when they could not be read. */
-  pull(): Promise<boolean> {
-    this.pulling ??= (async () => {
-      await this.load();
-      await this.deps.session.init();
-      const auth = this.deps.session.getState();
-      if (auth.status !== 'user') return false;
-      if (this.pulledFor === auth.user.id) return true;
-      const r = await this.deps.api.GET('/api/v1/settings');
-      if (!r.data) return false;
-      // the user may have signed out or changed while the request ran
-      const now = this.deps.session.getState();
-      if (now.status !== 'user' || now.user.id !== auth.user.id) return false;
-      this.pulledFor = auth.user.id;
-      await this.saveLocal(clean(r.data));
-      return true;
-    })().finally(() => {
-      this.pulling = null;
-    });
-    return this.pulling;
+  private userId(): string | null {
+    const s = this.deps.session.getState();
+    return s.status === 'user' ? s.user.id : null;
   }
 
   /**
-   * The settings a lookup must obey. A signed-in user's account settings are read first, waiting at most
-   * `waitMs`; if they cannot be read in time the local copy is used (the last account copy, or the guest's).
+   * Signed in: read the account settings once per sign-in and replace the local copy. False when they could not be
+   * read. Single-flight per user: a request still running for another user is not shared (review 4).
    */
-  async resolve(waitMs = SETTINGS_WAIT_MS): Promise<PrivacySettings> {
+  async pull(): Promise<boolean> {
     await this.load();
-    await Promise.race([this.pull().catch(() => false), new Promise((r) => setTimeout(r, waitMs))]);
-    return this.state;
+    await this.deps.session.init();
+    const uid = this.userId();
+    if (uid === null) return false;
+    if (this.pulledFor === uid) return true;
+    if (this.pulling?.uid !== uid) {
+      const p = (async () => {
+        const r = await this.deps.api.GET('/api/v1/settings');
+        // the user may have signed out or changed while the request ran
+        if (!r.data || this.userId() !== uid) return false;
+        this.pulledFor = uid;
+        await this.saveLocal(clean(r.data));
+        return true;
+      })().finally(() => {
+        if (this.pulling?.p === p) this.pulling = null;
+      });
+      this.pulling = { uid, p };
+    }
+    return this.pulling!.p;
+  }
+
+  /**
+   * The settings a lookup must obey. A signed-in user's account settings are read first; if they (or the local copy)
+   * cannot be read within `waitMs`, the local copy as known so far is used (the last account copy, the guest's, or
+   * the defaults), so the 3-second limit of E13 still holds (review 3).
+   */
+  async resolve(waitMs = SETTINGS_WAIT_MS): Promise<PrivacySettings | null> {
+    const all = (async () => {
+      await this.load();
+      await this.pull();
+    })().catch(() => undefined);
+    await Promise.race([all, new Promise((r) => setTimeout(r, waitMs))]);
+    // Not even the local copy could be read: the defaults could send what the user turned off, so nothing is sent.
+    return this.localRead ? this.state : null;
   }
 
   /**
@@ -200,6 +221,8 @@ export class PrivacySettingsStore {
     if (!(await this.pull().catch(() => false))) return { code: 'NETWORK', message: MSG_SAVE_FAILED };
     const r = await this.deps.api.PUT('/api/v1/settings', { body });
     if (r.error) return r.error;
+    // signed out or another user meanwhile: this answer is not the current account's (review 7c)
+    if (this.userId() !== auth.user.id) return { code: 'NETWORK', message: MSG_SAVE_FAILED };
     this.pulledFor = auth.user.id;
     await this.saveLocal(clean(r.data));
     return null;

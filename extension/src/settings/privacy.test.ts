@@ -34,7 +34,7 @@ function make(opts: {
   });
   const session = new ExtSession({ store, baseUrl: BASE, fetchFn: m.fetchFn, locks: null });
   const settings = new PrivacySettingsStore({ store, session, api: makeApi(BASE, session.fetch) });
-  return { ...m, store, settings };
+  return { ...m, store, settings, session };
 }
 
 const stored = async (store: ReturnType<typeof memoryStore>) =>
@@ -100,7 +100,7 @@ describe('FR-PL-4', () => {
         [SETTINGS_KEY]: JSON.stringify({ full_url_lookup: 'no', skip_domains: ['bad host', ...many] }),
       },
     });
-    const s = await t.settings.resolve();
+    const s = (await t.settings.resolve())!;
     expect(s.full_url_lookup).toBe(true); // not a boolean: the default
     expect(s.skip_domains).toHaveLength(SKIP_MAX);
     expect(s.skip_domains[0]).toBe('site0.example');
@@ -131,6 +131,33 @@ describe('FR-PL-4', () => {
     const at = Date.now();
     expect(await t.settings.resolve(50)).toEqual(local);
     expect(Date.now() - at).toBeLessThan(1000);
+  });
+
+  it('E13 the local copy itself cannot be read in time: null, so the panel sends nothing rather than the defaults', async () => {
+    const t = make({});
+    t.store.get = () => new Promise<string | null>(() => undefined);
+    expect(await t.settings.resolve(50)).toBeNull();
+  });
+
+  it('review 1: signing out, changing the settings as a guest and signing in again reads the account again', async () => {
+    let account = { ...ACCOUNT };
+    const t = make({
+      signedIn: true,
+      routes: {
+        [`GET ${SETTINGS}`]: () => json(200, account),
+        'POST /api/v1/auth/logout': () => json(204, undefined),
+        'POST /api/v1/auth/login': () => json(200, tokenPair(3)),
+      },
+    });
+    await t.settings.resolve();
+    expect(t.settings.getState().skip_domains).toEqual(['bank.example']);
+    await t.session.logout();
+    await t.settings.update({ skip_domains: ['guest.example'] }); // a guest edit, local only
+    account = { ...ACCOUNT, skip_domains: ['bank.example', 'clinic.example'] };
+    await t.session.login('a@example.com', 'pw'); // gitleaks:allow
+    await t.settings.pull();
+    expect(t.calls.filter((c) => c.path === SETTINGS && c.method === 'GET')).toHaveLength(2);
+    expect(t.settings.getState().skip_domains).toEqual(['bank.example', 'clinic.example']);
   });
 
   it('signed in: a change is sent as the changed fields only and saved from the answer', async () => {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { Alert, Button, ConfigProvider, Empty, Space, Spin, Typography } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import type { LookupCandidate, LookupResponse } from '../api/types';
-import { getAnonId, resetAnonId, type LoginTrigger } from '../lib/telemetry';
+import { getAnonId, onAnonIdReplaced, resetAnonId, type LoginTrigger } from '../lib/telemetry';
 import {
   LOOKUP_TIMEOUT_MS,
   MSG_UNAVAILABLE,
@@ -78,6 +78,10 @@ export default function App({ deps }: { deps: PanelDeps }) {
     // FR-PL-4: the settings decide what is read and sent. A signed-in user's account settings are read first (at most
     // SETTINGS_WAIT_MS, then the local copy); that wait counts against the 3-second limit (E13).
     const privacy = await deps.settings.resolve();
+    if (!privacy) {
+      setPhase({ kind: 'error' }); // E13: the settings could not be read, so nothing is read or sent
+      return;
+    }
     let tab;
     try {
       tab = await deps.read((url) => {
@@ -162,9 +166,18 @@ export default function App({ deps }: { deps: PanelDeps }) {
     if (auth.status === 'user') void deps.settings.pull().catch(() => false);
   }, [auth.status, auth.user?.id, deps.settings]);
 
+  // E11: once the current site is on the skip list, its result leaves the screen and nothing more is offered for it
+  // (review 7a).
+  useEffect(() => {
+    if (phase.kind === 'done' && isSkipped(phase.host, privacy.skip_domains))
+      setPhase({ kind: 'skipped', host: phase.host });
+  }, [phase, privacy.skip_domains]);
+
   useEffect(() => {
     if (auth.status !== 'guest') return;
-    void getAnonId(deps.local).then((id) => setAnonShort(id.slice(0, 6)));
+    const show = () => void getAnonId(deps.local).then((id) => setAnonShort(id.slice(0, 6)));
+    show();
+    return onAnonIdReplaced(deps.local, show); // cleared in another window: show the new id
   }, [auth.status, deps.local]);
 
   const blocked = phase.kind === 'done' ? bindBlocked(phase, privacy) : null;

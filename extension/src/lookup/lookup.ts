@@ -88,7 +88,9 @@ export async function prepareLookup(
     ...(title ? { title } : {}),
     ...(snippet ? { snippet } : {}),
   };
-  return { ok: true, request, bindUrl: sendUrl ? raw : null, withheld, host: ph.host, key: ph.key };
+  // A result found with the URL is not reused once the URL is no longer sent (review 6).
+  const key = withheld === 'setting' ? `${ph.key}#no-url` : ph.key;
+  return { ok: true, request, bindUrl: sendUrl ? raw : null, withheld, host: ph.host, key };
 }
 
 export type LookupOutcome = { data: LookupResponse; latencyMs: number } | { error: UiError };
