@@ -64,13 +64,15 @@ def create_app(
         task: asyncio.Task[None] | None = None
         if s.consumer_enabled:
             task = asyncio.create_task(app.state.engine.supervise(stop))
-        yield
-        stop.set()
-        if task is not None:
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(task, timeout=10)
-        if http is not None:
-            await http.aclose()  # after the engine: in-flight tasks may still read content
+        try:
+            yield
+            stop.set()
+            if task is not None:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(task, timeout=10)
+        finally:
+            if http is not None:
+                await http.aclose()  # after the engine (in-flight tasks may still read), and even when cancelled
 
     app = FastAPI(title="YourTrust ai-service", version="0.1.0", lifespan=lifespan)
     app.state.settings = s

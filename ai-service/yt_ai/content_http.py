@@ -103,6 +103,11 @@ _PRECHECK_V = Draft202012Validator(PRECHECK_INPUT_SCHEMA)
 _EVIDENCE_V = Draft202012Validator(EVIDENCE_SNAPSHOT_SCHEMA)
 
 
+def _ints(*values: Any) -> bool:
+    """JSON Schema accepts 2.0 as an "integer"; the dataclasses must hold real ints (bool is not one either)."""
+    return all(type(v) is int for v in values)
+
+
 class HttpContentSource:
     """`ContentSource` over the internal API. The `httpx.AsyncClient` is injected and owned by the caller (the app
     closes it on shutdown); its own settings (redirects, base URL) are not trusted: every request is built here."""
@@ -127,7 +132,8 @@ class HttpContentSource:
         if not ULID_RE.match(submission_id):
             raise ContentChanged("submission id is not a ULID")  # nothing could ever serve it
         body = await self._get("precheck-input", f"/internal/ai/precheck-input/{submission_id}", {})
-        if list(_PRECHECK_V.iter_errors(body)):
+        counts = (i["material_count"] for i in body["items"]) if isinstance(body, dict) else ()
+        if list(_PRECHECK_V.iter_errors(body)) or not _ints(body["seq"], *counts):
             raise self._bad("precheck-input", "schema")
         if body["submission_id"] != submission_id or body["bounty_id"] != bounty_id:
             raise self._bad("precheck-input", "ids")

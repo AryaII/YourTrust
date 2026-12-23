@@ -146,6 +146,7 @@ class Stub:
     forced: list[Answer] = field(default_factory=list)  # answered first, in order, for any valid request
     requests: list[dict[str, Any]] = field(default_factory=list)
     checked: list[tuple[str, int]] = field(default_factory=list)  # (contract path, status) of validated answers
+    contract_errors: list[str] = field(default_factory=list)  # answers that broke the contract (a test bug)
 
     def answer(self, path: str, query: dict[str, list[str]], headers: dict[str, str]) -> tuple[str | None, Answer]:
         self.requests.append({"path": path, "query": query, "headers": headers})
@@ -203,8 +204,10 @@ def _handler(stub: Stub) -> type[BaseHTTPRequestHandler]:
             if not ans.raw:
                 assert tmpl is not None
                 errors = list(response_validator(tmpl, ans.status).iter_errors(ans.body))
-                assert errors == [], f"the stub broke the contract: {errors}"
-                stub.checked.append((tmpl, ans.status))
+                if errors:  # an assert here would die in the server thread; the fixture fails the test instead
+                    stub.contract_errors.append(f"{tmpl} {ans.status}: {[e.message for e in errors]}")
+                else:
+                    stub.checked.append((tmpl, ans.status))
             data = ans.body if isinstance(ans.body, bytes) else json.dumps(ans.body).encode()
             try:
                 self.send_response(ans.status)
@@ -234,6 +237,7 @@ def stub() -> Iterator[Stub]:
     yield s
     server.shutdown()
     server.server_close()
+    assert s.contract_errors == [], "the stub sent an answer that breaks api/internal.openapi.yaml"
 
 
 def precheck_body(**over: Any) -> dict[str, Any]:
@@ -396,11 +400,15 @@ def test_fr_pl_3_bad_parameter_400_is_content_unavailable(stub: Stub) -> None:
 
 def test_fr_bt_5_redirect_is_not_followed(stub: Stub) -> None:
     """A redirect would resend the token to the Location host. The client never follows one."""
-    other = Stub(base_url="http://127.0.0.1:9")
-    stub.forced.append(Answer(307, b"", raw=True, headers={"Location": other.base_url + "/steal"}))
-    with pytest.raises(ContentUnavailable):
-        read_precheck(stub)
-    assert len(stub.requests) == 1
+    # The Location is a live, valid contract path on the same stub, which would answer 200: had the client followed
+    # the redirect, it would have made a second request (with the token) and returned a result.
+    stub.prechecks[ulid(2999)] = precheck_body(submission_id=ulid(2999))
+    target = f"{stub.base_url}/internal/ai/precheck-input/{ulid(2999)}"
+    for status in (301, 302, 303, 307, 308):
+        stub.forced.append(Answer(status, b"", raw=True, headers={"Location": target}))
+        with pytest.raises(ContentUnavailable, match=f"http {status}"):
+            read_precheck(stub)
+    assert [r["path"] for r in stub.requests] == [f"/internal/ai/precheck-input/{SUBMISSION}"] * 5
 
 
 @pytest.mark.parametrize(
@@ -412,6 +420,7 @@ def test_fr_bt_5_redirect_is_not_followed(stub: Stub) -> None:
         json.dumps(precheck_body(items=[])).encode(),  # minItems: 1
         json.dumps(precheck_body(requirements="短")).encode(),  # minLength: 10
         json.dumps(precheck_body(seq=4)).encode(),
+        json.dumps(precheck_body(seq=2.0)).encode(),  # JSON Schema counts 2.0 as an integer; we do not
         json.dumps(precheck_body(submission_id=ulid(2999))).encode(),  # not the requested submission
         json.dumps(precheck_body(bounty_id=ulid(1999))).encode(),  # not the task's bounty
         json.dumps([1, 2]).encode(),
@@ -423,6 +432,7 @@ def test_fr_bt_5_redirect_is_not_followed(stub: Stub) -> None:
         "no-items",
         "short-requirements",
         "seq-4",
+        "seq-float",
         "other-submission",
         "other-bounty",
         "array",
