@@ -2,8 +2,11 @@ package main
 
 // Agent A: the ai-result-handler consumer group of events/topics.yaml, pre-check part (FR-BT-5). It applies
 // ai.precheck_completed (B7, B8, B9) and the ai.task_failed of a pre-check task (B9b, E54) to the bounty state
-// machine. The summary, verify and screen results of the same topic are not handled yet: they are left alone (no
-// processed_events row), so the handler that adds them later still sees a replay. Registered from init.
+// machine. Agent B (a2) added the summary results (FR-PL-3) as a second handler of this one job (aiSummaryHandler,
+// ai_result_summary.go): a consumer group has one reader, so every result type of the topic is routed from here by
+// its event type (and ai.task_failed by its task). Verify and screen results have no handler yet: they are logged
+// and skipped, with no processed_events row, so the handler that adds them later still sees a replay. Registered from
+// init.
 
 import (
 	"bytes"
@@ -19,12 +22,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AryaII/yourtrust/server/internal/bounty"
+	"github.com/AryaII/yourtrust/server/internal/claim"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/kafka"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
+	ytredis "github.com/AryaII/yourtrust/server/internal/platform/redis"
 )
 
 // Names from events/topics.yaml and events/schemas/domain-events.v1.json.
@@ -50,16 +55,20 @@ func init() {
 
 func runAIResultHandler(ctx context.Context, d Deps) error {
 	n := ns.NS(d.Cfg.NS)
+	rdb := ytredis.New(ytredis.Options{Addr: d.Cfg.RedisAddr, Username: d.Cfg.RedisUsername, Password: d.Cfg.RedisPassword})
+	defer func() { _ = rdb.Close() }()
 	f := kafka.NewReader(d.Cfg.KafkaBrokers, n.Topic(topicAIResults), n.Group(groupAIResultHandler))
 	defer func() { _ = f.Close() }()
 	log := d.Log.With("job", groupAIResultHandler)
 	clk := clock.Real{}
-	h := &aiResultHandler{Pool: d.Pool, Svc: bounty.NewService(bounty.Deps{Pool: d.Pool, Clock: clk}), Clock: clk, Log: log}
+	h := &aiResultHandler{Pool: d.Pool, Svc: bounty.NewService(bounty.Deps{Pool: d.Pool, Clock: clk}), Clock: clk, Log: log,
+		Summaries: &aiSummaryHandler{Log: log, Summaries: &claim.SummaryResults{Pool: d.Pool, Redis: rdb, NS: n, Clock: clk},
+			Seen: redisMarks{rdb: rdb, ns: n}}}
 	c := &kafka.Consumer{Group: groupAIResultHandler, Fetcher: f, Handle: h.Handle, Log: log}
 	return c.Run(ctx)
 }
 
-// aiResultHandler is the handler of group ai-result-handler (pre-check results).
+// aiResultHandler is the handler of group ai-result-handler: pre-check results here, summary results in Summaries.
 //
 // One transaction per event: the processed_events row of its event_id, the bounty transition with its event row and
 // outbox row, and the outcome on the submission, all or nothing (AGENTS.md §8). A redelivered event (same event_id;
@@ -70,6 +79,9 @@ type aiResultHandler struct {
 	Svc   *bounty.Service
 	Clock clock.Clock
 	Log   *slog.Logger
+	// Summaries handles ai.summary_completed and the ai.task_failed of a summary task, and logs and skips the result
+	// types nobody handles yet (verify, screen). nil: those events are skipped without a log line.
+	Summaries *aiSummaryHandler
 }
 
 // resultEnvelope is the part of the domain envelope (events/schemas/envelope.v1.json) the handler reads.
@@ -199,14 +211,17 @@ func (h *aiResultHandler) Handle(ctx context.Context, r kafka.Record) error {
 			return badResult("unsupported event_version")
 		}
 		f, mine, err := parseTaskFailed(env.Payload)
-		if err != nil || !mine {
+		if err != nil {
 			return err
+		}
+		if !mine {
+			return h.others(ctx, env)
 		}
 		apply = func(ctx context.Context, tx pgx.Tx, tm bounty.Timing) (bounty.PrecheckApplied, error) {
 			return h.Svc.SkipPrecheck(ctx, tx, tm, f, now)
 		}
 	default:
-		return nil // summary, verify and screen results: not handled yet, left for their handler
+		return h.others(ctx, env) // summary results; verify and screen are not handled yet
 	}
 	if env.RequestID != nil && *env.RequestID != "" {
 		ctx = logging.WithRequestID(ctx, *env.RequestID)
@@ -246,4 +261,13 @@ func (h *aiResultHandler) Handle(ctx context.Context, r kafka.Record) error {
 			"rule", applied.Rule)
 	}
 	return nil
+}
+
+// others passes a result that is not a pre-check's to the summary handler, which logs and skips what it has no
+// handler for either.
+func (h *aiResultHandler) others(ctx context.Context, env resultEnvelope) error {
+	if h.Summaries == nil {
+		return nil
+	}
+	return h.Summaries.Handle(ctx, env)
 }
