@@ -462,6 +462,42 @@ func TestNfrSec_TwoLevelLoginLockConcurrent_Integration(t *testing.T) {
 	concurrentAccountLimit(t, &LoginGuard{Redis: h.rdb, NS: h.ns, Clock: h.clk, Key: []byte(ids.NewULID())})
 }
 
+// TestNfrSec_LoginGuardStoresNotMixed_Integration (review finding 1): an attempt admitted by the in-process store (Redis
+// failed at Begin) gives back nothing in Redis when it succeeds after Redis is back, and an attempt admitted by Redis
+// does not touch the in-process counter, so a success only ever gives back its own unit.
+func TestNfrSec_LoginGuardStoresNotMixed_Integration(t *testing.T) {
+	h := newHarness(t, opts{})
+	ctx := context.Background()
+	key := []byte(ids.NewULID())
+	subject := "user:" + ids.NewULID()
+	healthy := &LoginGuard{Redis: h.rdb, NS: h.ns, Clock: h.clk, Key: key}
+	for i := 0; i < 3; i++ { // 3 failures from 3 addresses in Redis
+		a, _, locked := healthy.Begin(ctx, subject, "192.0.2."+strconv.Itoa(i+1), testLimits)
+		require.False(t, locked)
+		_, _ = healthy.Failed(ctx, a, testLimits)
+	}
+	acctCounter := h.ns.RedisKey("rl", "login_acct_fail", healthy.hash(subject))
+	require.Equal(t, "3", h.rdb.Get(ctx, acctCounter).Val())
+
+	broken := goredis.NewClient(&goredis.Options{Addr: "127.0.0.1:1", DialTimeout: 50 * time.Millisecond, MaxRetries: -1})
+	t.Cleanup(func() { _ = broken.Close() })
+	g := &LoginGuard{Redis: broken, NS: h.ns, Clock: h.clk, Key: key}
+	a, _, locked := g.Begin(ctx, subject, "198.51.100.7", testLimits)
+	require.False(t, locked)
+	require.True(t, a.inMem)
+	g.Redis = h.rdb // Redis is back before the password check ends
+	g.Succeeded(ctx, a)
+	assert.Equal(t, "3", h.rdb.Get(ctx, acctCounter).Val(), "an in-process attempt gives back nothing in Redis")
+
+	m := healthy.memory()
+	m.m[healthy.hash(subject)] = &memEntry{n: 2, windowUntil: h.clk.Now().Add(testLimits.Lock)}
+	a, _, _ = healthy.Begin(ctx, subject, "198.51.100.8", testLimits)
+	require.False(t, a.inMem)
+	healthy.Succeeded(ctx, a)
+	assert.Equal(t, int64(2), m.m[healthy.hash(subject)].n, "a Redis attempt does not touch the in-process counter")
+	assert.Equal(t, "3", h.rdb.Get(ctx, acctCounter).Val(), "it gives back only its own Redis unit")
+}
+
 // TestNfrSec_LoginAnswersIndistinguishable_Integration: wrong password and unknown account give the same status,
 // code, message and headers, before and after the lock (E40, FR-AC-1: login reveals nothing about existence).
 func TestNfrSec_LoginAnswersIndistinguishable_Integration(t *testing.T) {

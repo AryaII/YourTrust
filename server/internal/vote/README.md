@@ -42,7 +42,10 @@ Open questions: `docs/contract-issues.md` CI-B-003.
   `Deps.Limit` (`RateLimiter`, declared in `api.go`; `cmd/api` passes `claim.Limiter`: Redis sliding window, its wait
   bounded at 200 ms, in-process fallback at half the limit). So only votes that really execute count: a replay of a
   stored answer or a duplicate still in progress never uses quota and never becomes a 429 (replay → same result), and
-  a 429 rolls the key back, so the same key works later.
+  a 429 rolls the key back, so the same key works later. "Executes" means the function runs: a request that then
+  ends in 404, 409 `CLAIM_FOLDED` or 403 (own credibility vote) has used one unit too (the limit is on attempts).
+  `retryAfter` repeats `claim.RetryAfter` because vote may not import claim; both go when the limiter moves to
+  `platform` (`docs/deferred.md` row 16).
 - **Creator rule (CI-B-003 (1)).** Checked in `Cast` on the claim row read `FOR SHARE` (`ClaimInfo.CreatorID`): no
   extra query.
 

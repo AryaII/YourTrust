@@ -32,7 +32,11 @@ Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module
   that time lock the whole account, for every address. A correct password clears its own pair counter and gives back its
   own unit of the account counter; failures from other addresses still count. Both locks answer 429 `LOGIN_LOCKED` +
   `Retry-After`. The subject is the account (`user:<id>`, so email and phone share one counter) or, for an unknown
-  identifier, `acct:<identifier>`, with the same rule, so the answers do not reveal whether an account exists
+  identifier, `acct:<identifier>`, with the same rule. Each attempt touches only the store that admitted it (Redis or
+  the in-process fallback), so a success never gives back a unit it did not take. Counting at the start has one edge:
+  in a burst of parallel attempts, the 21st locks the account at `Begin`, even when one of the first 20 later turns out
+  to be the owner's correct password (the unit cannot be given back after the lock reset the counter). Like the
+  single-level lock before it, this errs on the strict side, so the answers do not reveal whether an account exists
   (`TestNfrSec_LoginAnswersIndistinguishable_Integration`). The address is the per-address limit key (IPv4, or IPv6 /64).
   Keys `yt:rl:login_pair_{fail,lock}:<h>` and `yt:rl:login_acct_{fail,lock}:<h>`, `<h>` = HMAC-SHA256 of the subject
   (and, for the pair, the address) with a key derived from `YT_JWT_SECRET` (a plain hash of a phone number could be

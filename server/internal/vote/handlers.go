@@ -29,10 +29,17 @@ type handlers struct {
 	svc   *Service
 	pool  *pgxpool.Pool
 	idem  *idempotency.Service
-	pages ClaimPages     // drops the cached claim page after a committed vote change
-	limit RateLimiter    // nil: no per-user vote limit (module tests)
-	param *params.Reader // ratelimit.vote_per_user_per_minute
+	pages ClaimPages  // drops the cached claim page after a committed vote change
+	limit RateLimiter // nil: no per-user vote limit (module tests)
+	param intParams   // ratelimit.vote_per_user_per_minute; params.Reader in production
 }
+
+// intParams reads an integer config_params value (params.Reader).
+type intParams interface {
+	Int(ctx context.Context, key string) (int64, error)
+}
+
+var _ intParams = (*params.Reader)(nil)
 
 // VotePerMinuteKey is the config_params key of the castVote limit per user (migration 0006, CI-B-011 (1)).
 const VotePerMinuteKey = "ratelimit.vote_per_user_per_minute"

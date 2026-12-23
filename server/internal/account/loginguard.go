@@ -26,6 +26,7 @@ type LoginLimits struct {
 type Attempt struct {
 	pair, acct   string
 	nPair, nAcct int64
+	inMem        bool // admitted by the in-process store (Redis failed at Begin): Failed and Succeeded touch only that store
 }
 
 // LoginGuard implements the two-level login lock (E40 as decided in CI-B-011 (2), owner 2026-12-23):
@@ -145,7 +146,7 @@ func (g *LoginGuard) Begin(ctx context.Context, subject, addr string, l LoginLim
 	if locked {
 		return Attempt{}, retry, true
 	}
-	a.nPair, a.nAcct = np, na
+	a.nPair, a.nAcct, a.inMem = np, na, true
 	return a, 0, false
 }
 
@@ -163,7 +164,7 @@ func (g *LoginGuard) Failed(ctx context.Context, a Attempt, l LoginLimits) (retr
 	if len(keys) == 0 {
 		return 0, false
 	}
-	if g.Redis != nil {
+	if g.Redis != nil && !a.inMem {
 		_, err := g.Redis.TxPipelined(ctx, func(p goredis.Pipeliner) error {
 			for _, k := range keys {
 				p.Set(ctx, k[0], "1", l.Lock)
@@ -183,15 +184,19 @@ func (g *LoginGuard) Failed(ctx context.Context, a Attempt, l LoginLimits) (retr
 }
 
 // Succeeded clears the pair counter of attempt a after a correct password and gives back a's unit of the account
-// counter. Failures from other addresses still count towards the account lock.
+// counter. Failures from other addresses still count towards the account lock. Only the store that admitted a is
+// touched: an attempt counted in process must not take a unit off the Redis account counter (it would be another
+// address's failure), and one counted in Redis must not touch this instance's in-process counter. If Redis fails here,
+// the unit is not given back (stricter, until the window ends).
 func (g *LoginGuard) Succeeded(ctx context.Context, a Attempt) {
-	if g.Redis != nil {
-		pk := g.pairKeys(a.pair)
-		if err := succeededScript.Run(ctx, g.Redis, []string{pk[0], pk[1], g.acctKeys(a.acct)[1]}).Err(); err != nil {
-			g.warn(ctx, err)
-		}
+	if a.inMem || g.Redis == nil {
+		g.memory().succeeded(a.pair, a.acct)
+		return
 	}
-	g.memory().succeeded(a.pair, a.acct)
+	pk := g.pairKeys(a.pair)
+	if err := succeededScript.Run(ctx, g.Redis, []string{pk[0], pk[1], g.acctKeys(a.acct)[1]}).Err(); err != nil {
+		g.warn(ctx, err)
+	}
 }
 
 func (g *LoginGuard) warn(ctx context.Context, err error) {
