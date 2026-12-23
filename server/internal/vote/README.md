@@ -31,7 +31,10 @@ Open questions: `docs/contract-issues.md` CI-B-003.
   lags by up to a minute; use `Reader.Stats` for live counts. `Reader.Activity` gives that job, on its transaction,
   per claim: all rows, rows created since the window start, and the latest `updated_at`. The hot score counts
   PostgreSQL rows (distinct users), not `vote.cast` events, which a like/unlike toggle can repeat (CI-B-003).
-  A Redis counter cache comes with NFR-CACHE.
+  There is no Redis counter (CI-B-010 (1)): the stats are cached inside the claim page (`yt:claim:<id>`, module claim),
+  and `castVote` and `removeLike` drop that entry through `Deps.Pages` (`ClaimPages`, declared in `api.go`, adapted
+  from `claim.PageCache` in `cmd/api`) after the commit and before they answer, a replay too. `castVote` therefore
+  calls `idempotency.Run` itself instead of `Handle`.
 - No second pool connection inside the transaction: the claim read, the upsert, the outbox row and the `MyVotes`
   read all run on the same `tx`.
 

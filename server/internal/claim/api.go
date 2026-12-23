@@ -7,10 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	goredis "github.com/redis/go-redis/v9"
 
 	"github.com/AryaII/yourtrust/server/internal/claim/claimdb"
+	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
 
@@ -23,12 +27,14 @@ type UserDirectory interface {
 }
 
 // Votes gives the vote data of a claim to getClaim (module vote owns the votes table; cmd/api adapts vote.Reader).
-// Both run on the caller's transaction, never on a second pool connection (AGENTS.md §8).
+// Both run on the querier they are given: the caller's transaction or, outside any transaction, the pool; never on a
+// second pool connection inside a transaction (AGENTS.md §8).
 type Votes interface {
 	// Stats counts the votes of claimID.
 	Stats(ctx context.Context, tx pgx.Tx, claimID string) (oapi.ClaimStats, error)
-	// Mine returns userID's votes on claimID (like false and credibility null when there are none).
-	Mine(ctx context.Context, tx pgx.Tx, claimID, userID string) (oapi.MyVotes, error)
+	// Mine returns userID's votes on claimID (like false and credibility null when there are none). getClaim calls it
+	// on the pool, with no transaction open.
+	Mine(ctx context.Context, q claimdb.DBTX, claimID, userID string) (oapi.MyVotes, error)
 }
 
 // Material is one verified evidence material: an object the caller uploaded through presignUpload.
@@ -77,6 +83,39 @@ func (NoMaterials) Verify(context.Context, string, []string) ([]Material, error)
 // DownloadURL always fails with ErrMaterialsUnavailable (no material can have been stored through it).
 func (NoMaterials) DownloadURL(context.Context, string) (string, error) {
 	return "", ErrMaterialsUnavailable
+}
+
+// PageCacheKey is the Redis key of the cached claim page of claimID (yt:claim:<id>, conventions §9; NFR-CACHE).
+func PageCacheKey(n ns.NS, claimID string) string { return n.RedisKey("claim", claimID) }
+
+// PageGenKey is the Redis key of the page generation of claimID (yt:claim:gen:<id>). PageCache.Forget sets it to a fresh ULID; a
+// reader writes its PostgreSQL result back only while the generation is the one it saw before reading.
+func PageGenKey(n ns.NS, claimID string) string { return n.RedisKey("claim", "gen", claimID) }
+
+// PageGenTTL is the life of a generation key: far longer than any page read (2 s), so a writer's increment is still
+// there when a reader that started before it tries to write back.
+const PageGenTTL = time.Hour
+
+// PageCache invalidates cached claim pages. Every module that changes what getClaim shows calls Forget after its
+// transaction commits and before it answers: votes (module vote, through cmd/api), comments, evidence and bindings
+// (this module), and, when they come, folding and verdicts (moderation, P1). A failure is logged and left to the TTL
+// (60 s ±10%). The zero value (nil Redis) is a no-op.
+type PageCache struct {
+	Redis *goredis.Client
+	NS    ns.NS
+	Log   *slog.Logger
+}
+
+// forgetTimeout bounds one invalidation; it runs on a context the client cannot cancel.
+const forgetTimeout = 500 * time.Millisecond
+
+// Forget drops the cached page of claimID (new generation and delete in one MULTI).
+func (p PageCache) Forget(ctx context.Context, claimID string) {
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), forgetTimeout)
+	defer cancel()
+	if err := forgetClaim(fctx, p.Redis, p.NS, claimID); err != nil && p.Log != nil {
+		p.Log.WarnContext(ctx, "claim cache invalidation failed", "claim_id", claimID, "err", err.Error())
+	}
 }
 
 // ErrNotFound is returned by Directory when the claim id names no claim.

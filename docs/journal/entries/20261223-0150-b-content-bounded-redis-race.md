@@ -1,0 +1,11 @@
+# boundedRedis 偶尔把已完成的调用报成超时；lookup 的 Redis 超时根本不起作用 / boundedRedis sometimes reported a finished call as slow; lookup's Redis timeout did nothing
+- agent: b-content
+- feature: NFR-CACHE (E35; follow-up of the FR-CL-1 review)
+- type: bug
+- context（中）：把热度榜的 `boundedRedis` 复用到详情缓存，并按 FR-CL-1 评审的遗留项修 lookup 的 Redis 超时。/ (EN) Reusing the hot list's `boundedRedis` for the claim-page cache, and fixing lookup's Redis timeout left over from the FR-CL-1 review.
+- bug 1（中）：协程先发送结果、再 `cancel()`；主协程如果还没进入 `select`，两个分支同时就绪，Go 随机选一个，于是成功的调用被报成 `errRedisSlow`，白白回源 PG。/ (EN) The goroutine sent its result and then called `cancel()`; if the caller had not reached `select` yet, both cases were ready and Go picked one at random, so a successful call was reported as `errRedisSlow` and fell back to PG for nothing.
+- bug 2（中）：lookup 用 `context.WithTimeout(200ms)`，但平台客户端没开 `ContextTimeoutEnabled`，go-redis 忽略截止时间；Redis 不回应时一次查询要等 3 秒，再因 300 ms 预算用完返回 503。/ (EN) lookup used `context.WithTimeout(200ms)`, but the platform client does not set `ContextTimeoutEnabled`, so go-redis ignored it; with a hanging Redis a lookup waited 3 s and then answered 503 because its budget was gone.
+- how found（中）：先写测试再改：`TestNfrCache_BoundedRedisNeverTimesOutAFinishedCall` 在第 18343 次失败；`TestNfrCache_E35_LookupSlowRedisFallsBack` 在旧代码上用时 3.0 s。/ (EN) Test first: `TestNfrCache_BoundedRedisNeverTimesOutAFinishedCall` failed on run 18343; `TestNfrCache_E35_LookupSlowRedisFallsBack` took 3.0 s on the old code.
+- fix（中）：截止通道关闭时先非阻塞读一次结果通道（发送先于取消，结果一定已在里面）；lookup 的 `MGET`、写回和 `ForgetURL` 都改用有界调用。/ (EN) When the deadline channel is closed, first try a non-blocking read of the result (it was sent before the cancel, so it is there); lookup's `MGET`, write-back and `ForgetURL` all use the bounded call.
+- result（中）：20000 次无误报（`-race`）；慢 Redis 下 lookup 远低于 1 s 返回 200。/ (EN) 20,000 runs without a false timeout (`-race`); with a hanging Redis the lookup answers 200 well under 1 s.
+- follow-up: CI-B-010 (3)（把这两个工具放进 platform / move both helpers into platform）

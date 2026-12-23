@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/internal/account"
+	"github.com/AryaII/yourtrust/server/internal/claim/claimdb"
 	"github.com/AryaII/yourtrust/server/internal/lookup"
 	"github.com/AryaII/yourtrust/server/internal/platform/auth/authtest"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
@@ -43,6 +44,7 @@ type harness struct {
 	e     *gin.Engine
 	accts *authtest.Accounts
 	mats  *fakeMaterials // the object store of FR-CL-5 tests (MinIO comes with presignUpload, CI-B-006)
+	pages PageCache      // the claim-page cache of the module; tests that write rows directly drop it, as writers do
 }
 
 // newHarness mounts the claim module on a pool of maxConns connections (0 = testenv default) with the production
@@ -79,7 +81,7 @@ func newHarnessStore(t *testing.T, maxConns int32, search Searcher, store *MinIO
 	}
 	e := httpx.NewEngine(log)
 	httpx.Mount(e, []httpx.Module{Module(d)})
-	return &harness{t: t, pool: pool, clk: clk, e: e, accts: accts, mats: mats}
+	return &harness{t: t, pool: pool, clk: clk, e: e, accts: accts, mats: mats, pages: PageCache{Redis: rdb, NS: n}}
 }
 
 // votesAdapter is the production adapter of cmd/api (claimVotes): vote.Reader on the caller's transaction.
@@ -89,8 +91,8 @@ func (votesAdapter) Stats(ctx context.Context, tx pgx.Tx, claimID string) (oapi.
 	return vote.Reader{}.Stats(ctx, tx, claimID)
 }
 
-func (votesAdapter) Mine(ctx context.Context, tx pgx.Tx, claimID, userID string) (oapi.MyVotes, error) {
-	return vote.Reader{}.Mine(ctx, tx, claimID, userID)
+func (votesAdapter) Mine(ctx context.Context, q claimdb.DBTX, claimID, userID string) (oapi.MyVotes, error) {
+	return vote.Reader{}.Mine(ctx, q, claimID, userID)
 }
 
 func (h *harness) user() string { return testenv.NewUser(h.t, h.pool, "human") }

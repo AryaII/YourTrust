@@ -304,28 +304,6 @@ func (s *Service) HotPage(ctx context.Context, cfg HotConfig, page int) (HotPage
 // hotRedisTimeout bounds the ZSET read: Redis is an accelerator, a slow one must not hold the home page (E35).
 const hotRedisTimeout = 200 * time.Millisecond
 
-// errRedisSlow is returned when Redis did not answer within the bound.
-var errRedisSlow = errors.New("redis did not answer in time")
-
-// boundedRedis runs fn and stops waiting for it after d. A context deadline alone is not enough: the platform client
-// does not set ContextTimeoutEnabled, so go-redis v9 ignores it on the socket and waits for its own read timeout
-// (3 s, with retries). fn gets a context with the deadline anyway; a call that outlives d finishes in the background
-// within the client's own timeouts, and its result is dropped.
-func boundedRedis(ctx context.Context, d time.Duration, fn func(context.Context) error) error {
-	ctx, cancel := context.WithTimeout(ctx, d)
-	done := make(chan error, 1)
-	go func() {
-		defer cancel()
-		done <- fn(ctx)
-	}()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		return errRedisSlow
-	}
-}
-
 // redisPage is the part of a page that the ZSET answers.
 type redisPage struct {
 	ids     []string

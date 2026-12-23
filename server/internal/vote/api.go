@@ -30,6 +30,13 @@ type Claims interface {
 	Claim(ctx context.Context, tx pgx.Tx, claimID string) (ClaimInfo, error)
 }
 
+// ClaimPages drops the cached claim page of a claim (module claim owns the cache; cmd/api adapts claim.PageCache).
+// castVote and removeLike call Forget after their transaction commits and before they answer. It never fails: a
+// Redis problem is logged and left to the cache's TTL.
+type ClaimPages interface {
+	Forget(ctx context.Context, claimID string)
+}
+
 // Reader gives other modules the vote data of a claim (getClaim, FR-CL-3). It runs on the caller's querier: a pool
 // for a plain read, or the caller's transaction (never a second connection inside one, AGENTS.md §8).
 type Reader struct{}

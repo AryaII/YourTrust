@@ -27,7 +27,8 @@ const (
 	// a binding written while the DEL failed shows within a minute). Both get ±10% jitter (conventions §9).
 	cacheTTL = 10 * time.Minute
 	emptyTTL = 60 * time.Second
-	// redisTimeout bounds each cache call: the cache is an accelerator, a slow Redis must not eat the lookup budget.
+	// redisTimeout bounds each cache call (boundedRedis): the cache is an accelerator, a slow Redis must not eat the
+	// lookup budget.
 	redisTimeout = 200 * time.Millisecond
 )
 
@@ -185,9 +186,12 @@ func (s *Service) boundIDs(ctx context.Context, urlHash string) ([]string, error
 	key, genKey := CacheKey(s.NS, urlHash), GenKey(s.NS, urlHash)
 	cacheUp, gen := s.Redis != nil, ""
 	if cacheUp {
-		rctx, cancel := context.WithTimeout(ctx, redisTimeout)
-		vals, err := s.Redis.MGet(rctx, key, genKey).Result()
-		cancel()
+		var vals []any
+		err := boundedRedis(ctx, redisTimeout, func(ctx context.Context) error {
+			var err error
+			vals, err = s.Redis.MGet(ctx, key, genKey).Result()
+			return err
+		})
 		if err != nil {
 			cacheUp = false // Redis down: do not wait for it a second time on the write-back
 			s.warn(ctx, "lookup cache unavailable, reading PostgreSQL", err)
@@ -217,9 +221,9 @@ func (s *Service) boundIDs(ctx context.Context, urlHash string) ([]string, error
 		if len(ids) == 0 {
 			ttl = emptyTTL
 		}
-		rctx, cancel := context.WithTimeout(ctx, redisTimeout)
-		err := setIfGen.Run(rctx, s.Redis, []string{key, genKey}, gen, raw, jitter(ttl).Milliseconds()).Err()
-		cancel()
+		err := boundedRedis(ctx, redisTimeout, func(ctx context.Context) error {
+			return setIfGen.Run(ctx, s.Redis, []string{key, genKey}, gen, raw, jitter(ttl).Milliseconds()).Err()
+		})
 		if err != nil {
 			s.warn(ctx, "lookup cache: write failed", err)
 		}

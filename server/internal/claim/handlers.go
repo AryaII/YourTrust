@@ -35,7 +35,7 @@ type handlers struct {
 	idem     *idempotency.Service
 	accounts auth.AccountStatus // ban state for allowed_actions on guest-callable reads
 	limit    *Limiter           // per-user write limits (presignUpload, CI-B-007 (4))
-	rdb      *goredis.Client    // lookup cache of source bindings (lookup.ForgetURL after createClaim); may be nil
+	rdb      *goredis.Client    // lookup cache of bindings and claim-page cache (invalidated after writes); may be nil
 	ns       ns.NS
 }
 
@@ -178,14 +178,39 @@ func (h *handlers) createComment(c *gin.Context) {
 		httpx.WriteError(c, err)
 		return
 	}
-	h.idem.Handle(c, p.UserID, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+	// idempotency.Run rather than Handle: the cached claim page (comment_count) is dropped after the commit and before
+	// the answer (NFR-CACHE).
+	key := c.GetHeader(idempotency.HeaderKey)
+	if !idempotency.ValidKey(key) {
+		httpx.WriteError(c, idempotency.ErrKeyRequired)
+		return
+	}
+	hash, err := idempotency.RequestHash(c.Request.Method, c.Request.URL.Path, body)
+	if err != nil { // the same error as idempotency.Handle
+		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON"}))
+		return
+	}
+	ctx := c.Request.Context()
+	resp, err := h.idem.Run(ctx, idempotency.Request{UserID: p.UserID, Key: key, Hash: hash}, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
 		cm, err := h.svc.CreateComment(ctx, tx, claimID, p.UserID, text, h.svc.Clock.Now())
 		if err != nil {
 			return 0, nil, err
 		}
 		return http.StatusCreated, cm, nil
 	})
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	h.pages().Forget(ctx, claimID) // also on a replay: heals a first attempt that died between commit and Forget
+	if resp.Replayed {
+		c.Header(idempotency.HeaderReplayed, "true")
+	}
+	c.Data(resp.Status, "application/json; charset=utf-8", resp.Body)
 }
+
+// pages is the claim-page cache this module invalidates after its own writes (comments, evidence, bindings).
+func (h *handlers) pages() PageCache { return PageCache{Redis: h.rdb, NS: h.ns, Log: h.svc.Log} }
 
 // maxEvidenceBody bounds createEvidence bodies (1000 characters of up to 4 UTF-8 bytes JSON-escaped, a 2048-character
 // link, 5 keys of 512 bytes).
@@ -283,6 +308,7 @@ func (h *handlers) createEvidence(c *gin.Context) {
 		httpx.WriteError(c, err)
 		return
 	}
+	h.pages().Forget(ctx, claimID) // evidence_count; also on a replay (see createComment)
 	out := resp.Body
 	if resp.Replayed {
 		c.Header(idempotency.HeaderReplayed, "true")

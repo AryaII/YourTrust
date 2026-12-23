@@ -14,6 +14,7 @@ import (
 
 	goredis "github.com/redis/go-redis/v9"
 
+	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
@@ -98,7 +99,7 @@ type Claims interface {
 // CacheKey is the Redis key of the claim ids bound to urlHash (conventions §9: yt:lookup:<url_hash>).
 func CacheKey(n ns.NS, urlHash string) string { return n.RedisKey("lookup", urlHash) }
 
-// GenKey is the Redis key of the binding generation of urlHash (yt:lookup:gen:<url_hash>). ForgetURL increments it;
+// GenKey is the Redis key of the binding generation of urlHash (yt:lookup:gen:<url_hash>). ForgetURL sets it to a fresh ULID;
 // a lookup writes its PostgreSQL result back only while the generation is still the one it saw before reading, so
 // a lookup that read the bindings before a commit cannot put the old list back after the writer's delete.
 func GenKey(n ns.NS, urlHash string) string { return n.RedisKey("lookup", "gen", urlHash) }
@@ -107,7 +108,7 @@ func GenKey(n ns.NS, urlHash string) string { return n.RedisKey("lookup", "gen",
 // is still there when a lookup that started before it tries to write back.
 const GenTTL = time.Hour
 
-// ForgetURL invalidates the cached bindings of urlHash: it increments the generation and deletes the entry in one
+// ForgetURL invalidates the cached bindings of urlHash: it sets the generation to a fresh ULID and deletes the entry in one
 // MULTI. Every writer of claim_sources calls it after its transaction commits (architecture 9.6 step 5), before it
 // answers, so the next lookup reads the new binding from PostgreSQL. A nil client is a no-op. On an error the entry
 // may stay stale until its TTL ends (10 min ±10% for a non-empty list, 60 s for an empty one); callers log it.
@@ -115,11 +116,18 @@ func ForgetURL(ctx context.Context, rdb *goredis.Client, n ns.NS, urlHash string
 	if rdb == nil {
 		return nil
 	}
-	_, err := rdb.TxPipelined(ctx, func(p goredis.Pipeliner) error {
-		p.Incr(ctx, GenKey(n, urlHash))
-		p.Expire(ctx, GenKey(n, urlHash), GenTTL)
-		p.Del(ctx, CacheKey(n, urlHash))
-		return nil
+	// A fresh ULID, not INCR: after the generation key expired, INCR would start again at "1" and a lookup that saw "1"
+	// just before the expiry would pass the compare-and-set with a list read before this binding (ABA).
+	gen := ids.NewULID()
+	return boundedRedis(ctx, forgetTimeout, func(ctx context.Context) error { // a slow Redis must not hold the writer's answer
+		_, err := rdb.TxPipelined(ctx, func(p goredis.Pipeliner) error {
+			p.Set(ctx, GenKey(n, urlHash), gen, GenTTL)
+			p.Del(ctx, CacheKey(n, urlHash))
+			return nil
+		})
+		return err
 	})
-	return err
 }
+
+// forgetTimeout bounds one ForgetURL.
+const forgetTimeout = 500 * time.Millisecond

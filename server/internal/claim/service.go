@@ -60,8 +60,23 @@ type Service struct {
 	Search    Searcher
 	Materials MaterialVerifier // createEvidence, listEvidences (FR-CL-5)
 	Uploads   Uploader         // presignUpload; nil = no object store (503)
-	Redis     *goredis.Client  // the hot-list ZSET (getHotClaims); nil = read PostgreSQL (E35)
+	Redis     *goredis.Client  // the hot-list ZSET and the claim-page cache; nil = read PostgreSQL (E35)
 	NS        ns.NS
+
+	counters   cacheCounters     // claim-page cache hits, misses and loads (PageStats)
+	pageFlight flight[pageEntry] // one PostgreSQL read per missed claim page at a time (cache.go)
+}
+
+// warn logs a cache problem without ids of users or bodies; err may be nil.
+func (s *Service) warn(ctx context.Context, msg string, err error) {
+	if s.Log == nil {
+		return
+	}
+	if err != nil {
+		s.Log.WarnContext(ctx, msg, "err", err.Error())
+		return
+	}
+	s.Log.WarnContext(ctx, msg)
 }
 
 // SearchConfig is read before any transaction opens (AGENTS.md §8: a params cache miss takes a pool connection).

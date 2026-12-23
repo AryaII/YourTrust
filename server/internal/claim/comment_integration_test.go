@@ -68,8 +68,10 @@ func commentBody(s string) string {
 }
 
 // vote stores a vote row directly (module vote owns the write path; its tests cover castVote). value "" deletes.
+// Like castVote and removeLike, it drops the cached claim page after the write.
 func (h *harness) vote(claimID, userID, kind, value string) {
 	ctx := context.Background()
+	defer h.pages.Forget(ctx, claimID)
 	if value == "" {
 		_, err := h.pool.Exec(ctx, `DELETE FROM votes WHERE claim_id = $1 AND user_id = $2 AND kind = $3`, claimID, userID, kind)
 		require.NoError(h.t, err)

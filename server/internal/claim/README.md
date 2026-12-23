@@ -41,9 +41,10 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   through `idx_claims_title_trgm`, the best chunk per claim, threshold set transaction-locally in a read-only
   transaction).
 - **Claim page** (`detail.go`, FR-CL-3): the caller's ban state is read first (`auth.AccountStatus`, a short pool read,
-  never inside a transaction); then one read-only REPEATABLE READ transaction reads the claim, the vote stats and the
-  caller's votes (`Votes`), the comment, evidence and source counts and the creator's nickname, so the page agrees with
-  itself. The two bars are independent counts (`like`; `credible` / `not_credible`): changing one never moves the other.
+  never inside a transaction); then the part every viewer sees alike (claim, vote stats, comment, evidence and source
+  counts, creator's nickname) comes from the claim-page cache (below), which on a miss reads it in one read-only
+  REPEATABLE READ transaction, so it agrees with itself; then a logged-in caller's own votes (`Votes.Mine`, one short
+  pool read, no transaction open). The two bars are independent counts (`like`; `credible` / `not_credible`): changing one never moves the other.
   `stats` only for a caller with a credibility vote (spec 8.1) or for the claim's creator, who may not cast one
   (CI-B-003 (1)) but sees the stats of their own claim (CI-B-004 (7); `createClaim` returns zero stats); guests get
   `stats` and `my_votes` null.
@@ -137,6 +138,30 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   `CountHotClaims` in one read-only snapshot (E35, index `idx_claims_hot`). Ties: PostgreSQL orders them by
   `created_at DESC, id DESC`; the ZSET by member descending, i.e. by id, the same order because claim ids are ULIDs
   minted at creation.
+- **Claim-page cache** (`cache.go`, NFR-CACHE, architecture 6). Cache-aside, key `yt:claim:<id>` (JSON of the
+  viewer-independent part), PostgreSQL is the truth:
+  - *Expiry and avalanche*: TTL 60 s, an id that names no claim 30 s, each ±10% jitter, so entries written together
+    do not expire together. The TTL bounds what no write deletes: `hot_score` and the counters the minute job writes
+    (FR-CL-1), the creator's nickname.
+  - *Penetration*: a malformed id is 404 before any read (conventions §1); an unknown id is cached as a `missing`
+    marker, so repeating it does not reach PostgreSQL. No Bloom filter: ids are ULIDs, checked first.
+  - *Breakdown*: concurrent misses of one entry in one process share one PostgreSQL read (`flight`, a small
+    singleflight; the flight key includes the generation, so a request that starts after an invalidation never joins
+    a read that started before it). The shared read runs in its own goroutine on a context no single caller can cancel,
+    bounded to 2 s (`pageLoadTimeout`, like lookup's budget; a read that queues longer for a pool connection fails
+    every caller that joined it, with 500); every caller, the first included, stops waiting when its own request ends.
+    A panic in the read becomes an error for all callers.
+  - *Invalidation*: every write that changes the page calls `PageCache.Forget` after its commit and before it answers:
+    `castVote`, `removeLike` (module vote, through `cmd/api`'s `votePages`), `createComment`, `createEvidence`,
+    `bindClaimSource`; a replay forgets too (heals an attempt that committed but died before its delete). Forget
+    sets `yt:claim:gen:<id>` to a fresh ULID (TTL 1 h; not INCR, which restarts at 1 after the key expires: ABA) and deletes the entry in one `MULTI`; a reader reads entry and generation
+    in one `MGET` and writes back with a Lua compare-and-set, so a page read before a commit is never stored after it.
+    Folding (P1, moderation) must call it too. A failed delete is logged and left to the TTL (CI-B-010 (2)).
+  - *Redis down or slow*: every call is bounded to 200 ms by `boundedRedis` (500 ms for Forget); the page is then read
+    from PostgreSQL (E35), still through the single flight.
+  - *Vote counts*: no separate `HINCRBY` counter (CI-B-010 (1)); the stats are part of the entry and every vote drops it.
+  - *Hit rate*: `Service.PageStats()` counts hits, misses and PostgreSQL loads per process (Prometheus export comes
+    with observability, P1). 97% on the test mix (20 claims, long-tail reads, one write per 50 reads).
 - **Cross-module**: `api.go` declares `UserDirectory` (`cmd/api` passes `account.Directory{}`) and `Votes` (`cmd/api`
   passes `claimVotes`, an adapter over `vote.Reader`); `hot.go` declares `HotVotes` (`cmd/worker` passes `hotVotes`,
   an adapter over `vote.Reader.Activity`). This module never reads `users` or `votes` itself.
@@ -190,6 +215,19 @@ folded claim, a fold after the pre-check, and a fold blocked by an open bind unt
 `TestFR_PL_5_BindThenLookup_Integration` (a cached miss turns into an exact match right after the confirm),
 `TestFR_PL_5_E27_RaceThenLookup_Integration` (8 users racing; each one's next lookup is exact) and `bindClaimSource`
 in `TestCI_B_001_BannedWritesRefused_Integration`.
+
+`go test -run TestNfrCache ./internal/claim/ ./internal/lookup/` (add `-tags integration` for the PostgreSQL and Redis
+ones): unit: `boundedRedis` never reports a finished call as slow (20 000 runs; the race fixed in this PR) and returns
+the caller's own context error, the single flight (50 callers one call, keys independent, a waiter and the leader
+leaving on their context, a panic releasing everyone), jitter within ±10%, Forget bounded on a hanging Redis, lookup
+on a hanging Redis answering within its 300 ms budget;
+integration: a guest hit with no PostgreSQL read and a TTL of 60 s ±10%, the viewer's own part not cached, 50 parallel
+misses → 1 load, an unknown id loaded once (marker 30 s ±10%), TTLs spread, the generation a fresh ULID that never
+repeats after the key expires (ABA), a stale write-back refused after a
+concurrent Forget, a folded page from the cache only for its author, E35 with Redis refusing and with Redis hanging,
+the 90% hit rate, comment/evidence/binding invalidating a cached page, pool of 2 with 12 readers and 12 commenters.
+`cmd/api`: `TestNfrCache_VoteInvalidatesCachedPage_Integration` (castVote, its replay and removeLike on a cached page,
+production wiring).
 
 `go test -run TestNfrSec_PresignRateLimit ./internal/claim/` (CI-B-007 (4)): unit (no Redis): the sliding window at
 the in-process limit, `Retry-After`, a failing Redis falling back to 15 with 429, bad bodies and 503 not counted, 50
