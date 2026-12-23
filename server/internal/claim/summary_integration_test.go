@@ -250,7 +250,7 @@ func TestFR_PL_3_StaleResults_Integration(t *testing.T) {
 
 	res, err = h.results().Completed(ctx, completed(old, "旧证据的总结"))
 	require.NoError(t, err)
-	require.Equal(t, ResultUnknown, res, "the old task is no longer in flight")
+	require.Equal(t, ResultDuplicate, res, "the old task already had its terminal result (stale)")
 	never := completed(tasks[1], "伪造的")
 	never.TaskID = ids.NewULID()
 	res, err = h.results().Completed(ctx, never)
@@ -291,6 +291,65 @@ func TestFR_PL_3_NewEvidenceHidesSummary_Integration(t *testing.T) {
 	tasks := h.summaryTasks(c.ID)
 	require.Len(t, tasks, 2)
 	require.Equal(t, EvidenceHash(nil), tasks[1]["evidence_hash"])
+}
+
+// TestFR_PL_3_LateResult_Integration (review finding 2): a result that arrives after its in-flight record expired
+// (a backlog longer than SummaryTaskTTL) or after a newer task replaced it is still stored when its hash is the
+// current one and no summary of that hash exists; it is ignored when the task already ended (failed before), when a
+// summary of the hash is already stored, and when its hash is old.
+func TestFR_PL_3_LateResult_Integration(t *testing.T) {
+	h := newHarness(t, 0, nil)
+	needSummaryRedis(t, h)
+	ctx := context.Background()
+	rdb, n := h.pages.Redis, h.pages.NS
+	creator, voter := h.user(), h.user()
+	c := testenv.NewClaim(t, h.pool, creator, false)
+	h.vote(c.ID, voter, "credibility", "credible")
+
+	// Record expired, then a new task for the same hash was sent; the first task's result arrives late.
+	require503(t, h.summary(voter, c.ID))
+	first := h.summaryTasks(c.ID)[0]
+	require.NoError(t, rdb.Del(ctx, SummaryTaskKey(n, c.ID)).Err())
+	require503(t, h.summary(voter, c.ID))
+	second := h.summaryTasks(c.ID)[1]
+	res, err := h.results().Completed(ctx, completed(first, "迟到但仍是当前哈希"))
+	require.NoError(t, err)
+	require.Equal(t, ResultApplied, res)
+	require.Equal(t, http.StatusOK, h.summary(voter, c.ID).Code)
+	res, err = h.results().Completed(ctx, completed(first, "重放"))
+	require.NoError(t, err)
+	require.Equal(t, ResultDuplicate, res, "the late task is ended now")
+	res, err = h.results().Completed(ctx, completed(second, "第二个任务"))
+	require.NoError(t, err)
+	require.Equal(t, ResultApplied, res, "the pending task of the same hash still ends normally")
+
+	// A task that failed, whose record then expired, never gets a summary stored afterwards.
+	c2 := testenv.NewClaim(t, h.pool, creator, false)
+	h.vote(c2.ID, voter, "credibility", "credible")
+	require503(t, h.summary(voter, c2.ID))
+	task := h.summaryTasks(c2.ID)[0]
+	res, err = h.results().Failed(ctx, task["task_id"].(string), "", true)
+	require.NoError(t, err)
+	require.Equal(t, ResultFailed, res, "an empty error_code is a valid failure")
+	require.NoError(t, rdb.Del(ctx, SummaryTaskKey(n, c2.ID)).Err())
+	res, err = h.results().Completed(ctx, completed(task, "失败之后又到的结果"))
+	require.NoError(t, err)
+	require.Equal(t, ResultDuplicate, res, "one terminal result per task_id")
+	res, err = h.results().Failed(ctx, task["task_id"].(string), "INTERNAL", false)
+	require.NoError(t, err)
+	require.Equal(t, ResultDuplicate, res)
+
+	// Late with an old hash: ignored.
+	c3 := testenv.NewClaim(t, h.pool, creator, false)
+	h.vote(c3.ID, voter, "credibility", "credible")
+	require503(t, h.summary(voter, c3.ID))
+	old := h.summaryTasks(c3.ID)[0]
+	require.NoError(t, rdb.Del(ctx, SummaryTaskKey(n, c3.ID)).Err())
+	h.addEvidence(c3.ID, voter, "support", "新证据", "active")
+	res, err = h.results().Completed(ctx, completed(old, "旧哈希"))
+	require.NoError(t, err)
+	require.Equal(t, ResultUnknown, res)
+	require503(t, h.summary(voter, c3.ID))
 }
 
 // TestFR_PL_3_TaskFailed_Integration: a failed task ends its record; readers get 503 and the same evidence is not sent

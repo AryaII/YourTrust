@@ -190,8 +190,9 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
 - **AI summary** (`summary.go`, FR-PL-3 server side, CI-D-001 (5), CI-B-013). Storage is a Redis stand-in (no table
   in the contract): `yt:ai:summary:<claim_id>` (the stored summary with its `evidence_hash`, 7 days ±10%),
   `yt:ai:summary:task:<claim_id>` (the claim's latest task: `task_id`, hash, state `pending|done|stale|failed`,
-  5 minutes ±10%, 1 hour after a `retryable=false` failure) and `yt:ai:task:<task_id>` → claim (for
-  `ai.task_failed`, which carries only the task id). Every change is one Lua script, so it is atomic.
+  5 minutes ±10%, 1 hour after a `retryable=false` failure) and `yt:ai:task:<task_id>` → claim, with `:ended`
+  appended after the task's terminal result (7 days ±10%; for `ai.task_failed`, which carries only the task id, and
+  for late results). Every change is one Lua script, so it is atomic.
   - *Read* (`Service.AiSummary`): page cache for visibility and creator, `Votes.Mine` on the pool, then the current
     snapshot hash (its own read transaction), then Redis. A stored summary is served only when its hash is the
     current one, so new or folded evidence hides it at once.
@@ -201,9 +202,16 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
     `evidence_hash`) in its own transaction; if that fails, the record is released.
   - *Results* (`SummaryResults`, used by `cmd/worker/ai_result_job.go`, group `ai-result-handler`): `Completed`
     stores the summary only when the task is the pending one and its echoed hash equals both the task's and the
-    claim's current hash (`evidence_count` = the items of that hash); `Failed` ends the pending task. A second
-    terminal result, a replay, or a task not in flight changes nothing (`duplicate`, `unknown`). No
-    `processed_events`: the effect is in Redis, so idempotency is the task state. A Redis error while applying is
+    claim's current hash (`evidence_count` = the items of that hash); `Failed` ends the pending task. A *late*
+    result (its record expired under a backlog, or a newer task replaced it) is still stored when the server sent
+    that task for this claim, it never ended, its hash is the current one and no summary of that hash exists yet;
+    without this a backlog longer than 5 minutes would drop every result. A second terminal result, a replay, a task
+    never sent, or an old hash changes nothing (`duplicate`, `unknown`, `stale`). Deduplication: the job skips an
+    `event_id` it applied before (`yt:ai:result:seen:<event_id>`, 8 days ±10%, longer than the topic's 168 h), and
+    the task state catches the rest. No `processed_events`: the effect is in Redis, which a PostgreSQL transaction
+    cannot cover (CI-B-013). Known costs: a reader that computed an older hash just as a newer task ended can send
+    one extra task (its result is stale, never served); every read hashes all active evidence bodies (fine for
+    today's claim sizes; an evidence version counter would avoid it). A Redis error while applying is
     logged and skipped (summaries are recomputable); a PostgreSQL error is retried by the consumer. Results the job
     has no route for yet (pre-check: A, FR-BT-5; verify, screen) are logged at WARN and committed.
 - **Cross-module**: `api.go` declares `UserDirectory` (`cmd/api` passes `account.Directory{}`) and `Votes` (`cmd/api`
@@ -263,10 +271,12 @@ unit `TestFR_PL_3_E58_WhoMaySee`, `TestFR_PL_3_SummaryCompletedSchema`; integrat
 (pool of 2, 12 readers, one task), `CompletedServed` (`AiSummary` schema, folded evidence not counted, a redelivery and
 a later failure ignored), `StaleResults` (new evidence before the result, a replaced task, an unknown task, a mismatched
 echo), `NewEvidenceHidesSummary` (votes keep the hash, folding evidence changes it), `TaskFailed` (retryable and not:
-TTL, no new request for the same hash, new evidence asks at once), `E57_RedisDown` (no Redis and a dead Redis → 503
-fast, 403 still, nothing asked). `cmd/worker`: `TestFR_PL_3_Result*` (routing, other tasks skipped, malformed messages
-Permanent, Redis errors skipped and PostgreSQL errors retried, no summary text in logs) and
-`TestFR_PL_3_ResultHandlerDeliveredTwice_Integration`.
+TTL, no new request for the same hash, new evidence asks at once), `LateResult` (stored after the record expired;
+not after a failure, not twice, not for an old hash; empty `error_code` accepted), `E57_RedisDown` (no Redis and a
+dead Redis → 503 fast, 403 still, nothing asked). `cmd/worker`: `TestFR_PL_3_Result*` (routing, other tasks skipped,
+malformed messages Permanent including missing required keys, Redis errors skipped and PostgreSQL errors retried, no
+summary text in logs, dedupe by `event_id`, empty `error_code`) and `TestFR_PL_3_ResultHandlerHandledTwice_Integration`
+(handler called twice directly, no Kafka; the `event_id` mark and its TTL).
 
 `make test-fr FR=FR-PL-5`: `TestFR_PL_5_*` (unit: `ParseBind` accepted and refused bodies, the folded rule;
 integration: bind with row, event and schema, E27 repeat by the same and another user and E27 20-way race (one row,

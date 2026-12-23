@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -113,6 +114,12 @@ func TestFR_PL_3_ResultMalformedIsPermanent(t *testing.T) {
 		"long summary":   strings.Replace(summaryMsg(""), "整理", strings.Repeat("字", claim.SummaryMaxChars+1), 1),
 		"version 2":      strings.Replace(summaryMsg(""), `"event_version":1`, `"event_version":2`, 1),
 		"failed extra":   strings.Replace(failedMsg("summary"), `"retryable":false`, `"retryable":false,"x":1`, 1),
+		"no event_id":    strings.Replace(summaryMsg(""), `"event_id":"0b1c3c58-62c4-4a7e-9a52-0d6c8f4d2b11",`, "", 1),
+		"no summary":     strings.Replace(summaryMsg(""), `"summary":"整理",`, "", 1),
+		"null model":     strings.Replace(summaryMsg(""), `"model":"m"`, `"model":null`, 1),
+		"no tokens_out":  strings.Replace(summaryMsg(""), `,"tokens_out":2`, "", 1),
+		"no retryable":   strings.Replace(failedMsg("summary"), `,"retryable":false`, "", 1),
+		"no error_code":  strings.Replace(failedMsg("summary"), `"error_code":"INVALID_OUTPUT",`, "", 1),
 	} {
 		assert.True(t, kafka.IsPermanent(handle(a, v)), name)
 	}
@@ -135,4 +142,56 @@ func TestFR_PL_3_ResultLogsNoSummaryText(t *testing.T) {
 	a, logs := newAIResults(&fakeSummaries{res: claim.ResultApplied})
 	require.NoError(t, handle(a, strings.Replace(summaryMsg(""), "整理", "秘密证据内容", 1)))
 	require.NotContains(t, logs.String(), "秘密证据内容")
+}
+
+// memMarks is an in-memory eventMarks; err, when set, fails both calls.
+type memMarks struct {
+	ids map[uuid.UUID]bool
+	err error
+}
+
+func (m *memMarks) Seen(_ context.Context, id uuid.UUID) (bool, error) { return m.ids[id], m.err }
+
+func (m *memMarks) Mark(_ context.Context, id uuid.UUID) error {
+	if m.err != nil {
+		return m.err
+	}
+	m.ids[id] = true
+	return nil
+}
+
+// TestFR_PL_3_ResultDedupeByEventID: an event_id applied once is skipped on redelivery (CI-D-001 (5)); another
+// event_id is applied; a result that was skipped for lack of a route or failed is not marked; a mark store that fails
+// does not stop the apply (the task state still deduplicates).
+func TestFR_PL_3_ResultDedupeByEventID(t *testing.T) {
+	f := &fakeSummaries{res: claim.ResultApplied}
+	marks := &memMarks{ids: map[uuid.UUID]bool{}}
+	a, _ := newAIResults(f)
+	a.Seen = marks
+	for range 3 {
+		require.NoError(t, handle(a, summaryMsg("")))
+	}
+	require.Len(t, f.completed, 1)
+	require.NoError(t, handle(a, strings.Replace(summaryMsg(""), "0b1c3c58", "1b1c3c58", 1)))
+	require.Len(t, f.completed, 2)
+
+	require.NoError(t, handle(a, strings.Replace(resEnv, "0b1c3c58", "2b1c3c58", 1)+`"event_type":"ai.precheck_completed","payload":{}}`))
+	f.err = errors.New("connection refused")
+	require.Error(t, handle(a, strings.Replace(summaryMsg(""), "0b1c3c58", "3b1c3c58", 1)))
+	require.Len(t, marks.ids, 2, "only applied events are marked")
+
+	g := &fakeSummaries{res: claim.ResultApplied}
+	b, _ := newAIResults(g)
+	b.Seen = &memMarks{ids: map[uuid.UUID]bool{}, err: errors.New("redis down")}
+	require.NoError(t, handle(b, summaryMsg("")))
+	require.NoError(t, handle(b, summaryMsg("")))
+	require.Len(t, g.completed, 2, "without marks both deliveries reach the task-state check")
+}
+
+// TestFR_PL_3_ResultEmptyErrorCode: error_code has no minLength in the schema, so an empty code is a valid failure.
+func TestFR_PL_3_ResultEmptyErrorCode(t *testing.T) {
+	f := &fakeSummaries{res: claim.ResultFailed}
+	a, _ := newAIResults(f)
+	require.NoError(t, handle(a, strings.Replace(failedMsg("summary"), `"INVALID_OUTPUT"`, `""`, 1)))
+	require.Equal(t, []string{resTask + "//false"}, f.failed)
 }

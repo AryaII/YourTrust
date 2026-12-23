@@ -16,6 +16,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
+	"time"
+
+	"github.com/google/uuid"
+	goredis "github.com/redis/go-redis/v9"
 
 	"github.com/AryaII/yourtrust/server/internal/claim"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
@@ -43,7 +48,8 @@ func runAIResults(ctx context.Context, d Deps) error {
 	f := kafka.NewReader(d.Cfg.KafkaBrokers, n.Topic(topicAIResults), n.Group(groupAIResultHandler))
 	defer func() { _ = f.Close() }()
 	log := d.Log.With("job", groupAIResultHandler)
-	h := &aiResults{Log: log, Summaries: &claim.SummaryResults{Pool: d.Pool, Redis: rdb, NS: n, Clock: clock.Real{}}}
+	h := &aiResults{Log: log, Summaries: &claim.SummaryResults{Pool: d.Pool, Redis: rdb, NS: n, Clock: clock.Real{}},
+		Seen: redisMarks{rdb: rdb, ns: n}}
 	c := &kafka.Consumer{Group: groupAIResultHandler, Fetcher: f, Handle: h.Handle, Log: log}
 	return c.Run(ctx)
 }
@@ -54,10 +60,64 @@ type summaryApplier interface {
 	Failed(ctx context.Context, taskID, errorCode string, retryable bool) (string, error)
 }
 
+// eventMarks remembers which event_ids this group has applied (CI-D-001 (5): Go dedupes by event_id). nil = none.
+type eventMarks interface {
+	Seen(ctx context.Context, id uuid.UUID) (bool, error)
+	Mark(ctx context.Context, id uuid.UUID) error
+}
+
+// seenTTL keeps a mark longer than the topic's retention (168 h, events/topics.yaml), so a redelivery or a replay
+// from the topic is always recognised; ±10% jitter (conventions §9).
+const seenTTL = 8 * 24 * time.Hour
+
+// redisMarks stores the marks in Redis (yt:ai:result:seen:<event_id>). The effect of a summary result is in Redis too,
+// so processed_events (PostgreSQL) could not share a transaction with it (CI-B-013). A mark is written after the
+// effect: a crash between the two applies the event again, which the task state makes harmless.
+type redisMarks struct {
+	rdb *goredis.Client
+	ns  ns.NS
+}
+
+func (m redisMarks) key(id uuid.UUID) string {
+	return m.ns.RedisKey("ai", "result", "seen", id.String())
+}
+
+func (m redisMarks) Seen(ctx context.Context, id uuid.UUID) (bool, error) {
+	n, err := m.rdb.Exists(ctx, m.key(id)).Result()
+	return n > 0, err
+}
+
+func (m redisMarks) Mark(ctx context.Context, id uuid.UUID) error {
+	ttl := seenTTL + time.Duration(rand.Int64N(int64(seenTTL/5))) - seenTTL/10
+	return m.rdb.Set(ctx, m.key(id), 1, ttl).Err()
+}
+
 // aiResults is the handler of group ai-result-handler.
 type aiResults struct {
 	Log       *slog.Logger
 	Summaries summaryApplier
+	Seen      eventMarks
+}
+
+// Required keys of the payloads (the schemas' required lists; additionalProperties: false is checked by strictJSON).
+var (
+	summaryCompletedKeys = []string{"task_id", "claim_id", "evidence_hash", "summary", "model", "tokens_in", "tokens_out"}
+	taskFailedKeys       = []string{"task_id", "task", "error_code", "retryable"}
+)
+
+// hasKeys reports whether raw is an object with every key (a missing key would decode to a zero value: an empty
+// summary served as 200, or retryable=false).
+func hasKeys(raw json.RawMessage, keys []string) bool {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return false
+	}
+	for _, k := range keys {
+		if v, ok := m[k]; !ok || string(v) == "null" {
+			return false
+		}
+	}
+	return true
 }
 
 // taskFailed is the ai.task_failed payload.
@@ -86,7 +146,7 @@ func (a *aiResults) failedRoutes() map[string]func(context.Context, taskFailed) 
 
 func (a *aiResults) summaryCompleted(ctx context.Context, raw json.RawMessage) (string, error) {
 	var p claim.SummaryCompleted
-	if err := strictJSON(raw, &p); err != nil {
+	if err := strictJSON(raw, &p); err != nil || !hasKeys(raw, summaryCompletedKeys) {
 		return "", malformedResult("ai.summary_completed payload is not its schema")
 	}
 	return a.Summaries.Completed(ctx, p)
@@ -103,19 +163,29 @@ func strictJSON(raw json.RawMessage, v any) error {
 	return dec.Decode(v)
 }
 
-// Handle implements kafka.Handler. Idempotency: every apply is keyed by task_id (only the first terminal result of a
-// task counts, CI-D-001 (5)), so a redelivered or replayed message changes nothing. The summary's state lives in
-// Redis, so processed_events (PostgreSQL) could not be written in the same transaction as the effect anyway.
+// Handle implements kafka.Handler. Idempotency has two layers (CI-D-001 (5)): an event_id applied before is skipped
+// (Seen), and every apply is keyed by task_id (only the first terminal result of a task counts), so even an event
+// whose mark was lost changes nothing the second time. A Redis error on the mark is not fatal: the task state still
+// holds.
 func (a *aiResults) Handle(ctx context.Context, r kafka.Record) error {
 	var env envelopeIn
 	if err := json.Unmarshal(r.Value, &env); err != nil {
 		return malformedResult("envelope is not JSON")
 	}
-	if env.EventType == "" {
-		return malformedResult("envelope without event_type")
+	if env.EventType == "" || env.EventID == uuid.Nil {
+		return malformedResult("envelope without event_type or event_id")
 	}
 	if env.RequestID != nil && *env.RequestID != "" {
 		ctx = logging.WithRequestID(ctx, *env.RequestID)
+	}
+	if a.Seen != nil {
+		seen, err := a.Seen.Seen(ctx, env.EventID)
+		if err != nil {
+			a.Log.WarnContext(ctx, "ai result: event_id mark unavailable, relying on the task state", "err", err.Error())
+		} else if seen {
+			a.Log.InfoContext(ctx, "ai result already applied, skipped", "event_type", env.EventType)
+			return nil
+		}
 	}
 	var (
 		res  string
@@ -124,7 +194,7 @@ func (a *aiResults) Handle(ctx context.Context, r kafka.Record) error {
 	)
 	if env.EventType == eventTaskFailed {
 		var p taskFailed
-		if env.Version != 1 || strictJSON(env.Payload, &p) != nil {
+		if env.Version != 1 || strictJSON(env.Payload, &p) != nil || !hasKeys(env.Payload, taskFailedKeys) {
 			return malformedResult("ai.task_failed payload is not its schema")
 		}
 		task = p.Task
@@ -157,5 +227,10 @@ func (a *aiResults) Handle(ctx context.Context, r kafka.Record) error {
 		return fmt.Errorf("%s: %w", env.EventType, err) // PostgreSQL: retried by the consumer
 	}
 	a.Log.InfoContext(ctx, "ai result applied", "event_type", env.EventType, "task", task, "outcome", res)
+	if a.Seen != nil {
+		if err := a.Seen.Mark(ctx, env.EventID); err != nil {
+			a.Log.WarnContext(ctx, "ai result: event_id mark not written", "err", err.Error())
+		}
+	}
 	return nil
 }

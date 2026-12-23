@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -62,8 +63,9 @@ const (
 	summaryRetryAfter = 10
 	// summaryRedisTimeout bounds every Redis call of the summary path (boundedRedis).
 	summaryRedisTimeout = 200 * time.Millisecond
-	// SummaryMaxChars and SummaryModelMaxChars are maxLength of summary and model in ai.summary_completed.
-	SummaryMaxChars      = 2000
+	// SummaryMaxChars is maxLength of summary in ai.summary_completed (characters).
+	SummaryMaxChars = 2000
+	// SummaryModelMaxChars is maxLength of model in ai.summary_completed (characters).
 	SummaryModelMaxChars = 64
 )
 
@@ -110,13 +112,18 @@ func SummaryTaskKey(n ns.NS, claimID string) string {
 }
 
 // SummaryTaskClaimKey maps a summary task id to its claim (yt:ai:task:<task_id>): ai.task_failed carries only the
-// task id (aggregate ai_task, CI-D-001 (5)).
+// task id (aggregate ai_task, CI-D-001 (5)). Its value is the claim id, followed by ":ended" once the task had its
+// terminal result; it lives SummaryTTL, so a late result of an ended task is recognised long after the in-flight
+// record expired.
 func SummaryTaskClaimKey(n ns.NS, taskID string) string { return n.RedisKey("ai", "task", taskID) }
 
 // reserveTaskScript sets the in-flight record of a claim to a new task unless a task is still pending, or the last
 // task (whatever its end) was for the same hash. Returns nil when reserved, else the record that stays.
-// KEYS[1] task record, KEYS[2] task→claim key; ARGV[1] new record JSON, ARGV[2] claim id, ARGV[3] TTL ms,
-// ARGV[4] current hash.
+// KEYS[1] task record, KEYS[2] task→claim key; ARGV[1] new record JSON, ARGV[2] claim id, ARGV[3] record TTL ms,
+// ARGV[4] current hash, ARGV[5] task→claim TTL ms.
+//
+// Known cost (review): a reader that computed an older hash just before a newer task ended can replace that record
+// with a task for its older hash: one extra model call, whose result is then stale and never served.
 var reserveTaskScript = goredis.NewScript(`
 local cur = redis.call('GET', KEYS[1])
 if cur then
@@ -124,7 +131,7 @@ if cur then
   if t.state == 'pending' or t.evidence_hash == ARGV[4] then return cur end
 end
 redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[3])
-redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[3])
+redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[5])
 return false
 `)
 
@@ -135,15 +142,37 @@ if cur and cjson.decode(cur).task_id == ARGV[1] then redis.call('DEL', KEYS[1], 
 return 0
 `)
 
-// completeTaskScript applies ai.summary_completed. KEYS[1] task record, KEYS[2] summary; ARGV[1] task id,
-// ARGV[2] echoed hash, ARGV[3] current hash, ARGV[4] summary JSON, ARGV[5] summary TTL ms.
-// Returns unknown (no record, or another task's), duplicate (the task already ended), stale or applied.
+// completeTaskScript applies ai.summary_completed. KEYS[1] task record, KEYS[2] summary, KEYS[3] task→claim key;
+// ARGV[1] task id, ARGV[2] echoed hash, ARGV[3] current hash, ARGV[4] summary JSON, ARGV[5] summary TTL ms,
+// ARGV[6] claim id.
+// Returns unknown, duplicate (the task already ended, or a summary of the current hash is already stored), stale or
+// applied.
+//
+// A task that is not the claim's pending one (its record expired under a backlog, or a newer task replaced it) is
+// late, not wrong: its result is still stored when the server sent that task for this claim (the task→claim key) and
+// it never ended, its hash is the claim's current hash and no summary of that hash exists yet. Otherwise a backlog longer than SummaryTaskTTL would drop every result (review).
 var completeTaskScript = goredis.NewScript(`
+local function ended()
+  local c = redis.call('GET', KEYS[3])
+  if c and string.sub(c, -6) ~= ':ended' then redis.call('SET', KEYS[3], c .. ':ended', 'KEEPTTL') end
+end
+local function late()
+  local c = redis.call('GET', KEYS[3])
+  if not c then return 'unknown' end
+  if string.sub(c, -6) == ':ended' then return 'duplicate' end
+  if c ~= ARGV[6] or ARGV[2] ~= ARGV[3] then return 'unknown' end
+  local s = redis.call('GET', KEYS[2])
+  if s and cjson.decode(s).evidence_hash == ARGV[3] then return 'duplicate' end
+  redis.call('SET', KEYS[2], ARGV[4], 'PX', ARGV[5])
+  ended()
+  return 'applied'
+end
 local cur = redis.call('GET', KEYS[1])
-if not cur then return 'unknown' end
+if not cur then return late() end
 local t = cjson.decode(cur)
-if t.task_id ~= ARGV[1] then return 'unknown' end
+if t.task_id ~= ARGV[1] then return late() end
 if t.state ~= 'pending' then return 'duplicate' end
+ended()
 if t.evidence_hash ~= ARGV[2] or ARGV[2] ~= ARGV[3] then
   t.state = 'stale'
   redis.call('SET', KEYS[1], cjson.encode(t), 'KEEPTTL')
@@ -155,9 +184,13 @@ redis.call('SET', KEYS[2], ARGV[4], 'PX', ARGV[5])
 return 'applied'
 `)
 
-// failTaskScript applies ai.task_failed. KEYS[1] task record; ARGV[1] task id, ARGV[2] error code, ARGV[3] new TTL ms
-// (0 = keep). Returns unknown, duplicate or failed.
+// failTaskScript applies ai.task_failed. KEYS[1] task record, KEYS[2] task→claim key; ARGV[1] task id, ARGV[2] error
+// code, ARGV[3] new record TTL ms (0 = keep). Returns unknown, duplicate or failed. The task is marked ended either
+// way, so a later ai.summary_completed of it is never applied (one terminal result per task_id).
 var failTaskScript = goredis.NewScript(`
+local c = redis.call('GET', KEYS[2])
+if c and string.sub(c, -6) == ':ended' then return 'duplicate' end
+if c then redis.call('SET', KEYS[2], c .. ':ended', 'KEEPTTL') end
 local cur = redis.call('GET', KEYS[1])
 if not cur then return 'unknown' end
 local t = cjson.decode(cur)
@@ -250,7 +283,8 @@ func (s *Service) requestSummary(ctx context.Context, claimID, hash string) erro
 	keys := []string{SummaryTaskKey(s.NS, claimID), SummaryTaskClaimKey(s.NS, taskID)}
 	reserved := false
 	err = boundedRedis(ctx, summaryRedisTimeout, func(ctx context.Context) error {
-		err := reserveTaskScript.Run(ctx, s.Redis, keys, rec, claimID, jitter(SummaryTaskTTL).Milliseconds(), hash).Err()
+		err := reserveTaskScript.Run(ctx, s.Redis, keys, rec, claimID, jitter(SummaryTaskTTL).Milliseconds(), hash,
+			jitter(SummaryTTL).Milliseconds()).Err()
 		if errors.Is(err, goredis.Nil) {
 			reserved = true
 			return nil
@@ -289,7 +323,7 @@ type SummaryCompleted struct {
 	TokensOut    int64  `json:"tokens_out"`
 }
 
-// ErrInvalidResult: a result payload that fails its schema; it can never be applied.
+// ErrInvalidResult is returned for a result payload that fails its schema; it can never be applied.
 var ErrInvalidResult = errors.New("ai result payload fails the schema")
 
 // Validate checks p against its schema in events/schemas/domain-events.v1.json.
@@ -316,7 +350,7 @@ const (
 	ResultFailed    = "failed"    // ai.task_failed recorded
 )
 
-// ErrSummaryStore: Redis failed while applying a result. The summary is weakly consistent, so the worker logs and
+// ErrSummaryStore is returned when Redis fails while applying a result. The summary is weakly consistent, so the worker logs and
 // skips it rather than holding the partition (the next reader asks again after the task record expires).
 var ErrSummaryStore = errors.New("ai summary store unavailable")
 
@@ -356,8 +390,9 @@ func (r *SummaryResults) Completed(ctx context.Context, p SummaryCompleted) (str
 	if err != nil {
 		return "", err
 	}
-	res, err := completeTaskScript.Run(ctx, r.Redis, []string{SummaryTaskKey(r.NS, p.ClaimID), SummaryKey(r.NS, p.ClaimID)},
-		p.TaskID, p.EvidenceHash, snap.EvidenceHash, raw, jitter(SummaryTTL).Milliseconds()).Text()
+	keys := []string{SummaryTaskKey(r.NS, p.ClaimID), SummaryKey(r.NS, p.ClaimID), SummaryTaskClaimKey(r.NS, p.TaskID)}
+	res, err := completeTaskScript.Run(ctx, r.Redis, keys, p.TaskID, p.EvidenceHash, snap.EvidenceHash, raw,
+		jitter(SummaryTTL).Milliseconds(), p.ClaimID).Text()
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrSummaryStore, err)
 	}
@@ -368,24 +403,27 @@ func (r *SummaryResults) Completed(ctx context.Context, p SummaryCompleted) (str
 // new request for the same hash until the record expires (SummaryTaskTTL; SummaryFailedTTL when retryable=false).
 // A task id that is not in flight is unknown; a second terminal result is duplicate.
 func (r *SummaryResults) Failed(ctx context.Context, taskID, errorCode string, retryable bool) (string, error) {
-	if !ids.ValidULID(taskID) || errorCode == "" || utf8.RuneCountInString(errorCode) > 64 {
+	// error_code: maxLength 64, no minLength in the schema, so an empty code is a valid failure.
+	if !ids.ValidULID(taskID) || !utf8.ValidString(errorCode) || utf8.RuneCountInString(errorCode) > 64 {
 		return "", fmt.Errorf("%w: task_id or error_code", ErrInvalidResult)
 	}
 	if r.Redis == nil {
 		return "", fmt.Errorf("%w: no Redis configured", ErrSummaryStore)
 	}
-	claimID, err := r.Redis.Get(ctx, SummaryTaskClaimKey(r.NS, taskID)).Result()
+	taskKey := SummaryTaskClaimKey(r.NS, taskID)
+	val, err := r.Redis.Get(ctx, taskKey).Result()
 	if errors.Is(err, goredis.Nil) {
 		return ResultUnknown, nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrSummaryStore, err)
 	}
+	claimID, _, _ := strings.Cut(val, ":")
 	var ttl int64
 	if !retryable {
 		ttl = jitter(SummaryFailedTTL).Milliseconds()
 	}
-	res, err := failTaskScript.Run(ctx, r.Redis, []string{SummaryTaskKey(r.NS, claimID)}, taskID, errorCode, ttl).Text()
+	res, err := failTaskScript.Run(ctx, r.Redis, []string{SummaryTaskKey(r.NS, claimID), taskKey}, taskID, errorCode, ttl).Text()
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrSummaryStore, err)
 	}
