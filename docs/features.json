@@ -1775,8 +1775,24 @@
         "python": "test_nfr_skel",
         "ts": "describe('NFR-SKEL'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "b108b3e1a328cbfb9d3bb1fb033fde8b48622a42",
+        "tests": [
+          "TestNfrSkel_EveryServiceIsHealthCheckedOrAJob",
+          "TestNfrSkel_DependsOnConditionsCanBeMet",
+          "TestNfrSkel_AppServicesWaitForTheirMiddleware",
+          "TestNfrSkel_HealthChecksHitServedEndpoints",
+          "TestNfrSkel_EnvExampleCoversCompose",
+          "TestNfrSkel_BuildContextsAndCopySources",
+          "TestNfrSkel_HostPortsMatchFirewall",
+          "TestNfrSkel_MakeTargetsOfAgentsMd",
+          "TestNfrSkel_MigrationsArePairedAndReversible",
+          "TestNfrSkel_CIRunsTheSkeleton",
+          "TestNfrSkel_MigrationsRoundTrip_Integration"
+        ],
+        "journal": "docs/journal/entries/20261223-0553-a-ledger-skeleton-checks.md"
+      }
     },
     {
       "id": "NFR-SEC",

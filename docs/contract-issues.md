@@ -398,6 +398,14 @@ To add an entry, put it **directly above your own marker line** (`<!-- new entri
 **负责人决定（中文）。** 日期：2026-12-23。(1) 同意：开发环境的后台白名单用回环和私有地址。生产环境的名单在部署时提供（单独的 include 文件），并且部署时必须让 Nginx 拿到真实客户端地址；记入 `docs/deferred.md` 第 14 条。(2) 两部分都做，由 a1 做：(a) Nginx 增加一个所有请求按 IP 的粗粒度限流区，数值 `ratelimit.ip_per_minute` = 1200（迁移 0005，已写好）；(b) 服务端按用户限流，读 `ratelimit.user_per_minute`，用 Redis 实现。
 **Owner decision (English).** 2026-12-23. (1) Agreed: in dev the admin allow list is loopback and private addresses. The production list is supplied at deploy time (a separate include file), and the deployment must let Nginx see the real client address; recorded as row 14 of `docs/deferred.md`. (2) Both parts, built by a1: (a) a coarse all-requests per-IP zone in Nginx, `ratelimit.ip_per_minute` = 1200 (migration 0005, written); (b) a per-user limit in the server that reads `ratelimit.user_per_minute`, on Redis.
 
+### CI-A-010 | open | agent a1 (NFR-SKEL) | `infra/ci/github-workflow-ci.yml`; `.github/workflows/ci.yml`
+**问题（中文）。** `infra/ci/github-workflow-ci.yml` 是 phase 0 的 CI 提案（文件头写着“负责人把它移到 `.github/workflows/ci.yml`”，CI-028）。负责人在 #5 已经安装了它，之后只改了 `.github/workflows/ci.yml`（#47：集成测试、逐个回滚每个迁移）。两份文件现在不一样，旧的那份仍自称是 CI。agent 读到它会以为 CI 不跑集成测试、只回滚两步。
+**我的做法（中文）。** 没有改。NFR-SKEL 的检查 `TestNfrSkel_CIRunsTheSkeleton` 只读 `.github/workflows/ci.yml`。
+**建议（中文）。** 删除 `infra/ci/github-workflow-ci.yml`（`.github/workflows/ci.yml` 是唯一的 CI），或者在它的文件头写明“已安装，以 `.github/workflows/ci.yml` 为准”。负责人同意后我可以在下一个 PR 里删除它。
+**Problem (English).** `infra/ci/github-workflow-ci.yml` is the phase 0 CI proposal (its header says "the owner moves this file to `.github/workflows/ci.yml`", CI-028). The owner installed it in #5 and has since changed only `.github/workflows/ci.yml` (#47: integration tests, rolling back every migration). The two files now differ, and the old one still presents itself as the CI. An agent reading it would believe CI runs no integration tests and rolls back only two steps.
+**What I did (English).** Nothing changed. The NFR-SKEL check `TestNfrSkel_CIRunsTheSkeleton` reads `.github/workflows/ci.yml` only.
+**Proposal (English).** Delete `infra/ci/github-workflow-ci.yml` (`.github/workflows/ci.yml` is the only CI), or mark its header "installed; `.github/workflows/ci.yml` is authoritative". With the owner's consent I delete it in the next PR.
+
 <!-- new entries of agent A go above this line -->
 
 ## Entries - agent B, a2 (CI-B-nnn)

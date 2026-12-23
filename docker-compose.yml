@@ -201,6 +201,7 @@ services:
       YT_AI_QWEN_API_KEY: ${YT_AI_QWEN_API_KEY:-}
       YT_AI_QWEN_BASE_URL: ${YT_AI_QWEN_BASE_URL:-}
       YT_AI_ANTHROPIC_API_KEY: ${YT_AI_ANTHROPIC_API_KEY:-}
+      YT_AI_CONSUMER_ENABLED: ${YT_AI_CONSUMER_ENABLED:-true} # same default as ai-service/yt_ai/config.py
     depends_on:
       kafka-init: { condition: service_completed_successfully }
 
