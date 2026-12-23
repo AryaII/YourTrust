@@ -20,6 +20,17 @@ export function credibilityPercent(s: ClaimStats): { credible: number; notCredib
   return { credible, notCredible: 100 - credible, total };
 }
 
+/**
+ * Percentage of the like bar: `like_count` ÷ `participant_count`, the people who cast any vote on the claim
+ * (CI-C-002 (1)). `null` when nobody has voted, so the page shows no number. It never reads the credibility
+ * counts. A first vote of any kind by a new person does raise `participant_count`: that is the owner's chosen
+ * base, not a coupling made here.
+ */
+export function likePercent(s: ClaimStats): number | null {
+  if (s.participant_count <= 0) return null;
+  return Math.min(100, Math.round((s.like_count * 100) / s.participant_count));
+}
+
 /** Length in characters (code points), as JSON Schema `maxLength` counts. */
 export function charLength(s: string): number {
   return Array.from(s).length;

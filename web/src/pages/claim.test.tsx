@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
-import { credibilityPercent } from '../lib/claimRules';
+import { credibilityPercent, likePercent } from '../lib/claimRules';
 import { CLAIM_ID, CREATOR, claim, comment, detail, evidence, page } from '../test/claims';
 import { apiError, json, mockFetch, tokenPair, USER, type Call, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
@@ -89,7 +89,10 @@ describe('FR-CL-3 claim page', () => {
     const cred = await screen.findByTestId('credibility-bar');
     expect(cred).toHaveTextContent('可信 62%（31 票）');
     expect(cred).toHaveTextContent('不可信 38%（19 票）');
-    expect(screen.getByTestId('like-bar')).toHaveTextContent('12 人喜欢');
+    // 12 likes among the 50 people who voted on the claim at all (CI-C-002 (1)).
+    const like = screen.getByTestId('like-bar');
+    expect(like).toHaveTextContent('喜爱度 24%（12 人喜欢）');
+    expect(within(like).getByLabelText('喜爱度 24%')).toBeInTheDocument();
     expect(screen.getByText('你投了：可信；你喜欢这条说法')).toBeInTheDocument();
     // The buttons stay, so the vote can be changed (FR-CL-4); the chosen ones are marked.
     const box = screen.getByTestId('vote-buttons');
@@ -128,7 +131,7 @@ describe('FR-CL-3 claim page', () => {
 
   it('a like-only change leaves the credibility bar as it was', async () => {
     const before = { credible_count: 3, not_credible_count: 1, like_count: 0, participant_count: 4 };
-    const after = { ...before, like_count: 7 };
+    const after = { ...before, like_count: 3 };
     signedIn(
       claimPage(VOTED, {
         [DETAIL]: [() => json(200, { ...VOTED, stats: before }), () => json(200, { ...VOTED, stats: after })],
@@ -136,10 +139,10 @@ describe('FR-CL-3 claim page', () => {
     );
     const view = renderApp(PATH);
     const first = (await screen.findByTestId('credibility-bar')).textContent;
-    expect(screen.getByTestId('like-bar')).toHaveTextContent('0 人喜欢');
+    expect(screen.getByTestId('like-bar')).toHaveTextContent('喜爱度 0%（0 人喜欢）');
     view.unmount();
     renderApp(PATH); // a new QueryClient, so the claim is read again
-    await waitFor(() => expect(screen.getByTestId('like-bar')).toHaveTextContent('7 人喜欢'));
+    await waitFor(() => expect(screen.getByTestId('like-bar')).toHaveTextContent('喜爱度 75%（3 人喜欢）'));
     expect(screen.getByTestId('credibility-bar').textContent).toBe(first);
   });
 
@@ -157,6 +160,22 @@ describe('FR-CL-3 claim page', () => {
     renderApp(PATH);
     expect(await screen.findByTestId('claim-stats')).toBeInTheDocument();
     expect(screen.getByText('还没有可信度投票')).toBeInTheDocument();
+    // Nobody voted, so the like bar shows no number at all (CI-C-002 (1): nothing when participant_count is 0).
+    const like = screen.getByTestId('like-bar');
+    expect(like).toHaveTextContent('还没有人投票');
+    expect(like.textContent).not.toMatch(/%|\d/);
+  });
+
+  it('like % is like_count ÷ participant_count, rounded; none without participants; credibility counts never enter it', () => {
+    const base = { credible_count: 0, not_credible_count: 0, like_count: 12, participant_count: 50 };
+    expect(likePercent(base)).toBe(24);
+    expect(likePercent({ ...base, like_count: 1, participant_count: 3 })).toBe(33);
+    expect(likePercent({ ...base, like_count: 2, participant_count: 3 })).toBe(67);
+    expect(likePercent({ ...base, like_count: 0, participant_count: 0 })).toBeNull();
+    // A credibility vote by someone who already liked changes no like input: the like bar stays put.
+    expect(likePercent({ ...base, credible_count: 40, not_credible_count: 9 })).toBe(24);
+    // Never above 100, even if a stale cached count were inconsistent.
+    expect(likePercent({ ...base, like_count: 7, participant_count: 4 })).toBe(100);
   });
 
   it('no vote buttons when the server does not allow voting (banned user)', async () => {
