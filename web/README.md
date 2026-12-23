@@ -112,7 +112,8 @@ so the value stays as typed and the field rule refuses it.
 - `/bounties/new` (login only): the claim from `?claim_id=` (the claim page's 「发悬赏」, shown when
   `allowed_actions` has `create_bounty`; a guest gets the prompt, trigger `bounty`) or picked by keyword search.
   Acceptance criteria 10 to 500, reward 10 to 10000 (E45), deadline 24 h to 30 days ahead, default 72 h (E46,
-  `datetime-local` in the browser's time zone, sent as UTC), mode human (default) or UTrust AI, optional threshold
+  `datetime-local` filled in Beijing time whatever the browser's time zone, as every time on the pages, CI-C-004 (3);
+  sent as UTC), mode human (default) or UTrust AI, optional threshold
   0 to 100 (empty → the server's tier). The cost line shows reward + 1 fee + floor(reward × 20 / 100) hold (human
   only, CI-022) against `available` (read fresh); a cost above it is only a warning, because the fee and the hold
   rate are server parameters mirrored here for display (CI-C-004 (4)): the server alone decides E1. The server's

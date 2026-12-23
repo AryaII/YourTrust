@@ -34,10 +34,10 @@ import {
   DEADLINE_MIN_MS,
   deadlineError,
   defaultMinReputation,
-  fromLocalInput,
+  fromBeijingInput,
   publishCost,
   rewardError,
-  toLocalInput,
+  toBeijingInput,
   type BountyMode,
 } from '../lib/points';
 import { track } from '../lib/telemetry';
@@ -142,7 +142,7 @@ export default function BountyPublishPage() {
   const [alert, setAlert] = useState<{ text: string; topup?: boolean } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
-  const [initialDeadline] = useState(() => toLocalInput(new Date(Date.now() + DEADLINE_DEFAULT_MS)));
+  const [initialDeadline] = useState(() => toBeijingInput(new Date(Date.now() + DEADLINE_DEFAULT_MS)));
 
   const from = params.get('from');
   useEffect(() => {
@@ -175,7 +175,7 @@ export default function BountyPublishPage() {
   const onFinish = async (v: PublishForm) => {
     if (inFlight.current || !claimId) return;
     setAlert(null);
-    const deadline = fromLocalInput(v.deadline);
+    const deadline = fromBeijingInput(v.deadline);
     const dErr = deadlineError(deadline, Date.now());
     if (dErr) {
       form.setFields([{ name: 'deadline', errors: [dErr] }]);
@@ -241,8 +241,9 @@ export default function BountyPublishPage() {
     return <Alert type="warning" showIcon message="该说法已折叠，不能发悬赏" data-testid="claim-folded" />;
   }
 
-  const minNow = toLocalInput(new Date(Date.now() + DEADLINE_MIN_MS));
-  const maxNow = toLocalInput(new Date(Date.now() + DEADLINE_MAX_MS));
+  // The input works in whole minutes: round the earliest allowed value up, so the browser's minimum passes E46.
+  const minNow = toBeijingInput(new Date(Math.ceil((Date.now() + DEADLINE_MIN_MS) / 60_000) * 60_000));
+  const maxNow = toBeijingInput(new Date(Date.now() + DEADLINE_MAX_MS));
 
   return (
     <Card title="发布悬赏" style={{ maxWidth: 720, margin: '0 auto' }}>
@@ -302,9 +303,11 @@ export default function BountyPublishPage() {
         <Form.Item
           label="截止时间"
           name="deadline"
-          extra="发布后 24 小时到 30 天之间；发布后不能修改"
+          extra="按北京时间填写；发布后 24 小时到 30 天之间；发布后不能修改"
           rules={[
-            { validator: (_, v: string | undefined) => check(deadlineError(fromLocalInput(v), Date.now())) },
+            {
+              validator: (_, v: string | undefined) => check(deadlineError(fromBeijingInput(v), Date.now())),
+            },
           ]}
         >
           <Input
@@ -385,7 +388,7 @@ export default function BountyPublishPage() {
           发布
         </Button>
         <Typography.Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0 }}>
-          截止时间按本机时区填写；悬赏页面上的时间按北京时间显示。
+          截止时间按北京时间填写，悬赏页面上的时间也按北京时间显示。
         </Typography.Paragraph>
       </Form>
     </Card>

@@ -4,7 +4,7 @@ TypeScript · Vite · React 18 · Ant Design 5 (same theme as `web/`).
 
 | Path                               | What                                                                                                                                                                          |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `public/manifest.json`             | MV3 manifest: side panel, module service worker, permissions `sidePanel activeTab scripting storage`, no host permissions                                                     |
+| `public/manifest.json`             | MV3 manifest: side panel, module service worker, permissions `sidePanel activeTab scripting storage`, `host_permissions` only the API origin (CI-C-006)                       |
 | `src/background/service-worker.ts` | stub: opens the side panel on toolbar click                                                                                                                                   |
 | `src/content/content-script.ts`    | **not** in the manifest; injected by the side panel when it opens (or on 重新查询), answers one message with `{url, title, snippet}`                                          |
 | `src/content/readPage.ts`          | reads `location.href`, `document.title`, the first 500 characters of the page text (never logged)                                                                             |
@@ -72,6 +72,17 @@ still advance with real time, `performance` included) and jump ahead instead of 
 list (the 200-entry skip list) is scoped with `within(...)` to the part of the panel it needs. Keep every test under
 1 s locally (`npx vitest run --reporter=verbose`); raising a timeout is not a fix.
 
-The API is cross-origin for an extension page. Without `host_permissions` it is reachable only when the server
-sends CORS headers for the extension origin; the Prism mock (`make mock`) does, the Go server behind Nginx does not
-yet (CI-C-006).
+The API is cross-origin for an extension page. The server sends no CORS headers; the manifest grants
+`host_permissions` for the API origin only (CI-C-006 (1)): dev `https://localhost:8443/*`, the Nginx gateway of
+`make up`. The Prism mock (`make mock`, port 4010) sends CORS headers itself and needs no entry. `vite build` stops
+(`yt-host-permissions`, `src/shared/hostPermissions.ts`) when `VITE_API_BASE_URL` is neither a granted origin nor the
+mock, or when an entry is not one exact origin (`<all_urls>`, wildcards and paths are refused). For production, add
+the production API origin to `public/manifest.json` at deploy time.
+
+```bash
+VITE_API_BASE_URL=https://localhost:8443 npm run build   # against the real dev stack behind Nginx
+```
+
+The dev certificate is self-signed (`infra/nginx/gen-cert.sh`, `.data/nginx-certs/localhost.crt`). `host_permissions`
+lifts CORS, not TLS checks: open `https://localhost:8443` in a tab once and accept the certificate (or trust the
+`.crt` in the OS), otherwise the panel's requests fail with `net::ERR_CERT_AUTHORITY_INVALID` and show E13.

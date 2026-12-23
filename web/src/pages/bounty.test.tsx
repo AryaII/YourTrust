@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
 import { cardTitle } from '../lib/bountyLabels';
-import { defaultMinReputation, publishCost, toLocalInput } from '../lib/points';
+import { defaultMinReputation, fromBeijingInput, publishCost, toBeijingInput } from '../lib/points';
 import { BOUNTY_ID, bounty, bountyDetail } from '../test/bounties';
 import { CLAIM_ID, claim, detail, page } from '../test/claims';
 import { apiError, json, mockFetch, tokenPair, type Call, type Handler } from '../test/fetchMock';
@@ -153,7 +153,7 @@ function fill(
   if (v.reward !== undefined)
     fireEvent.change(within(f).getByLabelText('赏金'), { target: { value: v.reward } });
   if (v.deadline)
-    fireEvent.change(within(f).getByLabelText('截止时间'), { target: { value: toLocalInput(v.deadline) } });
+    fireEvent.change(within(f).getByLabelText('截止时间'), { target: { value: toBeijingInput(v.deadline) } });
 }
 
 const publish = (f: HTMLElement) => fireEvent.click(within(f).getByRole('button', { name: /^发\s*布$/ }));
@@ -313,6 +313,67 @@ describe('FR-BT-1 publish a bounty', { timeout: 20_000 }, () => {
       expect(within(f).getByText('截止时间须在发布后 24 小时到 30 天之间')).toBeInTheDocument(),
     );
     expect(m.to('POST', '/api/v1/bounties')).toHaveLength(0);
+  });
+
+  it('the deadline input reads and writes Beijing time (UTC+8, no daylight saving), never the machine zone', () => {
+    expect(toBeijingInput(new Date('2026-12-27T12:00:00Z'))).toBe('2026-12-27T20:00');
+    expect(toBeijingInput(new Date('2026-12-31T19:59:59.999Z'))).toBe('2027-01-01T03:59'); // to the minute
+    expect(fromBeijingInput('2026-12-27T20:00')?.toISOString()).toBe('2026-12-27T12:00:00.000Z');
+    expect(fromBeijingInput('2027-01-01T03:00')?.toISOString()).toBe('2026-12-31T19:00:00.000Z');
+    expect(fromBeijingInput('2026-07-01T08:00')?.toISOString()).toBe('2026-07-01T00:00:00.000Z'); // summer: same offset
+    for (const bad of [
+      undefined,
+      '',
+      '2026-02-30T10:00',
+      '2026-12-27T24:00',
+      '2026-12-27T20:60',
+      '2026-12-27 20:00',
+    ])
+      expect(fromBeijingInput(bad)).toBeNull();
+  });
+
+  it('a browser in another time zone still fills in and sends Beijing time; the field says so', async () => {
+    const tz = process.env.TZ;
+    process.env.TZ = 'America/New_York'; // Node re-reads TZ: local time is now UTC-5, not UTC+8
+    try {
+      expect(new Date('2026-12-27T12:00:00Z').getHours()).toBe(7);
+      // Independent oracle: Intl in Asia/Shanghai gives the text a Beijing user expects to see and type.
+      const shanghai = (d: Date) =>
+        new Intl.DateTimeFormat('sv-SE', {
+          timeZone: 'Asia/Shanghai',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        })
+          .format(d)
+          .replace(' ', 'T');
+      const m = publishPage(5000, { [CREATE]: () => json(201, bountyDetail(bounty(1, { id: BOUNTY_ID }))) });
+      renderApp(PUBLISH);
+      const f = await form();
+      expect(
+        within(f).getByText('按北京时间填写；发布后 24 小时到 30 天之间；发布后不能修改'),
+      ).toBeInTheDocument();
+      // The default (72 hours ahead) is shown in Beijing time.
+      const input = within(f).getByLabelText<HTMLInputElement>('截止时间');
+      const shown = input.value;
+      expect([
+        shanghai(new Date(Date.now() + 72 * HOUR)),
+        shanghai(new Date(Date.now() + 72 * HOUR - 60_000)),
+      ]).toContain(shown);
+      // A typed Beijing time is sent as that instant in UTC.
+      const when = new Date(Math.floor((Date.now() + 48 * HOUR) / 60_000) * 60_000);
+      fireEvent.change(input, { target: { value: shanghai(when) } });
+      fill(f, { criteria: CRITERIA, reward: '100' });
+      publish(f);
+      await waitFor(() => expect(m.to('POST', '/api/v1/bounties')).toHaveLength(1));
+      expect(m.to('POST', '/api/v1/bounties')[0]!.body).toMatchObject({ deadline: when.toISOString() });
+    } finally {
+      if (tz === undefined) delete process.env.TZ;
+      else process.env.TZ = tz;
+    }
   });
 
   it('acceptance criteria must have 10 to 500 characters', async () => {
