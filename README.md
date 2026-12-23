@@ -60,7 +60,7 @@ must be URL-safe (`.env.example`).
 | `docs/contract-issues.md` | gaps and change requests | agents append, owner decides |
 | `tools/contract_check.py`, `tools/db_test.sh` | contract checker, schema test | owner |
 | `.claude/`, `.devcontainer/`, `.github/CODEOWNERS`, `.github/pull_request_template.md`, `.gitignore` | agent sandbox, permissions, review rules | owner |
-| `.github/workflows/` | CI (Phase 0 proposal waiting in `infra/ci/github-workflow-ci.yml`, CI-028) | owner pushes (agent tokens have no `workflow` scope) |
+| `.github/workflows/` | CI: `ci.yml` is the only workflow (the Phase 0 copy in `infra/ci/` was deleted, CI-A-010) | owner pushes (agent tokens have no `workflow` scope) |
 | `server/` | Go API + worker (`internal/platform`, `ledger`, `bounty`, `arbitration`: A; other modules: B) | A / B |
 | `ai-service/` | Python FastAPI service, model and search adapters | D |
 | `web/`, `extension/` | website + admin console, Chrome MV3 side panel | C |

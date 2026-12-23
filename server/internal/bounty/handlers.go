@@ -40,6 +40,34 @@ func (h *handlers) listBounties(c *gin.Context) {
 	c.JSON(http.StatusOK, page)
 }
 
+// getBounty: GET /bounties/{bounty_id}, the detail by viewer (login required: no token → 401 LOGIN_REQUIRED). The
+// submission limit is read before the transaction opens; then one read-only REPEATABLE READ transaction, so the row,
+// timeline and submissions are one snapshot and the Directory reads run on it too.
+func (h *handlers) getBounty(c *gin.Context) {
+	ctx := c.Request.Context()
+	p, _ := auth.FromContext(ctx)
+	cfg, err := h.svc.SubmitConfig(ctx)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	id := c.Param("bounty_id")
+	var d oapi.BountyDetail
+	err = db.InTx(ctx, h.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"); err != nil {
+			return err
+		}
+		var err error
+		d, err = h.svc.Get(ctx, tx, cfg, p.UserID, id, h.svc.Clock.Now())
+		return err
+	})
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, d)
+}
+
 // maxBody bounds request bodies of this module (acceptance_criteria is at most 500 characters).
 // A submission carries up to 10 evidence items (1000-character body, 2048-byte URL, 5 material keys each) and a
 // 1000-character note: about 120 KiB at worst with 4-byte UTF-8 and \u escapes, so it gets its own bound.
@@ -58,7 +86,8 @@ type handlers struct {
 // idempotency, transaction or money work (CI-B-001, CI-A-002).
 func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	active := g.Active()
-	r.API.GET("/bounties", g.Optional(), h.listBounties) // guest-callable: FR-AC-8, CI-044
+	r.API.GET("/bounties", g.Optional(), h.listBounties)         // guest-callable: FR-AC-8, CI-044
+	r.API.GET("/bounties/:bounty_id", g.Required(), h.getBounty) // login required (BountyDetail: guests see cards only)
 	r.API.POST("/bounties", active, h.createBounty)
 	r.API.POST("/bounties/:bounty_id/cancel", active, h.cancelBounty)
 	r.API.POST("/bounties/:bounty_id/take", active, h.takeBounty)

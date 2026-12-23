@@ -19,14 +19,6 @@ overrides:
 sql:
   - engine: postgresql
     schema: ../db/migrations
-    queries: internal/platform/db/queries
-    gen:
-      go:
-        package: dbq
-        out: internal/platform/db/dbq
-        sql_package: pgx/v5
-  - engine: postgresql
-    schema: ../db/migrations
     queries: internal/platform/params/queries
     gen:
       go: &gogen

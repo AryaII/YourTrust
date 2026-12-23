@@ -64,6 +64,42 @@ func (q *Queries) CountTakerUnfinished(ctx context.Context, takerID string) (int
 	return count, err
 }
 
+const getBounty = `-- name: GetBounty :one
+SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at FROM bounties WHERE id = $1
+`
+
+// getBounty: the bounty row without a lock (a read-only transaction).
+func (q *Queries) GetBounty(ctx context.Context, id string) (Bounty, error) {
+	row := q.db.QueryRow(ctx, getBounty, id)
+	var i Bounty
+	err := row.Scan(
+		&i.ID,
+		&i.ClaimID,
+		&i.PosterID,
+		&i.TakerID,
+		&i.Mode,
+		&i.Reward,
+		&i.Fee,
+		&i.CompensationHold,
+		&i.HoldState,
+		&i.AcceptanceCriteria,
+		&i.MinReputation,
+		&i.Status,
+		&i.Deadline,
+		&i.DueAt,
+		&i.PreCheckCount,
+		&i.SubmissionCount,
+		&i.RejectReason,
+		&i.ExcludedTakerIds,
+		&i.AiPrecheckSkipped,
+		&i.ResultPublicAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const insertBounty = `-- name: InsertBounty :one
 INSERT INTO bounties (id, claim_id, poster_id, mode, reward, fee, compensation_hold, hold_state,
                       acceptance_criteria, min_reputation, status, deadline, created_at, updated_at)
@@ -324,6 +360,78 @@ func (q *Queries) ListBounties(ctx context.Context, arg ListBountiesParams) ([]L
 			&i.Deadline,
 			&i.MinReputation,
 			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listBountyEvents = `-- name: ListBountyEvents :many
+SELECT id, bounty_id, from_status, to_status, actor_type, actor_id, reason, note, created_at FROM bounty_events WHERE bounty_id = $1 ORDER BY created_at, id
+`
+
+// getBounty timeline: every transition of one bounty, oldest first (idx_bounty_events_bounty); id breaks ties of
+// events written in the same instant.
+func (q *Queries) ListBountyEvents(ctx context.Context, bountyID string) ([]BountyEvent, error) {
+	rows, err := q.db.Query(ctx, listBountyEvents, bountyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BountyEvent
+	for rows.Next() {
+		var i BountyEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.BountyID,
+			&i.FromStatus,
+			&i.ToStatus,
+			&i.ActorType,
+			&i.ActorID,
+			&i.Reason,
+			&i.Note,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listBountySubmissions = `-- name: ListBountySubmissions :many
+SELECT id, bounty_id, taker_id, seq, evidence_refs, note, precheck_status, ai_precheck_result, created_at, updated_at FROM bounty_submissions WHERE bounty_id = $1 ORDER BY seq
+`
+
+// getBounty submissions, in submission order (uq_bounty_submissions). The caller decides who may see which.
+func (q *Queries) ListBountySubmissions(ctx context.Context, bountyID string) ([]BountySubmission, error) {
+	rows, err := q.db.Query(ctx, listBountySubmissions, bountyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BountySubmission
+	for rows.Next() {
+		var i BountySubmission
+		if err := rows.Scan(
+			&i.ID,
+			&i.BountyID,
+			&i.TakerID,
+			&i.Seq,
+			&i.EvidenceRefs,
+			&i.Note,
+			&i.PrecheckStatus,
+			&i.AiPrecheckResult,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

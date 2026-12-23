@@ -167,6 +167,29 @@ due, a second later not, a due `pending_acceptance` bounty untouched, second run
 2-connection pool. Unit: the two B12 rules and their postings. Posting replay for B12 is also in
 `TestFR_BT_2_FeeNeverRefundedAnyTerminal_Integration`.
 
+## Bounty detail (FR-BT-3, FR-BT-6) — `GET /api/v1/bounties/{bounty_id}` (`get.go`)
+
+Login required (`Gates.Required()`: a guest gets 401 `LOGIN_REQUIRED`; guests see the hall cards only). The submission
+limit (`bounty.max_submissions`) is read before the transaction; then one read-only `REPEATABLE READ` transaction: the
+row, the timeline (`bounty_events`, oldest first, id on ties) and the submissions come from one snapshot, and the
+Directory reads (claim reference, poster and taker nicknames) run on it, never on a second connection. Unknown or
+malformed id: 404. The body reuses `detail()`, the builder publish already uses.
+
+- **By viewer** (`my_role`): everyone logged in sees the card, acceptance criteria, the taker, timeline, counters,
+  `due_at`, `ai_precheck_skipped` and the hold. The poster also sees every submission and `reject_reason`; the taker
+  sees `reject_reason` and only their own submissions (after a reopen, B8, not the earlier taker's); anyone else gets
+  `submissions: []` and `reject_reason: null` (CI-A-012 (1)). `precheck_reasons` come from
+  `ai_precheck_result.reasons` (`[]` until a pre-check result is stored).
+- **`allowed_actions`** (`viewerActions`): the state table's actions for the role, minus what the action endpoint would
+  refuse now: `take` only before the deadline, not for an excluded taker and not on a `mode=ai` bounty; `submit` not
+  after the deadline and below the limit; `reject` only before `due_at`. `request_arbitration` (M7) and `rate` (M5) are
+  never offered until their endpoints exist (CI-A-012 (2)). E50 and E51 stay with `takeBounty`.
+
+Tests: `TestFR_BT_3_GetBounty*` and `TestFR_BT_6_GetBountyRejectReason_Integration` (poster, taker, other and guest;
+every body checked against `BountyDetail` in `api/openapi.yaml`; reject reason by viewer; actions by clock and
+exclusion; a new taker after a reopen does not see the earlier taker's submission; 404; `mode=ai`; 12 reads on a
+2-connection pool), unit `TestFR_BT_3_GetBountyViewerActions`. The guest matrix in `cmd/api` checks the 401.
+
 ## Bounty hall (FR-BT-1, FR-AC-8) — `GET /api/v1/bounties` (`list.go`)
 
 Guest-callable (`Gates.Optional()`: no `Authorization` header is a guest; a header with a bad token is 401
