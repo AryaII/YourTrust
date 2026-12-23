@@ -2055,8 +2055,35 @@
         "python": "test_nfr_es",
         "ts": "describe('NFR-ES'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "69ea940",
+        "tests": [
+          "TestNfrEs_ChineseAnalyzer_Integration",
+          "TestNfrEs_SearchChineseWords_Integration",
+          "TestNfrEs_ExternalVersionRejectsStale_Integration",
+          "TestNfrEs_RequireAlias_Integration",
+          "TestNfrEs_RebuildFromPostgres_Integration",
+          "TestNfrEs_RebuildCatchUp_Integration",
+          "TestNfrEs_RebuildRacesEnsureAlias_Integration",
+          "TestNfrEs_RebuildRemovesLeftovers_Integration",
+          "TestNfrEs_E36_SearchThroughHandler_Integration",
+          "TestNfrEs_ConcurrentSearchPoolOfTwo_Integration",
+          "TestNfrEs_BreakerSkipsPrimaryDuringCooldown",
+          "TestNfrEs_NotApplicableDoesNotTrip",
+          "TestNfrEs_CancelAndDatabaseErrorDoNotTrip",
+          "TestNfrEs_PermanentErrors",
+          "TestNfrEs_QueryBody",
+          "TestNfrEs_BulkStaleIsNotAnError",
+          "TestNfrEs_E36_ESErrorFallsBack",
+          "TestNfrEs_SearchTimeout",
+          "TestNfrEs_IndexerFollowsClaimVersion_Integration",
+          "TestNfrEs_IndexerESDownIsTransient_Integration",
+          "TestNfrEs_IndexerEventFilter",
+          "TestNfrEs_IndexedEventsMatchTopics"
+        ],
+        "journal": "docs/journal/entries/20261223-2359-b-content-es-search.md"
+      }
     },
     {
       "id": "NFR-EVT",

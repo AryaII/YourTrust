@@ -41,6 +41,13 @@ var jobs []Job
 // register adds a job; call it from an init function in this package.
 func register(j Job) { jobs = append(jobs, j) }
 
+// commands are one-off tasks run as `worker <name>` instead of the jobs (for example reindex-claims, NFR-ES). They
+// get the same Deps, run once and exit; no health server, no jobs.
+var commands = map[string]func(ctx context.Context, d Deps) error{}
+
+// registerCommand adds a one-off command; call it from an init function in this package.
+func registerCommand(name string, run func(ctx context.Context, d Deps) error) { commands[name] = run }
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
@@ -62,6 +69,14 @@ func run() error {
 		return err
 	}
 	defer pool.Close()
+
+	if len(os.Args) > 1 {
+		cmd, ok := commands[os.Args[1]]
+		if !ok {
+			return fmt.Errorf("unknown command %q", os.Args[1])
+		}
+		return cmd(ctx, Deps{Cfg: cfg, Log: log, Pool: pool})
+	}
 
 	e := httpx.NewEngine(log)
 	httpx.Health(e, log, cfg.ReadyTimeout, map[string]httpx.Check{

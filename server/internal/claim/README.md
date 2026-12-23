@@ -26,8 +26,47 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   threshold is `config_params lookup.similarity_threshold`, set with `set_config(..., true)` inside one read-only
   transaction, so it never leaks to another request on the same pooled connection. Why both tests: Chinese has no word
   boundaries, so a two-character keyword shares no trigram with a title that contains it.
-- **E36**: `FallbackSearcher{Primary, Fallback}`. `Primary` is Elasticsearch from P1 (nil in M2); when it is absent or
-  fails, `PGSearcher` answers and a warning is logged.
+- **Elasticsearch** (`es.go`, NFR-ES, architecture §7): `ESSearcher` is the primary searcher (`cmd/api/search.go`
+  builds it from `YT_ES_URL`). Alias `<ns>_yt_claims` → one concrete index `<alias>_v<n>`. Mapping (`dynamic:
+  strict`): `title` indexed with `ik_max_word`, searched with `ik_smart`; `id`, `domain`, `status`, `verdict_state`
+  keyword; `created_at` date. Query: `match` on the title with `minimum_should_match: 2<75%` (one or two words: all
+  must match; three or more: 75%), an exact phrase ranks higher, filters `status=normal` and the domain; ties newest
+  first, then id. ES returns **ids only** (`_source: false`); the rows come from PostgreSQL (`ClaimSummariesByIDs`),
+  so counters, fold status and verdict are never stale (a claim folded since it was indexed is left out at once;
+  `total` is ES's count, so it can be one too high for up to the indexing delay). An empty keyword (newest claims) or
+  a one-character keyword (IK does not index single characters reliably) answer `ErrSearchNotApplicable` and go to
+  `PGSearcher` without a warning. One search is bounded to 500 ms (ES and the PostgreSQL read together).
+- **Index writes**: only fields that change together with `claims.version` are indexed (title and domain never change;
+  status and verdict state change only in the claim's own state changes, which bump `version`). Every write uses
+  `version_type=external` with `claims.version`: an older or equal version is refused by ES (`Stale`, not an error),
+  so a slow rebuild or a redelivered event never overwrites newer data. Writes to the alias use `require_alias=true`:
+  a missing alias is an error, never an auto-created index with a guessed mapping. `EnsureAlias` creates
+  `<alias>_v1` with the alias when there is none (safe to race: the second create is `resource_already_exists`).
+- **Indexer** (`cmd/worker/es_claims_job.go`, group `es-indexer-claims` on `claim.events`): for `claim.created`,
+  `claim.status_changed`, `claim.folded`, `claim.restored`, `evidence.submitted` (the list of `events/topics.yaml`,
+  checked by a test) it reads the claim **row** and writes the whole document; it does not copy fields from the
+  event, so event order does not matter. No `processed_events` row: the versioned overwrite is idempotent by itself
+  (architecture §8) and there is no database transaction to put one in. ES down → transient error, the consumer
+  retries and does not commit, the partition waits, nothing is lost. Unknown claim, malformed event, or an ES answer
+  that can never succeed (`ESPermanent`: a 4xx other than 404, 408, 409, 429, e.g. a mapping refusal) → permanent
+  (logged at ERROR, skipped; `make es-reindex` repairs after the fix).
+- **Rebuild** (`ESIndex.Rebuild`, `make es-reindex` = `worker reindex-claims`): create `<alias>_v<unix ms>`, bulk-load
+  every claim from PostgreSQL in id order (500 per request), refresh, move the alias in **one** `_aliases` call
+  (remove it from every `<alias>_v*` index with `must_exist: false`, add it to the new one: zero downtime, and an
+  `<alias>_v1` that the indexer's `EnsureAlias` created during the load cannot leave the alias on two indices with no
+  write index), then a catch-up pass rewrites every claim updated since 2 minutes before the start (the indexer kept
+  writing to the old index meanwhile; external versions make the overlap safe), delete every other `<alias>_v*` index
+  (also leftovers of a rebuild that failed after its swap), compare the counts (the command fails when PostgreSQL and
+  ES differ). If the swap's answer is lost, the new index is deleted only when the alias does not point at it. Two
+  rebuilds at once are not supported. It is also the way to change the mapping. Measured on the a2 namespace: 30 921 claims in about 2.5 s.
+- **E36**: `FallbackSearcher{Primary, Fallback, Breaker}`. When `Primary` is absent or fails, `PGSearcher` answers and
+  a warning is logged; the `Breaker` then sends searches straight to PostgreSQL for 10 s, so a hanging ES costs one
+  timeout per 10 s instead of one per request. A cancelled request returns its context error without tripping (a
+  client cancelling requests must not turn ES off for everyone), and a PostgreSQL error while reading the hits' rows
+  (`ErrSearchDatabase`) falls back without tripping.
+- **Not on ES**: the similar step of `lookupClaims` (FR-PL-1) stays on pg_trgm: it needs a similarity score against
+  the threshold `lookup.similarity_threshold` and the `basis` (title or snippet); BM25 scores are not comparable with a
+  fixed threshold. Admin, ticket and audit search (FR-AD-3) are postponed with the admin console.
 - **E30**: not refused on the server. The client searches the draft title before submitting; similar claims rank first.
 - **Create** (`service.go`): validation runs inside the idempotency run (a replay returns the stored 201). In one
   transaction: `claims` row, `claim.created` outbox row, then (with `source_url`) `claim_sources` row
@@ -331,6 +370,24 @@ concurrent Forget, a folded page from the cache only for its author, E35 with Re
 the 90% hit rate, comment/evidence/binding invalidating a cached page, pool of 2 with 12 readers and 12 commenters.
 `cmd/api`: `TestNfrCache_VoteInvalidatesCachedPage_Integration` (castVote, its replay and removeLike on a cached page,
 production wiring).
+
+`go test -run TestNfrEs ./internal/claim/ ./cmd/worker/` (add `-tags integration`; `make test-fr FR=NFR-ES` looks
+for `TestNFR_ES_`, not the `TestNfrEs` pattern of `docs/features.json`, CI-B-015):
+unit (no ES): the breaker (one call to a failed ES per cooldown, ES again after it), not-applicable queries (empty, one
+character), a cancelled request and a database error not tripping it, which ES errors are permanent, the query body (paging, `status` and domain filters, `2<75%`, no `_source`), a stale bulk
+item not an error but another item error is, an ES answering 503 or not listening → PostgreSQL, a hanging ES cut off
+by the timeout; `cmd/worker`: events not consumed are skipped without reads, malformed envelopes permanent, the
+consumed events equal to `events/topics.yaml`. Against the real ES with IK (`YT_TEST_ES_URL`; they skip without it, as
+in CI; each test uses its own alias and deletes its indices): IK cuts `新冠疫苗会导致不孕不育` into words, Chinese words in
+another order find the claim, counters from PostgreSQL, a claim folded in PostgreSQL but not yet re-indexed left out,
+the domain filter, the comparison with pg_trgm (logged), external versions (older and equal refused, the document
+stays at the newest), `require_alias`, rebuild twice (alias moved, old index deleted, every claim loaded and
+searchable), the catch-up pass (a claim created between load and swap, and an existing claim folded to version 2 and
+written to the old index meanwhile: version 2 in the new index), a rebuild racing the indexer's `EnsureAlias` on an
+empty cluster (alias on the new index only, writable), leftovers of a failed rebuild deleted, `GET /claims` through the handler on ES and
+with a dead ES address, 12 searches on a pool of 2. `cmd/worker`: `TestNfrEs_IndexerFollowsClaimVersion_Integration`
+(alias created on first use, a fold followed, a redelivered older event and `evidence.submitted` leave version 2,
+unknown claim permanent), `TestNfrEs_IndexerESDownIsTransient_Integration`.
 
 `go test -run TestNfrSec_PresignRateLimit ./internal/claim/` (CI-B-007 (4)): unit (no Redis): the sliding window at
 the in-process limit, `Retry-After`, a failing Redis falling back to 15 with 429, bad bodies and 503 not counted, 50
