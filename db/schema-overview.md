@@ -66,7 +66,7 @@ Priority is the first milestone in which the table is written by application cod
 
 ## Seed data (0002)
 
-- `config_params` / `config_versions`: 86 parameters (hot-score weights, bounty limits, arbitration ratios and deadlines, reputation deltas, ticket SLAs, lookup threshold, AI model names, rate limits). Descriptions starting with `[PROPOSED]` are values the spec does not define; see `docs/contract-issues.md`.
+- `config_params` / `config_versions`: 90 parameters (hot-score weights, bounty limits, arbitration ratios and deadlines, reputation deltas, ticket SLAs, lookup threshold, AI model names, rate limits). Descriptions starting with `[PROPOSED]` are values the spec does not define; see `docs/contract-issues.md`.
 - `ledger_accounts`: platform income, platform payable, external top-up source.
 - `shop_items`: three virtual items (P2).
 

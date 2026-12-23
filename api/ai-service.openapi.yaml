@@ -5,7 +5,7 @@ info:
   title: YourTrust ai-service (internal)
   version: 1.0.0
   description: >
-    Internal only, never exposed through Nginx. The Go server calls it with a 8 s client timeout and treats any error as `unavailable`
+    Internal only, never exposed through Nginx. The Go server calls it with a 8 s client timeout (3 s for `/v1/judge-same-claim`, CI-D-004 (1)) and treats any error as `unavailable`
     (FR-PL-6, E15). Authentication: shared secret header `X-Internal-Token` from the environment (AI_SERVICE_TOKEN).
 servers:
   - url: http://ai-service:8000
