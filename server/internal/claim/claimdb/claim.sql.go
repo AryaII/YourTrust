@@ -49,6 +49,18 @@ func (q *Queries) BoundClaimIDs(ctx context.Context, arg BoundClaimIDsParams) ([
 	return items, nil
 }
 
+const claimExists = `-- name: ClaimExists :one
+SELECT EXISTS (SELECT 1 FROM claims WHERE id = $1)
+`
+
+// getClaimEvidenceSnapshot (internal, FR-PL-3): 404 only for an unknown id; a claim in any state is served.
+func (q *Queries) ClaimExists(ctx context.Context, claimID string) (bool, error) {
+	row := q.db.QueryRow(ctx, claimExists, claimID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const claimSourceExists = `-- name: ClaimSourceExists :one
 SELECT EXISTS (SELECT 1 FROM claim_sources WHERE url_hash = $1 AND claim_id = $2)
 `
@@ -802,6 +814,48 @@ func (q *Queries) ListEvidenceMaterials(ctx context.Context, evidenceIds []strin
 			&i.ObjectKey,
 			&i.Mime,
 			&i.SizeBytes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEvidenceSnapshot = `-- name: ListEvidenceSnapshot :many
+SELECT id, stance, body, source_url
+FROM evidences
+WHERE claim_id = $1 AND status = 'active'
+ORDER BY id COLLATE "C"
+`
+
+type ListEvidenceSnapshotRow struct {
+	ID        string
+	Stance    string
+	Body      string
+	SourceUrl *string
+}
+
+// getClaimEvidenceSnapshot and the evidence_hash (api/internal.openapi.yaml components.schemas.EvidenceHash): every
+// active evidence item of the claim (folded ones are left out), id ascending in byte order (COLLATE "C", whatever the
+// database collation is). No paging: the hash covers the whole set (idx_evidences_claim).
+func (q *Queries) ListEvidenceSnapshot(ctx context.Context, claimID string) ([]ListEvidenceSnapshotRow, error) {
+	rows, err := q.db.Query(ctx, listEvidenceSnapshot, claimID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListEvidenceSnapshotRow
+	for rows.Next() {
+		var i ListEvidenceSnapshotRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Stance,
+			&i.Body,
+			&i.SourceUrl,
 		); err != nil {
 			return nil, err
 		}

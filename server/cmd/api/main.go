@@ -175,6 +175,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		"kafka":    func(ctx context.Context) error { return kafka.Ping(ctx, cfg.KafkaBrokers) },
 	})
 	httpx.Mount(e, wire(cfg, pool, rdb, ns.NS(cfg.NS), clock.Real{}, log))
+	mountInternal(e, internalToken(), pool, clock.Real{}, log)
 
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: e, ReadHeaderTimeout: cfg.ReadyTimeout * 5}
 	errc := make(chan error, 1)

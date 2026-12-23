@@ -170,6 +170,18 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   - *Vote counts*: no separate `HINCRBY` counter (CI-B-010 (1)); the stats are part of the entry and every vote drops it.
   - *Hit rate*: `Service.PageStats()` counts hits, misses and PostgreSQL loads per process (Prometheus export comes
     with observability, P1). 97% on the test mix (20 claims, long-tail reads, one write per 50 reads).
+- **Evidence snapshot for the AI summary** (`snapshot.go`, FR-PL-3 server side, CI-D-001, contract
+  `api/internal.openapi.yaml` `getClaimEvidenceSnapshot`). `GET /internal/ai/evidence/{claim_id}?evidence_hash=`:
+  read-only, one REPEATABLE READ transaction (`ClaimExists`, then `ListEvidenceSnapshot`: active evidence, `ORDER BY
+  id COLLATE "C"`). `EvidenceHash` is `components.schemas.EvidenceHash`: SHA-256 over `<id> 0x1F <stance> 0x1F
+  <hex SHA-256 of body> 0x0A` per item, id ascending (sorted again in Go, so the caller's order never matters); no
+  items = SHA-256 of "". Equal to the parameter → 200 with the items the hash covers; different → 409
+  `CONTENT_CHANGED`; unknown id → 404 (a folded claim is still served); a bad id or hash → 400. Errors use the
+  internal body `{code, message}` (`WriteInternalError`), not the public error body. `SnapshotOn(ctx, q, id)` takes a
+  transaction so the FR-PL-3 request path can compute the hash inside its own transaction. The route is registered
+  by `RegisterInternal` on the group that `cmd/api/internal_api.go` puts behind `X-Internal-Token`
+  (`AI_SERVICE_TOKEN`; SHA-256 digests compared with `subtle.ConstantTimeCompare`; an empty variable refuses
+  everything). The module knows nothing about the token, so A's `getPrecheckInput` joins the same group.
 - **Cross-module**: `api.go` declares `UserDirectory` (`cmd/api` passes `account.Directory{}`) and `Votes` (`cmd/api`
   passes `claimVotes`, an adapter over `vote.Reader`); `hot.go` declares `HotVotes` (`cmd/worker` passes `hotVotes`,
   an adapter over `vote.Reader.Activity`). This module never reads `users` or `votes` itself.
@@ -213,6 +225,14 @@ same link is 412 and the first file stays), refusals (disguised HTML, SVG, empty
 `TestFR_CL_5_EvidenceProductionWiring_Integration` (no store: materials refused, presign 503),
 `TestFR_CL_5_MaterialsProductionWiring_Integration` (MinIO from the variables) and `createEvidence`,
 `presignUpload` in `TestCI_B_001_BannedWritesRefused_Integration`.
+
+`make test-fr FR=FR-PL-3` (server half; FR-PL-3 itself is agent D's): `TestFR_PL_3_*` (unit: `EvidenceHash` fixed
+vectors, one computed outside Go, the empty set, insertion order, `source_url` left out, body, stance and removal
+change the hash, separators; 400 cases checked against `InternalError` of `api/internal.openapi.yaml`; integration:
+empty claim, folded evidence left out, id order, 409 on a stale hash after a body, stance or fold change, links and
+materials not hashed, 404 unknown id, folded claim served, responses validated against the YAML, pool of 2 with 12
+reads). `cmd/api`: `TestFR_PL_3_InternalToken*` (no, empty, wrong, prefix, longer, `Bearer` token → 401; unset
+variable refuses everything; the token never logged) and `TestFR_PL_3_InternalRouteMounted`.
 
 `make test-fr FR=FR-PL-5`: `TestFR_PL_5_*` (unit: `ParseBind` accepted and refused bodies, the folded rule;
 integration: bind with row, event and schema, E27 repeat by the same and another user and E27 20-way race (one row,

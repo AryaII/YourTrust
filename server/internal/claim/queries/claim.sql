@@ -113,6 +113,19 @@ WHERE claim_id = @claim_id AND status = 'active'
 ORDER BY created_at DESC, id DESC
 LIMIT @lim OFFSET @off;
 
+-- name: ClaimExists :one
+-- getClaimEvidenceSnapshot (internal, FR-PL-3): 404 only for an unknown id; a claim in any state is served.
+SELECT EXISTS (SELECT 1 FROM claims WHERE id = @claim_id);
+
+-- name: ListEvidenceSnapshot :many
+-- getClaimEvidenceSnapshot and the evidence_hash (api/internal.openapi.yaml components.schemas.EvidenceHash): every
+-- active evidence item of the claim (folded ones are left out), id ascending in byte order (COLLATE "C", whatever the
+-- database collation is). No paging: the hash covers the whole set (idx_evidences_claim).
+SELECT id, stance, body, source_url
+FROM evidences
+WHERE claim_id = @claim_id AND status = 'active'
+ORDER BY id COLLATE "C";
+
 -- name: ListEvidenceMaterials :many
 -- The materials of one page of evidence (idx_evidence_materials_evidence), in upload order.
 SELECT id, evidence_id, object_key, mime, size_bytes
