@@ -12,6 +12,9 @@ import {
 } from '../settings/privacy';
 
 export const MSG_CLEARED = '已清除查询记录';
+/** `auto_hint` is stored but has no effect in P0 (CI-C-007 (2)): the switch says so instead of promising a hint. */
+export const MSG_AUTO_HINT_NOTE =
+  '当前版本只保存这个选项，暂不生效：插件只在你打开侧边栏时读取页面并查询，不会主动提示。';
 
 /**
  * Privacy settings (FR-PL-4): full-URL lookup, automatic hints, the skip list, 「清除查询记录」. Every text the user
@@ -106,7 +109,7 @@ export function SettingsDrawer({
             />
           </Space>
           <Typography.Paragraph type="secondary" style={{ margin: '4px 0 0' }}>
-            关闭后插件不会主动提示当前页面的说法。插件只在你打开侧边栏时查询。
+            {MSG_AUTO_HINT_NOTE}
           </Typography.Paragraph>
         </div>
 

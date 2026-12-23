@@ -119,6 +119,11 @@ export class ExtSession {
     return null;
   }
 
+  /** Whether a refresh token is stored on this device: false only after logout or a refused refresh (CI-044). */
+  async hasStoredLogin(): Promise<boolean> {
+    return !!(await this.store.get(REFRESH_TOKEN_KEY));
+  }
+
   /** Revokes the refresh token on the server (best effort) and always clears the local session. */
   async logout(): Promise<void> {
     try {
