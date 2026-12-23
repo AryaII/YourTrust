@@ -430,7 +430,7 @@ export interface paths {
         };
         /**
          * 悬赏广场（悬赏大厅）
-         * @description Guests may read this list (FR-AC-8). Card fields only; details need login.
+         * @description Guests may read this list (FR-AC-8). Card fields only; details need login. Ordered by created_at descending, then id descending. Without the status parameter every status is returned (CI-C-004 (2)(5)).
          */
         get: operations["listBounties"];
         put?: never;
@@ -988,7 +988,10 @@ export interface paths {
         };
         /** 读取设置 */
         get: operations["getSettings"];
-        /** 修改设置（完整网址查询、自动提示、不查询名单） */
+        /**
+         * 修改设置（完整网址查询、自动提示、不查询名单）
+         * @description A partial update: only the fields present in the request change. skip_domains is replaced as a whole; the server normalises each entry as in PRD 13.1 and removes duplicates (CI-C-007 (3)). auto_hint is stored and has no effect in P0 (CI-C-007 (2)).
+         */
         put: operations["updateSettings"];
         post?: never;
         delete?: never;
@@ -2017,6 +2020,8 @@ export interface components {
             body: string;
             source_url?: string;
             material_keys?: string[];
+            /** @description Responses only, one entry per key of material_keys, in the same order, with a download_url that is valid for 15 minutes. Present only for the poster and the taker of the bounty (CI-C-005 (1)); never accepted in a request. */
+            readonly materials?: components["schemas"]["MaterialRef"][];
         };
         SubmitRequest: {
             evidence: components["schemas"]["SubmissionEvidence"][];
@@ -2043,7 +2048,7 @@ export interface components {
             /** Format: date-time */
             created_at: string;
         };
-        /** @description Viewer-specific (spec 8.1). Only poster and taker see submissions and reject_reason; others get empty arrays/null. Requires login (guests see cards only). */
+        /** @description Viewer-specific (spec 8.1). Only poster and taker see submissions and reject_reason; others get empty arrays/null. A taker sees only its own submissions and their pre-check reasons, also after a reopen (B8) brought a new taker (CI-A-012 (1)); the poster sees all of them, in created_at order. Requires login (guests see cards only). */
         BountyDetail: {
             bounty: components["schemas"]["BountySummary"];
             /** @enum {string} */
@@ -2066,6 +2071,7 @@ export interface components {
              * @enum {string}
              */
             hold_state: "none" | "held" | "released" | "consumed";
+            /** @description What this viewer can do successfully if it calls now: the state table, the viewer role, the deadline and due_at are all applied, and an action whose endpoint is not built yet is not listed (CI-A-012 (2)). */
             allowed_actions: ("take" | "submit" | "accept" | "reject" | "cancel" | "accept_result" | "request_arbitration" | "rate")[];
         };
         RejectRequest: {
@@ -2248,6 +2254,12 @@ export interface components {
             frozen: components["schemas"]["Points"];
             /** Format: date-time */
             updated_at: string;
+            /** @description What publishing a bounty costs right now, from config_params, so that clients do not copy the numbers (CI-C-004 (4)). */
+            bounty_fees?: {
+                publish_fee: components["schemas"]["Points"];
+                /** @description Percent of the reward frozen as the compensation hold of a human bounty, rounded down. */
+                compensation_percent: number;
+            };
         };
         LedgerEntryView: {
             id: components["schemas"]["Ulid"];

@@ -4,6 +4,13 @@ You are **agent a1** (role **A** in `AGENTS.md`). The contracts (OpenAPI, SQL mi
 
 Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §6 definition of done, §8, §9, §10), `docs/conventions.md`, `docs/journal/README.md`, `db/schema-overview.md`, `events/README.md`, `docs/state-machines.md` (bounty machine B1–B17, postings `P-*`, invariants), and in `docs/spec/prd-v1.4.md`: 3.4, FR-AC-3 in 3.7, 5.1, 6, 8.1, 9, 13.3, 13.4. Also `docs/spec/milestone-plan.md` §3 (row M1) and §4 items 3 and 5; its header lists two rules that are stale. Where documents disagree, follow `AGENTS.md` §0; the contract files and CI-022 rank above PRD and plan text. One known case: the PRD E1 row in 11.1 says "balance below reward + 1", which is only the `mode=ai` case; B1 says `mode=human` needs `available ≥ reward + 1 + floor(reward×20/100)`.
 
+## Update (owner, 2026-12-24): three contract additions for the bounty pages; then integration fixes
+One PR, before the per-user rate limit if that is not started yet, after it otherwise:
+1. **Materials of a submission (CI-C-005 (1))**: `SubmissionEvidence.materials` (response only): for the poster and the taker, each key of `material_keys` comes back as a `MaterialRef` with a `download_url` valid for 15 minutes, in the same order; nobody else gets it. The presigner lives in another module: do not import it. Take a small interface in your module and let `cmd/api` pass the implementation in; if no suitable implementation is exported, file a CI-A entry and build the rest.
+2. **`allowed_actions` (CI-A-012 (2))**: only what would succeed if the viewer called now (state, role, deadline, `due_at`), and nothing whose endpoint does not exist yet. A taker sees only its own submissions (CI-A-012 (1)).
+3. **`Wallet.bounty_fees` (CI-C-004 (4))**: `getWallet` returns `publish_fee` and `compensation_percent` from `config_params`.
+After that, integration starts on the owner's host: expect short fix requests that name a failing step; each is its own small PR.
+
 ## Update (owner, 2026-12-23, night): CI-A-013 is decided: migration 0007 is merged, finish FR-BT-5's Go half on it
 One PR, before the rate limits:
 1. **Task ownership (CI-A-013 (1))**: `bounty_submissions.precheck_task_id` exists now (unique when set). `RecordPrecheckTask` writes this column; drop the jsonb stand-in. An `ai.task_failed` whose task no submission holds stays a logged, skipped event.
