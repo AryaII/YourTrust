@@ -14,6 +14,8 @@ from typing import Any
 
 import pytest
 
+from yt_ai.content import PrecheckInput
+
 from . import test_e2e_stack as e2e
 
 TOKEN = "stub-internal-token-0123456789abcdef"
@@ -27,6 +29,8 @@ class Stub:
         self.delay = precheck_delay_s
         self.result = precheck_result
         self.idempotency_keys: list[str] = []
+        self.fail_topup = False
+        self.registrations = 0
 
     def ulid(self) -> str:
         self.n += 1
@@ -61,8 +65,11 @@ def handler(st: Stub) -> type[BaseHTTPRequestHandler]:
                 st.idempotency_keys.append(self.headers.get("Idempotency-Key", ""))
             if self.path == "/api/v1/auth/register":
                 assert {"nickname", "password", "channel"} <= b.keys()
+                st.registrations += 1
                 return self.send(201, {"access_token": st.ulid(), "user": {"id": st.ulid()}})
             if self.path == "/api/v1/topup":
+                if st.fail_topup:
+                    return self.send(503, {"code": "INTERNAL"})
                 return self.send(201, {"id": st.ulid()})
             if self.path.startswith("/mock-gateway/topup/") and p[-1] == "pay":
                 self.send_response(303)
@@ -143,6 +150,7 @@ def stub(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stub]:
     monkeypatch.setenv("YT_AI_CONTENT_BASE_URL", f"http://127.0.0.1:{srv.server_address[1]}")
     monkeypatch.delenv("YT_E2E_API_URL", raising=False)
     monkeypatch.setattr(e2e, "_seed", [])
+    monkeypatch.setattr(e2e, "_seed_error", [])
     monkeypatch.setattr(e2e, "POLL_S", 0.02)
     yield st
     srv.shutdown()
@@ -173,3 +181,20 @@ def test_e2e_contract_hash_oracle_matches_the_contract_text() -> None:
     assert e2e.contract_evidence_hash([]) == hashlib.sha256(b"").hexdigest()
     one = [{"id": "01" + "A" * 24, "stance": "support", "body": "正文"}]
     assert e2e.contract_evidence_hash([("01" + "A" * 24, "support", "正文")]) == contract_hash(one)
+
+
+def test_e2e_script_seeds_once_even_when_seeding_fails(stub: Stub, capsys: pytest.CaptureFixture[str]) -> None:
+    """A failed seed is reported by every check but tried once (no 12 registrations against the 10/min limit)."""
+    stub.fail_topup = True
+    assert e2e.main() == 1
+    out = capsys.readouterr().out
+    assert "0 passed, 6 failed" in out
+    assert out.count("seeding failed earlier") == 5
+    assert stub.registrations == 2
+
+
+def test_e2e_differences_names_fields_not_values() -> None:
+    a = PrecheckInput("b", "s", 1, "要求文本", e2e.SUBMITTED, note="甲")
+    b = PrecheckInput("b", "s", 2, "要求文本", e2e.SUBMITTED, note="乙")
+    assert e2e.differences(a, b) == "seq, note"
+    assert e2e.differences([1], [1, 2]) == "1 items, expected 2"

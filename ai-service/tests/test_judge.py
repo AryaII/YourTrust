@@ -671,7 +671,7 @@ def test_fr_pl_6_injection_valid_but_manipulated_answer_is_not_detectable() -> N
 
 def test_fr_pl_6_app_fake_provider_answers_ok_without_a_match() -> None:
     """The provider the app builds for YT_AI_PROVIDER=fake answers `ok` with no match: valid, and never binds a page."""
-    with TestClient(create_app(settings(), provider=from_settings(Settings()))) as c:
+    with TestClient(create_app(settings(), provider=from_settings(Settings(deploy_env="ci")))) as c:
         status, out = post(c)
     assert status == 200
     assert out["result"] == "ok" and out["same_claim_id"] is None

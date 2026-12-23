@@ -128,6 +128,7 @@ class Seed:
 
 
 _seed: list[Seed] = []
+_seed_error: list[BaseException] = []  # a failed seed is not retried by every check
 
 
 def settings() -> config.Settings:
@@ -145,6 +146,17 @@ def seeded() -> Seed:
     """Poster (topped up), claim, human bounty, taker takes and submits. Created once per run."""
     if _seed:
         return _seed[0]
+    if _seed_error:
+        raise AssertionError(f"seeding failed earlier: {_seed_error[0]}")
+    try:
+        _seed.append(_make_seed())
+    except Exception as e:
+        _seed_error.append(e)
+        raise
+    return _seed[0]
+
+
+def _make_seed() -> Seed:
     a = api()
     _, poster = a.user("p")
     _, taker = a.user("t")
@@ -161,8 +173,21 @@ def seeded() -> Seed:
     a.call("POST", f"/api/v1/bounties/{bounty_id}/submit", taker, {"evidence": evidence, "note": NOTE})
     detail = a.call("GET", f"/api/v1/bounties/{bounty_id}", poster)
     (sub,) = detail["submissions"]
-    _seed.append(Seed(poster, taker, claim_id, bounty_id, sub["id"]))
-    return _seed[0]
+    return Seed(poster, taker, claim_id, bounty_id, sub["id"])
+
+
+def differences(got: Any, want: Any) -> str:
+    """Names of the differing fields, without their values (they may hold user text): the plain-script mode has no
+    pytest assertion rewriting."""
+    if isinstance(got, list) and isinstance(want, list):
+        if len(got) != len(want):
+            return f"{len(got)} items, expected {len(want)}"
+        return "; ".join(
+            f"item {i}: {differences(g, w)}" for i, (g, w) in enumerate(zip(got, want, strict=True)) if g != w
+        )
+    if hasattr(got, "__dataclass_fields__") and type(got) is type(want):
+        return ", ".join(f for f in got.__dataclass_fields__ if getattr(got, f) != getattr(want, f))
+    return f"{type(got).__name__} differs from {type(want).__name__}"
 
 
 async def with_source(fn: Callable[[HttpContentSource], Any], token: str | None = None) -> Any:
@@ -175,7 +200,7 @@ async def with_source(fn: Callable[[HttpContentSource], Any], token: str | None 
 def test_fr_bt_5_e2e_precheck_input_from_the_real_route() -> None:
     seed = seeded()
     got = asyncio.run(with_source(lambda src: src.precheck_input(seed.bounty_id, seed.submission_id)))
-    assert got == PrecheckInput(
+    want = PrecheckInput(
         bounty_id=seed.bounty_id,
         submission_id=seed.submission_id,
         seq=1,
@@ -183,6 +208,7 @@ def test_fr_bt_5_e2e_precheck_input_from_the_real_route() -> None:
         items=SUBMITTED,
         note=NOTE,
     )
+    assert got == want, "differs in: " + differences(got, want)
 
 
 def test_fr_bt_5_e2e_unknown_submission_is_content_changed() -> None:
@@ -206,7 +232,7 @@ def test_fr_bt_5_e2e_wrong_token_is_content_unavailable() -> None:
 
 
 def test_fr_bt_5_e2e_submission_prechecked_through_kafka() -> None:
-    """B7 → B9 through the whole chain. With YT_AI_PROVIDER=fake the model always answers pass."""
+    """B7 → B9 through the whole chain. With YT_AI_PROVIDER=fake and YT_ENV=dev the model always answers pass."""
     seed = seeded()
     a = api()
     deadline = time.monotonic() + WAIT_S
@@ -219,7 +245,8 @@ def test_fr_bt_5_e2e_submission_prechecked_through_kafka() -> None:
         time.sleep(POLL_S)
     assert last == ("pending_acceptance", "pass"), (
         f"bounty status/precheck_status = {last} after {WAIT_S:.0f} s; 'skipped' means ai.task_failed (see the "
-        "ai-service log for the error_code), ('ai_precheck', 'pending') means a hop is down (worker, ai-service)"
+        "ai-service log for the error_code; INVALID_OUTPUT: ai-service did not get YT_ENV=dev, CI-D-006), "
+        "('ai_precheck', 'pending') means a hop is down (worker, ai-service)"
     )
 
 
@@ -240,7 +267,8 @@ def test_fr_pl_3_e2e_evidence_snapshot_from_the_real_route() -> None:
         created.append((ev["id"], ev["stance"], ev["body"]))
     h = contract_evidence_hash(created)
     got = asyncio.run(with_source(lambda src: src.evidence(claim_id, h)))
-    assert got == [EvidenceItem(i, s, b) for i, s, b in sorted(created, key=lambda c: c[0].encode())]
+    want = [EvidenceItem(i, s, b) for i, s, b in sorted(created, key=lambda c: c[0].encode())]
+    assert got == want, "differs in: " + differences(got, want)
 
     stale = contract_evidence_hash(created[:1])  # the snapshot before the second item: the claim has changed since
     try:
@@ -255,7 +283,8 @@ def test_fr_pl_3_e2e_claim_without_evidence_is_an_empty_snapshot() -> None:
     seed = seeded()
     claim_id = api().claim(seed.poster_token, "端到端空快照")
     empty = hashlib.sha256(b"").hexdigest()
-    assert asyncio.run(with_source(lambda src: src.evidence(claim_id, empty))) == []
+    got = asyncio.run(with_source(lambda src: src.evidence(claim_id, empty)))
+    assert got == [], f"{len(got)} items, expected 0"
 
 
 # ── plain-script runner (the container has no pytest) ───────────────────────────────────────────────────────────────

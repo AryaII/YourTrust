@@ -62,3 +62,14 @@ def test_load_rejects_bad_values() -> None:
 def test_secrets_not_in_repr() -> None:
     s = Settings(internal_token="tok-123", anthropic_api_key="key-456")
     assert "tok-123" not in repr(s) and "key-456" not in repr(s)
+
+
+def test_load_reads_yt_env_fail_closed() -> None:
+    assert load({}).deploy_env == "prod"
+    assert load({"YT_ENV": "dev"}).deploy_env == "dev"
+
+
+def test_fake_can_skip_recording_calls() -> None:
+    p = FakeProvider(record_calls=False)
+    asyncio.run(p.complete(REQ))
+    assert p.calls == []

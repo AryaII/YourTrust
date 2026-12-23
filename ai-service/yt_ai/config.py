@@ -22,6 +22,9 @@ class Settings(BaseModel):
     # task read is an outage (fail closed). The app uses the real client only when this and AI_SERVICE_TOKEN are set.
     content_base_url: str = "http://server:8080"
     provider: str = "fake"  # YT_AI_PROVIDER: fake | qwen | anthropic
+    # YT_ENV: the fake model answers validly (providers.FAKE_ANSWERS) only when this is exactly "dev" or "ci";
+    # anything else, unset included, keeps the fail-closed fake (INVALID_OUTPUT -> Go B9b), like the Go mock payment.
+    deploy_env: str = "prod"
     model: str = ""  # YT_AI_MODEL: model id for the selected provider (owner sets it, CI-016)
     qwen_api_key: str = Field(default="", repr=False)  # YT_AI_QWEN_API_KEY
     qwen_base_url: str = ""  # YT_AI_QWEN_BASE_URL
@@ -143,6 +146,7 @@ def load(env: Mapping[str, str] | None = None) -> Settings:
         internal_token=e.get("AI_SERVICE_TOKEN", ""),
         content_base_url=e.get("YT_AI_CONTENT_BASE_URL", "http://server:8080").strip(),
         provider=e.get("YT_AI_PROVIDER", "fake"),
+        deploy_env=e.get("YT_ENV", "prod"),
         model=e.get("YT_AI_MODEL", ""),
         qwen_api_key=e.get("YT_AI_QWEN_API_KEY", ""),
         qwen_base_url=e.get("YT_AI_QWEN_BASE_URL", ""),

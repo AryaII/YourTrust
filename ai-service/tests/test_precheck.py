@@ -390,9 +390,9 @@ def test_fr_bt_5_precheck_caps_cut_note_and_urls_before_bodies() -> None:
 
 
 def test_fr_bt_5_app_fake_provider_passes_the_handler(validator: EventValidator) -> None:
-    """The provider the app builds for YT_AI_PROVIDER=fake (compose default) answers a valid pre-check, so the
+    """With YT_ENV=dev the provider the app builds for YT_AI_PROVIDER=fake answers a valid pre-check, so the
     end-to-end chain on the host reaches B9 (pass) and not the B9b fallback of INVALID_OUTPUT."""
-    provider = from_settings(Settings())
+    provider = from_settings(Settings(deploy_env="dev"))
     assert isinstance(provider, FakeProvider)
     rig = rig_for(provider)
     feed(rig, precheck_task(1))
@@ -400,5 +400,19 @@ def test_fr_bt_5_app_fake_provider_passes_the_handler(validator: EventValidator)
     (ev,) = rig.results()
     assert ev["event_type"] == "ai.precheck_completed"
     assert ev["payload"]["result"] == "pass" and ev["payload"]["reasons"] == []
-    assert len(provider.calls) == 1  # no repair call: the canned answer passed the output check
+    assert provider.calls == []  # the app's instance records no calls (they would hold user text)
+    assert_valid(rig, validator)
+
+
+@pytest.mark.parametrize("deploy_env", ["prod", "", "Dev", "staging"])
+def test_fr_bt_5_app_fake_provider_outside_dev_fails_closed(deploy_env: str, validator: EventValidator) -> None:
+    """A deploy that forgets YT_AI_PROVIDER must not pass every pre-check: outside YT_ENV=dev|ci the fake fits no
+    output schema, so the task fails INVALID_OUTPUT (Go degrades to manual, B9b)."""
+    provider = from_settings(Settings(deploy_env=deploy_env))
+    assert isinstance(provider, FakeProvider)
+    rig = rig_for(provider)
+    feed(rig, precheck_task(1))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+    (ev,) = rig.results()
+    assert ev["event_type"] == "ai.task_failed" and ev["payload"]["error_code"] == "INVALID_OUTPUT"
     assert_valid(rig, validator)

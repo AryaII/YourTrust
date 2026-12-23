@@ -94,7 +94,11 @@ bounds the wait in (2). A `FAIL` names the step and the HTTP status or error cod
 `('pending_acceptance', 'skipped')` means ai-service published `ai.task_failed` (`docker compose logs ai-service`
 shows the `error_code`); `('ai_precheck', 'pending')` means a hop is down (`docker compose logs worker ai-service`).
 `tests/test_e2e_stack_selftest.py` runs the same script against a stub of both APIs in CI. The app's fake model
-(`providers.FAKE_ANSWERS`) answers every task validly: pre-check `pass`, a fixed placeholder summary, judge "no match".
+(`providers.FAKE_ANSWERS`) answers every task validly (pre-check `pass`, a fixed placeholder summary, judge "no
+match") only when `YT_ENV` is exactly `dev` or `ci`; otherwise, unset included, it fails closed: every task ends
+`INVALID_OUTPUT` and Go degrades to manual (B9b), so a production deploy that forgets `YT_AI_PROVIDER` never passes
+pre-checks silently. A warning is logged at start whenever the fake is used. The ai-service container gets `YT_ENV`
+only after the compose line of CI-D-006; until then check (2) fails with `('pending_acceptance', 'skipped')`.
 
 ## Pre-check (FR-BT-5, `ai.precheck_requested` → `ai.precheck_completed`)
 
