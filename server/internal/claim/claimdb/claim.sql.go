@@ -49,6 +49,18 @@ func (q *Queries) BoundClaimIDs(ctx context.Context, arg BoundClaimIDsParams) ([
 	return items, nil
 }
 
+const claimExists = `-- name: ClaimExists :one
+SELECT EXISTS (SELECT 1 FROM claims WHERE id = $1)
+`
+
+// getClaimEvidenceSnapshot (internal, FR-PL-3): 404 only for an unknown id; a claim in any state is served.
+func (q *Queries) ClaimExists(ctx context.Context, claimID string) (bool, error) {
+	row := q.db.QueryRow(ctx, claimExists, claimID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const claimSourceExists = `-- name: ClaimSourceExists :one
 SELECT EXISTS (SELECT 1 FROM claim_sources WHERE url_hash = $1 AND claim_id = $2)
 `
@@ -354,7 +366,8 @@ SELECT c.id, c.status, c.created_at, c.vote_count, c.comment_count, c.evidence_c
        coalesce(cm.last_at, c.created_at)::timestamptz AS comment_last,
        coalesce(ev.total, 0)::bigint  AS evidence_total,
        coalesce(ev.recent, 0)::bigint AS evidence_recent,
-       coalesce(ev.last_at, c.created_at)::timestamptz AS evidence_last
+       coalesce(ev.last_at, c.created_at)::timestamptz AS evidence_last,
+       coalesce(src.last_at, c.created_at)::timestamptz AS source_last
 FROM claims c
 LEFT JOIN (SELECT k.claim_id, count(*) AS total, count(*) FILTER (WHERE k.created_at >= $1) AS recent,
                   max(k.created_at) AS last_at
@@ -366,6 +379,10 @@ LEFT JOIN (SELECT e.claim_id, count(*) AS total, count(*) FILTER (WHERE e.create
            FROM evidences e
            WHERE e.status = 'active' AND ($2::boolean OR e.claim_id = ANY($3::bpchar[]))
            GROUP BY e.claim_id) ev ON ev.claim_id = c.id
+LEFT JOIN (SELECT s.claim_id, max(s.created_at) AS last_at
+           FROM claim_sources s
+           WHERE $2::boolean OR s.claim_id = ANY($3::bpchar[])
+           GROUP BY s.claim_id) src ON src.claim_id = c.id
 WHERE $2::boolean OR c.id = ANY($3::bpchar[])
 ORDER BY c.id
 `
@@ -391,12 +408,15 @@ type HotInputsRow struct {
 	EvidenceTotal  int64
 	EvidenceRecent int64
 	EvidenceLast   time.Time
+	SourceLast     time.Time
 }
 
 // Hot-list job (FR-CL-1): every claim (@every_claim) or the claims in @claim_ids, with the stored derived columns and the
 // comment and evidence activity counted from the rows: visible comments and active evidence only, as getClaim counts
-// them; "recent" = created since @since (the window of the hot formula, spec 13.2). Without comments or evidence the
-// "last" columns are the claim's created_at (the floor of last_activity_at).
+// them; "recent" = created since @since (the window of the hot formula, spec 13.2). source_last is the newest page
+// binding (claim_sources, idx_claim_sources_claim): binding is participation (CI-B-009 (2)) that moves the last
+// activity but adds nothing to the base of the formula, which counts only new votes, comments and evidence. Without
+// such rows the "last" columns are the claim's created_at (the floor of last_activity_at).
 func (q *Queries) HotInputs(ctx context.Context, arg HotInputsParams) ([]HotInputsRow, error) {
 	rows, err := q.db.Query(ctx, hotInputs, arg.Since, arg.EveryClaim, arg.ClaimIds)
 	if err != nil {
@@ -421,6 +441,7 @@ func (q *Queries) HotInputs(ctx context.Context, arg HotInputsParams) ([]HotInpu
 			&i.EvidenceTotal,
 			&i.EvidenceRecent,
 			&i.EvidenceLast,
+			&i.SourceLast,
 		); err != nil {
 			return nil, err
 		}
@@ -793,6 +814,48 @@ func (q *Queries) ListEvidenceMaterials(ctx context.Context, evidenceIds []strin
 			&i.ObjectKey,
 			&i.Mime,
 			&i.SizeBytes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEvidenceSnapshot = `-- name: ListEvidenceSnapshot :many
+SELECT id, stance, body, source_url
+FROM evidences
+WHERE claim_id = $1 AND status = 'active'
+ORDER BY id COLLATE "C"
+`
+
+type ListEvidenceSnapshotRow struct {
+	ID        string
+	Stance    string
+	Body      string
+	SourceUrl *string
+}
+
+// getClaimEvidenceSnapshot and the evidence_hash (api/internal.openapi.yaml components.schemas.EvidenceHash): every
+// active evidence item of the claim (folded ones are left out), id ascending in byte order (COLLATE "C", whatever the
+// database collation is). No paging: the hash covers the whole set (idx_evidences_claim).
+func (q *Queries) ListEvidenceSnapshot(ctx context.Context, claimID string) ([]ListEvidenceSnapshotRow, error) {
+	rows, err := q.db.Query(ctx, listEvidenceSnapshot, claimID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListEvidenceSnapshotRow
+	for rows.Next() {
+		var i ListEvidenceSnapshotRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Stance,
+			&i.Body,
+			&i.SourceUrl,
 		); err != nil {
 			return nil, err
 		}

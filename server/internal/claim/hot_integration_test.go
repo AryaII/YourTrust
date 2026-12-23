@@ -4,12 +4,15 @@ package claim
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/internal/account"
+	"github.com/AryaII/yourtrust/server/internal/claim/claimdb"
 	"github.com/AryaII/yourtrust/server/internal/platform/auth/authtest"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
@@ -459,4 +463,87 @@ func TestFR_CL_1_PoolOfTwo_Integration(t *testing.T) {
 	}
 	require.NoError(t, ctx.Err(), "finished before the deadline")
 	require.InDelta(t, 4.0, e.cols(a).Score, 1e-9)
+}
+
+// bind inserts one page binding of claimID at `at` (a random URL, so it never collides with another test's).
+func (e *hotEnv) bind(claimID string, at time.Time) {
+	e.t.Helper()
+	u := "https" + "://example.com/" + ids.NewULID()
+	sum := sha256.Sum256([]byte(u))
+	e.exec(`INSERT INTO claim_sources (id, claim_id, url_hash, url, bound_by, created_at, updated_at)
+	        VALUES ($1, $2, $3, $4, $5, $6, $6)`, ids.NewULID(), claimID, hex.EncodeToString(sum[:]), u, e.user, at)
+}
+
+// TestFR_CL_1_ParticipationRules_Integration: the owner's definition of participation (CI-B-009 (2), 2026-12-23), one
+// case per rule. Participation = casting or changing a vote, posting a comment, submitting evidence, binding a page;
+// it sets last_activity_at, where the decay starts. Only new votes, comments and evidence add to the base of the
+// formula. Folded comments and evidence are not participation. A claim with a hot score of 0 is listed (CI-B-009 (3)).
+func TestFR_CL_1_ParticipationRules_Integration(t *testing.T) {
+	e := newHotEnv(t, 0)
+	ctx := context.Background()
+	now := e.clk.Now()
+	h := func(n float64) time.Time { return now.Add(-time.Duration(n * float64(time.Hour))) }
+
+	cast := e.claim(h(48)) // a like cast 2 h ago
+	e.votes(cast, "like", 1, h(2), h(2))
+	changed := e.claim(h(72)) // a credibility vote cast 50 h ago, changed 3 h ago
+	e.votes(changed, "credibility", 1, h(50), h(3))
+	comment := e.claim(h(48)) // a comment 4 h ago
+	e.comments(comment, 1, "visible", h(4))
+	evidence := e.claim(h(48)) // evidence 5 h ago
+	e.evidence(evidence, "active", h(5))
+	bound := e.claim(h(48)) // a like 10 h ago, then a page bound 1 h ago
+	e.votes(bound, "like", 1, h(10), h(10))
+	e.bind(bound, h(1))
+	boundOnly := e.claim(h(48)) // only a binding, 6 h ago
+	e.bind(boundOnly, h(6))
+	folded := e.claim(h(48)) // a like 20 h ago; a folded comment and folded evidence 1 h ago
+	e.votes(folded, "like", 1, h(20), h(20))
+	e.comments(folded, 1, "folded", h(1))
+	e.evidence(folded, "folded", h(1))
+
+	_, err := e.job.Recompute(ctx, []string{cast, changed, comment, evidence, bound, boundOnly, folded})
+	require.NoError(t, err)
+	cases := []struct {
+		name  string
+		id    string
+		last  time.Time
+		score float64
+	}{
+		{"casting a vote", cast, h(2), 0.94},                                       // 1 × 0.5^(2/24)
+		{"changing a vote moves last only", changed, h(3), 0},                      // not a new vote: base 0
+		{"posting a comment", comment, h(4), 1.78},                                 // 2 × 0.5^(4/24)
+		{"submitting evidence", evidence, h(5), 4.33},                              // 5 × 0.5^(5/24)
+		{"binding a page moves last", bound, h(1), 0.97},                           // the like decays from the binding
+		{"binding alone adds nothing to the base", boundOnly, h(6), 0},             // participation, score 0
+		{"folded comment and evidence are not participation", folded, h(20), 0.56}, // 1 × 0.5^(20/24)
+	}
+	for _, c := range cases {
+		got := e.cols(c.id)
+		require.True(t, c.last.Equal(got.Last), "%s: last_activity_at %v, want %v", c.name, got.Last, c.last)
+		require.InDelta(t, c.score, got.Score, 1e-9, c.name)
+	}
+
+	// A claim with score 0 is listed (CI-B-009 (3)): the list query (the PostgreSQL path and the source of the ZSET)
+	// has no score filter. Zero scores come after every positive one, newest first. The shared test database holds
+	// hundreds of positive scores, so the check reads the query just after them (not the first hot.top_n), and the
+	// claim is dated a day ahead so that claims other packages create meanwhile do not push it out of the window.
+	zero := e.claim(now.Add(24 * time.Hour))
+	t.Cleanup(func() {
+		_, _ = e.pool.Exec(context.Background(), `UPDATE claims SET status = 'folded' WHERE id = $1`, zero)
+	})
+	_, err = e.job.Recompute(ctx, []string{zero})
+	require.NoError(t, err)
+	require.Zero(t, e.cols(zero).Score)
+	tx, err := e.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	var positive int32
+	require.NoError(t, tx.QueryRow(ctx, `SELECT count(*) FROM claims WHERE status = 'normal' AND hot_score > 0`).Scan(&positive))
+	rows, err := claimdb.New(tx).HotClaims(ctx, claimdb.HotClaimsParams{Off: positive, Lim: 20})
+	require.NoError(t, err)
+	require.NotEmpty(t, rows)
+	require.Zero(t, rows[0].HotScore, "every positive score comes before the zero scores")
+	require.True(t, slices.ContainsFunc(rows, func(r claimdb.HotClaimsRow) bool { return r.ID == zero }),
+		"a claim with hot score 0 is listed after the positive ones (CI-B-009 (3))")
 }
