@@ -128,3 +128,20 @@ WHERE b.claim_id = @claim_id
             WHERE e.bounty_id = b.id AND e.to_status = b.status AND e.created_at >= @ended_since::timestamptz))
 ORDER BY b.created_at DESC, b.id DESC
 LIMIT @max_ids::int;
+
+-- name: ListBounties :many
+-- The bounty hall (listBounties, CI-C-004 (2)(5)): newest first, then id descending so that two bounties created in
+-- the same instant keep their order across pages. A NULL status means every status. by_claim restricts the list to
+-- claim_ids (the domain filter: the claim ids come from the Directory, this module never reads the claims table).
+-- Uses idx_bounties_list when a status is given.
+SELECT id, claim_id, poster_id, mode, reward, status, deadline, min_reputation, created_at FROM bounties
+WHERE (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
+  AND (NOT @by_claim::bool OR claim_id = ANY(@claim_ids::bpchar[]))
+ORDER BY created_at DESC, id DESC
+LIMIT @lim::int OFFSET @off::int;
+
+-- name: CountBounties :one
+-- Same filters as ListBounties (BountyPage.total).
+SELECT count(*) FROM bounties
+WHERE (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
+  AND (NOT @by_claim::bool OR claim_id = ANY(@claim_ids::bpchar[]));

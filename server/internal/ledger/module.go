@@ -25,6 +25,7 @@ type Deps struct {
 	Log           *slog.Logger
 	GatewaySecret []byte
 	PayURL        string
+	MockGateway   bool // serve the mock payment page (config.MockGateway: YT_ENV dev or ci only, fail closed)
 }
 
 // NewService builds the top-up/wallet service from deps (also used by the worker's timeout scan).
@@ -42,5 +43,10 @@ func Module(d Deps) httpx.Module {
 		svc:  NewService(d),
 		idem: &idempotency.Service{Pool: d.Pool, Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
 	}
-	return httpx.Module{Name: "ledger", Register: func(r *httpx.Routes) { h.routes(r, d.Gates) }}
+	return httpx.Module{Name: "ledger", Register: func(r *httpx.Routes) {
+		h.routes(r, d.Gates)
+		if d.MockGateway {
+			(&mockGateway{svc: h.svc, log: d.Log}).routes(r.Root)
+		}
+	}}
 }

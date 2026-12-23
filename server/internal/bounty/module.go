@@ -42,6 +42,7 @@ func Module(d Deps) httpx.Module {
 	h := &handlers{
 		svc:  NewService(d),
 		idem: &idempotency.Service{Pool: d.Pool, Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
+		pool: d.Pool,
 	}
 	return httpx.Module{Name: "bounty", Register: func(r *httpx.Routes) { h.routes(r, d.Gates) }}
 }

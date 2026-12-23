@@ -76,4 +76,15 @@ type Directory interface {
 	// Taker returns the kind of userID and its reputation in domain (a yt_domain code). The user exists: the caller
 	// is authenticated.
 	Taker(ctx context.Context, tx pgx.Tx, userID, domain string) (TakerInfo, error)
+
+	// The bounty hall (listBounties) reads the following without locks; they may run in a read-only transaction.
+
+	// ClaimRefs returns ID, Title and Domain of each id that names a claim (Folded is not filled). Absent ids are
+	// left out of the map.
+	ClaimRefs(ctx context.Context, tx pgx.Tx, ids []string) (map[string]ClaimInfo, error)
+	// Nicknames returns the public nickname of each id that names a user. Absent ids are left out of the map.
+	Nicknames(ctx context.Context, tx pgx.Tx, userIDs []string) (map[string]string, error)
+	// DomainClaimIDs returns the id of every claim in domain (a yt_domain code), for the hall's domain filter. The
+	// list is unbounded (docs/contract-issues.md CI-A-011).
+	DomainClaimIDs(ctx context.Context, tx pgx.Tx, domain string) ([]string, error)
 }

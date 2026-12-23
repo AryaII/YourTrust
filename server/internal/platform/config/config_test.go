@@ -32,6 +32,19 @@ func TestLoadBrokersAndDurations(t *testing.T) {
 	require.Equal(t, 500*time.Millisecond, c.ReadyTimeout)
 }
 
+// CI-C-004 (1): the mock payment page is served only when YT_ENV is exactly dev or ci; unset or unknown is production.
+func TestFR_AC_3_MockGatewayFailClosed(t *testing.T) {
+	cases := map[string]bool{"dev": true, "ci": true, "": false, "prod": false, "production": false, "Dev": false, " dev": false, "staging": false}
+	for v, on := range cases {
+		c, err := load("api-server", env(map[string]string{"YT_PG_DSN": "x", "YT_ENV": v}))
+		require.NoError(t, err)
+		require.Equal(t, on, c.MockGateway, "YT_ENV=%q", v)
+	}
+	c, err := load("api-server", env(map[string]string{"YT_PG_DSN": "x"})) // variable not set at all
+	require.NoError(t, err)
+	require.False(t, c.MockGateway)
+}
+
 func TestValidNS(t *testing.T) {
 	cases := map[string]bool{
 		"a1": true, "agent0123456789x": true, "a": false, "1a": false, "A1": false, "a-1": false, "agent0123456789xy": false, "": false,

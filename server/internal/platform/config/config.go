@@ -30,7 +30,13 @@ type Config struct {
 	JWTSecret       string        // YT_JWT_SECRET: HS256 key of the access token (secret, never logged)
 	GatewaySecret   string        // YT_GATEWAY_SECRET: HMAC key of the mock payment gateway callback (secret, never logged)
 	MockGatewayURL  string        // YT_MOCK_GATEWAY_URL: base of TopupOrder.pay_url (the mock gateway page)
+	// MockGateway serves the mock payment page (CI-C-004 (1)). Fail closed: only YT_ENV exactly "dev" or "ci" turns
+	// it on; an unset, empty or unknown YT_ENV counts as production, even though Env then defaults to "dev".
+	MockGateway bool
 }
+
+// MockGatewayEnvs are the YT_ENV values that serve the mock payment page.
+var MockGatewayEnvs = map[string]bool{"dev": true, "ci": true}
 
 // Load reads the environment. svc is the log `service` value of the calling binary.
 func Load(svc string) (Config, error) {
@@ -55,6 +61,7 @@ func load(svc string, get func(string) string) (Config, error) {
 		JWTSecret:      get("YT_JWT_SECRET"),
 		GatewaySecret:  get("YT_GATEWAY_SECRET"),
 		MockGatewayURL: def(get("YT_MOCK_GATEWAY_URL"), "/mock-gateway/topup"),
+		MockGateway:    MockGatewayEnvs[get("YT_ENV")],
 	}
 	var err error
 	if c.ShutdownTimeout, err = duration(get, "YT_SHUTDOWN_TIMEOUT", 15*time.Second); err != nil {

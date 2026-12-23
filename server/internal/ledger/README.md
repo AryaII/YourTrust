@@ -44,6 +44,22 @@ Worker job `topup-close-scan` (`cmd/worker/ledger_jobs.go`, every 30 s): `pendin
 
 `pay_url` = `YT_MOCK_GATEWAY_URL` + `/{order_id}`. The gateway page itself is not in the contract (CI-038).
 
+### Mock payment page (CI-C-004 (1), closes CI-038 (1)) — `mock_gateway.go`
+
+| Route (outside `/api/v1`, on `httpx.Routes.Root`) | Notes |
+|---|---|
+| `GET /mock-gateway/topup/{order_id}` | HTML page: order id, amount, points, status, close time in Beijing time, and one 「支付」 button while the order is `pending` and before `expires_at`. No login: a gateway page never knows the site's user, and paying only credits the order's owner. Unknown or malformed id → 404 page |
+| `POST /mock-gateway/topup/{order_id}/pay` | The server builds the callback (`gateway_ref` = `mock-{order_id}`, `status=success`), signs it with `YT_GATEWAY_SECRET` and runs the same `Service.Callback` as the API callback, so the browser never sees the secret. Success → 303 to the page; a second press is the E43 paid branch (one credit); a closed or expired order → 409 page with the callback's message |
+
+Mounted only when `config.MockGateway` is true: `YT_ENV` exactly `dev` or `ci`. **Fail closed**: an unset, empty or
+unknown `YT_ENV` counts as production and the routes do not exist (engine 404). Nginx routes `/mock-gateway/` to the
+server under the guest limit (`TestNfrGw_MockGatewayReachesAPI`). Headers: `no-store`, `X-Frame-Options: DENY`, a
+CSP that allows only inline style and same-origin form posts. The pay action has no CSRF token: another site can make
+a dev browser pay a dev order, which only credits that order's owner with dev points; acceptable for a dev-only page.
+Tests: `TestFR_AC_3_MockGatewayFailClosed` (config), `TestFR_AC_3_MockGatewayOffInProduction` (404 without a
+database), `TestFR_AC_3_MockGatewayPayCreditsOnce_Integration` (page, pay, three more presses and 10 concurrent
+presses credit once, the secret never appears), `TestFR_AC_3_MockGatewayClosedAndUnknown_Integration`.
+
 ## Tests
 
 ```bash

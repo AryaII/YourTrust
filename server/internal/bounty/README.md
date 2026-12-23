@@ -167,6 +167,24 @@ due, a second later not, a due `pending_acceptance` bounty untouched, second run
 2-connection pool. Unit: the two B12 rules and their postings. Posting replay for B12 is also in
 `TestFR_BT_2_FeeNeverRefundedAnyTerminal_Integration`.
 
+## Bounty hall (FR-BT-1, FR-AC-8) — `GET /api/v1/bounties` (`list.go`)
+
+Guest-callable (`Gates.Optional()`: no `Authorization` header is a guest; a header with a bad token is 401
+`UNAUTHENTICATED`, CI-044). Card fields only (`BountySummary`); guests and logged-in callers see the same cards.
+
+- Order: `created_at` descending, then `id` descending, so pages are stable when two bounties share a timestamp
+  (CI-C-004 (2), owner decision 2026-12-23).
+- No `status` parameter: every status, terminal ones included (CI-C-004 (5)). `status` and `domain` must be enum
+  values; `page` 1–10000, `page_size` 1–50 (default 20); anything else is 400 `VALIDATION_FAILED`, one field error each.
+- One read-only `REPEATABLE READ` transaction: `total` and `items` come from one snapshot, and the Directory reads
+  (claim title and domain, poster nicknames, one query each per page) run on it, never on a second connection.
+- `domain` filter: the claim ids of that domain come from `Directory.DomainClaimIDs` (this module never reads the
+  claims table), then `claim_id = ANY(...)`. That list is unbounded: CI-A-011 proposes a better shape.
+
+Tests: `TestFR_BT_1_ListBounties*_Integration` (newest first and every status for a guest and a user, status filter,
+the id tie-break across pages, validation, 401 on a bad token, a domain without claims, 12 lists on a 2-connection
+pool) and `TestFR_BT_1_SQLDirectoryHall_Integration` (the production adapter in a read-only transaction).
+
 ## Auth
 
 `Deps.Gates` (`auth.Gates`, built by `cmd/api/gates.go`). Every write (publish, cancel, take, submit, accept, reject, accept-result) is behind `Gates.Active()`: a banned account gets 403 `ACCOUNT_BANNED` before any idempotency, transaction or money work (CI-B-001, CI-A-002); `cmd/api/banned_integration_test.go` checks each route. Module tests use `authtest.Gates(&authtest.Accounts{})`.
@@ -187,7 +205,8 @@ in-flight status listed, the id tie-break, the 50 cap after the filter).
 
 **Needed from other modules:**
 
-`api.go` declares `Directory` (claim title/domain/folded, user nickname, taker kind and domain reputation). Until module B exposes them,
+`api.go` declares `Directory` (claim title/domain/folded, user nickname, taker kind and domain reputation; for the
+hall, without locks: `ClaimRefs`, `Nicknames` (delegates to `account.Directory`), `DomainClaimIDs`). Until module B exposes them,
 `cmd/api/directory.go` implements it with read-only SQL on the caller's transaction, never a second pool connection (CI-040). Bounty tests use a fake plus `testenv.NewClaim` rows; `cmd/api/directory_integration_test.go` tests the real adapter, including 12 concurrent publishes on a 2-connection pool.
 
 ## Tests

@@ -63,6 +63,38 @@ func (d *fakeDir) Taker(_ context.Context, _ pgx.Tx, userID, domain string) (Tak
 	return ti, nil
 }
 
+func (d *fakeDir) ClaimRefs(_ context.Context, _ pgx.Tx, ids []string) (map[string]ClaimInfo, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := map[string]ClaimInfo{}
+	for _, id := range ids {
+		if c, ok := d.claims[id]; ok {
+			out[id] = ClaimInfo{ID: c.ID, Title: c.Title, Domain: c.Domain}
+		}
+	}
+	return out, nil
+}
+
+func (d *fakeDir) Nicknames(_ context.Context, _ pgx.Tx, userIDs []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, id := range userIDs {
+		out[id] = nickOf(id)
+	}
+	return out, nil
+}
+
+func (d *fakeDir) DomainClaimIDs(_ context.Context, _ pgx.Tx, domain string) ([]string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := []string{}
+	for id, c := range d.claims {
+		if c.Domain == domain {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
 func nickOf(userID string) string { return "nick-" + userID[len(userID)-6:] }
 
 type harness struct {
