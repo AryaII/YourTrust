@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -153,6 +154,8 @@ func TestFR_PL_3_EvidenceSnapshotPoolOfTwo_Integration(t *testing.T) {
 	cur, err := SnapshotOn(context.Background(), s.pool, claimID)
 	require.NoError(t, err)
 
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second) // a second connection would hang, not pass
+	defer cancel()
 	var wg sync.WaitGroup
 	codes := make([]int, 12)
 	for i := range codes {
@@ -160,12 +163,14 @@ func TestFR_PL_3_EvidenceSnapshotPoolOfTwo_Integration(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			w := httptest.NewRecorder()
-			s.e.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
-				"/internal/ai/evidence/"+claimID+"?evidence_hash="+cur.EvidenceHash, nil))
+			req := httptest.NewRequest(http.MethodGet,
+				"/internal/ai/evidence/"+claimID+"?evidence_hash="+cur.EvidenceHash, nil).WithContext(ctx)
+			s.e.ServeHTTP(w, req)
 			codes[i] = w.Code
 		}()
 	}
 	wg.Wait()
+	require.NoError(t, ctx.Err(), "finished before the deadline")
 	for _, c := range codes {
 		require.Equal(t, http.StatusOK, c)
 	}

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -524,10 +525,10 @@ func TestFR_CL_1_ParticipationRules_Integration(t *testing.T) {
 	}
 
 	// A claim with score 0 is listed (CI-B-009 (3)): the list query (the PostgreSQL path and the source of the ZSET)
-	// has no score filter. The newest claim heads the zero scores, so it comes right after the claims scoring above
-	// 0. The shared test database holds hundreds of those, so the check reads the query at that offset instead of
-	// the first hot.top_n.
-	zero := e.claim(now.Add(time.Minute))
+	// has no score filter. Zero scores come after every positive one, newest first. The shared test database holds
+	// hundreds of positive scores, so the check reads the query just after them (not the first hot.top_n), and the
+	// claim is dated a day ahead so that claims other packages create meanwhile do not push it out of the window.
+	zero := e.claim(now.Add(24 * time.Hour))
 	t.Cleanup(func() {
 		_, _ = e.pool.Exec(context.Background(), `UPDATE claims SET status = 'folded' WHERE id = $1`, zero)
 	})
@@ -539,8 +540,10 @@ func TestFR_CL_1_ParticipationRules_Integration(t *testing.T) {
 	defer func() { _ = tx.Rollback(ctx) }()
 	var positive int32
 	require.NoError(t, tx.QueryRow(ctx, `SELECT count(*) FROM claims WHERE status = 'normal' AND hot_score > 0`).Scan(&positive))
-	rows, err := claimdb.New(tx).HotClaims(ctx, claimdb.HotClaimsParams{Off: positive, Lim: 1})
+	rows, err := claimdb.New(tx).HotClaims(ctx, claimdb.HotClaimsParams{Off: positive, Lim: 20})
 	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	require.Equal(t, zero, rows[0].ID, "a claim with hot score 0 is listed after the positive ones (CI-B-009 (3))")
+	require.NotEmpty(t, rows)
+	require.Zero(t, rows[0].HotScore, "every positive score comes before the zero scores")
+	require.True(t, slices.ContainsFunc(rows, func(r claimdb.HotClaimsRow) bool { return r.ID == zero }),
+		"a claim with hot score 0 is listed after the positive ones (CI-B-009 (3))")
 }

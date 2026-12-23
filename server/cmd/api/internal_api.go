@@ -15,8 +15,13 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	goredis "github.com/redis/go-redis/v9"
+
 	"github.com/AryaII/yourtrust/server/internal/claim"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	"github.com/AryaII/yourtrust/server/internal/platform/config"
+	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
+	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 )
 
 // HeaderInternalToken carries the shared secret of ai-service (securitySchemes.internalToken).
@@ -49,6 +54,14 @@ func mountInternal(e gin.IRouter, token string, pool *pgxpool.Pool, clk clock.Cl
 	}
 	g := e.Group("/internal/ai", requireInternalToken(token))
 	claim.RegisterInternal(g, claim.Deps{Pool: pool, Clock: clk, Log: log})
+}
+
+// mountAll mounts everything serve exposes: the public modules (wire) and the internal group. serve and
+// TestFR_PL_3_ServeMountsInternal_Integration both call it, so the internal route cannot silently go missing.
+func mountAll(e *gin.Engine, cfg config.Config, token string, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
+	clk clock.Clock, log *slog.Logger) {
+	httpx.Mount(e, wire(cfg, pool, rdb, nsp, clk, log))
+	mountInternal(e, token, pool, clk, log)
 }
 
 // internalToken reads the shared secret from the environment.
