@@ -4,6 +4,19 @@ You are **agent a2** (role **B** in `AGENTS.md`). The contracts (OpenAPI, SQL mi
 
 Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §4 dependencies, §6 definition of done, §8, §9, §10), `docs/conventions.md` (§4 errors, §5 pagination, §6 idempotency, §7 authentication, §11 testing, §13 dev namespaces), `docs/journal/README.md`, `db/schema-overview.md`, `events/README.md`, `events/topics.yaml`, `testdata/url_normalize.json` (the URL normalisation rules; CI-035 says B implements against this file), and in `docs/spec/prd-v1.4.md`: 3.1, 3.2, 3.7 (FR-AC-1, FR-AC-8), 8, 9, 11.3, 13.1, 13.2, 13.3. In `docs/spec/architecture.md`: 6 (Redis), 9.6 (page lookup), 11.1 (security), 11.3 (degradation). Also the M2 rows of `docs/spec/milestone-plan.md` (milestone table and interview-points table); its header lists two rules that are stale. Where documents disagree, follow `AGENTS.md` §0; the contract files rank above PRD and plan text.
 
+## Update (owner, 2026-12-23): decisions on CI-B-009 and CI-B-010
+- **CI-B-009**: the ZSET key is `yt:hot:claims`. "Participation" for the hot score is: casting or changing a vote, posting a comment, submitting evidence, binding a page; folded comments and evidence do not count. Claims with a hot score of 0 may be listed. If the merged FR-CL-1 code differs, fix it in your next PR with a test for each rule.
+- **CI-B-010**: your design is accepted (no `HINCRBY` counter; delete the detail cache after commit; up to 60 s of stale data until the M5 consumer). Leave `boundedRedis` and `flight` where they are; they move to `platform` in M8.
+
+## Update (owner, 2026-12-23): after NFR-SEC: the evidence snapshot API and `evidence_hash` (CI-D-001)
+Next, in this order, one PR each:
+1. **NFR-SEC** (if not merged yet).
+2. **Internal API for the AI summary.** `api/internal.openapi.yaml` is the contract: build `GET /internal/ai/evidence/{claim_id}?evidence_hash=...` in the claim module exactly as written there, including the `evidence_hash` algorithm (`components.schemas.EvidenceHash`) and 409 `CONTENT_CHANGED` when the current hash differs. Read-only; `X-Internal-Token` = `AI_SERVICE_TOKEN`, constant-time compare, 401 when the variable is empty. Agent A builds the other route of that file and the token check for it: if A's check is merged first, reuse it; if not, write yours so that it is easy to merge into one. No code is generated from this file: write the structs by hand and add a test that loads the YAML and checks your JSON against it. Test the hash with fixed vectors (no evidence = SHA-256 of the empty string; folded evidence is left out; changing a body or a stance changes the hash; order of insertion does not).
+3. **The server side of FR-PL-3 that is still missing**: wherever the server asks for a summary (`ai.summary_requested`), it sends the hash from step 2, and it stores and serves the result that comes back for the current hash only (CI-D-001 (5): one terminal result per `task_id`, late results ignored). FR-PL-3 is owned by D in `docs/features.json`: do not flip `passes`; say in the PR what a3 still has to do. File a CI-B entry for anything the contract leaves open.
+4. **NFR-ES** (M6).
+
+Postponed (owner, 2026-12-23, `docs/deferred.md` row 13): the admin console FR-AD-1 to FR-AD-10 and reports and penalties FR-MD-1 to FR-MD-6. Do not pick them, even when they are the next `passes: false` entry of your owner letter. Review (FR-RV) and arbitration (FR-AR) stay.
+
 ## Update (owner, 2026-12-22): decisions on CI-B-008 and CI-C-003
 - **`LookupCandidate.basis`** is now required in the contract (`title` or `snippet`). Return the field the best similarity came from, and add it to the lookup tests. Run `make gen` if the generated files differ.
 - `unverifiable_domains` matches the **exact host only**. Keep what you built.

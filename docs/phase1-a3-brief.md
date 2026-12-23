@@ -6,6 +6,15 @@ Why you start now: M3 needs only the frozen contracts in `events/` and `api/`, p
 
 Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-3, E4, E54, E57, E58, E61, the §9 AI row), `docs/spec/architecture.md` §10, `docs/spec/milestone-plan.md` (M3), `events/topics.yaml`, `events/schemas/envelope.v1.json`, `events/schemas/domain-events.v1.json`, `events/examples/domain.examples.json`, `api/ai-service.openapi.yaml`, and the existing code: `ai-service/README.md`, `ai-service/yt_ai/consumer.py`, `ai-service/yt_ai/events.py`, `ai-service/yt_ai/config.py`, `ai-service/yt_ai/providers/base.py`, `ai-service/yt_ai/providers/fake.py`, `ai-service/tests/test_consumer.py`.
 
+## Update (owner, 2026-12-23): the internal API is in the contract: build the real content source (CI-D-001 (1)(2))
+`api/internal.openapi.yaml` is the contract of the read-only API that the Go server exposes to you. Your next PR:
+1. A real `ContentSource` (an HTTP client) next to the fake one, built from that file only: `precheck_input` calls `GET /internal/ai/precheck-input/{submission_id}`, `evidence` calls `GET /internal/ai/evidence/{claim_id}?evidence_hash=...`. Header `X-Internal-Token` from `AI_SERVICE_TOKEN`; base URL from a new setting (default `http://server:8080`); timeout 5 s. Map the answers as the file says: 5xx, timeout and connection errors raise `ContentUnavailable` (the engine retries); 404 and 409 raise `ContentChanged` (permanent). You never compute `evidence_hash`: echo it.
+2. The response of the pre-check route is richer than your `PrecheckInput` (items with stance, body, source_url, material_count, and a note). Change your dataclass and the prompt input to use it; every text field stays untrusted data. Keep the injection tests green and add one for `note`.
+3. Wire the app to the real source when the base URL and the token are set; keep `UnconfiguredContentSource` otherwise (fail closed). Tests run against a local stub server that follows the YAML (load the file in the test and check your stub's answers against its schemas); no test may need the Go server.
+4. The Go routes are built by a1 (pre-check input) and a2 (evidence). FR-BT-5 and FR-PL-3 flip to `passes: true` only when both halves are merged and the rule in `docs/features.json` is met: if you finish first, leave `passes` false and say so in the PR.
+
+After that: FR-PL-6. FR-MD-2 is postponed with the other FR-MD features (`docs/deferred.md` row 13): do not pick it.
+
 ## Update (owner, 2026-12-22): order the relay by `seq` (CI-D-002 (7))
 Migration `0004_outbox_seq` adds `outbox_events.seq` (an increasing number taken at INSERT). After it is merged, make the relay claim by `ORDER BY seq` instead of `created_at, ctid` (the new partial index is `idx_outbox_pending_seq`), update the README and the comment on `claim`, and add a test where the later-started transaction writes its row first. Also, in the same PR: a bad row must not slow the whole relay (the back-off applies only when the broker call itself fails, not when a single row fails), and the log line for a row that is too large must not repeat every pass. The dead-letter queue stays in M5.
 
