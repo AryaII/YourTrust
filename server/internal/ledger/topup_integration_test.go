@@ -75,6 +75,25 @@ func TestFR_AC_3_TopupCreditsAvailable(t *testing.T) {
 }
 
 // E42: amount not an integer or outside 10–5000 yuan → 400 VALIDATION_FAILED, no order created.
+// getWallet returns bounty_fees from config_params (CI-C-004 (4)): publish_fee = bounty.publish_fee, and
+// compensation_percent = the sum of the three arbitration.compensation_pct_* shares (1 and 10 + 9 + 1 = 20 by the
+// seed), for a user without accounts too.
+func TestFR_AC_3_WalletBountyFees(t *testing.T) {
+	h := newHarness(t)
+	var fee, pct int64
+	require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT
+		(SELECT (value #>> '{}')::bigint FROM config_params WHERE key = 'bounty.publish_fee'),
+		(SELECT sum((value #>> '{}')::bigint) FROM config_params WHERE key IN ('arbitration.compensation_pct_taker',
+			'arbitration.compensation_pct_arbitrators', 'arbitration.compensation_pct_platform'))`).Scan(&fee, &pct))
+	require.EqualValues(t, 1, fee, "seed 0002")
+	require.EqualValues(t, 20, pct, "seed 0002")
+
+	w := h.do(http.MethodGet, "/api/v1/wallet", h.user(), "", nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	wal := decode[map[string]any](t, w)
+	require.Equal(t, map[string]any{"publish_fee": float64(fee), "compensation_percent": float64(pct)}, wal["bounty_fees"])
+}
+
 func TestFR_AC_3_E42_AmountOutOfRangeOrNotInteger(t *testing.T) {
 	h := newHarness(t)
 	u := h.user()

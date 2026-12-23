@@ -87,7 +87,8 @@ func newConsHarness(t *testing.T, maxConns int32) *consHarness {
 	clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
 	log := logging.NewTo(io.Discard, "api-server", "error")
 	gates := authtest.Gates(&authtest.Accounts{})
-	bd := bounty.Deps{Pool: pool, Redis: rdb, NS: n, Clock: clk, Gates: gates, Log: log, Directory: sqlDirectory{}}
+	bd := bounty.Deps{Pool: pool, Redis: rdb, NS: n, Clock: clk, Gates: gates, Log: log, Directory: sqlDirectory{},
+		Materials: bountyMaterials{fakeClaimMaterials{}}}
 	ld := ledger.Deps{
 		Pool: pool, Redis: rdb, NS: n, Clock: clk, Gates: gates, Log: log,
 		GatewaySecret: []byte(consGatewaySecret), PayURL: "http://gateway.invalid/pay",

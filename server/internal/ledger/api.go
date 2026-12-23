@@ -95,6 +95,15 @@ func (e *InsufficientFundsError) Error() string {
 	return fmt.Sprintf("insufficient funds on %s: balance %d, required %d", e.Account, e.Balance, e.Required)
 }
 
+// The parameters behind Wallet.bounty_fees (CI-C-004 (4)): the same keys module bounty reads when it publishes (B1,
+// P-PUBLISH), so the wallet shows exactly what createBounty charges. A test in module bounty pins them to its own.
+const (
+	ParamBountyPublishFee        = "bounty.publish_fee"
+	ParamCompensationPctTaker    = "arbitration.compensation_pct_taker"
+	ParamCompensationPctArbiters = "arbitration.compensation_pct_arbitrators"
+	ParamCompensationPctPlatform = "arbitration.compensation_pct_platform"
+)
+
 // Biz types and ref types used in posting keys and ledger_txns.
 const (
 	BizTopup  = "topup"

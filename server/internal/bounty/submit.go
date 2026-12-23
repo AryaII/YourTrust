@@ -3,6 +3,7 @@ package bounty
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -224,6 +225,61 @@ func validMaterialKey(v string) bool {
 	return true
 }
 
+// storedEvidence is one item of bounty_submissions.evidence_refs: the SubmissionEvidence as ParseSubmit validated it
+// (materials never stored), plus what the object store said about each of its material keys, in material_keys order.
+// getBounty turns MaterialMeta into SubmissionEvidence.materials with fresh download links (CI-C-005 (1)). Items
+// stored before MaterialMeta existed have material_keys without it; they are shown without materials.
+type storedEvidence struct {
+	oapi.SubmissionEvidence
+	MaterialMeta []storedMaterial `json:"material_meta,omitempty"`
+}
+
+// storedMaterial is a verified material of a submission. ID is MaterialRef.id; there is no materials table for
+// bounty submissions, so it is minted here once and kept in evidence_refs.
+type storedMaterial struct {
+	ID   string `json:"id"`
+	Mime string `json:"mime"`
+	Size int64  `json:"size_bytes"`
+}
+
+// verifyMaterials asks the object store about the material keys of every item (Materials.Verify, as the caller) and
+// returns the items to store. A refused key → 400 VALIDATION_FAILED on evidence[i].material_keys.
+func (s *Service) verifyMaterials(ctx context.Context, callerID string, evidence []oapi.SubmissionEvidence) ([]storedEvidence, error) {
+	out := make([]storedEvidence, len(evidence))
+	for i, ev := range evidence {
+		ev.Materials = nil
+		out[i].SubmissionEvidence = ev
+		if ev.MaterialKeys == nil || len(*ev.MaterialKeys) == 0 {
+			continue
+		}
+		mats, err := s.Materials.Verify(ctx, callerID, *ev.MaterialKeys)
+		if err != nil {
+			return nil, materialError(i, err)
+		}
+		if len(mats) != len(*ev.MaterialKeys) {
+			return nil, fmt.Errorf("verify materials of item %d: %d keys, %d results", i, len(*ev.MaterialKeys), len(mats))
+		}
+		for _, m := range mats {
+			out[i].MaterialMeta = append(out[i].MaterialMeta, storedMaterial{ID: ids.NewULID(), Mime: m.Mime, Size: m.Size})
+		}
+	}
+	return out, nil
+}
+
+// materialError maps a Materials.Verify error of item i to the client's answer (same texts as claim evidence).
+func materialError(i int, err error) error {
+	field := fmt.Sprintf("evidence[%d].material_keys", i)
+	switch {
+	case errors.Is(err, ErrMaterialsUnavailable):
+		return yterr.Validation("暂时不能上传材料，请填写来源链接",
+			yterr.FieldError{Field: field, Rule: "unavailable", Message: "暂时不能上传材料，请填写来源链接"})
+	case errors.Is(err, ErrMaterialInvalid):
+		return yterr.Validation("材料无效或已过期，请重新上传",
+			yterr.FieldError{Field: field, Rule: "material_key", Message: "材料无效或已过期，请重新上传"})
+	}
+	return fmt.Errorf("verify materials of item %d: %w", i, err)
+}
+
 // Submit is B5 (FR-BT-4, E52, E53): the taker submits evidence. One transaction (the idempotency one), in this order:
 //
 //  1. lock the bounty row (unknown or malformed id → 404);
@@ -238,6 +294,12 @@ func validMaterialKey(v string) bool {
 // in has been validated by ParseSubmit (E52) before the transaction. Every refusal returns before anything is
 // written; an error after step 6 rolls back the whole transaction.
 func (s *Service) Submit(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, callerID, bountyID string, in SubmitInput, now time.Time) (oapi.BountyStatusResult, error) {
+	// The material keys are checked against the object store before the bounty row is locked (network I/O, no pool
+	// connection): a key that is not the caller's usable object → 400, nothing written.
+	stored, err := s.verifyMaterials(ctx, callerID, in.Evidence)
+	if err != nil {
+		return oapi.BountyStatusResult{}, err
+	}
 	b, err := lockForTransition(ctx, tx, bountyID)
 	if err != nil {
 		return oapi.BountyStatusResult{}, err
@@ -254,7 +316,7 @@ func (s *Service) Submit(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, calle
 	if int64(b.SubmissionCount) >= cfg.maxSubmissions {
 		return oapi.BountyStatusResult{}, yterr.ErrIllegalState
 	}
-	refs, err := json.Marshal(in.Evidence)
+	refs, err := json.Marshal(stored)
 	if err != nil {
 		return oapi.BountyStatusResult{}, fmt.Errorf("evidence refs: %w", err)
 	}

@@ -71,6 +71,8 @@ type Service struct {
 	Clock  clock.Clock
 	Out    outbox.Writer
 	Dir    Directory
+	// Materials verifies the material keys of a submission (Submit) and signs their download links (Get).
+	Materials Materials
 }
 
 // PublishInput is a validated createBounty request.

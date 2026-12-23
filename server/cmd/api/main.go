@@ -81,6 +81,7 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 		GatewaySecret: []byte(cfg.GatewaySecret), PayURL: cfg.MockGatewayURL, MockGateway: cfg.MockGateway,
 	}, bounty.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Directory: sqlDirectory{},
+		Materials: bountyMaterials{mats},
 	})
 }
 

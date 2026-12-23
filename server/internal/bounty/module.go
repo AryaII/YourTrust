@@ -25,14 +25,19 @@ type Deps struct {
 	Gates     auth.Gates // Required on reads, Active (ban check) on writes
 	Log       *slog.Logger
 	Directory Directory
+	Materials Materials // submission materials (CI-C-005 (1)); nil means NoMaterials: every material is refused
 }
 
 // NewService builds the bounty service from deps.
 func NewService(d Deps) *Service {
 	// envelope.producer is "server" for the API and the worker's scans alike: events/topics.yaml lists only server
 	// as a producer of bounty.events (docs/contract-issues.md CI-A-004 (1)).
+	mats := d.Materials
+	if mats == nil {
+		mats = NoMaterials{}
+	}
 	return &Service{
-		Poster: ledger.NewPoster(d.Clock, outbox.ProducerServer), Params: params.New(d.Pool, d.Clock), Clock: d.Clock,
+		Materials: mats, Poster: ledger.NewPoster(d.Clock, outbox.ProducerServer), Params: params.New(d.Pool, d.Clock), Clock: d.Clock,
 		Out: outbox.Writer{Producer: outbox.ProducerServer, Clock: d.Clock}, Dir: d.Directory,
 	}
 }

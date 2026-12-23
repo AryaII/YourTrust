@@ -6,7 +6,8 @@ package bounty
 // Who sees what:
 //   - everyone logged in: the card (BountySummary), acceptance criteria, the taker (public nickname), the timeline,
 //     the counters and timers, the hold, and the actions their role may take now;
-//   - the poster, in addition: every submission and the reject reason;
+//   - the poster, in addition: every submission and the reject reason; submissions carry their materials with
+//     15-minute download links (CI-C-005 (1)), for the taker too;
 //   - the taker, in addition: their own submissions (after a reopen, B8, a new taker does not see the earlier taker's)
 //     and the reject reason;
 //   - anyone else: submissions [] and reject_reason null.
@@ -89,7 +90,7 @@ func (s *Service) Get(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, callerID
 		if d.MyRole == oapi.BountyDetailMyRoleTaker && sub.TakerID != callerID {
 			continue
 		}
-		out, err := submissionOf(sub)
+		out, err := submissionOf(ctx, sub, s.Materials)
 		if err != nil {
 			return oapi.BountyDetail{}, err
 		}
@@ -102,15 +103,41 @@ func (s *Service) Get(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, callerID
 // and this avoids repeating its declaration (and its generated field names) here.
 func alloc[T any](_ *T) *T { return new(T) }
 
-// submissionOf converts a bounty_submissions row. evidence_refs holds the SubmissionEvidence list as Submit stored it;
-// the pre-check reasons are ai_precheck_result.reasons (written by the FR-BT-5 result handler), [] until then.
-func submissionOf(s bountydb.BountySubmission) (oapi.Submission, error) {
+// submissionOf converts a bounty_submissions row for the poster or the taker (never called for anyone else).
+// evidence_refs holds the storedEvidence list as Submit stored it: each item with material keys gets materials, one
+// MaterialRef per key in the same order, with a download link signed now (CI-C-005 (1)); mats signs locally, so this
+// takes no second connection inside the read transaction. An item stored before the material metadata existed has
+// no materials. The pre-check reasons are ai_precheck_result.reasons (written by the FR-BT-5 result handler), []
+// until then.
+func submissionOf(ctx context.Context, s bountydb.BountySubmission, mats Materials) (oapi.Submission, error) {
 	out := oapi.Submission{
 		Id: s.ID, Seq: int(s.Seq), Note: s.Note, PrecheckStatus: oapi.SubmissionPrecheckStatus(s.PrecheckStatus),
 		PrecheckReasons: []string{}, CreatedAt: s.CreatedAt.UTC(),
 	}
-	if err := json.Unmarshal(s.EvidenceRefs, &out.Evidence); err != nil {
+	var stored []storedEvidence
+	if err := json.Unmarshal(s.EvidenceRefs, &stored); err != nil {
 		return oapi.Submission{}, fmt.Errorf("submission %s: evidence_refs: %w", s.ID, err)
+	}
+	out.Evidence = make([]oapi.SubmissionEvidence, 0, len(stored))
+	for i, st := range stored {
+		ev := st.SubmissionEvidence
+		ev.Materials = nil
+		if ev.MaterialKeys != nil && len(st.MaterialMeta) > 0 {
+			keys := *ev.MaterialKeys
+			if len(keys) != len(st.MaterialMeta) {
+				return oapi.Submission{}, fmt.Errorf("submission %s item %d: %d keys, %d materials", s.ID, i, len(keys), len(st.MaterialMeta))
+			}
+			refs := make([]oapi.MaterialRef, 0, len(keys))
+			for j, m := range st.MaterialMeta {
+				u, err := mats.DownloadURL(ctx, keys[j])
+				if err != nil {
+					return oapi.Submission{}, fmt.Errorf("submission %s item %d: material download url: %w", s.ID, i, err)
+				}
+				refs = append(refs, oapi.MaterialRef{Id: m.ID, Mime: m.Mime, SizeBytes: int(m.Size), DownloadUrl: u})
+			}
+			ev.Materials = &refs
+		}
+		out.Evidence = append(out.Evidence, ev)
 	}
 	if len(s.AiPrecheckResult) > 0 {
 		var r struct {

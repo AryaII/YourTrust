@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"time"
 
+	"github.com/AryaII/yourtrust/server/internal/bounty"
 	"github.com/AryaII/yourtrust/server/internal/claim"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 )
@@ -36,4 +39,40 @@ func materialStore(nsp ns.NS, log *slog.Logger) (claim.MaterialVerifier, claim.U
 		log.Error("materials: object store bucket check failed", "err", err.Error())
 	}
 	return m, m
+}
+
+// bountyMaterials adapts claim's material store to bounty.Materials (CI-C-005 (1), CI-A-004 (4)): module bounty may
+// not import claim, so the types and the two error kinds are translated here. With claim.NoMaterials every bounty
+// material is refused too.
+type bountyMaterials struct{ m claim.MaterialVerifier }
+
+func (b bountyMaterials) Verify(ctx context.Context, userID string, keys []string) ([]bounty.Material, error) {
+	ms, err := b.m.Verify(ctx, userID, keys)
+	if err != nil {
+		return nil, bountyMaterialError(err)
+	}
+	out := make([]bounty.Material, 0, len(ms))
+	for _, m := range ms {
+		out = append(out, bounty.Material{Key: m.Key, Mime: m.Mime, Size: m.Size})
+	}
+	return out, nil
+}
+
+func (b bountyMaterials) DownloadURL(ctx context.Context, key string) (string, error) {
+	u, err := b.m.DownloadURL(ctx, key)
+	if err != nil {
+		return "", bountyMaterialError(err)
+	}
+	return u, nil
+}
+
+// bountyMaterialError keeps the cause and adds bounty's error kind, so errors.Is works on either side.
+func bountyMaterialError(err error) error {
+	switch {
+	case errors.Is(err, claim.ErrMaterialInvalid):
+		return fmt.Errorf("%w: %w", bounty.ErrMaterialInvalid, err)
+	case errors.Is(err, claim.ErrMaterialsUnavailable):
+		return fmt.Errorf("%w: %w", bounty.ErrMaterialsUnavailable, err)
+	}
+	return err
 }
