@@ -81,7 +81,8 @@ type PrecheckApplied struct {
 	BountyID string
 }
 
-// storedResult is bounty_submissions.ai_precheck_result after the outcome (merged into {"task_id": ...}).
+// storedResult is bounty_submissions.ai_precheck_result after the outcome, written whole by SetPrecheckOutcome; the
+// task id is also in the precheck_task_id column when the dispatcher recorded it.
 type storedResult struct {
 	TaskID    string   `json:"task_id"`
 	Result    string   `json:"result"`
