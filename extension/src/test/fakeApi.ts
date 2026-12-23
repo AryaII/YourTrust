@@ -3,9 +3,10 @@ import { makeApi } from '../api/http';
 import type { ClaimSummary, Evidence, LookupResponse, TokenPair } from '../api/types';
 import { ExtSession, REFRESH_TOKEN_KEY } from '../auth/session';
 import type { PageInfo } from '../content/readPage';
-import { memoryStore } from '../lib/storage';
+import { memoryStore, type KeyValueStore } from '../lib/storage';
 import { makeTelemetry } from '../lib/telemetry';
-import type { PanelDeps, TabPage } from '../sidepanel/deps';
+import { PrivacySettingsStore } from '../settings/privacy';
+import type { PanelDeps, ReadGuard, TabPage } from '../sidepanel/deps';
 
 /** The API is mocked at the fetch boundary: every request the panel sends is recorded here. */
 export const BASE = 'http://yt.test';
@@ -129,22 +130,64 @@ export const PAGE: PageInfo = {
 export function setup(opts: {
   routes: Record<string, Handler>;
   page?: PageInfo;
-  read?: () => Promise<TabPage>;
+  read?: (skip?: ReadGuard) => Promise<TabPage>;
   signedIn?: boolean;
   cache?: ReturnType<typeof memoryStore>;
+  /** Extension-local storage; pass one `sharedStore()` to several setups to act as several windows. */
+  local?: KeyValueStore;
 }) {
   const routes: Record<string, Handler> = {
     'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
     ...opts.routes,
   };
   const m = mockFetch(routes);
-  const local = memoryStore(opts.signedIn ? { [REFRESH_TOKEN_KEY]: 'rt1' } : {});
+  const local = opts.local ?? memoryStore(opts.signedIn ? { [REFRESH_TOKEN_KEY]: 'rt1' } : {});
   const session = new ExtSession({ store: local, baseUrl: BASE, fetchFn: m.fetchFn, locks: null });
   const api = makeApi(BASE, session.fetch);
   const telemetry = makeTelemetry({ session, api, tokenless: makeApi(BASE, m.fetchFn), store: local });
-  const read = vi.fn(opts.read ?? (async () => ({ page: opts.page ?? PAGE, tabId: 7 })));
-  const deps: PanelDeps = { read, session, api, telemetry, local, cache: opts.cache ?? memoryStore() };
-  return { ...m, deps, local, read };
+  // The fake reader ignores the skip guard, so the panel's own check after reading is tested too (E11).
+  const read = vi.fn<(skip?: ReadGuard) => Promise<TabPage>>(
+    opts.read ?? (async () => ({ page: opts.page ?? PAGE, tabId: 7 })),
+  );
+  const settings = new PrivacySettingsStore({ store: local, session, api });
+  const deps: PanelDeps = {
+    read,
+    session,
+    api,
+    telemetry,
+    local,
+    cache: opts.cache ?? memoryStore(),
+    settings,
+  };
+  return { ...m, deps, local, read, settings };
+}
+
+/**
+ * Like `chrome.storage.local` seen from several windows: one set of values, and every change is reported to every
+ * listener (Chrome reports a change to the page that made it too).
+ */
+export function sharedStore(init: Record<string, string> = {}): { window: () => KeyValueStore } {
+  const m = memoryStore(init);
+  const listeners = new Set<(key: string) => void>();
+  const tell = (k: string) => listeners.forEach((l) => l(k));
+  // One object per window: per-store caches of a panel (anon_id) must not be shared, as in separate extension pages.
+  const view = (): KeyValueStore => ({
+    get: m.get,
+    keys: m.keys,
+    set: async (k, v) => {
+      await m.set(k, v);
+      tell(k);
+    },
+    remove: async (k) => {
+      await m.remove(k);
+      tell(k);
+    },
+    onChange(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+  });
+  return { window: view };
 }
 
 export const events = (calls: Call[], name?: string) =>

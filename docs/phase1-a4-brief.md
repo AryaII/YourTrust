@@ -8,6 +8,13 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-23): decisions on CI-C-004, CI-C-005, CI-C-006; make the extension tests fast
+1. **First, in your next PR: the extension tests.** The `extension` check failed on a PR that does not touch the extension: `src/sidepanel/App.test.tsx` "logging in from the prompt signs the panel in; the next 「就是这条」 binds" timed out at the default 5000 ms (5362 ms; the file's 37 tests take 42 s). This is the problem you solved for the web in #68: port that fix to `extension/src/test/setup.ts`, report the times before and after, and do not only raise the timeout.
+2. **CI-C-006**: (1) add `host_permissions` to the manifest with only the API origin (dev `https://localhost:8443/*`); no CORS on the server. (3) Login happens inside the extension; registration opens the website. (4) Show `in_review` as 「评审中」. (2) Keep the thin client.
+3. **CI-C-004**: (3) all pages show Beijing time, the deadline input included (say so next to the field). (2)(5) the bounty hall is ordered by `created_at` descending and lists every status when none is chosen: the server does this, send no new parameter. (1) the mock payment page is built by a1 on the server: nothing to change on the website. (4) keep your copy of the publish fee and the compensation ratio until the contract gives you a way to read them.
+4. **CI-C-005**: the download links of submission materials and the required `submission_count` come with the next contract PR; until then keep showing the number of materials.
+5. After the PR list below is finished, stop and report: the next list (pages for review and arbitration) comes when those back ends exist. FR-AD-10 is postponed (`docs/deferred.md` row 13).
+
 ## Update (owner, 2026-12-22): the `evidence` login trigger and the creator's AI summary
 - The telemetry schema now accepts `evidence` as a `login_prompted.trigger`. In your next PR, add `'evidence'` to `LoginTrigger` in `web/src/lib/telemetry.ts` and use it when a guest clicks 「提交证据」 (today it is `other`). Update the matching test.
 - The claim creator may see the AI summary (CI-C-003 (3)). The page already follows `ai_summary_available`, so no change on your side; a2 makes the server answer 200 to the creator.

@@ -1,0 +1,156 @@
+# api/internal.openapi.yaml — read-only internal HTTP surface of the Go server, called by ai-service (contract file, owner only).
+# Decided in docs/contract-issues.md CI-D-001 (1)(2). Kept out of api/openapi.yaml on purpose: that file is the public API
+# and feeds the generated web/extension client; nothing here is reachable from a browser. No code is generated from this file.
+openapi: 3.1.0
+info:
+  title: YourTrust server (internal, for ai-service)
+  version: 1.0.0
+  description: >
+    Internal only, never exposed through Nginx (the edge returns 404 for `/internal/`). Task events on `ai.tasks` carry ids
+    only; ai-service reads the text here. Every text field is user-written and untrusted: ai-service passes it to the model
+    as data, never as instructions (AGENTS.md section 8). Read-only: no operation changes state, points or reputation.
+    Authentication: shared secret header `X-Internal-Token` (environment variable AI_SERVICE_TOKEN, the same secret the
+    server uses to call ai-service), compared in constant time; when the variable is empty every request is refused (401).
+    Client rules for ai-service: timeout 5 s; 5xx, timeout or connection error = transient (retry by the task engine, then
+    `INPUT_UNAVAILABLE`); 404 and 409 = permanent (`INPUT_UNAVAILABLE`, not retryable, no DLQ), see CI-D-001 (3).
+servers:
+  - url: http://server:8080
+security:
+  - internalToken: []
+tags:
+  - name: ai-input
+paths:
+  /internal/ai/precheck-input/{submission_id}:
+    get:
+      operationId: getPrecheckInput
+      tags: [ai-input]
+      summary: Text of one bounty submission for the AI pre-check (FR-BT-5)
+      description: >
+        Owner module: bounty (agent A). Returns the bounty's acceptance criteria and the submission as the taker wrote it.
+        Served for a submission in any state (a late or repeated task must still get an answer); 404 only when the id is unknown.
+      parameters:
+        - {name: submission_id, in: path, required: true, schema: {$ref: "#/components/schemas/Ulid"}}
+      responses:
+        "200":
+          description: The input of the pre-check
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PrecheckInput"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /internal/ai/evidence/{claim_id}:
+    get:
+      operationId: getClaimEvidenceSnapshot
+      tags: [ai-input]
+      summary: The evidence of a claim, only if it still matches the hash the task was created for (FR-PL-3)
+      description: >
+        Owner module: claim (agent B). The server computes the current `evidence_hash` of the claim (algorithm in
+        `components.schemas.EvidenceHash`). Equal to the query parameter: 200 with the items the hash was computed over, in
+        the same order. Different: 409 `CONTENT_CHANGED` (the evidence changed after the task was created; the summary for
+        the new hash is requested by a new task). A claim with no active evidence has the hash of the empty string and
+        returns an empty list.
+      parameters:
+        - {name: claim_id, in: path, required: true, schema: {$ref: "#/components/schemas/Ulid"}}
+        - {name: evidence_hash, in: query, required: true, schema: {$ref: "#/components/schemas/EvidenceHash"}}
+      responses:
+        "200":
+          description: The evidence snapshot
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/EvidenceSnapshot"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: The claim's evidence no longer matches `evidence_hash`
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/InternalError"}
+components:
+  securitySchemes:
+    internalToken:
+      type: apiKey
+      in: header
+      name: X-Internal-Token
+  responses:
+    BadRequest:
+      description: A parameter does not match its pattern
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/InternalError"}
+    Unauthorized:
+      description: Missing or wrong `X-Internal-Token`, or the server has no token configured
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/InternalError"}
+    NotFound:
+      description: Unknown id
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/InternalError"}
+  schemas:
+    Ulid:
+      type: string
+      pattern: "^[0-9A-HJKMNP-TV-Z]{26}$"
+    EvidenceHash:
+      type: string
+      pattern: "^[0-9a-f]{64}$"
+      description: >
+        Lower-case hex SHA-256 of the claim's evidence snapshot. Take the evidences of the claim with status `active`
+        (folded ones are left out), order them by `id` ascending (byte order), and for each one append the record
+        `<id> 0x1F <stance> 0x1F <lower-case hex SHA-256 of the UTF-8 bytes of body> 0x0A` to a byte string; the hash is the
+        SHA-256 of that byte string. 0x1F is the unit separator, 0x0A a line feed. No evidence: SHA-256 of the empty string
+        (e3b0c442...b855). `source_url`, materials, tips and timestamps are not part of the hash: the summary is rebuilt only
+        when the set of visible evidence, a stance or a body changes. The server is the only side that computes it;
+        ai-service echoes it unchanged. The same value is the `evidence_hash` of `ai.summary_requested` and
+        `ai.summary_completed` (events/schemas/domain-events.v1.json).
+    PrecheckInput:
+      type: object
+      additionalProperties: false
+      required: [bounty_id, submission_id, seq, requirements, items]
+      properties:
+        bounty_id: {$ref: "#/components/schemas/Ulid"}
+        submission_id: {$ref: "#/components/schemas/Ulid"}
+        seq: {type: integer, minimum: 1, maximum: 3, description: "which submission of the bounty this is"}
+        requirements: {type: string, minLength: 10, maxLength: 500, description: "bounties.acceptance_criteria (untrusted)"}
+        note: {type: [string, "null"], maxLength: 1000, description: "the taker's note (untrusted)"}
+        items:
+          type: array
+          minItems: 1
+          maxItems: 10
+          description: The evidence items of the submission, in the order the taker gave them
+          items:
+            type: object
+            additionalProperties: false
+            required: [stance, body, material_count]
+            properties:
+              stance: {type: string, enum: [support, refute]}
+              body: {type: string, minLength: 1, maxLength: 1000, description: untrusted}
+              source_url: {type: [string, "null"], maxLength: 2048, description: "untrusted; ai-service does not fetch it in the pre-check"}
+              material_count: {type: integer, minimum: 0, maximum: 5, description: "number of uploaded files; the files themselves are not served"}
+    EvidenceSnapshot:
+      type: object
+      additionalProperties: false
+      required: [claim_id, evidence_hash, items]
+      properties:
+        claim_id: {$ref: "#/components/schemas/Ulid"}
+        evidence_hash: {$ref: "#/components/schemas/EvidenceHash"}
+        items:
+          type: array
+          description: Active evidence ordered by id ascending, the order used for the hash
+          items:
+            type: object
+            additionalProperties: false
+            required: [evidence_id, stance, body]
+            properties:
+              evidence_id: {$ref: "#/components/schemas/Ulid"}
+              stance: {type: string, enum: [support, refute]}
+              body: {type: string, minLength: 1, maxLength: 1000, description: untrusted}
+              source_url: {type: [string, "null"], maxLength: 2048, description: untrusted}
+    InternalError:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: {type: string, enum: [VALIDATION_FAILED, UNAUTHORIZED, NOT_FOUND, CONTENT_CHANGED]}
+        message: {type: string, description: "for logs; never shown to a user"}

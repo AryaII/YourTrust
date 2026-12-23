@@ -17,7 +17,7 @@ topics:
     envelope: domain
     events: [claim.created, claim.source_bound, evidence.submitted, vote.cast, comment.created, claim.status_changed, claim.folded, claim.restored, review.panel_opened, review.vote_cast, review.panel_closed, review.arbitration_opened, review.arbitration_status_changed, review.arbitration_closed, reputation.settlement_requested]
     consumers:
-      - group: hot-score-updater     # recompute hot score for touched claims; ZSET yt:hot (projection, rebuildable from PG)
+      - group: hot-score-updater     # recompute hot score for touched claims; ZSET yt:hot:claims (projection, rebuildable from PG)
         events: [evidence.submitted, vote.cast, comment.created, claim.folded, claim.restored]
       - group: es-indexer-claims     # P1: index/update/delete in Elasticsearch index yt_claims
         events: [claim.created, claim.status_changed, claim.folded, claim.restored, evidence.submitted]

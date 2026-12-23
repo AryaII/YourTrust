@@ -38,8 +38,9 @@ type Limiter struct {
 	Clock clock.Clock
 	Log   *slog.Logger
 
-	memOnce  sync.Once
-	mem      *memWindow
+	// mem holds one in-process window per action (action → *memWindow), each with its own memWindowMax: subjects of
+	// one action (for example unauthenticated addresses on login) cannot fill the map and lock out another action.
+	mem      sync.Map
 	lastWarn atomic.Int64 // unix nanoseconds of the last "Redis unavailable" warning
 }
 
@@ -53,6 +54,7 @@ if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[3]) then
   local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
   local wait = tonumber(oldest[2]) + window - now
   if wait < 1 then wait = 1 end
+  if wait > window then wait = window end
   return {0, wait}
 end
 redis.call('ZADD', KEYS[1], now, ARGV[4])
@@ -79,8 +81,8 @@ func (l *Limiter) Allow(ctx context.Context, action, subject string, limit int64
 		}
 		l.warn(ctx, action, err)
 	}
-	l.memOnce.Do(func() { l.mem = &memWindow{m: map[string]*memEntry{}} })
-	return l.mem.allow(action+":"+subject, now, FallbackLimit(limit), window)
+	w, _ := l.mem.LoadOrStore(action, &memWindow{m: map[string]*memEntry{}})
+	return w.(*memWindow).allow(subject, now, FallbackLimit(limit), window)
 }
 
 // warnEvery throttles the "Redis unavailable" warning: an outage would otherwise log once per request.
@@ -148,6 +150,12 @@ func (w *memWindow) allow(key string, now time.Time, limit int64, window time.Du
 		w.m[key] = e
 	}
 	e.window = window
+	// Allow reads the clock before it takes the lock, so a request may arrive here with a time before the last one
+	// admitted. Use the later time: the list stays ordered (pruning relies on it) and a wait is never longer than
+	// the window.
+	if n := len(e.ts); n > 0 && now.Before(e.ts[n-1]) {
+		now = e.ts[n-1]
+	}
 	i := 0
 	for i < len(e.ts) && !now.Before(e.ts[i].Add(window)) {
 		i++

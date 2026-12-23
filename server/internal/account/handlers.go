@@ -18,12 +18,15 @@ import (
 // maxBody bounds request bodies of this module.
 const maxBody = 8 << 10
 
-type handlers struct{ svc *Service }
+type handlers struct {
+	svc     *Service
+	ipLimit RateLimiter // nil: no per-address limit (module tests)
+}
 
 func (h *handlers) routes(r *httpx.Routes, v auth.Verifier) {
-	r.API.POST("/auth/register", h.register) // security: []
-	r.API.POST("/auth/login", h.login)       // security: []
-	r.API.POST("/auth/refresh", h.refresh)   // security: [] — the refresh token is the credential
+	r.API.POST("/auth/register", ipLimit(h.ipLimit, "register_ip"), h.register) // security: []; IPPerMinute per address
+	r.API.POST("/auth/login", ipLimit(h.ipLimit, "login_ip"), h.login)          // security: []; IPPerMinute per address
+	r.API.POST("/auth/refresh", h.refresh)                                      // security: [] — the refresh token is the credential
 	r.API.POST("/auth/logout", auth.Required(v), h.logout)
 	r.API.GET("/me", auth.Required(v), h.getMe)
 }

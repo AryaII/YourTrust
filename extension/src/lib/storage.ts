@@ -6,6 +6,8 @@ export interface KeyValueStore {
   get(key: string): Promise<string | null>;
   set(key: string, value: string): Promise<void>;
   remove(key: string): Promise<void>;
+  /** Every key in the area (「清除查询记录」 removes the reused results of all tabs). */
+  keys(): Promise<string[]>;
   /** Called when another extension page (another window's side panel) changes a key. */
   onChange?(fn: (key: string) => void): () => void;
 }
@@ -20,6 +22,7 @@ function chromeArea(area: 'local' | 'session'): KeyValueStore | null {
     },
     set: (key, value) => s.set({ [key]: value }),
     remove: (key) => s.remove(key),
+    keys: async () => Object.keys(await s.get(null)),
     onChange(fn) {
       const l = (changes: Record<string, unknown>, name: string) => {
         if (name === area) Object.keys(changes).forEach(fn);
@@ -36,6 +39,7 @@ export function memoryStore(init: Record<string, string> = {}): KeyValueStore {
     get: async (k) => m.get(k) ?? null,
     set: async (k, v) => void m.set(k, v),
     remove: async (k) => void m.delete(k),
+    keys: async () => [...m.keys()],
   };
 }
 

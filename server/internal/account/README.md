@@ -37,9 +37,16 @@ Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module
 - **No transactions.** Every write is one statement; `config_params` are read before it. No request ever holds one pool
   connection while waiting for another (`TestFR_AC_1_PoolOfTwo_Integration`: 2 connections, 12 concurrent requests per path).
 
+- **Per-address limit (NFR-SEC, PRD 13.3)** (`ratelimit.go`): `register` and `login` each admit `IPPerMinute` (10)
+  requests per client address in any 60 s, before the body is read (a refused request costs no decoding, no query, no
+  hash); over it → 429 `RATE_LIMITED` + `Retry-After`. Every attempt counts, valid or not. The address is gin's
+  `ClientIP` (the edge Nginx overwrites `X-Forwarded-For`/`X-Real-IP`; the server has no published port); IPv6 counts
+  per /64. The limiter is `Deps.IPLimit`, an interface: `cmd/api` passes `claim.Limiter` (Redis sliding window, in-process
+  fallback at half the limit), so this module does not import claim. Nginx's `yt_login` zone is the first line
+  (it shares one count across login, register and refresh); this one holds without the edge. Open points: CI-B-011.
+
 ## Not here yet
 
-- Register/login limit of 10 per minute per IP (PRD 13.3) → NFR-SEC (Lua limiter shared with votes and bindings).
 - Refresh-token reuse detection (revoke the whole family when a rotated token comes back).
 - Telemetry `user_registered` (`channel`): `channel` is validated but has no path to `telemetry.events` yet (CI-043 (6)).
 
@@ -47,3 +54,9 @@ Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module
 
 `make test-fr FR=FR-AC-1` — unit (`account_test.go`) and integration (`account_integration_test.go`, `-tags integration`,
 needs `YT_TEST_PG_DSN` and `YT_TEST_REDIS_ADDR`; skips without them).
+
+NFR-SEC: `go test -tags integration -run TestNfrSec ./...` (`make test-fr` cannot map NFR ids, CI-B-010 (4)). Here:
+`ratelimit_test.go` (the per-address limit and its key). On the production wiring, `cmd/api/nfr_sec_integration_test.go`:
+50 parallel register (and login) calls from one address → exactly 10 pass, Redis down → 5; every mounted route × no
+token, valid token, banned user; no password, token, snippet, evidence or comment body or vote value in any log line.
+`cmd/api/nfr_sec_test.go`: every SQL text passed to `Exec`/`Query`/`QueryRow`/`Prepare`/`Queue` is a constant.
