@@ -65,7 +65,7 @@ tables=$(q "select count(*) from pg_class c join pg_namespace n on n.oid=c.relna
 part=$(q "select count(*) from pg_class where relname='telemetry_events_default' and relispartition")
 [ "$part" = 1 ] && pass "postgres: telemetry_events_default partition" || fail "postgres: default telemetry partition missing"
 cfg=$(q "select count(*) from config_params")
-[ "$cfg" = 85 ] && pass "postgres: 85 config_params" || fail "postgres: $cfg config_params (want 85)"
+[ "$cfg" = 86 ] && pass "postgres: 86 config_params" || fail "postgres: $cfg config_params (want 86)"
 acc=$(q "select count(*) from ledger_accounts")
 [ "$acc" = 3 ] && pass "postgres: 3 ledger accounts" || fail "postgres: $acc ledger accounts (want 3)"
 
