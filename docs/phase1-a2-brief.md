@@ -4,6 +4,10 @@ You are **agent a2** (role **B** in `AGENTS.md`). The contracts (OpenAPI, SQL mi
 
 Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §4 dependencies, §6 definition of done, §8, §9, §10), `docs/conventions.md` (§4 errors, §5 pagination, §6 idempotency, §7 authentication, §11 testing, §13 dev namespaces), `docs/journal/README.md`, `db/schema-overview.md`, `events/README.md`, `events/topics.yaml`, `testdata/url_normalize.json` (the URL normalisation rules; CI-035 says B implements against this file), and in `docs/spec/prd-v1.4.md`: 3.1, 3.2, 3.7 (FR-AC-1, FR-AC-8), 8, 9, 11.3, 13.1, 13.2, 13.3. In `docs/spec/architecture.md`: 6 (Redis), 9.6 (page lookup), 11.1 (security), 11.3 (degradation). Also the M2 rows of `docs/spec/milestone-plan.md` (milestone table and interview-points table); its header lists two rules that are stale. Where documents disagree, follow `AGENTS.md` §0; the contract files rank above PRD and plan text.
 
+## Update (owner, 2026-12-23): decisions on CI-B-009 and CI-B-010
+- **CI-B-009**: the ZSET key is `yt:hot:claims`. "Participation" for the hot score is: casting or changing a vote, posting a comment, submitting evidence, binding a page; folded comments and evidence do not count. Claims with a hot score of 0 may be listed. If the merged FR-CL-1 code differs, fix it in your next PR with a test for each rule.
+- **CI-B-010**: your design is accepted (no `HINCRBY` counter; delete the detail cache after commit; up to 60 s of stale data until the M5 consumer). Leave `boundedRedis` and `flight` where they are; they move to `platform` in M8.
+
 ## Update (owner, 2026-12-23): after NFR-SEC: the evidence snapshot API and `evidence_hash` (CI-D-001)
 Next, in this order, one PR each:
 1. **NFR-SEC** (if not merged yet).

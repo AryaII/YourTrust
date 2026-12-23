@@ -4,6 +4,10 @@ You are **agent a1** (role **A** in `AGENTS.md`). The contracts (OpenAPI, SQL mi
 
 Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §6 definition of done, §8, §9, §10), `docs/conventions.md`, `docs/journal/README.md`, `db/schema-overview.md`, `events/README.md`, `docs/state-machines.md` (bounty machine B1–B17, postings `P-*`, invariants), and in `docs/spec/prd-v1.4.md`: 3.4, FR-AC-3 in 3.7, 5.1, 6, 8.1, 9, 13.3, 13.4. Also `docs/spec/milestone-plan.md` §3 (row M1) and §4 items 3 and 5; its header lists two rules that are stale. Where documents disagree, follow `AGENTS.md` §0; the contract files and CI-022 rank above PRD and plan text. One known case: the PRD E1 row in 11.1 says "balance below reward + 1", which is only the `mode=ai` case; B1 says `mode=human` needs `available ≥ reward + 1 + floor(reward×20/100)`.
 
+## Update (owner, 2026-12-23): two small items from CI-C-004, in the PR of step 2 or a PR of their own before it
+- **Mock payment page (CI-C-004 (1), closes CI-038 (1)).** Serve `GET /mock-gateway/topup/{order_id}` from the server, only when the environment is not production (fail closed: an unset or unknown environment counts as production). The page shows the order and one "pay" button; pressing it makes the server sign the callback with the gateway secret and call the existing `topupCallback` logic, so the browser never holds the secret. Tests: the route answers 404 in production mode; paying twice credits once.
+- **`listBounties` (CI-C-004 (2)(5))**: order by `created_at` descending (then by `id` descending, so pages are stable); no `status` parameter means every status. Add tests for both.
+
 ## Update (owner, 2026-12-23): after NFR-SKEL: the pre-check input API, then rate limits (CI-D-001, CI-A-009)
 Do not stop after NFR-SKEL any more. Next, in this order, one PR each:
 1. **NFR-SKEL** (if not merged yet), as described below.
