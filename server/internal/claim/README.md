@@ -124,7 +124,10 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   computes `(new votes × hot.weight_vote + new comments × hot.weight_comment + new evidence × hot.weight_evidence) ×
   0.5^(hours since last participation ÷ hot.half_life_hours)`, rounded to 2 decimals. "New" = created within
   `hot.window_hours` (rows, not events, CI-B-003 (6); a changed credibility vote is participation but not a new vote).
-  Last participation = the newest of the claim's creation, a vote write, a visible comment, an active evidence item.
+  Last participation = the newest of the claim's creation, a vote write, a visible comment, an active evidence item,
+  a page binding (owner, CI-B-009 (2); a binding moves the start of the decay but adds nothing to the base). Folded
+  comments and evidence are not participation; claims scoring 0 are listed (CI-B-009 (3)).
+  `TestFR_CL_1_ParticipationRules_Integration` has one case per rule.
   The same run rebuilds `vote_count` (both kinds), `comment_count`, `evidence_count` and `last_activity_at`
   (CI-B-003 (5), CI-B-004 (5)). Only rows whose values changed are written, 500 per `UPDATE` statement (each commits
   on its own, so no claims row stays locked for a whole run; `status`, `version`, `updated_at` are not touched). Then

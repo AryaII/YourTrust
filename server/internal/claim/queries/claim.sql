@@ -168,15 +168,18 @@ LIMIT @lim;
 -- name: HotInputs :many
 -- Hot-list job (FR-CL-1): every claim (@every_claim) or the claims in @claim_ids, with the stored derived columns and the
 -- comment and evidence activity counted from the rows: visible comments and active evidence only, as getClaim counts
--- them; "recent" = created since @since (the window of the hot formula, spec 13.2). Without comments or evidence the
--- "last" columns are the claim's created_at (the floor of last_activity_at).
+-- them; "recent" = created since @since (the window of the hot formula, spec 13.2). source_last is the newest page
+-- binding (claim_sources, idx_claim_sources_claim): binding is participation (CI-B-009 (2)) that moves the last
+-- activity but adds nothing to the base of the formula, which counts only new votes, comments and evidence. Without
+-- such rows the "last" columns are the claim's created_at (the floor of last_activity_at).
 SELECT c.id, c.status, c.created_at, c.vote_count, c.comment_count, c.evidence_count, c.last_activity_at, c.hot_score,
        coalesce(cm.total, 0)::bigint  AS comment_total,
        coalesce(cm.recent, 0)::bigint AS comment_recent,
        coalesce(cm.last_at, c.created_at)::timestamptz AS comment_last,
        coalesce(ev.total, 0)::bigint  AS evidence_total,
        coalesce(ev.recent, 0)::bigint AS evidence_recent,
-       coalesce(ev.last_at, c.created_at)::timestamptz AS evidence_last
+       coalesce(ev.last_at, c.created_at)::timestamptz AS evidence_last,
+       coalesce(src.last_at, c.created_at)::timestamptz AS source_last
 FROM claims c
 LEFT JOIN (SELECT k.claim_id, count(*) AS total, count(*) FILTER (WHERE k.created_at >= @since) AS recent,
                   max(k.created_at) AS last_at
@@ -188,6 +191,10 @@ LEFT JOIN (SELECT e.claim_id, count(*) AS total, count(*) FILTER (WHERE e.create
            FROM evidences e
            WHERE e.status = 'active' AND (@every_claim::boolean OR e.claim_id = ANY(@claim_ids::bpchar[]))
            GROUP BY e.claim_id) ev ON ev.claim_id = c.id
+LEFT JOIN (SELECT s.claim_id, max(s.created_at) AS last_at
+           FROM claim_sources s
+           WHERE @every_claim::boolean OR s.claim_id = ANY(@claim_ids::bpchar[])
+           GROUP BY s.claim_id) src ON src.claim_id = c.id
 WHERE @every_claim::boolean OR c.id = ANY(@claim_ids::bpchar[])
 ORDER BY c.id;
 

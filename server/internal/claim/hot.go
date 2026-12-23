@@ -234,7 +234,7 @@ func (j *HotJob) read(ctx context.Context, cfg HotConfig, now time.Time, claimID
 	}
 	for _, r := range in {
 		v := votes[r.ID]
-		last := latest(r.CreatedAt, v.LastAt, r.CommentLast, r.EvidenceLast)
+		last := latest(r.CreatedAt, v.LastAt, r.CommentLast, r.EvidenceLast, r.SourceLast) // CI-B-009 (2): a binding is participation
 		h := hotRow{
 			id: r.ID, score: HotScore(cfg, v.Recent, r.CommentRecent, r.EvidenceRecent, last, now),
 			votes: clamp32(v.Total), comments: clamp32(r.CommentTotal), evidences: clamp32(r.EvidenceTotal), last: last,
