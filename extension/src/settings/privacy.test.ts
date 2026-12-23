@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { makeApi } from '../api/http';
-import { ExtSession, REFRESH_TOKEN_KEY } from '../auth/session';
-import { memoryStore } from '../lib/storage';
+import { ExtSession, REFRESH_TOKEN_KEY, REFRESH_TOKEN_USER_KEY } from '../auth/session';
+import { memoryStore, type KeyValueStore } from '../lib/storage';
 import { BASE, USER, err, json, mockFetch, tokenPair, type Handler } from '../test/fakeApi';
 import {
   ACCOUNT_SETTINGS_KEY,
   DEFAULT_SETTINGS,
   GUEST_SETTINGS_KEY,
   MSG_SAVE_FAILED,
+  MSG_SETTINGS_LOCKED,
   PrivacySettingsStore,
   SKIP_MAX,
   isSkipped,
@@ -27,12 +28,15 @@ function make(opts: {
   signedIn?: boolean;
   routes?: Record<string, Handler>;
   local?: Record<string, string>;
+  /** Wraps the store (another window's view, a slow read). */
+  wrap?: (s: KeyValueStore) => KeyValueStore;
 }) {
   const m = mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)), ...opts.routes });
-  const store = memoryStore({
-    ...(opts.signedIn ? { [REFRESH_TOKEN_KEY]: 'rt1' } : {}),
+  const base = memoryStore({
+    ...(opts.signedIn ? { [REFRESH_TOKEN_KEY]: 'rt1', [REFRESH_TOKEN_USER_KEY]: USER.id } : {}),
     ...opts.local,
   });
+  const store = opts.wrap ? opts.wrap(base) : base;
   const session = new ExtSession({ store, baseUrl: BASE, fetchFn: m.fetchFn, locks: null });
   const settings = new PrivacySettingsStore({ store, session, api: makeApi(BASE, session.fetch) });
   return { ...m, store, settings, session };
@@ -245,9 +249,88 @@ describe('FR-PL-4', () => {
       skip_domains: ['bank.example'],
     });
     expect(t.session.getState().status).toBe('guest');
-    expect((await t.settings.update({ full_url_lookup: true }))?.message).toBe(MSG_SAVE_FAILED);
+    expect(t.settings.isLocked()).toBe(true);
+    expect((await t.settings.update({ full_url_lookup: true }))?.message).toBe(MSG_SETTINGS_LOCKED);
     expect(await storedGuest(t.store)).toEqual(DEFAULT_SETTINGS);
     expect(await storedAccount(t.store)).toEqual(accountCopy(ACCOUNT));
+  });
+
+  it("PR review 1: a copy left by user A is not used while user B's stored session cannot be restored", async () => {
+    const guest = { ...DEFAULT_SETTINGS, auto_hint: false };
+    const t = make({
+      local: {
+        [REFRESH_TOKEN_KEY]: 'rt-b',
+        [REFRESH_TOKEN_USER_KEY]: 'user-b',
+        [GUEST_SETTINGS_KEY]: JSON.stringify(guest),
+        [ACCOUNT_SETTINGS_KEY]: JSON.stringify(accountCopy(ACCOUNT)), // user A's
+      },
+      routes: { 'POST /api/v1/auth/refresh': () => err(503, 'SERVICE_UNAVAILABLE', '') },
+    });
+    expect(await t.settings.resolve()).toEqual(guest);
+    expect(t.settings.isLocked()).toBe(false);
+  });
+
+  it('CI-C-007 (4) a refused refresh (401) removes the stored session and the account copy with it', async () => {
+    const t = make({
+      signedIn: true,
+      local: { [ACCOUNT_SETTINGS_KEY]: JSON.stringify(accountCopy(ACCOUNT)) },
+      routes: { 'POST /api/v1/auth/refresh': () => err(401, 'UNAUTHENTICATED', '登录已过期') },
+    });
+    expect(await t.settings.resolve()).toEqual(DEFAULT_SETTINGS);
+    expect(await storedAccount(t.store)).toBeNull();
+    expect(await t.store.get(REFRESH_TOKEN_USER_KEY)).toBeNull();
+  });
+
+  it('CI-C-007 (4) another window logs out while this panel is offline: the storage event switches to the guest copy', async () => {
+    const listeners = new Set<(k: string) => void>();
+    const t = make({
+      signedIn: true,
+      local: { [ACCOUNT_SETTINGS_KEY]: JSON.stringify(accountCopy(ACCOUNT)) },
+      routes: { 'POST /api/v1/auth/refresh': () => err(503, 'SERVICE_UNAVAILABLE', '') },
+      wrap: (s) => ({ ...s, onChange: (fn) => (listeners.add(fn), () => listeners.delete(fn)) }),
+    });
+    expect((await t.settings.resolve())!.skip_domains).toEqual(['bank.example']);
+    // the other window removes the token only (its own settings store may be gone already)
+    await t.store.remove(REFRESH_TOKEN_KEY);
+    await t.store.remove(REFRESH_TOKEN_USER_KEY);
+    listeners.forEach((l) => l(REFRESH_TOKEN_KEY));
+    await vi.waitFor(() => expect(t.settings.getState()).toEqual(DEFAULT_SETTINGS));
+    await vi.waitFor(async () => expect(await storedAccount(t.store)).toBeNull());
+  });
+
+  it('PR review 2: a read that overlaps the logout does not put the old account copy back', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    let slow = false;
+    const t = make({
+      signedIn: true,
+      routes: {
+        [`GET ${SETTINGS}`]: () => json(200, ACCOUNT),
+        'POST /api/v1/auth/logout': () => json(204, undefined),
+      },
+      wrap: (s) => ({
+        ...s,
+        get: async (k) => {
+          const v = await s.get(k);
+          if (slow && k === ACCOUNT_SETTINGS_KEY) {
+            slow = false; // only this one read is held: it is made before logout and answered after it
+            await gate;
+          }
+          return v;
+        },
+        onChange: () => () => undefined,
+      }),
+    });
+    await t.settings.resolve();
+    expect(t.settings.getState().skip_domains).toEqual(['bank.example']);
+    slow = true;
+    const reading = (t.settings as unknown as { readLocal(): Promise<void> }).readLocal();
+    await t.session.logout();
+    await vi.waitFor(async () => expect(await storedAccount(t.store)).toBeNull());
+    expect(t.settings.getState()).toEqual(DEFAULT_SETTINGS);
+    release();
+    await reading;
+    expect(t.settings.getState()).toEqual(DEFAULT_SETTINGS);
   });
 
   it('CI-C-007 (4) another user signs in: the previous account copy is not used before this account is read', async () => {

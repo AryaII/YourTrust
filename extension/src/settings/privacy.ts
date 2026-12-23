@@ -1,6 +1,6 @@
 import type { Api, UiError } from '../api/http';
 import type { Settings } from '../api/types';
-import type { ExtSession } from '../auth/session';
+import { REFRESH_TOKEN_KEY, REFRESH_TOKEN_USER_KEY, type ExtSession } from '../auth/session';
 import type { KeyValueStore } from '../lib/storage';
 
 /**
@@ -42,6 +42,9 @@ export const MSG_SKIP_FULL = '名单已满'; // 13.1 交互与限制
 export const MSG_SKIP_INVALID = '请输入域名，例如 example.com';
 export const MSG_SKIP_DUPLICATE = '已在名单中';
 export const MSG_SAVE_FAILED = '设置保存失败，请稍后重试';
+/** A stored session cannot be restored right now: the account settings apply and cannot be changed. */
+export const MSG_SETTINGS_LOCKED =
+  '登录状态暂时无法恢复，当前按账号设置查询，设置暂不可修改。请稍后重新打开侧边栏。';
 
 const HOST_RE =
   /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
@@ -135,6 +138,12 @@ export class PrivacySettingsStore {
   private pulledFor: string | null = null;
   private pulling: { uid: string; p: Promise<boolean> } | null = null;
   private localRead = false;
+  /** The user the stored refresh token belongs to (null: none, or unknown). */
+  private tokenOwner: string | null = null;
+  /** Counts local writes, so a read that overlapped one is redone (`readLocal`). */
+  private gen = 0;
+  /** The check after the session became a guest; a lookup waits for it (`resolve`). */
+  private checking: Promise<void> = Promise.resolve();
   private readonly listeners = new Set<() => void>();
 
   constructor(
@@ -144,16 +153,41 @@ export class PrivacySettingsStore {
       api: Api;
     },
   ) {
+    // Another window changed a copy, signed in or signed out: read again. Signing out in another window is seen
+    // here even when this panel's session sends no notice (it was a guest because the network failed).
     deps.store.onChange?.((key) => {
-      if (key === GUEST_SETTINGS_KEY || key === ACCOUNT_SETTINGS_KEY) void this.readLocal();
+      if (
+        key === GUEST_SETTINGS_KEY ||
+        key === ACCOUNT_SETTINGS_KEY ||
+        key === REFRESH_TOKEN_KEY ||
+        key === REFRESH_TOKEN_USER_KEY
+      )
+        void this.readLocal();
     });
     // Every sign-in reads the account again, even for the same user: a guest may have changed the guest copy in
     // between, and 13.1 says the account wins at sign-in (review 1). Signing out switches to the guest copy.
     deps.session.subscribe(() => {
       if (this.userId() !== this.pulledFor) this.pulledFor = null;
       this.recompute();
-      if (deps.session.getState().status === 'guest') void this.dropAccountIfSignedOut();
+      if (deps.session.getState().status === 'guest') this.checking = this.checkStoredLogin();
     });
+  }
+
+  /**
+   * True while a stored session cannot be restored (network, 5xx) and the account copy of its user applies: the
+   * settings cannot be changed then (PR review 3).
+   */
+  isLocked(): boolean {
+    return this.deps.session.getState().status !== 'user' && this.accountApplies();
+  }
+
+  private accountApplies(): boolean {
+    if (!this.account) return false;
+    const auth = this.deps.session.getState();
+    // Signed in: only that user's copy. Not restored yet: only the copy of the user the stored token belongs to, so
+    // a copy left by someone else is never used (PR review 1).
+    const owner = auth.status === 'user' ? auth.user.id : this.tokenOwner;
+    return owner !== null && this.account.user_id === owner;
   }
 
   getState = (): PrivacySettings => this.state;
@@ -165,43 +199,61 @@ export class PrivacySettingsStore {
 
   /** Picks the copy that applies (see the comment on `PrivacySettings`) and tells the listeners if it changed. */
   private recompute() {
-    const auth = this.deps.session.getState();
-    let next = this.guest;
-    if (this.account) {
-      if (auth.status !== 'user')
-        next = this.account.settings; // kept only while a refresh token is stored
-      else if (this.account.user_id === auth.user.id) next = this.account.settings;
-    }
+    const next = this.accountApplies() ? this.account!.settings : this.guest;
     if (next === this.state) return;
     this.state = next;
     this.listeners.forEach((l) => l());
   }
 
-  /** No refresh token any more (logout here or in another window, a refused refresh): forget the account copy. */
-  private async dropAccountIfSignedOut() {
-    if (await this.deps.session.hasStoredLogin()) return;
+  /**
+   * The session became a guest: learn whose refresh token is stored, if any. No token any more (logout here or in
+   * another window, a refused refresh): forget the account copy.
+   */
+  private async checkStoredLogin() {
+    const owner = await this.deps.session.storedLoginUserId();
     if (this.deps.session.getState().status === 'user') return; // signed in again meanwhile
-    this.account = null;
+    if (owner === null && (await this.deps.session.hasStoredLogin())) {
+      this.tokenOwner = null; // a token without its user id: no account copy can be matched to it
+      this.recompute();
+      return;
+    }
+    if (owner === null) {
+      await this.deps.store.remove(ACCOUNT_SETTINGS_KEY);
+      this.account = null;
+      this.gen++;
+    }
+    this.tokenOwner = owner;
     this.recompute();
-    await this.deps.store.remove(ACCOUNT_SETTINGS_KEY);
   }
 
+  /**
+   * Reads both copies and whose token is stored. A write made while the read ran (`gen` changed) makes the read
+   * start again, so an older copy is never put back over a newer one (PR review 2).
+   */
   private async readLocal() {
-    const [g, a, signedIn] = await Promise.all([
-      this.deps.store.get(GUEST_SETTINGS_KEY),
-      this.deps.store.get(ACCOUNT_SETTINGS_KEY),
-      this.deps.session.hasStoredLogin(),
-    ]);
-    this.guest = clean(parse(g) as Partial<Settings> | null);
-    // An account copy without a refresh token (a logout that was interrupted) is never used, and is deleted.
-    this.account = signedIn ? cleanAccount(parse(a)) : null;
-    if (!signedIn && a !== null) await this.deps.store.remove(ACCOUNT_SETTINGS_KEY);
-    this.localRead = true;
-    this.recompute();
+    for (;;) {
+      const at = this.gen;
+      const [g, a, owner, signedIn] = await Promise.all([
+        this.deps.store.get(GUEST_SETTINGS_KEY),
+        this.deps.store.get(ACCOUNT_SETTINGS_KEY),
+        this.deps.session.storedLoginUserId(),
+        this.deps.session.hasStoredLogin(),
+      ]);
+      if (at !== this.gen) continue;
+      this.guest = clean(parse(g) as Partial<Settings> | null);
+      this.tokenOwner = owner;
+      // An account copy without a refresh token (a logout that was interrupted) is never used, and is deleted.
+      this.account = signedIn ? cleanAccount(parse(a)) : null;
+      if (!signedIn && a !== null) await this.deps.store.remove(ACCOUNT_SETTINGS_KEY);
+      this.localRead = true;
+      this.recompute();
+      return;
+    }
   }
 
   private async saveGuest(s: PrivacySettings) {
     await this.deps.store.set(GUEST_SETTINGS_KEY, JSON.stringify(s));
+    this.gen++;
     this.guest = s;
     this.recompute();
   }
@@ -209,6 +261,7 @@ export class PrivacySettingsStore {
   private async saveAccount(uid: string, s: PrivacySettings) {
     const copy: AccountCopy = { user_id: uid, settings: s };
     await this.deps.store.set(ACCOUNT_SETTINGS_KEY, JSON.stringify(copy));
+    this.gen++;
     this.account = copy;
     this.recompute();
   }
@@ -259,6 +312,7 @@ export class PrivacySettingsStore {
     const all = (async () => {
       await this.load();
       await this.pull();
+      await this.checking; // a logout or a failed restore just happened: which copy applies is known
     })().catch(() => undefined);
     await Promise.race([all, new Promise((r) => setTimeout(r, waitMs))]);
     // Not even the local copies could be read: the defaults could send what the user turned off, so nothing is sent.
@@ -278,7 +332,8 @@ export class PrivacySettingsStore {
     await this.deps.session.init();
     const auth = this.deps.session.getState();
     if (auth.status !== 'user') {
-      if (this.account) return { code: 'NETWORK', message: MSG_SAVE_FAILED };
+      await this.checking;
+      if (this.isLocked()) return { code: 'NETWORK', message: MSG_SETTINGS_LOCKED };
       await this.saveGuest({ ...this.guest, ...body });
       return null;
     }

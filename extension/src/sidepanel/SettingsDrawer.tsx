@@ -4,6 +4,7 @@ import { errorText } from '../api/http';
 import {
   MSG_SKIP_DUPLICATE,
   MSG_SKIP_FULL,
+  MSG_SETTINGS_LOCKED,
   MSG_SKIP_INVALID,
   SKIP_MAX,
   normalizeSkipDomain,
@@ -79,7 +80,11 @@ export function SettingsDrawer({
     <Drawer title="隐私设置" open={open} onClose={onClose} width="100%" destroyOnClose>
       <Space direction="vertical" size="large" style={{ width: '100%' }}>
         <Typography.Text type="secondary">
-          {signedIn ? '设置保存在你的账号中，登录时以账号设置为准。' : '访客的设置只保存在本机。'}
+          {signedIn
+            ? '设置保存在你的账号中，登录时以账号设置为准。'
+            : settings.isLocked()
+              ? MSG_SETTINGS_LOCKED
+              : '访客的设置只保存在本机。'}
         </Typography.Text>
         {error && <Alert type="error" showIcon message={error} />}
 

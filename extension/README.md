@@ -57,7 +57,9 @@ a guest set and is never sent. The account copy (`yt.settings.account`, `{user_i
 (`getSettings` / `updateSettings`): read before the first lookup (at most 1 s, then the copy that applies so far; the
 wait counts against the 3-second limit of E13) and again at every sign-in, where the account wins. Which copy
 applies: signed in → the account copy of that user (the guest copy until it has been read); a stored session that
-cannot be restored right now (network, 5xx) → the account copy, and edits are refused; signed out → the guest copy.
+cannot be restored right now (network, 5xx) → the account copy, but only if it belongs to the user of the stored
+token (`yt.refresh_token.user`, written and removed with the token), and edits are refused with a message; signed
+out → the guest copy. A read of the copies that overlaps a write is redone, so an old copy is never put back.
 Logout (here, in another window, or a refused refresh) deletes the account copy, so the next guest neither sees nor
 obeys the previous user's list; a fresh panel without a refresh token deletes a leftover one. If not even the local
 copies can be read in time, the panel shows E13 and reads and sends nothing. A change is sent first (changed fields
