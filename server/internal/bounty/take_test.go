@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/internal/bounty/bountydb"
+	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 )
 
@@ -23,16 +24,26 @@ func TestFR_BT_3_ApplyTakeNeedsTaker(t *testing.T) {
 	assert.Contains(t, err.Error(), "take without a taker")
 }
 
-// B8 (reopen) must clear taker_id and extend excluded_taker_ids (FR-BT-5, M3). Until then Apply refuses it instead of
-// reopening with the old taker still set; nothing touches the transaction (tx is nil).
-func TestFR_BT_3_ApplyRefusesReopenUntilFRBT5(t *testing.T) {
+// B7 and B8 split on pre_check_count (docs/state-machines.md §1): B7 only below 2 earlier failures, B8 only from 2 on,
+// and B8 needs a taker to exclude. A refused pair is 409 ILLEGAL_STATE_TRANSITION before anything touches the
+// transaction (tx is nil).
+func TestFR_BT_5_PrecheckFailureGuards(t *testing.T) {
 	s := &Service{}
 	taker := ids.NewULID()
-	b := bountydb.Bounty{ID: ids.NewULID(), PosterID: ids.NewULID(), TakerID: &taker, Status: string(StatusAIPrecheck),
-		Mode: ModeHuman, Reward: 10, CompensationHold: 2, HoldState: HoldHeld, Version: 3}
-	_, err := s.apply(context.Background(), nil, b, TrigPrecheckFailedFinal, nil, time.Now(), Effects{})
+	mk := func(count int16, taker *string) bountydb.Bounty {
+		return bountydb.Bounty{ID: ids.NewULID(), PosterID: ids.NewULID(), TakerID: taker, Status: string(StatusAIPrecheck),
+			Mode: ModeHuman, Reward: 10, CompensationHold: 2, HoldState: HoldHeld, Version: 3, PreCheckCount: count}
+	}
+	for _, c := range []struct {
+		trig  Trigger
+		count int16
+	}{{TrigPrecheckFailed, 2}, {TrigPrecheckFailed, 3}, {TrigPrecheckFailedFinal, 0}, {TrigPrecheckFailedFinal, 1}} {
+		_, err := s.apply(context.Background(), nil, mk(c.count, &taker), c.trig, nil, time.Now(), Effects{})
+		require.ErrorIs(t, err, yterr.ErrIllegalState, "%s with pre_check_count %d", c.trig, c.count)
+	}
+	_, err := s.apply(context.Background(), nil, mk(2, nil), TrigPrecheckFailedFinal, nil, time.Now(), Effects{})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not implemented before FR-BT-5")
+	assert.Contains(t, err.Error(), "reopen without a taker")
 }
 
 // B2 posts nothing and is a user action from open only (docs/state-machines.md B2).

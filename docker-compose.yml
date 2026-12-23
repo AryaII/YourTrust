@@ -196,6 +196,7 @@ services:
       YT_LOG_LEVEL: ${YT_LOG_LEVEL:-info}
       YT_KAFKA_BROKERS: kafka:29092
       AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN}
+      YT_AI_CONTENT_BASE_URL: http://server:8080 # the Go server's /internal/ai (CI-D-003 (4)); not via Nginx
       YT_AI_PROVIDER: ${YT_AI_PROVIDER:-fake}
       YT_AI_MODEL: ${YT_AI_MODEL:-}
       YT_AI_QWEN_API_KEY: ${YT_AI_QWEN_API_KEY:-}

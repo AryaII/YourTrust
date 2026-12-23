@@ -200,7 +200,8 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
     task (done, stale or failed) was for the same hash; one of many concurrent readers wins. The winner writes
     `ai.summary_requested` (topic `ai.tasks`, aggregate `claim`, key `claim_id`, payload `task_id`, `claim_id`,
     `evidence_hash`) in its own transaction; if that fails, the record is released.
-  - *Results* (`SummaryResults`, used by `cmd/worker/ai_result_job.go`, group `ai-result-handler`): `Completed`
+  - *Results* (`SummaryResults`, used by `cmd/worker/ai_result_summary.go`, the summary part of the one
+    `ai-result-handler` job in `ai_result_job.go`): `Completed`
     stores the summary only when the task is the pending one and its echoed hash equals both the task's and the
     claim's current hash (`evidence_count` = the items of that hash); `Failed` ends the pending task. A *late*
     result (its record expired under a backlog, or a newer task replaced it) is still stored when the server sent

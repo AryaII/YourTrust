@@ -1,197 +1,128 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"errors"
-	"log/slog"
+	"encoding/json"
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/AryaII/yourtrust/server/internal/claim"
 	"github.com/AryaII/yourtrust/server/internal/platform/kafka"
 )
 
-// fakeSummaries records what the job applied and answers with res/err.
-type fakeSummaries struct {
-	completed []claim.SummaryCompleted
-	failed    []string // task_id/error_code/retryable
-	res       string
-	err       error
-}
-
-func (f *fakeSummaries) Completed(_ context.Context, p claim.SummaryCompleted) (string, error) {
-	f.completed = append(f.completed, p)
-	if f.err != nil {
-		return "", f.err
-	}
-	if err := p.Validate(); err != nil {
-		return "", err
-	}
-	return f.res, nil
-}
-
-func (f *fakeSummaries) Failed(_ context.Context, taskID, code string, retryable bool) (string, error) {
-	r := "false"
-	if retryable {
-		r = "true"
-	}
-	f.failed = append(f.failed, taskID+"/"+code+"/"+r)
-	return f.res, f.err
-}
-
 const (
-	resTask  = "01JFQ0000000000000000000T1"
-	resClaim = "01JFQ0000000000000000000C1"
-	resHash  = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-	resEnv   = `{"event_id":"0b1c3c58-62c4-4a7e-9a52-0d6c8f4d2b11","event_version":1,`
+	tTask = "01J00000000000000000000001"
+	tBnty = "01J00000000000000000000002"
+	tSub  = "01J00000000000000000000003"
 )
 
-func summaryMsg(extra string) string {
-	return resEnv + `"event_type":"ai.summary_completed","aggregate_type":"claim","payload":{"task_id":"` + resTask +
-		`","claim_id":"` + resClaim + `","evidence_hash":"` + resHash + `","summary":"整理","model":"m","tokens_in":1,"tokens_out":2` +
-		extra + `}}`
+func completedPayload(mut func(m map[string]any)) json.RawMessage {
+	m := map[string]any{
+		"task_id": tTask, "bounty_id": tBnty, "submission_id": tSub, "round": 2, "result": "fail",
+		"reasons": []string{"缺少来源链接"}, "model": "fake", "tokens_in": 10, "tokens_out": 5, "latency_ms": 7,
+	}
+	if mut != nil {
+		mut(m)
+	}
+	b, _ := json.Marshal(m)
+	return b
 }
 
-func failedMsg(task string) string {
-	return resEnv + `"event_type":"ai.task_failed","aggregate_type":"ai_task","payload":{"task_id":"` + resTask +
-		`","task":"` + task + `","error_code":"INVALID_OUTPUT","retryable":false}}`
-}
+// TestFR_BT_5_ParsePrecheckCompleted: the payload schema of ai.precheck_completed (required fields, ULIDs, round 1–3,
+// result pass|fail, at most 10 reasons of at most 300 characters, model at most 64, counters ≥ 0, no extra key).
+// Anything else is a permanent error: the message can never apply and is skipped, not retried.
+func TestFR_BT_5_ParsePrecheckCompleted(t *testing.T) {
+	r, err := parsePrecheckCompleted(completedPayload(nil))
+	require.NoError(t, err)
+	require.Equal(t, tTask, r.TaskID)
+	require.Equal(t, 2, r.Round)
+	require.False(t, r.Pass)
+	require.Equal(t, []string{"缺少来源链接"}, r.Reasons)
 
-func newAIResults(f *fakeSummaries) (*aiResults, *bytes.Buffer) {
-	var buf bytes.Buffer
-	return &aiResults{Log: slog.New(slog.NewJSONHandler(&buf, nil)), Summaries: f}, &buf
-}
+	r, err = parsePrecheckCompleted(completedPayload(func(m map[string]any) {
+		m["result"], m["reasons"] = "pass", []string{}
+		m["round"] = 3
+	}))
+	require.NoError(t, err)
+	require.True(t, r.Pass)
 
-func handle(a *aiResults, v string) error {
-	return a.Handle(context.Background(), kafka.Record{Value: []byte(v)})
-}
-
-// TestFR_PL_3_ResultRoutesSummary: ai.summary_completed reaches the summary store with every field; ai.task_failed
-// with task=summary reaches Failed with its retryable flag.
-func TestFR_PL_3_ResultRoutesSummary(t *testing.T) {
-	f := &fakeSummaries{res: claim.ResultApplied}
-	a, _ := newAIResults(f)
-	require.NoError(t, handle(a, summaryMsg("")))
-	require.Equal(t, []claim.SummaryCompleted{{TaskID: resTask, ClaimID: resClaim, EvidenceHash: resHash, Summary: "整理",
-		Model: "m", TokensIn: 1, TokensOut: 2}}, f.completed)
-	require.NoError(t, handle(a, failedMsg("summary")))
-	require.Equal(t, []string{resTask + "/INVALID_OUTPUT/false"}, f.failed)
-}
-
-// TestFR_PL_3_ResultOtherTasksSkipped: results this job has no route for yet (pre-check: FR-BT-5, agent A; verify,
-// screen) are logged and committed, never applied as summaries.
-func TestFR_PL_3_ResultOtherTasksSkipped(t *testing.T) {
-	f := &fakeSummaries{}
-	a, logs := newAIResults(f)
-	for _, v := range []string{
-		resEnv + `"event_type":"ai.precheck_completed","payload":{}}`,
-		resEnv + `"event_type":"ai.verify_completed","payload":{}}`,
-		failedMsg("precheck"),
-		failedMsg("screen"),
+	reasons := make([]string, 11)
+	for i := range reasons {
+		reasons[i] = "r"
+	}
+	for name, mut := range map[string]func(m map[string]any){
+		"missing reasons":   func(m map[string]any) { delete(m, "reasons") },
+		"missing task_id":   func(m map[string]any) { delete(m, "task_id") },
+		"extra key":         func(m map[string]any) { m["verdict"] = "true" },
+		"round 0":           func(m map[string]any) { m["round"] = 0 },
+		"round 4":           func(m map[string]any) { m["round"] = 4 },
+		"result unknown":    func(m map[string]any) { m["result"] = "maybe" },
+		"bounty not a ULID": func(m map[string]any) { m["bounty_id"] = "x" },
+		"11 reasons":        func(m map[string]any) { m["reasons"] = reasons },
+		"long reason":       func(m map[string]any) { m["reasons"] = []string{strings.Repeat("长", 301)} },
+		"long model":        func(m map[string]any) { m["model"] = strings.Repeat("m", 65) },
+		"negative tokens":   func(m map[string]any) { m["tokens_in"] = -1 },
+		"round is a string": func(m map[string]any) { m["round"] = "1" },
 	} {
-		require.NoError(t, handle(a, v))
+		_, err := parsePrecheckCompleted(completedPayload(mut))
+		require.Error(t, err, name)
+		require.True(t, kafka.IsPermanent(err), name)
 	}
-	assert.Empty(t, f.completed)
-	assert.Empty(t, f.failed)
-	assert.Equal(t, 4, strings.Count(logs.String(), "without a handler yet"))
+	r, err = parsePrecheckCompleted(completedPayload(func(m map[string]any) { m["reasons"] = []string{strings.Repeat("长", 300)} }))
+	require.NoError(t, err, "300 characters (not bytes) is the limit")
+	require.Len(t, r.Reasons, 1)
 }
 
-// TestFR_PL_3_ResultMalformedIsPermanent: a message that can never be applied is Permanent (logged and committed).
-func TestFR_PL_3_ResultMalformedIsPermanent(t *testing.T) {
-	a, _ := newAIResults(&fakeSummaries{res: claim.ResultApplied})
-	for name, v := range map[string]string{
-		"not json":       `{"event_type":`,
-		"no type":        resEnv + `"payload":{}}`,
-		"extra field":    summaryMsg(`,"verdict":"true"`),
-		"payload string": resEnv + `"event_type":"ai.summary_completed","payload":"x"}`,
-		"bad hash":       strings.Replace(summaryMsg(""), resHash, "ABC", 1),
-		"bad claim":      strings.Replace(summaryMsg(""), resClaim, "x", 1),
-		"long summary":   strings.Replace(summaryMsg(""), "整理", strings.Repeat("字", claim.SummaryMaxChars+1), 1),
-		"version 2":      strings.Replace(summaryMsg(""), `"event_version":1`, `"event_version":2`, 1),
-		"failed extra":   strings.Replace(failedMsg("summary"), `"retryable":false`, `"retryable":false,"x":1`, 1),
-		"no event_id":    strings.Replace(summaryMsg(""), `"event_id":"0b1c3c58-62c4-4a7e-9a52-0d6c8f4d2b11",`, "", 1),
-		"no summary":     strings.Replace(summaryMsg(""), `"summary":"整理",`, "", 1),
-		"null model":     strings.Replace(summaryMsg(""), `"model":"m"`, `"model":null`, 1),
-		"no tokens_out":  strings.Replace(summaryMsg(""), `,"tokens_out":2`, "", 1),
-		"no retryable":   strings.Replace(failedMsg("summary"), `,"retryable":false`, "", 1),
-		"no error_code":  strings.Replace(failedMsg("summary"), `"error_code":"INVALID_OUTPUT",`, "", 1),
+// TestFR_BT_5_E54_ParseTaskFailed: a pre-check ai.task_failed is this handler's (B9b); summary, verify and screen
+// failures are not (left for their handlers); a task outside the enum or a malformed payload is permanent.
+func TestFR_BT_5_E54_ParseTaskFailed(t *testing.T) {
+	f, mine, err := parseTaskFailed(json.RawMessage(`{"task_id":"` + tTask + `","task":"precheck","error_code":"MODEL_UNAVAILABLE","retryable":true}`))
+	require.NoError(t, err)
+	require.True(t, mine)
+	require.Equal(t, "MODEL_UNAVAILABLE", f.ErrorCode)
+	require.True(t, f.Retryable)
+
+	for _, task := range []string{"summary", "verify", "screen"} {
+		_, mine, err := parseTaskFailed(json.RawMessage(`{"task_id":"` + tTask + `","task":"` + task + `","error_code":"X","retryable":false}`))
+		require.NoError(t, err, task)
+		require.False(t, mine, task)
+	}
+	for _, bad := range []string{
+		`{"task_id":"` + tTask + `","task":"judge","error_code":"X","retryable":false}`,
+		`{"task_id":"` + tTask + `","task":"precheck","error_code":"X"}`,
+		`{"task_id":"x","task":"precheck","error_code":"X","retryable":false}`,
+		`{"task_id":"` + tTask + `","task":"precheck","error_code":"` + strings.Repeat("E", 65) + `","retryable":false}`,
+		`{"task_id":"` + tTask + `","task":"precheck","error_code":"X","retryable":false,"bounty_id":"` + tBnty + `"}`,
+		`[]`,
 	} {
-		assert.True(t, kafka.IsPermanent(handle(a, v)), name)
+		_, _, err := parseTaskFailed(json.RawMessage(bad))
+		require.Error(t, err, bad)
+		require.True(t, kafka.IsPermanent(err), bad)
 	}
 }
 
-// TestFR_PL_3_ResultStoreErrors: Redis failing loses only the summary (logged, committed); PostgreSQL failing is
-// retried (the error is returned, not Permanent).
-func TestFR_PL_3_ResultStoreErrors(t *testing.T) {
-	a, _ := newAIResults(&fakeSummaries{err: claim.ErrSummaryStore})
-	require.NoError(t, handle(a, summaryMsg("")))
-	pg := errors.New("connection refused")
-	a, _ = newAIResults(&fakeSummaries{err: pg})
-	err := handle(a, summaryMsg(""))
-	require.ErrorIs(t, err, pg)
-	require.False(t, kafka.IsPermanent(err))
-}
-
-// TestFR_PL_3_ResultLogsNoSummaryText: the summary text (derived from evidence bodies) never reaches a log line.
-func TestFR_PL_3_ResultLogsNoSummaryText(t *testing.T) {
-	a, logs := newAIResults(&fakeSummaries{res: claim.ResultApplied})
-	require.NoError(t, handle(a, strings.Replace(summaryMsg(""), "整理", "秘密证据内容", 1)))
-	require.NotContains(t, logs.String(), "秘密证据内容")
-}
-
-// memMarks is an in-memory eventMarks; err, when set, fails both calls.
-type memMarks struct {
-	ids map[uuid.UUID]bool
-	err error
-}
-
-func (m *memMarks) Seen(_ context.Context, id uuid.UUID) (bool, error) { return m.ids[id], m.err }
-
-func (m *memMarks) Mark(_ context.Context, id uuid.UUID) error {
-	if m.err != nil {
-		return m.err
+// TestFR_BT_5_HandleSkipsOtherEvents: messages that are not this handler's are acknowledged without touching the
+// database (the pool is nil here); a broken envelope or an unknown event_version is permanent.
+func TestFR_BT_5_HandleSkipsOtherEvents(t *testing.T) {
+	h := &aiResultHandler{}
+	ctx := context.Background()
+	env := func(typ string, ver int, payload string) kafka.Record {
+		return kafka.Record{Value: []byte(`{"event_id":"8f0c3c52-2f43-5b0e-9d6a-1f7c2b9a4e11","event_type":"` + typ +
+			`","event_version":` + string(rune('0'+ver)) + `,"payload":` + payload + `}`)}
 	}
-	m.ids[id] = true
-	return nil
-}
+	require.NoError(t, h.Handle(ctx, env("ai.summary_completed", 1, `{}`)))
+	require.NoError(t, h.Handle(ctx, env("ai.task_failed", 1, `{"task_id":"`+tTask+`","task":"summary","error_code":"X","retryable":true}`)))
 
-// TestFR_PL_3_ResultDedupeByEventID: an event_id applied once is skipped on redelivery (CI-D-001 (5)); another
-// event_id is applied; a result that was skipped for lack of a route or failed is not marked; a mark store that fails
-// does not stop the apply (the task state still deduplicates).
-func TestFR_PL_3_ResultDedupeByEventID(t *testing.T) {
-	f := &fakeSummaries{res: claim.ResultApplied}
-	marks := &memMarks{ids: map[uuid.UUID]bool{}}
-	a, _ := newAIResults(f)
-	a.Seen = marks
-	for range 3 {
-		require.NoError(t, handle(a, summaryMsg("")))
+	for name, r := range map[string]kafka.Record{
+		"not JSON":       {Value: []byte("{")},
+		"no event_id":    {Value: []byte(`{"event_type":"ai.precheck_completed","event_version":1,"payload":{}}`)},
+		"version 2":      env("ai.precheck_completed", 2, string(completedPayload(nil))),
+		"failed v2":      env("ai.task_failed", 2, `{}`),
+		"bad completion": env("ai.precheck_completed", 1, `{"task_id":"x"}`),
+	} {
+		err := h.Handle(ctx, r)
+		require.Error(t, err, name)
+		require.True(t, kafka.IsPermanent(err), name)
 	}
-	require.Len(t, f.completed, 1)
-	require.NoError(t, handle(a, strings.Replace(summaryMsg(""), "0b1c3c58", "1b1c3c58", 1)))
-	require.Len(t, f.completed, 2)
-
-	require.NoError(t, handle(a, strings.Replace(resEnv, "0b1c3c58", "2b1c3c58", 1)+`"event_type":"ai.precheck_completed","payload":{}}`))
-	f.err = errors.New("connection refused")
-	require.Error(t, handle(a, strings.Replace(summaryMsg(""), "0b1c3c58", "3b1c3c58", 1)))
-	require.Len(t, marks.ids, 2, "only applied events are marked")
-
-	g := &fakeSummaries{res: claim.ResultApplied}
-	b, _ := newAIResults(g)
-	b.Seen = &memMarks{ids: map[uuid.UUID]bool{}, err: errors.New("redis down")}
-	require.NoError(t, handle(b, summaryMsg("")))
-	require.NoError(t, handle(b, summaryMsg("")))
-	require.Len(t, g.completed, 2, "without marks both deliveries reach the task-state check")
-}
-
-// TestFR_PL_3_ResultEmptyErrorCode: error_code has no minLength in the schema, so an empty code is a valid failure.
-func TestFR_PL_3_ResultEmptyErrorCode(t *testing.T) {
-	f := &fakeSummaries{res: claim.ResultFailed}
-	a, _ := newAIResults(f)
-	require.NoError(t, handle(a, strings.Replace(failedMsg("summary"), `"INVALID_OUTPUT"`, `""`, 1)))
-	require.Equal(t, []string{resTask + "//false"}, f.failed)
 }

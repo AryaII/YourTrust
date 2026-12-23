@@ -39,6 +39,27 @@ func TestCheckSecretsLength(t *testing.T) {
 	require.NoError(t, checkSecrets(config.Config{JWTSecret: strings.Repeat("密", 11), GatewaySecret: ok}))
 }
 
+// AI_SERVICE_TOKEN (CI-B-012 (3)): empty is allowed (every internal request is refused); set but shorter than
+// 32 bytes refuses to start, reporting only the name and the length.
+func TestCheckSecretsInternalToken(t *testing.T) {
+	ok := strings.Repeat("k", MinSecretBytes)
+	short := strings.Repeat("t", MinSecretBytes-1)
+	base := config.Config{JWTSecret: ok, GatewaySecret: ok}
+
+	require.NoError(t, checkSecrets(base), "empty token is allowed")
+	withToken := base
+	withToken.AIServiceToken = ok
+	require.NoError(t, checkSecrets(withToken))
+
+	withToken.AIServiceToken = short
+	err := checkSecrets(withToken)
+	require.ErrorContains(t, err, "AI_SERVICE_TOKEN (31 bytes)")
+	require.NotContains(t, err.Error(), short, "the value itself is never reported")
+
+	withToken.AIServiceToken = " "
+	require.ErrorContains(t, checkSecrets(withToken), "AI_SERVICE_TOKEN (1 bytes)", "a blank token is set, not empty")
+}
+
 // CI compose-smoke starts the stack with the placeholders of .env.example, so they must pass the same check.
 func TestEnvExamplePlaceholdersAreLongEnough(t *testing.T) {
 	path, err := filepath.Abs(filepath.Join("..", "..", "..", ".env.example"))
@@ -54,6 +75,8 @@ func TestEnvExamplePlaceholdersAreLongEnough(t *testing.T) {
 		}
 	}
 	require.NoError(t, sc.Err())
-	cfg := config.Config{JWTSecret: vals["YT_JWT_SECRET"], GatewaySecret: vals["YT_GATEWAY_SECRET"]}
+	require.NotEmpty(t, vals["AI_SERVICE_TOKEN"], "compose requires AI_SERVICE_TOKEN")
+	cfg := config.Config{JWTSecret: vals["YT_JWT_SECRET"], GatewaySecret: vals["YT_GATEWAY_SECRET"],
+		AIServiceToken: vals["AI_SERVICE_TOKEN"]}
 	require.NoError(t, checkSecrets(cfg))
 }

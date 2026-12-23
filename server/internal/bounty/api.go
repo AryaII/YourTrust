@@ -47,6 +47,21 @@ func ClaimBountyIDs(ctx context.Context, tx pgx.Tx, claimID string, now time.Tim
 	return append(out, rows...), nil
 }
 
+// RecordPrecheckTask remembers, on the caller's transaction, that taskID is the ai.precheck_requested task of
+// submissionID, so that an ai.task_failed (which carries only the task_id) finds its submission (B9b, E54). The
+// ai-task-dispatcher calls it in the transaction that writes the task (docs/contract-issues.md CI-A-013 (1)). It
+// writes nothing when the submission already has a task or an outcome; recorded reports whether it wrote.
+func RecordPrecheckTask(ctx context.Context, tx pgx.Tx, submissionID, taskID string, now time.Time) (recorded bool, err error) {
+	if !ids.ValidULID(submissionID) || !ids.ValidULID(taskID) {
+		return false, errors.New("record precheck task: malformed id")
+	}
+	n, err := bountydb.New(tx).RecordPrecheckTask(ctx, bountydb.RecordPrecheckTaskParams{ID: submissionID, TaskID: taskID, Now: now})
+	if err != nil {
+		return false, fmt.Errorf("record precheck task: %w", err)
+	}
+	return n == 1, nil
+}
+
 // ClaimInfo is what a bounty needs to know about its claim.
 type ClaimInfo struct {
 	ID     string
