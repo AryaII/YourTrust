@@ -166,5 +166,11 @@ VITE_PROXY_TARGET=http://localhost:8080 npm run dev   # proxy to another backend
 Tests are named by feature: `describe('FR-AC-1 …')`, `describe('FR-CL-2 …')`; error cases carry the E-number in the
 test name.
 
+Test speed: `src/test/setup.ts` gives jsdom's selector engine (nwsapi) an unbounded cache. Its own 1000-entry LRU is
+smaller than the ~1700 rules Ant Design injects, so without this every `getComputedStyle` (role queries, TextArea
+autosize) recompiles every selector, and the page tests are ~6× slower. Tests of polling use fake timers
+(`vi.useFakeTimers({ shouldAdvanceTime: true })` + `vi.advanceTimersByTimeAsync`) instead of sleeping. Keep every
+test under 5 s locally (`npx vitest run --reporter=verbose`); raising a timeout is not a fix.
+
 The production image (`Dockerfile`, built from the repository root) serves `dist/` with a static Nginx; the edge
 Nginx in `infra/nginx` proxies `/` to it.
