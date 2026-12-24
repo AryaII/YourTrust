@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>悬赏详情（悬赏人视角）</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&amp;display=swap">
+<style>body{margin:0}button,textarea{font-family:inherit}button{cursor:pointer}a{color:#17557f}a:hover{color:#0d3450}textarea{box-sizing:border-box;border:1px solid #9aa8b4;border-radius:8px;padding:8px 12px}</style>
+</helmet>
+<div style="width:1280px;height:980px;background:#fff;color:#17232e;font:14px/1.6 'Noto Sans SC',sans-serif;overflow:hidden">
+  <header style="height:56px;display:flex;align-items:center;justify-content:space-between;padding:0 56px;background:#17324d;color:#fff"><b style="font-size:18px">有据 YourTrust</b><span><a href="Plaza.dc.html" style="color:#fff">悬赏广场</a><a href="Profile.dc.html" style="color:#fff;margin-left:20px">我的主页</a></span></header>
+  <div style="padding:24px 56px;display:flex;flex-direction:column;gap:16px">
+    <div style="background:#eef4f8;border-radius:8px;padding:8px 14px;display:flex;justify-content:space-between"><span>你正在以【<b>悬赏人</b>】视角查看，只能执行悬赏人自己的动作</span><a href="DetailTaker.dc.html">切换到接单人视角</a></div>
+    <div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:16px"><h1 style="margin:0;font-size:28px">停水的具体范围和时间是什么？</h1><span style="display:flex;align-items:center;gap:12px"><span role="status" style="color:#1e6b45">{{favNote}}</span><button onClick="{{toggleFav}}" aria-pressed="{{favPressed}}" style="{{favStyle}}">{{favLabel}}</button></span></div>
+      <div style="color:#5b6873">悬赏 200 积分（{{pointState}}）· 关联说法：本市本周末全城停水 48 小时（虚构示例）</div>
+      <div>验收标准：供水单位的公告或热线记录，附原始链接。</div>
+      <div style="color:#5b6873">{{roleNote}}</div>
+    </div>
+    <ol aria-label="悬赏进度" style="display:flex;gap:8px;margin:0;padding:0;list-style:none"><sc-for list="{{steps}}" as="p"><li style="{{p.style}}">{{p.label}}</li></sc-for></ol>
+    <section style="background:#eef4f8;border-radius:10px;padding:20px;display:flex;flex-direction:column;gap:12px">
+      <div style="font-size:18px;font-weight:700">{{title}}</div>
+      <div>{{desc}}</div>
+      <sc-if value="{{hasProof}}"><div style="background:#fff;border-radius:8px;padding:12px">提交的证据：供水公司公告，仅东区两个片区停水，周六 8:00–20:00。<a href="#src">查看原文</a></div></sc-if>
+      <sc-if value="{{needEv}}"><label style="font-weight:700;display:flex;flex-direction:column;gap:6px">证据链接或说明<textarea aria-label="证据链接或说明" placeholder="粘贴证据链接，并说明它如何满足验收标准" onChange="{{setEv}}" style="height:70px;font-weight:400">{{ev}}</textarea></label></sc-if>
+      <sc-if value="{{hasProof}}"><div style="background:#fff;border-radius:8px;padding:12px"><b>AI 核实过程摘要</b>（接单人是 UTrust AI 时显示）<div>搜索了 12 个来源，采用 3 条，丢弃 9 条（来源不可靠 5 条、与问题无关 4 条）。</div><div>采用的来源：供水公司公告（一手）、小区通知照片、供水热线记录，每条都附原始链接，可自行核对。</div><div style="color:#5b6873">AI 只整理证据，不替你验收。完整执行轨迹仅管理员可见。</div></div></sc-if>
+      <sc-if value="{{showReason}}"><div style="background:#fff;border-radius:8px;padding:12px">发起人不通过的原因：{{rejectReason}}</div></sc-if>
+      <sc-if value="{{needReason}}"><label style="font-weight:700;display:flex;flex-direction:column;gap:6px">如果验收不通过，请写明原因（接单人会看到）<textarea aria-label="不通过的原因" placeholder="说明证据哪里不满足验收标准，至少 10 个字" onChange="{{setReason}}" style="height:70px;font-weight:400">{{reason}}</textarea></label></sc-if>
+      <div role="status" style="color:#a3342a;font-weight:700">{{err}}</div>
+      <sc-if value="{{hasMine}}"><div style="display:flex;gap:10px;flex-wrap:wrap"><sc-for list="{{mine}}" as="a"><button onClick="{{a.go}}" style="height:44px;padding:0 18px;border:0;border-radius:8px;background:#17324d;color:#fff;font-weight:700">{{a.label}}</button></sc-for><sc-for list="{{links}}" as="a"><a href="{{a.href}}" style="display:inline-flex;align-items:center;height:44px;padding:0 18px;border:1px solid #17324d;border-radius:8px;color:#17324d;text-decoration:none;font-weight:700">{{a.label}}</a></sc-for></div></sc-if>
+      <sc-if value="{{noMine}}"><div style="display:flex;align-items:center;gap:10px;min-height:44px;color:#5b6873"><span style="border:1px solid #cfd8df;border-radius:8px;padding:8px 16px;background:#f4f6f8">{{waitText}}</span></div></sc-if>
+      <sc-if value="{{inDispute}}"><a href="Arbitration.dc.html">去仲裁页陈述或查看调解方案</a></sc-if>
+      <sc-if value="{{hasDemo}}"><div style="border-top:1px dashed #9aa8b4;padding-top:10px;display:flex;flex-direction:column;gap:8px"><div style="display:flex;align-items:center;gap:12px;color:#5b6873"><span>演示用：跳过对方或系统的动作</span><button onClick="{{reset}}" style="min-height:44px;padding:0 14px;border:1px solid #9aa8b4;border-radius:8px;background:#fff;color:#4a5864">重置到「待接单」</button></div><div style="display:flex;gap:10px;flex-wrap:wrap"><sc-for list="{{demos}}" as="a"><button onClick="{{a.go}}" style="min-height:44px;padding:0 14px;border:1px dashed #5b6873;border-radius:8px;background:#fff;color:#4a5864">{{a.label}}</button></sc-for></div></div></sc-if>
+    </section>
+    <section><b>操作记录</b><sc-for list="{{log}}" as="l"><div>{{l}}</div></sc-for></section>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":980}}'>
+class Component extends DCLogic {
+  constructor(props){ super(props); this.state={now:'open',fails:0,reason:'',rejectReason:'',fav:false,ev:'',err:'',log:['发起人发布悬赏，冻结 200 积分']}; }
+  renderVals(){
+    const s=this.state, ROLE='P';
+    const WHO={P:'发起人',T:'接单人',S:'系统'};
+    const F={
+      open:['待接单',{P:'悬赏已发布，积分已冻结。截止前无人接单会自动退款。',T:'这条悬赏还没有人接单。接单后需要在截止时间前提交证据。'}],
+      doing:['进行中',{P:'接单人正在核实。截止前未提交证据会自动退款。',T:'请在截止时间前提交证据，证据需满足验收标准。'}],
+      check:['AI 初审',{P:'AI 正在检查证据是否满足验收标准，只给初审意见。',T:'AI 正在初审你提交的证据，最多退回 2 次。'}],
+      back:['已退回',{P:'AI 初审退回了证据，等待接单人补充。',T:'证据被退回，请补充后重新提交。已退回 '+s.fails+' 次，达到 2 次悬赏会重新开放。'}],
+      accept:['待验收',{P:'请在 48 小时内验收：通过，或写明原因后不通过。超时未验收会自动通过并结算。',T:'等待发起人验收。48 小时内未验收会自动通过并结算。'}],
+      rejected:['验收未通过',{P:'你已驳回验收，等待接单人回应。接单人可以接受结果，或申请仲裁。',T:'发起人验收不通过。你可以接受结果（积分退还发起人），或到审核中心申请仲裁。'}],
+      dispute:['仲裁中',{P:'调解最多 3 次，48 小时内未回应视为接受调解，未提交陈述视为败诉。发起人败诉且双方没有接受调解，需额外支付订单费 20%（40 积分）：20 积分补偿接单人，18 积分由 3 位仲裁员平分（每人 6 积分），2 积分归平台。',T:'调解最多 3 次，48 小时内未回应视为接受调解，未提交陈述视为败诉。发起人败诉且双方没有接受调解，需额外支付订单费 20%（40 积分）：20 积分补偿接单人，18 积分由 3 位仲裁员平分（每人 6 积分），2 积分归平台。'}],
+      done:['已结算',{P:'悬赏已结算，积分已支付给接单人（如为仲裁败诉另付 40 积分补偿金，见操作记录）。可到个人主页「我发起的」做评价回访。',T:'悬赏已结算，积分已到账。'}],
+      cancel:['已撤销',{P:'你撤销了悬赏，200 积分已退还，发布费 1 积分不退。',T:'发起人撤销了这条悬赏。'}],
+      expired:['已到期',{P:'截止时间到，无人提交证据，200 积分已自动退还（发布费 1 积分不退）。',T:'截止时间到，未提交证据，悬赏已结束。'}],
+      refund:['已退款',{P:'仲裁支持发起人，200 积分已退还。',T:'仲裁支持发起人，积分已退还给发起人。'}]
+    };
+    // [执行者, 按钮文字, 目标状态, 记录, 选项]
+    const A={
+      open:[['T','接单','doing','接单人接单，进入进行中'],['P','撤销悬赏','cancel','发起人撤销悬赏，200 积分退还（发布费 1 积分不退）'],['S','模拟截止时间到，无人接单','expired','截止时间到，无人接单，积分自动退还（发布费 1 积分不退）']],
+      doing:[['T','提交证据','check','接单人提交证据，进入 AI 初审',{ev:1}],['S','模拟截止时间到，未提交证据','expired','截止时间到，未提交证据，积分自动退还（发布费 1 积分不退）']],
+      check:[['S','模拟 AI 初审通过','accept','AI 初审通过，进入待验收，发起人 48 小时内验收'],['S','模拟 AI 初审退回','back','AI 初审退回，请接单人补充']],
+      back:[['T','补充后重新提交','check','接单人补充证据并重新提交，进入 AI 初审',{ev:1}]],
+      accept:[['P','验收通过','done','发起人验收通过，积分结算给接单人'],['P','验收不通过','rejected','发起人验收不通过',{reason:1}],['S','模拟 48 小时超时自动通过','done','超时未验收，自动通过并结算']],
+      rejected:[['T','接受结果','refund','接单人接受验收结果，积分退还发起人'],['T','申请仲裁','dispute','接单人申请仲裁，进入仲裁中',{href:'Moderation.dc.html',hrefLabel:'申请仲裁（去审核中心）'}],['S','模拟接单人 48 小时未回应，视为接受','refund','接单人 48 小时未回应，视为接受，积分退还发起人'],['S','模拟仲裁申请已受理','dispute','审核团队受理仲裁，进入仲裁中',{only:'T'}]],
+      dispute:[['S','模拟调解达成（双方接受）','done','调解达成，积分按方案分配，无额外补偿'],['S','模拟裁决：支持接单人（发起人败诉）','done','仲裁支持接单人，积分结算；双方未接受调解，发起人额外支付订单费 20%（40 积分）：20 积分补偿接单人，18 积分由 3 位仲裁员平分（每人 6 积分），2 积分归平台'],['S','模拟裁决：支持发起人','refund','仲裁支持发起人，积分退还']],
+      done:[],cancel:[],expired:[],refund:[]
+    };
+    const acts=(A[s.now]||[]).filter(a=>!(a[4]&&a[4].only&&a[4].only!==ROLE));
+    const go=a=>()=>{
+      const [,,to0,note0,o]=a;
+      if(a[0]===ROLE&&o&&o.ev&&s.ev.trim().length<5) return this.setState({err:'请填写证据链接或说明，至少 5 个字'});
+      if(a[0]===ROLE&&o&&o.reason&&s.reason.trim().length<10) return this.setState({err:'请写明不通过的原因，至少 10 个字'});
+      let to=to0,fails=s.fails,note=note0;
+      if(to0==='back'){ fails=s.fails+1; if(fails>=2){to='open';fails=0;note='AI 初审第 2 次退回，悬赏重新开放，等待新的接单人';} }
+      const rr=to==='rejected'?s.reason.trim():s.rejectReason;
+      this.setState({now:to,fails,log:[...s.log,note+(to==='rejected'?'：'+rr:'')],ev:'',reason:'',rejectReason:rr,err:''});
+    };
+    const mineAll=acts.filter(a=>a[0]===ROLE);
+    const mine=mineAll.filter(a=>!(a[4]&&a[4].href));
+    const links=mineAll.filter(a=>a[4]&&a[4].href).map(a=>({label:a[4].hrefLabel,href:a[4].href}));
+    const others=acts.filter(a=>a[0]!==ROLE);
+    const demos=others.map(a=>({label:'【演示】'+(a[0]==='S'?'':'跳过对方：模拟'+WHO[a[0]]+'「')+a[1]+(a[0]==='S'?'':'」'),go:go(a)}));
+    const actors=[...new Set(others.filter(a=>a[0]!=='S').map(a=>WHO[a[0]]))];
+    const waitText=others.length?'现在轮到'+(actors.length?actors.join('或'):'系统')+'，你暂时没有可执行的动作':'';
+    const base=['open','doing','check','accept','done'];
+    let path=base.slice();
+    if(s.now==='back') path[2]='back';
+    if(s.now==='rejected') path.splice(4,0,'rejected');
+    if(s.now==='dispute') path.splice(4,0,'rejected','dispute');
+    if(['cancel','expired','refund'].includes(s.now)) path[path.length-1]=s.now;
+    const cur=['cancel','expired','refund','done'].includes(s.now)?path[path.length-1]:s.now;
+    const frozen=!['done','cancel','expired','refund'].includes(s.now);
+    return {
+      title:F[s.now][0],desc:F[s.now][1][ROLE],log:s.log,
+      steps:path.map(k=>({label:F[k][0],style:'padding:6px 16px;border-radius:8px;border:1px solid #17324d;'+(k===cur?'background:#17324d;color:#fff;font-weight:700':'color:#17324d')})),
+      hasProof:['check','accept','rejected','dispute','done','refund','back'].includes(s.now),
+      needReason:ROLE==='P'&&mineAll.some(a=>a[4]&&a[4].reason),reason:s.reason,setReason:e=>this.setState({reason:e.target.value,err:''}),
+      showReason:!!s.rejectReason&&['rejected','dispute','refund'].includes(s.now),rejectReason:s.rejectReason,
+      needEv:ROLE==='T'&&mineAll.some(a=>a[4]&&a[4].ev),ev:s.ev,setEv:e=>this.setState({ev:e.target.value,err:''}),err:s.err,
+      hasMine:mine.length>0||links.length>0,noMine:mine.length===0&&links.length===0&&others.length>0,waitText,
+      mine:mine.map(a=>({label:a[1],go:go(a)})),links,
+      hasDemo:demos.length>0||s.now!=='open',demos,reset:()=>this.setState({now:'open',fails:0,reason:'',rejectReason:'',ev:'',err:'',log:['发起人发布悬赏，冻结 200 积分']}),inDispute:s.now==='dispute',
+      pointState:frozen?'已冻结':'已处理',
+      roleNote:ROLE==='T'?'接单条件：民生领域信誉 82，门槛 60，满足':'发起人：你自己（示例）',
+      toggleFav:()=>this.setState({fav:!s.fav}),favPressed:String(s.fav),favLabel:s.fav?'已收藏':'收藏',
+      favNote:s.fav?'已收藏，可在个人主页查看进度':'',
+      favStyle:'height:44px;padding:0 16px;border-radius:8px;border:1px solid #17324d;font-weight:700;'+(s.fav?'background:#17324d;color:#fff':'background:#fff;color:#17324d')
+    };
+  }
+}
+</script>
+</body>
+</html>

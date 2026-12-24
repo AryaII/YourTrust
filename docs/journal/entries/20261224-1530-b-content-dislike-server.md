@@ -1,0 +1,8 @@
+# 「不喜欢」是喜爱度的第二个取值，不是第三种票 / Dislike is a second value of kind like, not a third kind
+- agent: b-content (a2) · feature: FR-CL-4, FR-CL-3（CI-O-002，迁移 0008） · type: trade-off, test bug
+- context / 背景: 契约让 `kind=like` 接受 `like` 或 `dislike`，两者互相替换；服务端要返回 `dislike_count` 和 `MyVotes.dislike`。/ The contract lets `kind=like` take `like` or `dislike`, each replacing the other; the server returns `dislike_count` and `MyVotes.dislike`.
+- decision / 决定: 沿用 `uq_votes (claim, user, kind)` 的一行：替换、E33 并发唯一、`removeLike`、限流、缓存失效都不用改代码，只改统计查询和 `Mine`；两者不可能同时为真。新字段总是返回（0 / false），客户端不用区分「没有」和「旧服务器」。/ Keep the one row of `uq_votes`: replace, the E33 race, `removeLike`, the rate limit and the cache drop need no code change, only the stats query and `Mine`; both can never be true. The new fields are always sent (0 / false), so a client never has to tell "none" from "older server".
+- hot score / 热度: 喜欢 ↔ 不喜欢 只更新 `updated_at`（最近参与时间），不新增行，所以窗口内的新增票数不会因来回切换而增加。/ A flip only moves `updated_at` (latest participation) and adds no row, so flipping cannot inflate the window's new-vote count.
+- test bug / 测试问题: 想用 SQL 把票的时间往前调来测热度，结果 `updated_at` 没变：迁移 0001 的 `touch_updated_at` 触发器在每次 UPDATE 时重写它。改成让窗口从第一次投票之后开始。/ Aging the rows with SQL did not move `updated_at`: the `touch_updated_at` trigger of migration 0001 rewrites it on every UPDATE. The test now starts its window just after the first vote.
+- result / 结果: 4 个新集成测试 + 既有表格测试里的不喜欢行，vote、claim、cmd/api 集成测试全部通过。/ 4 new integration tests plus dislike rows in the existing tables; the vote, claim and cmd/api integration suites pass.
+- follow-up / 后续: 无 / none

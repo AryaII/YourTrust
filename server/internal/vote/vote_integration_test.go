@@ -131,6 +131,7 @@ func (h *harness) unlike(token, claimID string) *httptest.ResponseRecorder {
 
 const (
 	like        = `{"kind":"like","value":"like"}`
+	dislike     = `{"kind":"like","value":"dislike"}`
 	credible    = `{"kind":"credibility","value":"credible"}`
 	notCredible = `{"kind":"credibility","value":"not_credible"}`
 )
@@ -179,6 +180,25 @@ func myVotes(t *testing.T, w *httptest.ResponseRecorder) oapi.MyVotes {
 
 func cred(v string) *oapi.MyVotesCredibility { c := oapi.MyVotesCredibility(v); return &c }
 
+func intp(n int) *int    { return &n }
+func boolp(b bool) *bool { return &b }
+
+// wantVotes is the expected MyVotes: dislike is always sent (CI-O-002), false unless the case sets it.
+func wantVotes(m oapi.MyVotes) oapi.MyVotes {
+	if m.Dislike == nil {
+		m.Dislike = boolp(false)
+	}
+	return m
+}
+
+// wantStats is the expected ClaimStats: dislike_count is always sent (CI-O-002), 0 unless the case sets it.
+func wantStats(s oapi.ClaimStats) oapi.ClaimStats {
+	if s.DislikeCount == nil {
+		s.DislikeCount = intp(0)
+	}
+	return s
+}
+
 type errBody struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -216,28 +236,28 @@ func TestFR_CL_4_CastAndChange_Integration(t *testing.T) {
 	h := newHarness(t, opts{})
 	c, u := h.claim(false), h.user()
 
-	require.Equal(t, oapi.MyVotes{Like: true}, myVotes(t, h.cast(u, c, "", like)))
-	require.Equal(t, oapi.MyVotes{Like: true, Credibility: cred("credible")}, myVotes(t, h.cast(u, c, "", credible)))
-	require.Equal(t, oapi.ClaimStats{LikeCount: 1, CredibleCount: 1, ParticipantCount: 1}, h.stats(c))
+	require.Equal(t, wantVotes(oapi.MyVotes{Like: true}), myVotes(t, h.cast(u, c, "", like)))
+	require.Equal(t, wantVotes(oapi.MyVotes{Like: true, Credibility: cred("credible")}), myVotes(t, h.cast(u, c, "", credible)))
+	require.Equal(t, wantStats(oapi.ClaimStats{LikeCount: 1, CredibleCount: 1, ParticipantCount: 1}), h.stats(c))
 
 	start := time.Now()
-	require.Equal(t, oapi.MyVotes{Like: true, Credibility: cred("not_credible")}, myVotes(t, h.cast(u, c, "", notCredible)))
-	require.Equal(t, oapi.ClaimStats{LikeCount: 1, NotCredibleCount: 1, ParticipantCount: 1}, h.stats(c), "changed, like untouched")
+	require.Equal(t, wantVotes(oapi.MyVotes{Like: true, Credibility: cred("not_credible")}), myVotes(t, h.cast(u, c, "", notCredible)))
+	require.Equal(t, wantStats(oapi.ClaimStats{LikeCount: 1, NotCredibleCount: 1, ParticipantCount: 1}), h.stats(c), "changed, like untouched")
 	require.Less(t, time.Since(start), 5*time.Second)
 	require.Equal(t, 2, h.votes(c), "one row per kind")
 
 	// the same value again with a new key: 200, same result, nothing written
-	require.Equal(t, oapi.MyVotes{Like: true, Credibility: cred("not_credible")}, myVotes(t, h.cast(u, c, "", notCredible)))
-	require.Equal(t, oapi.MyVotes{Like: true, Credibility: cred("not_credible")}, myVotes(t, h.cast(u, c, "", like)))
+	require.Equal(t, wantVotes(oapi.MyVotes{Like: true, Credibility: cred("not_credible")}), myVotes(t, h.cast(u, c, "", notCredible)))
+	require.Equal(t, wantVotes(oapi.MyVotes{Like: true, Credibility: cred("not_credible")}), myVotes(t, h.cast(u, c, "", like)))
 
 	// another user's votes count separately
 	u2 := h.user()
-	require.Equal(t, oapi.MyVotes{Credibility: cred("not_credible")}, myVotes(t, h.cast(u2, c, "", notCredible)))
-	require.Equal(t, oapi.ClaimStats{LikeCount: 1, NotCredibleCount: 2, ParticipantCount: 2}, h.stats(c))
+	require.Equal(t, wantVotes(oapi.MyVotes{Credibility: cred("not_credible")}), myVotes(t, h.cast(u2, c, "", notCredible)))
+	require.Equal(t, wantStats(oapi.ClaimStats{LikeCount: 1, NotCredibleCount: 2, ParticipantCount: 2}), h.stats(c))
 
 	// removing the like leaves the credibility vote (FR-CL-3: the two bars are independent)
-	require.Equal(t, oapi.MyVotes{Credibility: cred("not_credible")}, myVotes(t, h.unlike(u, c)))
-	require.Equal(t, oapi.ClaimStats{NotCredibleCount: 2, ParticipantCount: 2}, h.stats(c), "a user with a credibility vote still takes part")
+	require.Equal(t, wantVotes(oapi.MyVotes{Credibility: cred("not_credible")}), myVotes(t, h.unlike(u, c)))
+	require.Equal(t, wantStats(oapi.ClaimStats{NotCredibleCount: 2, ParticipantCount: 2}), h.stats(c), "a user with a credibility vote still takes part")
 
 	ev := h.events(c)
 	require.Equal(t, []map[string]any{
@@ -254,12 +274,12 @@ func TestFR_CL_4_CastAndChange_Integration(t *testing.T) {
 func TestFR_CL_4_RemoveLike_Integration(t *testing.T) {
 	h := newHarness(t, opts{})
 	c, u := h.claim(false), h.user()
-	require.Equal(t, oapi.MyVotes{}, myVotes(t, h.unlike(u, c)), "nothing to remove is not an error")
+	require.Equal(t, wantVotes(oapi.MyVotes{}), myVotes(t, h.unlike(u, c)), "nothing to remove is not an error")
 	require.Empty(t, h.events(c))
 
 	myVotes(t, h.cast(u, c, "", like))
-	require.Equal(t, oapi.MyVotes{}, myVotes(t, h.unlike(u, c)))
-	require.Equal(t, oapi.MyVotes{}, myVotes(t, h.unlike(u, c)))
+	require.Equal(t, wantVotes(oapi.MyVotes{}), myVotes(t, h.unlike(u, c)))
+	require.Equal(t, wantVotes(oapi.MyVotes{}), myVotes(t, h.unlike(u, c)))
 	require.Equal(t, 0, h.votes(c))
 	require.Len(t, h.events(c), 2, "cast + one removal")
 
@@ -273,7 +293,7 @@ func TestFR_CL_4_RemoveLike_Integration(t *testing.T) {
 	myVotes(t, h.cast(u, f, "", like))
 	_, err := h.pool.Exec(context.Background(), `UPDATE claims SET status = 'folded' WHERE id = $1`, f)
 	require.NoError(t, err)
-	require.Equal(t, oapi.MyVotes{}, myVotes(t, h.unlike(u, f)))
+	require.Equal(t, wantVotes(oapi.MyVotes{}), myVotes(t, h.unlike(u, f)))
 }
 
 // TestFR_CL_4_E33_ConcurrentDuplicateVotes_Integration: 100 parallel identical castVote calls by one user (each with
@@ -290,7 +310,7 @@ func TestFR_CL_4_E33_ConcurrentDuplicateVotes_Integration(t *testing.T) {
 		require.Equal(t, http.StatusOK, code, "call %d", i)
 	}
 	require.Equal(t, 1, h.votes(c))
-	require.Equal(t, oapi.ClaimStats{CredibleCount: 1, ParticipantCount: 1}, h.stats(c))
+	require.Equal(t, wantStats(oapi.ClaimStats{CredibleCount: 1, ParticipantCount: 1}), h.stats(c))
 	require.Len(t, h.events(c), 1, "only the call that inserted wrote an event")
 
 	c2 := h.claim(false)
@@ -350,7 +370,7 @@ func TestFR_CL_4_E33_SameKeyRace_Integration(t *testing.T) {
 
 	w := h.cast(u, c, key, like)
 	require.Equal(t, "true", w.Header().Get("Idempotent-Replayed"))
-	require.Equal(t, oapi.MyVotes{Like: true}, myVotes(t, w))
+	require.Equal(t, wantVotes(oapi.MyVotes{Like: true}), myVotes(t, w))
 
 	w = h.cast(u, c, key, credible)
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code)
@@ -369,6 +389,7 @@ func TestFR_CL_4_E34_FoldedClaim_Integration(t *testing.T) {
 		do   func() *httptest.ResponseRecorder
 	}{
 		{"vote like", func() *httptest.ResponseRecorder { return h.cast(u, c, "", like) }},
+		{"vote dislike", func() *httptest.ResponseRecorder { return h.cast(u, c, "", dislike) }},
 		{"vote credibility", func() *httptest.ResponseRecorder { return h.cast(u, c, "", credible) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -427,9 +448,14 @@ func TestFR_CL_4_Refusals_Integration(t *testing.T) {
 		{"no token (E14)", "", c, "", like, 401, "LOGIN_REQUIRED"},
 		{"bad token", "nope", c, "", like, 401, "UNAUTHENTICATED"},
 		{"banned", banned, c, "", like, 403, "ACCOUNT_BANNED"},
+		{"banned dislike", banned, c, "", dislike, 403, "ACCOUNT_BANNED"},
 		{"ai account", "ai:" + ai, c, "", credible, 403, "FORBIDDEN"},
+		{"ai account dislike", "ai:" + ai, c, "", dislike, 403, "FORBIDDEN"},
 		{"no idempotency key", u, c, "-", like, 400, "IDEMPOTENCY_KEY_REQUIRED"},
+		{"dislike without key", u, c, "-", dislike, 400, "IDEMPOTENCY_KEY_REQUIRED"},
 		{"kind/value mismatch", u, c, "", `{"kind":"like","value":"credible"}`, 400, "VALIDATION_FAILED"},
+		{"dislike is not a credibility value", u, c, "", `{"kind":"credibility","value":"dislike"}`, 400, "VALIDATION_FAILED"},
+		{"dislike no token (E14)", "", c, "", dislike, 401, "LOGIN_REQUIRED"},
 		{"unknown kind", u, c, "", `{"kind":"dislike","value":"like"}`, 400, "VALIDATION_FAILED"},
 		{"not json", u, c, "", `{`, 400, "VALIDATION_FAILED"},
 		{"too large", u, c, "", `{"kind":"like","value":"like","pad":"` + strings.Repeat("x", maxBody) + `"}`, 400, "VALIDATION_FAILED"},
@@ -468,7 +494,7 @@ func TestNfrSec_VoteForbidden_Integration(t *testing.T) {
 		require.Equal(t, "FORBIDDEN", e.Code)
 		require.Equal(t, "不能给自己发起的说法投可信度票", e.Message)
 	}
-	for _, body := range []string{like, credible} {
+	for _, body := range []string{like, dislike, credible} {
 		w := h.cast("ai:"+ai, c, "", body)
 		require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 		require.Equal(t, "FORBIDDEN", errOf(t, w).Code)
@@ -479,6 +505,8 @@ func TestNfrSec_VoteForbidden_Integration(t *testing.T) {
 	require.Equal(t, 0, h.count(`SELECT count(*) FROM idempotency_keys WHERE user_id = ANY($1)`, []string{creator, ai}))
 
 	require.Equal(t, http.StatusOK, h.cast(creator, c, "", like).Code, "the creator may like the claim")
+	require.Equal(t, wantVotes(oapi.MyVotes{Dislike: boolp(true)}), myVotes(t, h.cast(creator, c, "", dislike)),
+		"the creator may dislike the claim, under the rule of like (CI-O-002)")
 	require.Equal(t, http.StatusOK, h.cast(h.user(), c, "", credible).Code, "others vote on credibility as before")
 	require.Equal(t, 2, h.votes(c))
 }
@@ -506,7 +534,7 @@ func TestFR_CL_4_PoolOfTwo_Integration(t *testing.T) {
 	for i, code := range codes {
 		require.Equal(t, http.StatusOK, code, "call %d", i)
 	}
-	require.Equal(t, oapi.ClaimStats{LikeCount: 8, ParticipantCount: 8}, h.stats(c))
+	require.Equal(t, wantStats(oapi.ClaimStats{LikeCount: 8, ParticipantCount: 8}), h.stats(c))
 }
 
 // TestFR_CL_4_RedisDown_Integration: Redis is only the idempotency pre-check; with a Redis that fails every command
@@ -517,7 +545,7 @@ func TestFR_CL_4_RedisDown_Integration(t *testing.T) {
 	h := newHarness(t, opts{redis: dead})
 	c, u := h.claim(false), h.user()
 	key := "down-" + ids.NewULID()
-	require.Equal(t, oapi.MyVotes{Credibility: cred("credible")}, myVotes(t, h.cast(u, c, key, credible)))
+	require.Equal(t, wantVotes(oapi.MyVotes{Credibility: cred("credible")}), myVotes(t, h.cast(u, c, key, credible)))
 	w := h.cast(u, c, key, credible)
 	require.Equal(t, "true", w.Header().Get("Idempotent-Replayed"))
 	require.Equal(t, 1, h.votes(c))

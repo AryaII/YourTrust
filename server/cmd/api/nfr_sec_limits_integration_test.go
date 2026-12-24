@@ -87,7 +87,9 @@ func userBurst(t *testing.T, e http.Handler, path, bearer string, body func(i in
 	return passed
 }
 
-var voteBodies = []string{`{"kind":"like","value":"like"}`, `{"kind":"credibility","value":"credible"}`, `{"kind":"credibility","value":"not_credible"}`}
+// voteBodies mix every value; a dislike counts against the castVote limit as a like does (CI-O-002).
+var voteBodies = []string{`{"kind":"like","value":"like"}`, `{"kind":"credibility","value":"credible"}`,
+	`{"kind":"credibility","value":"not_credible"}`, `{"kind":"like","value":"dislike"}`}
 
 func voteBody(i int) string    { return voteBodies[i%len(voteBodies)] }
 func commentBody(i int) string { return `{"body":"限流测试评论 ` + strconv.Itoa(i) + `"}` }

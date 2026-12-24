@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>发起悬赏</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&amp;display=swap">
+<style>body{margin:0}button,input,textarea{font:inherit}button{cursor:pointer}a{color:#17557f}a:hover{color:#0d3450}label{font-weight:700;display:flex;flex-direction:column;gap:6px}input:not([type=checkbox]),textarea{box-sizing:border-box;border:1px solid #9aa8b4;border-radius:8px;padding:8px 12px;font-weight:400}</style>
+</helmet>
+<div style="width:1280px;height:960px;background:#fff;color:#17232e;font:14px/1.6 'Noto Sans SC',sans-serif;overflow:hidden">
+  <header style="height:56px;display:flex;align-items:center;justify-content:space-between;padding:0 56px;background:#17324d;color:#fff"><b style="font-size:18px">有据 YourTrust</b><span>可用积分 520（示例）<a href="TopUp.dc.html" style="color:#fff;margin-left:20px">充值</a><a href="Plaza.dc.html" style="color:#fff;margin-left:20px">悬赏广场</a></span></header>
+  <div style="display:flex;gap:48px;padding:32px 56px">
+    <main style="flex:1;display:flex;flex-direction:column;gap:18px">
+      <h1 style="margin:0;font-size:28px">发起悬赏核实</h1>
+      <div style="color:#5b6873">关联说法：本市本周末全城停水 48 小时</div>
+      <label>你想查清什么<input value="{{q}}" onChange="{{setQ}}" placeholder="例如：停水的具体范围和时间是什么？" style="height:44px"></label>
+      <label>验收标准<textarea placeholder="例如：需要供水单位的公告或热线记录，附原始链接" style="height:96px"></textarea></label>
+      <div style="font-weight:700">谁来核实</div>
+      <div style="display:flex;gap:12px"><sc-for list="{{who}}" as="w"><button onClick="{{w.pick}}" style="{{w.style}}"><b>{{w.label}}</b><br>{{w.hint}}</button></sc-for></div>
+      <div style="display:flex;gap:16px">
+        <label style="flex:1">悬赏积分<input type="number" value="{{points}}" onChange="{{setP}}" style="height:44px"></label>
+        <label style="flex:1">截止时间<input type="date" style="height:44px"></label>
+      </div>
+      <label style="flex-direction:row;align-items:center;min-height:44px;font-weight:400"><input type="checkbox" checked="{{agree}}" onChange="{{setA}}">不涉及人肉搜索或他人隐私，遵守<a href="Rules.dc.html">社区规则</a></label>
+      <button onClick="{{submit}}" style="height:48px;border:0;border-radius:8px;background:#17324d;color:#fff;font-weight:700">冻结 {{points}} 积分并发布（另收 1 积分发布费）</button>
+      <div style="color:{{msgColor}};font-weight:700">{{msg}}</div>
+    </main>
+    <aside style="width:340px;background:#eef4f8;border-radius:10px;padding:20px;align-self:flex-start;display:flex;flex-direction:column;gap:12px">
+      <b>发布之后</b>
+      <div>1. 接单人提交证据</div>
+      <div>2. AI 初审</div>
+      <div>3. 你验收；超时未处理则自动通过</div>
+      <div>4. 有异议进入仲裁</div>
+      <div>每次发布收 1 积分发布费，无论悬赏结果如何都不退还。</div>
+      <div>无人能证实时退还悬赏积分；有实质调查的接单人可分得一小部分。</div>
+      <div>结论和关键来源立即公开，完整报告 30 天后公开。</div>
+    </aside>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":960}}'>
+class Component extends DCLogic {
+  constructor(props){ super(props); this.state={q:'',points:200,by:'human',agree:false,msg:'',ok:false}; }
+  renderVals(){
+    const s=this.state;
+    const set=(k,v)=>this.setState({[k]:v,msg:''});
+    const submit=()=>{
+      const n=Number(s.points);
+      const err=!s.q.trim()?'请填写想查清的问题':!(Number.isInteger(n)&&n>0)?'悬赏积分需为正整数':n+1>520?'积分不足（悬赏积分加 1 积分发布费）':!s.agree?'请先勾选社区规章':'';
+      this.setState({ok:!err,msg:err||'已发布，状态：待接单'});
+    };
+    return {
+      q:s.q, points:s.points, agree:s.agree, msg:s.msg, msgColor:s.ok?'#1e6b45':'#a3342a', submit,
+      setQ:e=>set('q',e.target.value), setP:e=>set('points',e.target.value), setA:e=>set('agree',e.target.checked),
+      who:[['human','真人核实','适合需要实地或采访的问题'],['ai','UTrust AI','适合可公开检索的问题']].map(([id,label,hint])=>({label,hint,pick:()=>set('by',id),
+        style:'flex:1;text-align:left;padding:10px 14px;border-radius:8px;border:2px solid '+(s.by===id?'#17324d;background:#eef4f8':'#cfd8df;background:#fff')}))
+    };
+  }
+}
+</script>
+</body>
+</html>

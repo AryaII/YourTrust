@@ -426,8 +426,9 @@ const (
 
 // Defines values for MyVotesCredibility.
 const (
-	MyVotesCredibilityCredible    MyVotesCredibility = "credible"
-	MyVotesCredibilityNotCredible MyVotesCredibility = "not_credible"
+	MyVotesCredibilityCredible       MyVotesCredibility = "credible"
+	MyVotesCredibilityNotCredible    MyVotesCredibility = "not_credible"
+	MyVotesCredibilityPartlyCredible MyVotesCredibility = "partly_credible"
 )
 
 // Defines values for PenaltyRequestKind.
@@ -607,10 +608,11 @@ const (
 
 // Defines values for VoteRequestValue.
 const (
-	VoteRequestValueCredible    VoteRequestValue = "credible"
-	VoteRequestValueDislike     VoteRequestValue = "dislike"
-	VoteRequestValueLike        VoteRequestValue = "like"
-	VoteRequestValueNotCredible VoteRequestValue = "not_credible"
+	VoteRequestValueCredible       VoteRequestValue = "credible"
+	VoteRequestValueDislike        VoteRequestValue = "dislike"
+	VoteRequestValueLike           VoteRequestValue = "like"
+	VoteRequestValueNotCredible    VoteRequestValue = "not_credible"
+	VoteRequestValuePartlyCredible VoteRequestValue = "partly_credible"
 )
 
 // Defines values for AdminListBountiesParamsStatus.
@@ -1269,7 +1271,7 @@ type ClaimRef struct {
 	Title string `json:"title"`
 }
 
-// ClaimStats Only returned to a user who has already voted credibility (spec 8.1). participant_count is the number of people who cast any vote on the claim (a like or a credibility vote) and the like percentage is like_count divided by participant_count (CI-C-002)
+// ClaimStats Only returned to a user who has already voted credibility (spec 8.1). participant_count is the number of people who cast any vote on the claim. The like bar is like_count / (like_count + dislike_count) (CI-O-002, which replaces the participant_count rule of CI-C-002); the credibility bar is described at partly_credible_count.
 type ClaimStats struct {
 	CredibleCount int `json:"credible_count"`
 
@@ -1278,6 +1280,9 @@ type ClaimStats struct {
 	LikeCount        int  `json:"like_count"`
 	NotCredibleCount int  `json:"not_credible_count"`
 	ParticipantCount int  `json:"participant_count"`
+
+	// PartlyCredibleCount Number of partly_credible votes (CI-O-003). The credibility bar has three parts: each count divided by the sum of the three counts, 0 % each when the sum is 0.
+	PartlyCredibleCount *int `json:"partly_credible_count,omitempty"`
 }
 
 // ClaimSummary defines model for ClaimSummary.
@@ -2208,7 +2213,7 @@ type VersionRequest struct {
 	Version int `json:"version"`
 }
 
-// VoteRequest kind like takes value like or dislike; kind credibility takes credible or not_credible. A second vote of the same kind replaces the first (like to dislike and back).
+// VoteRequest kind like takes value like or dislike; kind credibility takes credible, partly_credible or not_credible (CI-O-003). A second vote of the same kind replaces the first.
 type VoteRequest struct {
 	Kind  VoteRequestKind  `json:"kind"`
 	Value VoteRequestValue `json:"value"`

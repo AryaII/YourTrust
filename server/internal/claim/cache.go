@@ -53,6 +53,20 @@ type pageEntry struct {
 	SourcesCount    int               `json:"sources_count"`
 }
 
+// decodePage reads a cached claim page. An entry written before CI-O-002 has no stats.dislike_count: it counts as
+// unreadable, so the page is rebuilt from PostgreSQL (with the real count, not a guessed 0) instead of being served
+// without the field for up to pageTTL after a deploy.
+func decodePage(raw string) (pageEntry, bool) {
+	var e pageEntry
+	if json.Unmarshal([]byte(raw), &e) != nil {
+		return pageEntry{}, false
+	}
+	if !e.Missing && e.Stats.DislikeCount == nil {
+		return pageEntry{}, false
+	}
+	return e, true
+}
+
 // CacheStats counts how the claim-page cache answered, since the process started (hit rate = Hits / (Hits+Misses)).
 // Loads ≤ Misses: concurrent misses of one entry share one load.
 type CacheStats struct {
@@ -93,8 +107,7 @@ func (s *Service) page(ctx context.Context, claimID string) (pageEntry, error) {
 				gen = g
 			}
 			if raw, ok := vals[0].(string); ok {
-				var e pageEntry
-				if json.Unmarshal([]byte(raw), &e) == nil {
+				if e, ok := decodePage(raw); ok {
 					s.counters.hits.Add(1)
 					return e, nil
 				}
@@ -178,6 +191,9 @@ func (s *Service) loadPage(ctx context.Context, claimID string) (pageEntry, erro
 			HotScore: row.HotScore, LastActivityAt: row.LastActivityAt, CreatedAt: row.CreatedAt,
 		})
 		e.Claim.VoteCount = stats.LikeCount + stats.CredibleCount + stats.NotCredibleCount
+		if stats.DislikeCount != nil { // every vote row counts, a dislike too (CI-O-002), as claims.vote_count of the hot job
+			e.Claim.VoteCount += *stats.DislikeCount
+		}
 		e.Claim.CommentCount = int(comments)
 		e.Claim.EvidenceCount = int(evidences)
 		e.CreatorID, e.CreatorNickname = row.CreatorID, nick

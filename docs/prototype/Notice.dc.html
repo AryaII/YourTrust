@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>通知中心</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&amp;display=swap">
+<style>body{margin:0}button{font-family:inherit;cursor:pointer}a{color:#17557f}</style>
+</helmet>
+<div style="width:1280px;height:900px;background:#fff;color:#17232e;font:14px/1.6 'Noto Sans SC',sans-serif;overflow:hidden">
+  <header style="height:56px;display:flex;align-items:center;justify-content:space-between;padding:0 56px;background:#17324d;color:#fff"><b style="font-size:18px">有据 YourTrust</b><a href="Profile.dc.html" style="color:#fff">返回个人主页</a></header>
+  <div style="padding:24px 56px;display:flex;flex-direction:column;gap:14px;max-width:900px">
+    <div style="display:flex;align-items:center;gap:16px"><h1 style="margin:0;font-size:28px;flex:1">通知中心</h1><span role="status">{{unreadText}}</span><button onClick="{{readAll}}" style="height:44px;padding:0 18px;border:1px solid #17324d;border-radius:8px;background:#fff;color:#17324d">全部标为已读</button></div>
+    <div style="display:flex;gap:8px"><sc-for list="{{filters}}" as="f"><button onClick="{{f.pick}}" style="{{f.style}}">{{f.label}}</button></sc-for></div>
+    <div style="display:flex;flex-direction:column">
+      <sc-for list="{{items}}" as="n">
+        <div style="display:flex;gap:12px;padding:12px 0;border-bottom:1px solid #dfe5ea">
+          <span style="{{n.dot}}"></span>
+          <div style="flex:1"><div><span style="color:#5b6873">{{n.type}} · {{n.time}}</span></div><div style="{{n.titleStyle}}">{{n.title}}</div><div>{{n.body}}</div><a href="{{n.href}}" onClick="{{n.read}}">{{n.cta}}</a></div>
+        </div>
+      </sc-for>
+      <div style="color:#5b6873;padding:12px 0">{{empty}}</div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props){
+    super(props);
+    this.state={filter:'all',list:[
+      {id:7,type:'仲裁',time:'今天 09:30',title:'你被指派为仲裁员',body:'案件 X1「停水的具体范围和时间是什么？」，请在 40 小时内裁决。',href:'ArbitrationPanel.dc.html',cta:'去仲裁员工作台',unread:true},
+      {id:1,type:'仲裁',time:'今天 09:10',title:'你的案件请你陈述',body:'「停水的具体范围和时间是什么？」接单人申请仲裁，请在 36 小时内提交陈述。',href:'Arbitration.dc.html',cta:'去仲裁页',unread:true},
+      {id:2,type:'悬赏',time:'今天 08:40',title:'你的悬赏进入待验收',body:'UTrust AI 提交了证据并通过 AI 初审，48 小时内未验收将自动通过。',href:'Detail.dc.html',cta:'去验收',unread:true},
+      {id:3,type:'审核',time:'昨天 20:11',title:'举报已完成 AI 初筛',body:'你举报的评论被判为“疑似泄露隐私”，已转人工审核。',href:'Moderation.dc.html',cta:'查看进度',unread:true},
+      {id:4,type:'认证',time:'昨天 15:30',title:'认证需要补充材料',body:'媒体从业认证：审核员要求补充在职证明。',href:'Certify.dc.html',cta:'去补充',unread:false},
+      {id:5,type:'评价',time:'12 月 11 日',title:'请评价这次核实服务',body:'悬赏「路段封闭通知是否属实？」已结算，评价会计入对方服务评分。',href:'Profile.dc.html',cta:'去评价',unread:false},
+      {id:6,type:'系统',time:'12 月 10 日',title:'说法有了新定论',body:'你关注的「某路段将封闭一周」进入定论：不实。',href:'Claim.dc.html',cta:'查看说法',unread:false}]};
+  }
+  renderVals(){
+    const s=this.state;
+    const unread=s.list.filter(n=>n.unread).length;
+    const shown=s.filter==='unread'?s.list.filter(n=>n.unread):s.list;
+    const mark=id=>()=>this.setState({list:s.list.map(n=>n.id===id?{...n,unread:false}:n)});
+    return {
+      unreadText:unread?unread+' 条未读':'没有未读消息',
+      readAll:()=>this.setState({list:s.list.map(n=>({...n,unread:false}))}),
+      filters:[['all','全部'],['unread','未读']].map(([id,l])=>({label:l,pick:()=>this.setState({filter:id}),
+        style:'min-height:44px;padding:0 18px;border-radius:8px;border:1px solid #17324d;'+(s.filter===id?'background:#17324d;color:#fff':'background:#fff;color:#17324d')})),
+      items:shown.map(n=>({...n,read:mark(n.id),
+        dot:'flex:none;margin-top:8px;width:10px;height:10px;border-radius:50%;background:'+(n.unread?'#d93025':'transparent'),
+        titleStyle:'font-size:16px;font-weight:'+(n.unread?'700':'500')})),
+      empty:shown.length?'':'没有未读消息'
+    };
+  }
+}
+</script>
+</body>
+</html>

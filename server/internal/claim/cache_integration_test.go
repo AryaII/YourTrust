@@ -114,8 +114,8 @@ func TestNfrCache_GuestHitNeedsNoPostgreSQL_Integration(t *testing.T) {
 	d3, err := e.svc.Detail(ctx, Viewer{LoggedIn: true, UserID: creator, Kind: "human"}, c)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), e.svc.PageStats().Hits)
-	require.Equal(t, &oapi.ClaimStats{LikeCount: 1, ParticipantCount: 1}, d3.Stats)
-	require.Equal(t, &oapi.MyVotes{}, d3.MyVotes)
+	require.Equal(t, wantStats(oapi.ClaimStats{LikeCount: 1, ParticipantCount: 1}), d3.Stats)
+	require.Equal(t, wantVotes(oapi.MyVotes{}), d3.MyVotes)
 	require.Equal(t, []string{ActionVote, ActionComment, ActionAddEvidence, ActionCreateBounty}, *d3.AllowedActions)
 }
 
@@ -282,7 +282,7 @@ func TestNfrCache_E35_RedisDownClaimPage_Integration(t *testing.T) {
 				d, err := e.svc.Detail(context.Background(), Viewer{LoggedIn: true, UserID: creator, Kind: "human"}, c)
 				require.NoError(t, err)
 				require.Less(t, time.Since(start), time.Second)
-				require.Equal(t, &oapi.ClaimStats{LikeCount: 1, ParticipantCount: 1}, d.Stats)
+				require.Equal(t, wantStats(oapi.ClaimStats{LikeCount: 1, ParticipantCount: 1}), d.Stats)
 				require.Equal(t, 1, d.Claim.VoteCount)
 			}
 			require.Equal(t, CacheStats{Misses: 2, Loads: 2}, e.svc.PageStats(), "every read went to PostgreSQL")

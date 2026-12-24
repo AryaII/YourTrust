@@ -312,6 +312,14 @@ To add an entry, put it **directly above your own marker line** (`<!-- new entri
 **负责人决定（中文）。** 日期：2026-12-24。同意，按建议做。迁移 0008 放宽 `ck_votes_value`；`ClaimStats.dislike_count` 和 `MyVotes.dislike` 是新增字段；`removeLike` 删除喜欢或不喜欢；`participant_count` 不变（仍是投过任何票的人数）。创建者可以投不喜欢，规则和喜欢相同。PRD 文字在下次修订时改（`docs/deferred.md` 第 19 条）。服务端由 a2 做，页面由 a4 做。
 **Owner decision (English).** 2026-12-24. Agreed as proposed. Migration 0008 widens `ck_votes_value`; `ClaimStats.dislike_count` and `MyVotes.dislike` are new fields; `removeLike` removes a like or a dislike; `participant_count` is unchanged (people who cast any vote). The creator may dislike, under the same rule as like. The PRD wording changes at the next revision (`docs/deferred.md` row 19). Server by a2, pages by a4.
 
+### CI-O-003 | decided | owner | `api/openapi.yaml` (`VoteRequest`, `MyVotes`, `ClaimStats`), `db/migrations/0009`, `docs/prototype/`, PRD FR-CL-3、FR-CL-4
+**问题（中文）。** 联调时负责人发现两件事。(1) 设计原型里可信度是三档（可信、部分可信、不可信），契约和网站是两档。(2) 网站和插件的页面和原型长得不一样：原型只存在于设计工具里，仓库里没有，agent 读不到，只能按 PRD 的文字和契约自己设计。
+**建议（中文）。** (1) 可信度改为三档，新增取值 `partly_credible`。(2) 把原型的源码副本放进 `docs/prototype/`，页面以它为准；页面类 PR 把改动页面的截图提交到 `docs/screens/`，负责人据此对照原型。
+**Problem (English).** Two findings of the owner during integration. (1) The design prototype has three credibility levels (credible, partly credible, not credible); the contract and the site have two. (2) The pages of the site and of the extension do not look like the prototype: it lived only in the design tool, not in the repository, so agents could not read it and designed from the PRD text and the contract.
+**Proposal (English).** (1) Three credibility levels, new value `partly_credible`. (2) A copy of the prototype source in `docs/prototype/`, which pages follow; a PR that changes a page commits screenshots of the changed pages to `docs/screens/`, which the owner compares with the prototype.
+**负责人决定（中文）。** 日期：2026-12-24。(1) 同意三档。迁移 0009 放宽 `ck_votes_value`；`ClaimStats.partly_credible_count` 是新增字段；可信度条分三段，每段 = 该档票数 ÷ 三档票数之和。“投了可信度票才能看统计和 AI 总结”不变，三档中任何一档都算投过。评审、定论、热度的规则都不读可信度票的取值，不受影响。(2) 同意。原型和契约不一致时以契约为准，并登记 `CI-*`。
+**Owner decision (English).** 2026-12-24. (1) Three levels, agreed. Migration 0009 widens `ck_votes_value`; `ClaimStats.partly_credible_count` is a new field; the credibility bar has three parts, each = that count ÷ the sum of the three counts. "Statistics and the AI summary only after a credibility vote" is unchanged, and any of the three values counts as having voted. Review, verdict and hot score do not read the value of a credibility vote and are not affected. (2) Agreed. Where the prototype and the contract disagree the contract wins, and a `CI-*` entry is opened.
+
 <!-- new entries of the owner go above this line -->
 
 ## Entries - agent A, a1 (CI-A-nnn)

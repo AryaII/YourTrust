@@ -22,6 +22,8 @@ import (
 const (
 	KindLike        = "like"
 	KindCredibility = "credibility"
+	ValueLike       = "like"    // of kind like
+	ValueDislike    = "dislike" // of kind like (CI-O-002, migration 0008)
 )
 
 // TopicClaim is the topic of vote.cast (events/topics.yaml).
@@ -43,11 +45,11 @@ type Request struct {
 
 // validValues maps each kind to its values (ck_votes_value).
 var validValues = map[string]map[string]bool{
-	KindLike:        {"like": true},
+	KindLike:        {ValueLike: true, ValueDislike: true}, // each replaces the other (CI-O-002)
 	KindCredibility: {"credible": true, "not_credible": true},
 }
 
-// ParseRequest validates a castVote body (VoteRequest: like → like; credibility → credible | not_credible).
+// ParseRequest validates a castVote body (VoteRequest: like → like | dislike; credibility → credible | not_credible).
 func ParseRequest(body []byte) (Request, error) {
 	obj, ok := jsonx.Object(body)
 	if !ok {
@@ -60,7 +62,7 @@ func ParseRequest(body []byte) (Request, error) {
 	}
 	value, ok := jsonx.String(obj["value"])
 	if !ok || !values[value] {
-		msg := "喜欢的取值须为 like"
+		msg := "喜爱度的取值须为 like 或 dislike"
 		if kind == KindCredibility {
 			msg = "可信度的取值须为 credible 或 not_credible"
 		}
@@ -140,8 +142,9 @@ func (s *Service) Cast(ctx context.Context, tx pgx.Tx, claimID, userID string, r
 	return s.Reader.Mine(ctx, tx, claimID, userID)
 }
 
-// RemoveLike deletes userID's like in tx (deleting nothing is not an error) and returns the caller's votes. The
-// contract lists no CLAIM_FOLDED for removeLike, so a like on a folded claim can still be withdrawn (CI-B-003).
+// RemoveLike deletes userID's vote of kind like in tx, a like or a dislike (CI-O-002; deleting nothing is not an
+// error), and returns the caller's votes. The contract lists no CLAIM_FOLDED for removeLike, so a like or a dislike
+// on a folded claim can still be withdrawn (CI-B-003).
 func (s *Service) RemoveLike(ctx context.Context, tx pgx.Tx, claimID, userID string) (oapi.MyVotes, error) {
 	if _, err := s.claim(ctx, tx, claimID, false); err != nil {
 		return oapi.MyVotes{}, err
