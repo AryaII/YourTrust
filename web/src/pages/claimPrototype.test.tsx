@@ -155,7 +155,7 @@ describe('FR-CL-6 tipping evidence on the claim page', { timeout: 20_000 }, () =
     const m = signedIn(
       claimPage(detail({ allowed_actions: ALL }), {
         [WALLET]: [() => json(200, wallet(100)), () => json(200, wallet(5))],
-        [TIP]: () => apiError(422, 'INSUFFICIENT_BALANCE', '积分不足'),
+        [TIP]: () => apiError(409, 'INSUFFICIENT_BALANCE', '积分不足'),
       }),
     );
     renderApp(PATH);
@@ -182,14 +182,14 @@ describe('FR-CL-6 tipping evidence on the claim page', { timeout: 20_000 }, () =
     expect(within(box).getByTestId('tip-row')).toBeInTheDocument();
   });
 
-  it('a retry after a network error reuses the Idempotency-Key; another amount gets a new one', async () => {
+  it('after a network error the amount is locked, so changing it and back cannot tip twice; the retry reuses the key', async () => {
     const m = signedIn(
       claimPage(detail({ allowed_actions: ALL }), {
         [WALLET]: () => json(200, wallet(500)),
         [TIP]: [
           () => Promise.reject(new TypeError('Failed to fetch')),
-          () => Promise.reject(new TypeError('Failed to fetch')),
-          () => json(201, { tip_id: '01HZ8K3M5Q7R9T1V3X5Z7B9T02', amount: 10, available_after: 490 }),
+          () => json(201, { tip_id: '01HZ8K3M5Q7R9T1V3X5Z7B9T02', amount: 20, available_after: 480 }),
+          () => json(201, { tip_id: '01HZ8K3M5Q7R9T1V3X5Z7B9T03', amount: 10, available_after: 470 }),
         ],
       }),
     );
@@ -197,18 +197,80 @@ describe('FR-CL-6 tipping evidence on the claim page', { timeout: 20_000 }, () =
     const { box, row } = await openTipRow();
     await within(row).findByText(/可用积分 500。/);
     fireEvent.click(confirmButton(row));
-    expect(await within(box).findByTestId('tip-note')).toHaveTextContent('网络连接失败');
-    fireEvent.click(confirmButton(row));
-    await waitFor(() => expect(m.to('POST', `/api/v1/evidences/${THEIRS.id}/tips`)).toHaveLength(2));
+    expect(await within(box).findByTestId('tip-note')).toHaveTextContent(
+      '网络连接失败，请检查网络后重试。上次结果未知，请再次确认（不会重复打赏）',
+    );
+    // The review's case: 20 failed (perhaps committed); 10, then 20 again would have made a new key.
+    expect(within(row).getByRole('button', { name: '10' })).toBeDisabled();
+    expect(within(row).getByRole('button', { name: '50' })).toBeDisabled();
     fireEvent.click(within(row).getByRole('button', { name: '10' }));
-    await waitFor(() => expect(within(row).getByRole('button', { name: '10' })).not.toBeDisabled());
-    fireEvent.click(confirmButton(row));
+    expect(confirmButton(row)).toHaveTextContent('确认打赏 20 积分');
+    // Closing and opening the row keeps the lock.
+    fireEvent.click(within(box).getByRole('button', { name: /^打\s*赏$/ }));
+    fireEvent.click(within(box).getByRole('button', { name: /^打\s*赏$/ }));
+    const again = await within(box).findByTestId('tip-row');
+    expect(within(again).getByRole('button', { name: '10' })).toBeDisabled();
+    fireEvent.click(confirmButton(again));
+    expect(await within(box).findByTestId('tip-note')).toHaveTextContent('已打赏 20 积分');
+    // A settled tip unlocks: the next one, 10, is a new intent with a new key.
+    fireEvent.click(within(box).getByRole('button', { name: /^打\s*赏$/ }));
+    const next = await within(box).findByTestId('tip-row');
+    fireEvent.click(within(next).getByRole('button', { name: '10' }));
+    fireEvent.click(confirmButton(next));
     expect(await within(box).findByTestId('tip-note')).toHaveTextContent('已打赏 10 积分');
     const sent = m.to('POST', `/api/v1/evidences/${THEIRS.id}/tips`);
     const keys = sent.map((c) => c.headers.get('Idempotency-Key'));
     expect(sent.map((c) => c.body)).toEqual([{ amount: 20 }, { amount: 20 }, { amount: 10 }]);
     expect(keys[1]).toBe(keys[0]);
     expect(keys[2]).not.toBe(keys[0]);
+  });
+
+  it('a 5xx locks the amount as a network error does; a 4xx unlocks it (the server refused, nothing moved)', async () => {
+    const m = signedIn(
+      claimPage(detail({ allowed_actions: ALL }), {
+        [WALLET]: () => json(200, wallet(500)),
+        [TIP]: [
+          () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用，请稍后再试'),
+          () => apiError(429, 'RATE_LIMITED', '请求过于频繁，请稍后再试'),
+        ],
+      }),
+    );
+    renderApp(PATH);
+    const { box, row } = await openTipRow();
+    await within(row).findByText(/可用积分 500。/);
+    fireEvent.click(confirmButton(row));
+    expect(await within(box).findByTestId('tip-note')).toHaveTextContent('上次结果未知');
+    expect(within(row).getByRole('button', { name: '50' })).toBeDisabled();
+    fireEvent.click(confirmButton(row));
+    await waitFor(() => expect(within(box).getByTestId('tip-note')).toHaveTextContent('请求过于频繁'));
+    expect(within(row).getByRole('button', { name: '50' })).not.toBeDisabled();
+    const keys = m
+      .to('POST', `/api/v1/evidences/${THEIRS.id}/tips`)
+      .map((c) => c.headers.get('Idempotency-Key'));
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it('a stale cached balance never blocks a tip: the local check waits for the fresh read', async () => {
+    const read = deferred<Response>();
+    const m = signedIn(
+      claimPage(detail({ allowed_actions: ALL }), {
+        [WALLET]: [() => json(200, wallet(5)), () => read.promise],
+        [TIP]: () => json(201, { tip_id: '01HZ8K3M5Q7R9T1V3X5Z7B9T04', amount: 20, available_after: 480 }),
+      }),
+    );
+    renderApp(PATH);
+    // Open, see the old balance 5, close: the cache now holds 5.
+    const { box, row } = await openTipRow();
+    await within(row).findByText(/可用积分 5。/);
+    fireEvent.click(within(box).getByRole('button', { name: /^打\s*赏$/ }));
+    // Reopen: the fresh read (500) is still on its way; confirming now must not say 「积分不足」.
+    fireEvent.click(within(box).getByRole('button', { name: /^打\s*赏$/ }));
+    const again = await within(box).findByTestId('tip-row');
+    fireEvent.click(confirmButton(again));
+    expect(await within(box).findByTestId('tip-note')).toHaveTextContent('已打赏 20 积分');
+    expect(m.to('POST', `/api/v1/evidences/${THEIRS.id}/tips`)).toHaveLength(1);
+    read.resolve(json(200, wallet(480)));
   });
 
   it('E33 a double click is one request; the amounts are disabled until the answer', async () => {
@@ -330,6 +392,28 @@ describe('FR-CL-3 claim page as in the prototype: title band and 悬赏核实 bo
     const card = await screen.findByTestId('bounty-card');
     expect(await within(card).findByText('这条说法有 1 个悬赏')).toBeInTheDocument();
     expect(within(card).getByRole('link', { name: '查看悬赏' })).toBeInTheDocument();
+  });
+
+  it('the author of a folded claim who liked it: no empty 你觉得它是真的吗？ section, the statistics and the like to withdraw', async () => {
+    signedIn(
+      claimPage(
+        detail({
+          claim: claim(1, { id: CLAIM_ID, status: 'folded' }),
+          creator: { id: USER.id, nickname: USER.nickname },
+          stats: { credible_count: 2, not_credible_count: 1, like_count: 1, participant_count: 3 },
+          my_votes: { like: true, credibility: null },
+          allowed_actions: [],
+        }),
+      ),
+    );
+    renderApp(PATH);
+    await screen.findByTestId('user-entry');
+    expect(await screen.findByTestId('vote-stats')).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId('like-column')).getByRole('button', { name: /^喜\s*欢$/ }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('credibility-column')).toBeNull();
+    expect(screen.queryByText('你觉得它是真的吗？')).toBeNull();
   });
 
   it('the creator has no vote hint (they cannot vote credibility)', async () => {

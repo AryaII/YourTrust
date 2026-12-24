@@ -112,7 +112,7 @@ the telemetry enum has no evidence trigger, CI-C-003). Every POST carries an `Id
   The row opens with 10 / 20 / 50 (20 chosen), 「确认打赏 N 积分」 and 「可用积分 N。积分直接转给对方，不影响信誉分，打赏
   后不可撤回。」; the wallet is read only when the row opens. More than the available points: 「积分不足，还差 N 积分」 and
   nothing is sent; a server `INSUFFICIENT_BALANCE` re-reads the wallet. The same evidence and amount keep their
-  `Idempotency-Key` until success; a double click is one request. The author never sees 「打赏」 on their own evidence
+  `Idempotency-Key` until success; after a result that is unknown (network error or 5xx) the amount is locked until a retry settles it (「上次结果未知，请再次确认（不会重复打赏）」), so changing it and back cannot tip twice; a 4xx unlocks it. The local balance check uses only a finished fresh read. A double click is one request. The author never sees 「打赏」 on their own evidence
   (the server says 403); a guest gets the login prompt (trigger `other`, no `tip` value in the telemetry enum). After
   a tip the evidence list and the wallet are read again.
 - `BountyCard` (`getBounty`): the prototype's 「悬赏核实」 box. A signed-in reader sees the first of

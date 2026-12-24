@@ -273,7 +273,7 @@ export function VotePanel({ claimId, detail }: { claimId: string; detail: ClaimD
   const credibilityButtons = canVote && !creator && !unlikeOnly;
 
   const row = { display: 'flex', gap: 8 } as const;
-  const showCredibility = canVote && (credibilityButtons || creator || (unlikeOnly && !stats));
+  const showCredibility = credibilityButtons || (canVote && creator && !unlikeOnly) || (unlikeOnly && !stats);
 
   return (
     <div data-testid="vote-panel" style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>

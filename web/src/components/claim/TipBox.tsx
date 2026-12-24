@@ -9,10 +9,13 @@ import { useRequireLogin, useSession } from '../../auth/useSession';
 import { useIntentKey } from '../../lib/intentKey';
 
 type Evidence = components['schemas']['Evidence'];
+type Wallet = components['schemas']['Wallet'];
 
 /** The amounts the prototype offers (`Claim.dc.html`), all within `TipRequest.amount` (1 to 1000). */
 const TIP_AMOUNTS = [10, 20, 50] as const;
 const TIP_DEFAULT = 20;
+/** Said after a tip whose result is unknown: the amount is locked, so a retry reuses the key and cannot tip twice. */
+const UNKNOWN = '上次结果未知，请再次确认（不会重复打赏）';
 
 /**
  * 「打赏」 on one evidence item (FR-CL-6), laid out as in the prototype: the button, 「已收到打赏 N 积分」
@@ -24,7 +27,9 @@ const TIP_DEFAULT = 20;
  * login prompt (trigger `other`: the telemetry schema has no `tip` trigger). The balance is read only when the
  * row is opened; when it is below the amount nothing is sent and the row says how many points are missing. The
  * same evidence and amount keep the same `Idempotency-Key` until the tip succeeds, so a retry after a network
- * error never tips twice; a second click while a request is in flight sends nothing.
+ * error never tips twice. After a result that is unknown (network error or 5xx) the amount is locked until a
+ * retry settles it, so changing the amount and back cannot make a new key and tip twice; a 4xx unlocks it. A second
+ * click while a request is in flight sends nothing. The local balance check uses only a finished fresh read.
  */
 export function TipBox({ claimId, evidence }: { claimId: string; evidence: Evidence }) {
   const { status, user } = useSession();
@@ -36,6 +41,8 @@ export function TipBox({ claimId, evidence }: { claimId: string; evidence: Evide
   const [amount, setAmount] = useState<number>(TIP_DEFAULT);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  /** The amount of a tip whose result is unknown (network error or 5xx), or null. */
+  const [uncertain, setUncertain] = useState<number | null>(null);
   const inFlight = useRef(false);
 
   const wallet = useQuery({
@@ -54,11 +61,14 @@ export function TipBox({ claimId, evidence }: { claimId: string; evidence: Evide
   if (own) return <div>{received}</div>;
 
   const available = wallet.data?.available;
+  // A balance read before this row opened may be stale: check locally only against a finished fresh read.
+  const freshAvailable = wallet.isSuccess && !wallet.isFetching ? available : undefined;
+  const locked = uncertain !== null;
 
   const confirm = async () => {
     if (inFlight.current) return;
-    if (available !== undefined && amount > available) {
-      setNote({ ok: false, text: `积分不足，还差 ${amount - available} 积分` });
+    if (!locked && freshAvailable !== undefined && amount > freshAvailable) {
+      setNote({ ok: false, text: `积分不足，还差 ${amount - freshAvailable} 积分` });
       return;
     }
     inFlight.current = true;
@@ -75,17 +85,31 @@ export function TipBox({ claimId, evidence }: { claimId: string; evidence: Evide
       });
       if (data) {
         keys.done();
+        setUncertain(null);
         setOpen(false);
         setNote({ ok: true, text: `已打赏 ${data.amount} 积分给 ${evidence.author.nickname}` });
+        qc.setQueryData<Wallet>(['wallet'], (old) =>
+          old ? { ...old, available: data.available_after } : old,
+        );
         void qc.invalidateQueries({ queryKey: ['claims', claimId, 'evidences'] });
         void qc.invalidateQueries({ queryKey: ['wallet'] });
         return;
       }
       const e = toUiError(error, response);
+      // A 5xx may have committed the tip: keep the amount (and so the key) until a retry settles it.
+      if ((e.status ?? 500) >= 500) {
+        setUncertain(amount);
+        setNote({ ok: false, text: `${errorText(e)}。${UNKNOWN}` });
+        return;
+      }
+      // A 4xx was refused without effect: the amount may change again.
+      keys.done();
+      setUncertain(null);
       if (e.code === 'INSUFFICIENT_BALANCE') void wallet.refetch();
       setNote({ ok: false, text: errorText(e) });
     } catch {
-      setNote({ ok: false, text: networkError().message });
+      setUncertain(amount);
+      setNote({ ok: false, text: `${networkError().message}。${UNKNOWN}` });
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -128,7 +152,7 @@ export function TipBox({ claimId, evidence }: { claimId: string; evidence: Evide
                 key={a}
                 type={amount === a ? 'primary' : 'default'}
                 aria-pressed={amount === a}
-                disabled={busy}
+                disabled={busy || (locked && a !== uncertain)}
                 onClick={() => {
                   setAmount(a);
                   setNote(null);

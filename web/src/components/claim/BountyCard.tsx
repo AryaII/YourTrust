@@ -14,7 +14,7 @@ import { BountyEntry } from './BountyEntry';
  * token) and shown as 「悬赏核实 · N 积分」, its acceptance criteria (the question the taker answers) and its
  * status. A guest sees how many bounties there are and a link (the bounty page asks for login). Below it,
  * 「发悬赏」 when the server allows it (FR-BT-1). The prototype's 「追加悬赏」 (adding points to a bounty) has no
- * operation in the contract (CI-C-008 (5)), so it is not offered. Nothing is shown when there is no bounty and
+ * operation in the contract (CI-C-008 (7)), so it is not offered. Nothing is shown when there is no bounty and
  * the reader may not publish one.
  */
 export function BountyCard({
