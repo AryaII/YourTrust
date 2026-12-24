@@ -16,6 +16,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/auth/authtest"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
+	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
@@ -70,6 +71,23 @@ func TestFR_CL_4_Dislike_Integration(t *testing.T) {
 		{"claim_id": c, "user_id": u2, "kind": "like", "removed": false},
 		{"claim_id": c, "user_id": u, "kind": "like", "removed": true}, // the second removal deleted nothing
 	}, h.events(c), "kind like for a dislike too, no value in the payload")
+}
+
+// TestFR_CL_4_DislikeIdempotency_Integration: a dislike replayed with its key returns the stored answer and writes
+// nothing; the same key with a like body is 422 IDEMPOTENCY_KEY_REUSED and the dislike stays.
+func TestFR_CL_4_DislikeIdempotency_Integration(t *testing.T) {
+	h := newHarness(t, opts{})
+	c, u := h.claim(false), h.user()
+	key := "dis-" + ids.NewULID()
+	require.Equal(t, wantVotes(oapi.MyVotes{Dislike: boolp(true)}), myVotes(t, h.cast(u, c, key, dislike)))
+	w := h.cast(u, c, key, dislike)
+	require.Equal(t, "true", w.Header().Get("Idempotent-Replayed"))
+	require.Equal(t, wantVotes(oapi.MyVotes{Dislike: boolp(true)}), myVotes(t, w))
+	w = h.cast(u, c, key, like)
+	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+	require.Equal(t, "IDEMPOTENCY_KEY_REUSED", errOf(t, w).Code)
+	require.Equal(t, wantStats(oapi.ClaimStats{DislikeCount: intp(1), ParticipantCount: 1}), h.stats(c))
+	require.Len(t, h.events(c), 1)
 }
 
 // TestFR_CL_4_E33_ConcurrentLikeDislike_Integration: 100 parallel castVote calls of one user that alternate between
