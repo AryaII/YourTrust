@@ -504,6 +504,44 @@ func TestFR_CL_2_SearchLatest_Integration(t *testing.T) {
 	require.Equal(t, []string{made[2], made[1], made[0]}, order, "this run's claims, newest first")
 }
 
+// TestFR_CL_2_SearchOptionalToken_Integration (CI-A-014 (1)): searchClaims is mounted with g.Optional(), like the
+// other guest-callable reads. No token → guest search; a valid token (also a banned account's: reads do not check
+// bans) → the same page; a token that is sent but bad → 401 UNAUTHENTICATED, never a silent guest view (CI-044).
+func TestFR_CL_2_SearchOptionalToken_Integration(t *testing.T) {
+	h := newHarness(t, 0, nil)
+	u := h.user()
+	m := marker()
+	w := h.create(u, "", map[string]any{"title": "关于令牌检查的说法 " + m, "domain": "other"})
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	var d oapi.ClaimDetail
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &d))
+	path := "/api/v1/claims?" + url.Values{"q": {m}}.Encode()
+
+	pageIDs := func(w *httptest.ResponseRecorder) []string {
+		t.Helper()
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		schemaCheck(t, "ClaimPage", w.Body.Bytes())
+		var p oapi.ClaimPage
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &p))
+		out := []string{}
+		for _, it := range p.Items {
+			out = append(out, it.Id)
+		}
+		return out
+	}
+	guest := pageIDs(h.get("", path))
+	require.Equal(t, []string{d.Claim.Id}, guest)
+	require.Equal(t, guest, pageIDs(h.get(u, path)), "a logged-in caller sees the guest result")
+	banned := h.user()
+	h.accts.Ban(banned)
+	require.Equal(t, guest, pageIDs(h.get(banned, path)), "reads do not check bans")
+
+	w = h.get("not-a-token", path)
+	require.Equal(t, http.StatusUnauthorized, w.Code, "a token that is sent is never ignored (CI-044)")
+	schemaCheck(t, "Error", w.Body.Bytes())
+	require.Equal(t, "UNAUTHENTICATED", errorOf(t, w).Code)
+}
+
 type failingSearcher struct{}
 
 func (failingSearcher) Search(context.Context, SearchQuery) (SearchResult, error) {
