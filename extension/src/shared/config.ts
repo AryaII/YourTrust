@@ -16,11 +16,6 @@ export const APP_VERSION = '0.1.0';
 export const webUrl = {
   claim: (id: string) => `${WEB_BASE_URL}/claims/${encodeURIComponent(id)}`,
   register: () => `${WEB_BASE_URL}/register`,
-  createClaim: (title: string, sourceUrl: string | null) => {
-    const q = new URLSearchParams();
-    if (title) q.set('title', title);
-    if (sourceUrl) q.set('source_url', sourceUrl);
-    const s = q.toString();
-    return `${WEB_BASE_URL}/claims/new${s ? `?${s}` : ''}`;
-  },
+  /** The website's bounty form for this claim (the claim page's 「发悬赏」). */
+  createBounty: (claimId: string) => `${WEB_BASE_URL}/bounties/new?claim_id=${encodeURIComponent(claimId)}`,
 };

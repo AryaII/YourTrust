@@ -414,7 +414,30 @@ const ext: ScreenCase[] = [
     app: 'ext',
     path: '/sidepanel.html',
     routes: { [LOOKUP]: { body: noneLookup({ result_type: 'exact', exact: EXT_EXACT }) }, ...extEvidences },
-    ready: '当前网址已关联的说法',
+    ready: '已匹配说法',
+    afterReady: '营养师小李',
+  },
+  {
+    // The prototype's 已匹配 after the vote: the AI summary, its [n] linked to the evidence items below.
+    file: 'ext-exact-voted',
+    app: 'ext',
+    path: '/sidepanel.html',
+    signedIn: true,
+    routes: {
+      [LOOKUP]: { body: noneLookup({ result_type: 'exact', exact: EXT_EXACT }) },
+      ...extEvidences,
+      [`GET /api/v1/claims/${CLAIM_ID}`]: {
+        body: detail({
+          my_votes: { like: true, dislike: false, credibility: 'partly_credible' },
+          ai_summary_available: true,
+          allowed_actions: ALL_CLAIM_ACTIONS,
+        }),
+      },
+      [`GET /api/v1/claims/${CLAIM_ID}/ai-summary`]:
+        claimRoutes(VOTED_DETAIL)[`GET /api/v1/claims/${CLAIM_ID}/ai-summary`]!,
+      'GET /api/v1/settings': { body: SETTINGS },
+    },
+    ready: 'AI 总结（只整理证据，不下结论）',
     afterReady: '营养师小李',
   },
   {
@@ -467,11 +490,26 @@ const ext: ScreenCase[] = [
     ready: '暂无说法',
   },
   {
+    // 「发起核实」 inside the panel, signed in: after the click the form becomes 「已创建说法」.
+    file: 'ext-none-created',
+    app: 'ext',
+    path: '/sidepanel.html',
+    signedIn: true,
+    routes: {
+      [LOOKUP]: { body: noneLookup() },
+      'POST /api/v1/claims': { status: 201, body: detail({ my_votes: { like: false, credibility: null } }) },
+      'GET /api/v1/settings': { body: SETTINGS },
+    },
+    ready: '要核实的说法',
+    act: (p) => p.getByRole('button', { name: '发起核实', exact: true }).click(),
+    afterReady: '已创建说法',
+  },
+  {
     file: 'ext-unverifiable',
     app: 'ext',
     path: '/sidepanel.html',
     routes: { [LOOKUP]: { body: noneLookup({ result_type: 'unverifiable', can_create: false }) } },
-    ready: '暂不核实',
+    ready: '这个页面暂不核实',
   },
   {
     file: 'ext-unsupported',
@@ -495,7 +533,7 @@ const ext: ScreenCase[] = [
       },
     },
     routes: {},
-    ready: '当前网站在不查询名单中，未读取页面，也未发起查询',
+    ready: '这个网站在你的不查询名单里',
   },
   {
     file: 'ext-error',
@@ -515,7 +553,8 @@ const ext: ScreenCase[] = [
     path: '/sidepanel.html',
     routes: { [LOOKUP]: { body: noneLookup() } },
     ready: '暂无说法',
-    act: (p) => p.getByRole('button', { name: '设置', exact: true }).click(),
+    // A bordered button now (prototype): Ant Design puts a space between its two characters.
+    act: (p) => p.getByRole('button', { name: /^设\s?置$/ }).click(),
     afterReady: '隐私设置',
   },
   {

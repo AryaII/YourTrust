@@ -2,52 +2,74 @@
 
 TypeScript · Vite · React 18 · Ant Design 5 (same theme as `web/`).
 
-| Path                               | What                                                                                                                                                                                                                     |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `public/manifest.json`             | MV3 manifest: side panel, module service worker, permissions `sidePanel activeTab scripting storage`, `host_permissions` only the API origin (CI-C-006)                                                                  |
-| `src/background/service-worker.ts` | stub: opens the side panel on toolbar click                                                                                                                                                                              |
-| `src/content/content-script.ts`    | **not** in the manifest; injected by the side panel when it opens (or on 重新查询), answers one message with `{url, title, snippet}`                                                                                     |
-| `src/content/readPage.ts`          | reads `location.href`, `document.title`, the first 500 characters of the page text (never logged)                                                                                                                        |
-| `src/shared/normalizeUrl.ts`       | URL normaliser + `url_hash` / `domain_hash` (`docs/conventions.md` §9, §1) — real code                                                                                                                                   |
-| `src/shared/config.ts`             | `VITE_API_BASE_URL` (default `http://localhost:4010`, the Prism mock) and `VITE_WEB_BASE_URL` (default `http://localhost:5173`), read at build time                                                                      |
-| `src/api/types.ts`                 | type-only import of `web/src/api/schema.d.ts` (one generated file for both clients)                                                                                                                                      |
-| `src/api/http.ts`                  | thin typed fetch client over the generated `paths`; error texts by `ErrorCode` (CI-C-006: `openapi-fetch` is not in this lock file)                                                                                      |
-| `src/auth/session.ts`              | login, rotating refresh (token in `chrome.storage.local`, access token in memory), logout, 401 handling                                                                                                                  |
-| `src/lookup/lookup.ts`             | FR-PL-1 request building (E23, E24, E25), 3 s limit (E13), 5 s reuse per tab in `chrome.storage.session`                                                                                                                 |
-| `src/settings/privacy.ts`          | FR-PL-4 settings store (guest copy and account copy, two keys), skip-list normalising and matching                                                                                                                       |
-| `src/lib/telemetry.ts`             | plugin events `panel_opened`, `lookup_result`, `lookup_bind_confirmed`, `login_prompted`; `anon_id` only for guests; never URL, title or snippet                                                                         |
-| `src/sidepanel/`                   | `App` (result states), `ClaimList` (cards, 「就是这条」), `CredibilityVote` (三档 vote, no numbers), `EvidenceList` (3 items, no vote numbers), `LoginDialog` (FR-AC-8 prompt + login), `deps` (wiring, `readActiveTab`) |
-| `../testdata/url_normalize.json`   | shared table of cases (rules + expected output + hashes); the Go server must pass the same file                                                                                                                          |
-| `scripts/check-build.mjs`          | post-build: manifest files exist, content script has no `import`/`export`, theme equals `web/src/theme.ts`                                                                                                               |
+| Path                               | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `public/manifest.json`             | MV3 manifest: side panel, module service worker, permissions `sidePanel activeTab scripting storage`, `host_permissions` only the API origin (CI-C-006)                                                                                                                                                                                                                                                                                                              |
+| `src/background/service-worker.ts` | stub: opens the side panel on toolbar click                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `src/content/content-script.ts`    | **not** in the manifest; injected by the side panel when it opens (or on 重新查询), answers one message with `{url, title, snippet}`                                                                                                                                                                                                                                                                                                                                 |
+| `src/content/readPage.ts`          | reads `location.href`, `document.title`, the first 500 characters of the page text (never logged)                                                                                                                                                                                                                                                                                                                                                                    |
+| `src/shared/normalizeUrl.ts`       | URL normaliser + `url_hash` / `domain_hash` (`docs/conventions.md` §9, §1) — real code                                                                                                                                                                                                                                                                                                                                                                               |
+| `src/shared/config.ts`             | `VITE_API_BASE_URL` (default `http://localhost:4010`, the Prism mock) and `VITE_WEB_BASE_URL` (default `http://localhost:5173`), read at build time                                                                                                                                                                                                                                                                                                                  |
+| `src/api/types.ts`                 | type-only import of `web/src/api/schema.d.ts` (one generated file for both clients)                                                                                                                                                                                                                                                                                                                                                                                  |
+| `src/api/http.ts`                  | thin typed fetch client over the generated `paths`; error texts by `ErrorCode` (CI-C-006: `openapi-fetch` is not in this lock file)                                                                                                                                                                                                                                                                                                                                  |
+| `src/auth/session.ts`              | login, rotating refresh (token in `chrome.storage.local`, access token in memory), logout, 401 handling                                                                                                                                                                                                                                                                                                                                                              |
+| `src/lookup/lookup.ts`             | FR-PL-1 request building (E23, E24, E25), 3 s limit (E13), 5 s reuse per tab in `chrome.storage.session`                                                                                                                                                                                                                                                                                                                                                             |
+| `src/settings/privacy.ts`          | FR-PL-4 settings store (guest copy and account copy, two keys), skip-list normalising and matching                                                                                                                                                                                                                                                                                                                                                                   |
+| `src/lib/telemetry.ts`             | plugin events `panel_opened`, `lookup_result`, `lookup_bind_confirmed`, `login_prompted`; `anon_id` only for guests; never URL, title or snippet                                                                                                                                                                                                                                                                                                                     |
+| `src/sidepanel/`                   | `App` (result states, prototype `Main.dc.html`), `ClaimList` (matched cards, candidate rows with 「就是这条」), `MatchedClaim` (an opened matched card), `VoteRows` (三档 vote and 喜欢/不喜欢, no numbers), `useAiSummary` + `AiSummaryBox` (summary after the vote, 503 retry, references), `EvidenceList` (3 items, numbered by the summary), `CreateClaimForm` (发起核实 in the panel), `LoginDialog` (FR-AC-8 prompt + login), `deps` (wiring, `readActiveTab`) |
+| `../testdata/url_normalize.json`   | shared table of cases (rules + expected output + hashes); the Go server must pass the same file                                                                                                                                                                                                                                                                                                                                                                      |
+| `scripts/check-build.mjs`          | post-build: manifest files exist, content script has no `import`/`export`, theme equals `web/src/theme.ts`                                                                                                                                                                                                                                                                                                                                                           |
 
 ## What the side panel does (FR-PL-1, FR-PL-2, FR-PL-5)
 
 Opening the panel from the toolbar icon is the user's action: the panel injects the content script into the active
 tab (activeTab), reads URL, title and a 500-character snippet, and calls `POST /api/v1/claims/lookup` once.
 
-| Result                      | Panel                                                                                                     |
-| --------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `exact`                     | 「当前网址已关联的说法」, at most 3 cards, the first one open with its evidence                           |
-| `related`                   | up to 5 candidates in rank order with 「标题相似」/「片段相似」 and 「就是这条」; 「发起核实」 if allowed |
-| `none`                      | 「暂无说法」 and 「发起核实」                                                                             |
-| `unverifiable` (E56)        | 「暂不核实」, no entry to start a verification                                                            |
-| not http(s) (E23)           | 「当前页面不支持查询」, nothing is sent                                                                   |
-| error or > 3 s (E13)        | 「暂时无法查询，请稍后重试」 and 重新查询                                                                 |
-| URL > 2048 characters (E24) | no `url` in the request, only `domain_hash`, title, snippet; 「就是这条」 disabled                        |
+| Result                      | Panel                                                                                                            |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `exact`                     | 「已匹配说法」, at most 3 cards, the first one open (see below)                                                  |
+| `related`                   | 「这个网页还没有关联说法」; up to 5 candidate rows in rank order with 「就是这条」; 「都不是？发起核实」 form    |
+| `none`                      | 「暂无说法」 and the 「发起核实」 form                                                                           |
+| `unverifiable` (E56)        | 「这个页面暂不核实」, no entry to start a verification                                                           |
+| skip list (E11)             | 「这个网站在你的不查询名单里」, the entry that covers it, 「移出名单并查询」, 「打开隐私设置」; nothing is read  |
+| not http(s) (E23)           | 「当前页面不支持查询」, nothing is sent                                                                          |
+| error or > 3 s (E13)        | 「暂时无法查询，请稍后重试」 and 重新查询                                                                        |
+| URL > 2048 characters (E24) | no `url` in the request, only `domain_hash`, title, snippet; 「就是这条」 disabled, the form attaches no address |
 
-Each card shows title (cut at 40 characters), domain and state, and when opened 3 evidence items (newest first) as
-plain text. No vote count, no like count, no percentage and no AI summary (FR-PL-2). 「就是这条」 needs a signed-in
-user (a guest gets 「完整功能请登录」, E14); it is disabled while the request runs and then reads 「已确认」; a
-repeat (E27) shows the same, a refusal (E28 `BIND_RATE_LIMITED`, `CLAIM_FOLDED`) shows the server message on the
-card. 「发起核实」 opens the website form `/claims/new?title=…&source_url=…`.
+The layout follows the owner's prototype `docs/prototype/Main.dc.html`; what the prototype shows and the contract does
+not have is listed in `docs/contract-issues.md` CI-C-009.
 
-An opened card of an `exact` result (the prototype's 已匹配; not the candidates of `related`) starts with
-「你觉得它是真的吗？」 and 可信 / 部分可信 / 不可信 (`src/sidepanel/CredibilityVote.tsx`, CI-O-003). A guest gets the
-login prompt (trigger `vote`) and nothing is sent or read. A signed-in user's current vote and `allowed_actions`
-come from `getClaim`: no `vote` allowed, or the claim cannot be read → no row; the creator gets
-「发起人不能给自己的说法投可信度票」. `castVote` carries an `Idempotency-Key` kept per value until it succeeds; all
-three buttons are disabled until the answer and the value already chosen sends nothing. After the vote the panel
-shows 「你投了：…」 and still no numbers (FR-PL-2); the AI summary in the panel comes with the prototype PR.
+**Candidates** (FR-PL-1, FR-PL-5). One row each: the title (cut at 40 characters, a link to the claim page), domain,
+state and the basis 「标题相似」/「片段相似」. 「就是这条」 needs a signed-in user (a guest gets 「完整功能请登录」,
+E14); it is disabled while the request runs, then reads 「已确认」 and the row says 「已把这个网页关联到「…」…」; a
+repeat (E27) shows the same, a refusal (E28 `BIND_RATE_LIMITED`, `CLAIM_FOLDED`) shows the server message.
+
+**发起核实** (`CreateClaimForm`, `createClaim` with `via: plugin`). The text is prefilled with the page title and can
+be edited (5 to 120 characters, checked before sending); the domain is one of the nine of the contract (民生 chosen
+first, as in the prototype); the page address is attached as `source_url` when the settings allow it (E11, E12, E24:
+checked again at the click; the form says when it is not attached). A guest gets the login prompt (trigger
+`create_claim`). One `Idempotency-Key` per request body until it succeeds; a double click is one request. On success
+the form becomes 「已创建说法，状态：…」 with 「打开说法页」 and 「发起悬赏核实」, and the reused lookup result is dropped.
+The candidates above the form are the similar claims (E30).
+
+**An opened matched card** (`MatchedClaim`), top to bottom:
+
+1. 「你觉得它是真的吗？」 with 可信 / 部分可信 / 不可信 (CI-O-003) and 「喜欢这篇内容吗？」 with 喜欢 / 不喜欢 (CI-O-002;
+   pressing the active one removes it with `removeLike`, the other replaces it). A guest gets the login prompt
+   (trigger `vote`) and nothing is sent or read. A signed-in user's votes and `allowed_actions` come from one
+   `getClaim` per card: no `vote` allowed, or the claim cannot be read → no rows; the creator gets
+   「发起人不能给自己的说法投可信度票」 and can still like. Each vote carries an `Idempotency-Key` kept for the same body
+   until it succeeds; one vote at a time; an answer after a sign-out or account switch is dropped.
+2. Before the credibility vote: 「投票后显示 AI 总结」. After it (or with `ai_summary_available`, the creator): the AI
+   summary, plain text. A 503 `AI_UNAVAILABLE` with `Retry-After` shows 「生成中」 and asks again after that many seconds
+   (at least 1), at most 5 times; then, or on a 503 without `Retry-After`, 「AI 暂不可用」 with 「重试」 (CI-B-013 (2)).
+   A 403 shows nothing (E58). A marker `[n]` whose evidence item is among the 3 shown is a link that scrolls to it,
+   focuses it and marks it for 2 seconds; the item carries the same number; other markers stay plain text.
+3. 「事实证据」: 3 items, newest first, plain text, 「查看原文」 for http(s) sources only.
+4. 「提交证据」 and 「打开说法页」 open the claim page; 「发起悬赏核实」 opens the website's bounty form for this claim.
+   A signed-in user gets the first and the last only when `allowed_actions` has `add_evidence` / `create_bounty`.
+
+No vote count, no like count and no percentage anywhere in the panel, before or after a vote (FR-PL-2).
 
 ## Privacy settings (FR-PL-4)
 

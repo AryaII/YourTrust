@@ -12,6 +12,7 @@ import {
   lookups,
   setup,
   sharedStore,
+  type Call,
   type Handler,
 } from '../test/fakeApi';
 import { memoryStore } from '../lib/storage';
@@ -41,6 +42,8 @@ const related = (): Handler => () =>
       candidates: [{ claim: claim({ title: '候选' }), similarity: 0.5, rank: 1, basis: 'title' }],
     }),
   );
+
+const creates = (calls: Call[]) => calls.filter((c) => c.method === 'POST' && c.path === '/api/v1/claims');
 
 async function withLocal(t: ReturnType<typeof setup>, s: Partial<typeof DEFAULT_SETTINGS>) {
   await t.local.set(GUEST_SETTINGS_KEY, JSON.stringify({ ...DEFAULT_SETTINGS, ...s }));
@@ -108,12 +111,12 @@ describe('FR-PL-4', () => {
   });
 
   it('E12 signed in: the account setting is read before the lookup and wins over the local copy', async () => {
-    const open = vi.spyOn(window, 'open').mockReturnValue(null);
     const t = setup({
       signedIn: true,
       routes: {
         [GET_SETTINGS]: () => json(200, { ...ACCOUNT, full_url_lookup: false }),
         [LOOKUP]: () => json(200, lookup({})),
+        'POST /api/v1/claims': () => err(500, 'INTERNAL', '服务器出错了'),
       },
     });
     await withLocal(t, { full_url_lookup: true });
@@ -124,12 +127,13 @@ describe('FR-PL-4', () => {
     expect((lookups(t.calls)[0]!.body as Record<string, string>).url).toBeUndefined();
     expect(await storedAccount(t)).toMatchObject({ full_url_lookup: false });
     expect(await storedGuest(t)).toMatchObject({ full_url_lookup: true });
-    // 「发起核实」 hands the website the title only, not the address
+    // 「发起核实」 sends the title only, not the address, and says so
+    expect(screen.getByTestId('create-claim-source')).toHaveTextContent(
+      '来源网址不会附上：已关闭完整网址查询',
+    );
     fireEvent.click(screen.getByRole('button', { name: '发起核实' }));
-    await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
-    const url = new URL(open.mock.calls[0]![0] as string);
-    expect(url.searchParams.get('source_url')).toBeNull();
-    expect(url.searchParams.get('title')).toBe('某新闻标题');
+    await waitFor(() => expect(creates(t.calls)).toHaveLength(1));
+    expect(creates(t.calls)[0]!.body).toEqual({ title: '某新闻标题', domain: 'livelihood', via: 'plugin' });
   });
 
   it('a guest turns full-URL lookup off: saved on this device only, binding stops at once, the next lookup sends no url', async () => {

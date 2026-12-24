@@ -9,11 +9,15 @@ import type { ApiErrorBody, ErrorCode, paths } from './types';
  * (CI-C-006).
  */
 export type FetchFn = (req: Request) => Promise<Response>;
-type Method = 'get' | 'post' | 'put';
+type Method = 'get' | 'post' | 'put' | 'delete';
 
 type Op<P extends keyof paths, M extends Method> = NonNullable<paths[P][M]>;
 type Json<T> = T extends { content: { 'application/json': infer R } } ? R : never;
-type Ok<O> = O extends { responses: { 200: infer R } } ? Json<R> : undefined;
+type Ok<O> = O extends { responses: { 200: infer R } }
+  ? Json<R>
+  : O extends { responses: { 201: infer R } }
+    ? Json<R>
+    : undefined;
 type Body<O> = O extends { requestBody?: infer B } ? Json<NonNullable<B>> : never;
 type Params<O, K extends 'path' | 'query'> = O extends { parameters: { [k in K]?: infer X } } ? X : never;
 
@@ -33,7 +37,7 @@ export interface UiError {
   code: ErrorCode | 'NETWORK' | 'UNKNOWN';
   message: string;
   status?: number;
-  /** Seconds from `Retry-After` on 429. */
+  /** Seconds from `Retry-After` (429, and the 503 of `getAiSummary` while the summary is being made). */
   retryAfter?: number;
 }
 
@@ -99,8 +103,11 @@ export function isApiError(x: unknown): x is ApiErrorBody {
 
 export function toUiError(body: unknown, res?: Response): UiError {
   const status = res?.status;
-  const ra = Number(res?.headers.get('Retry-After'));
-  const retryAfter = Number.isFinite(ra) && ra > 0 ? Math.ceil(ra) : undefined;
+  // Present means "retry later": `Retry-After: 0` is kept as 0; a missing or unreadable header is undefined (the
+  // same rule as web/src/api/errors.ts).
+  const raw = res?.headers.get('Retry-After')?.trim();
+  const ra = raw ? Number(raw) : NaN;
+  const retryAfter = Number.isFinite(ra) && ra >= 0 ? Math.ceil(ra) : undefined;
   if (isApiError(body)) {
     const known = body.code in FALLBACK_MESSAGE;
     return {
@@ -171,6 +178,8 @@ export function makeApi(baseUrl: string, fetchFn: FetchFn = (r) => globalThis.fe
     POST: <P extends PathWith<'post'>>(path: P, opts?: CallOptions<Op<P, 'post'>>) =>
       call('post', path, opts),
     PUT: <P extends PathWith<'put'>>(path: P, opts?: CallOptions<Op<P, 'put'>>) => call('put', path, opts),
+    DELETE: <P extends PathWith<'delete'>>(path: P, opts?: CallOptions<Op<P, 'delete'>>) =>
+      call('delete', path, opts),
   };
 }
 
