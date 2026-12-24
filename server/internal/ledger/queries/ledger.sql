@@ -85,3 +85,24 @@ FOR UPDATE SKIP LOCKED;
 -- name: CloseTopup :execrows
 -- pending -> closed after the close window, no posting (docs/state-machines.md §6).
 UPDATE topup_orders SET status = 'closed' WHERE id = $1 AND status = 'pending' AND expires_at <= @now;
+
+-- name: InsertTip :one
+-- P-TIP (FR-CL-6). idem_key is unique: a second insert of the same key returns no row and the caller reads the
+-- first tip. The trigger trg_tips_not_self refuses a tip on the tipper's own evidence (check_violation).
+INSERT INTO tips (id, evidence_id, from_user, amount, idem_key)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (idem_key) DO NOTHING
+RETURNING id;
+
+-- name: GetTipByIdemKey :one
+SELECT id, evidence_id, from_user, amount FROM tips WHERE idem_key = $1;
+
+-- name: UserAvailable :one
+SELECT COALESCE((SELECT balance FROM ledger_accounts
+                 WHERE owner_type = 'user' AND owner_id = $1 AND kind = 'available'), 0)::bigint AS balance;
+
+-- name: TipTotals :many
+-- Σ tips per evidence (Evidence.tips_total); evidences without a tip are absent.
+SELECT evidence_id, SUM(amount)::bigint AS total FROM tips
+WHERE evidence_id = ANY(@evidence_ids::bpchar[])
+GROUP BY evidence_id;

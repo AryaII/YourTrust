@@ -24,8 +24,8 @@ type handlers struct {
 	idem *idempotency.Service
 }
 
-// routes mounts the handlers. The one user write, createTopup, uses g.Active() (banned → 403 ACCOUNT_BANNED, no
-// order); reads use g.Required() and do not check bans (CI-A-002 (4)).
+// routes mounts the handlers. The user writes, createTopup and tipEvidence, use g.Active() (banned → 403
+// ACCOUNT_BANNED, nothing written); reads use g.Required() and do not check bans (CI-A-002 (4)).
 func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	authed, active := g.Required(), g.Active()
 	r.API.POST("/topup", active, h.createTopup)
@@ -33,6 +33,7 @@ func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.POST("/topup/:order_id/callback", h.topupCallback) // security: [] — authenticated by the HMAC signature
 	r.API.GET("/wallet", authed, h.getWallet)
 	r.API.GET("/wallet/ledger", authed, h.listLedger)
+	r.API.POST("/evidences/:evidence_id/tips", active, h.tipEvidence)
 }
 
 func userID(c *gin.Context) string {

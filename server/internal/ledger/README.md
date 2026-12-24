@@ -24,10 +24,11 @@ Postings built here (amounts are `int64`, `CompensationHold = reward × pct / 10
 | `SettlePosting` | `bounty:{id}:settle` | poster.frozen → taker.available (reward) |
 | `RefundPosting` | `bounty:{id}:refund` | poster.frozen → poster.available (reward); fee never returned |
 | `ReleasePosting` | `bounty:{id}:hold_release` | poster.frozen → poster.available (hold); `ok=false` when hold is 0 |
+| `TipPosting` | `tip:{idem}:pay`, `idem` = `TipIdem(tipper, Idempotency-Key)` = `<tipper id>.<key>` | tipper.available → author.available (amount) |
 
 ## Auth
 
-`Deps.Gates` (`auth.Gates`, built by `cmd/api/gates.go`). `createTopup` is behind `Gates.Active()` (banned → 403 `ACCOUNT_BANNED`, no order); the wallet, ledger and order reads use `Gates.Required()` and do not check bans (CI-A-002 (4)); the gateway callback has no user token (HMAC signature). Module tests use `authtest.Gates(&authtest.Accounts{})`.
+`Deps.Gates` (`auth.Gates`, built by `cmd/api/gates.go`). `createTopup` and `tipEvidence` are behind `Gates.Active()` (banned → 403 `ACCOUNT_BANNED`, no order); the wallet, ledger and order reads use `Gates.Required()` and do not check bans (CI-A-002 (4)); the gateway callback has no user token (HMAC signature). Module tests use `authtest.Gates(&authtest.Accounts{})`.
 
 ## Top-up (FR-AC-3)
 
@@ -62,12 +63,40 @@ Tests: `TestFR_AC_3_MockGatewayFailClosed` (config), `TestFR_AC_3_MockGatewayOff
 database), `TestFR_AC_3_MockGatewayPayCreditsOnce_Integration` (page, pay, three more presses and 10 concurrent
 presses credit once, the secret never appears), `TestFR_AC_3_MockGatewayClosedAndUnknown_Integration`.
 
+## Tip evidence (FR-CL-6) — `tip.go`
+
+`POST /api/v1/evidences/{evidence_id}/tips` (`tipEvidence`): login, `Gates.Active()`, `Idempotency-Key`. One
+transaction (the one of the Idempotency-Key flow):
+
+1. malformed evidence id → 404 before anything else; `tip.min_points`/`tip.max_points` are read **before** the
+   transaction (`Service.TipConfig`);
+2. `amount` must be a bare JSON integer within the limits (1–1000 by the seed) → else 400 `VALIDATION_FAILED`;
+3. `Deps.Evidences.Author` (module claim's `evidences` table, adapter `cmd/api/evidences.go`, on the same `tx`):
+   unknown → 404; the tipper's own evidence → 403 `FORBIDDEN` 「不能打赏自己的证据」 (the trigger `trg_tips_not_self` is
+   the backstop and maps to the same 403);
+4. `tips` row with `idem_key` = `<tipper>.<key>` (`ON CONFLICT DO NOTHING`), then `P-TIP`;
+   `available < amount` → 409 `INSUFFICIENT_BALANCE` with `details.required/available`, nothing written;
+5. 201 `TipResult` (`tip_id`, `amount`, `available_after` read on the same `tx`).
+
+No reputation change, no state machine, no domain event (only the `ledger.posted` row every posting writes).
+
+**Why the tipper id is in `{idem}` (CI-A-016).** An `Idempotency-Key` is scoped to its user (conventions §6), but
+`tips.idem_key` and `ledger_txns.biz_key` are unique over all users: with the bare key, two users who sent the same key
+would collide. Three layers stop a double payment: the stored response of the key (`idempotency_keys`, 7 days), the
+unique `tips.idem_key` (after that: the retry finds the first tip and the posting replays as a no-op; another
+evidence or amount → 422 `IDEMPOTENCY_KEY_REUSED`), and the unique posting key. Such a late retry answers 201 with
+the first `tip_id` but without `Idempotent-Replayed`, and `available_after` is the balance at the retry.
+
+`TipTotals(ctx, q, evidenceIDs)` (in `api.go`) is the read-only Σ per evidence for `Evidence.tips_total`; module claim
+still answers 0 until it is wired through `cmd/api` (CI-A-016).
+
 ## Tests
 
 ```bash
 cd server
 go test ./internal/ledger/                                          # unit: posting shapes, fixtures, parsing
 go test -tags integration -run 'FR_AC_3' ./internal/ledger/        # needs YT_TEST_PG_DSN (+ YT_TEST_REDIS_ADDR)
+go test -tags integration -run 'FR_CL_6' ./internal/ledger/ ./cmd/api/   # tips, incl. pool of 2 × 12 requests
 ```
 
 Integration tests use the namespace database, create their own users, use a fake clock, and check the global ledger

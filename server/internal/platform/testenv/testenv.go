@@ -119,6 +119,21 @@ func NewClaim(t testing.TB, pool *pgxpool.Pool, creatorID string, folded bool) C
 	return c
 }
 
+// NewEvidence inserts an active evidence row by authorID on a new claim (created by authorID) and returns its id.
+// evidences belongs to the claim module; tests only need a row to satisfy the foreign keys (tips, FR-CL-6).
+func NewEvidence(t testing.TB, pool *pgxpool.Pool, authorID string) string {
+	t.Helper()
+	c := NewClaim(t, pool, authorID, false)
+	id := ids.NewULID()
+	_, err := pool.Exec(context.Background(),
+		`INSERT INTO evidences (id, claim_id, author_id, stance, body, source_url) VALUES ($1, $2, $3, 'support', $4, $5)`,
+		id, c.ID, authorID, "测试证据 "+id[len(id)-8:], "https://example.org/e/"+id)
+	if err != nil {
+		t.Fatalf("insert evidence: %v", err)
+	}
+	return id
+}
+
 func migrationsDir() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {

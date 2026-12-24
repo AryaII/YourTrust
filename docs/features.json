@@ -504,8 +504,33 @@
         "python": "test_fr_cl_6",
         "ts": "describe('FR-CL-6'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "8be0d1c",
+        "tests": [
+          "TestFR_CL_6_TipPostingShape",
+          "TestFR_CL_6_TipPostingRejectsSelf",
+          "TestFR_CL_6_TipMovesPoints_Integration",
+          "TestFR_CL_6_ReplaySameKey_Integration",
+          "TestFR_CL_6_ConcurrentSameKey_Integration",
+          "TestFR_CL_6_ReplayAfterStoredResponseExpired_Integration",
+          "TestFR_CL_6_SameKeyOtherBody_Integration",
+          "TestFR_CL_6_TwoUsersSameKey_Integration",
+          "TestFR_CL_6_OwnEvidenceForbidden_Integration",
+          "TestFR_CL_6_OwnEvidenceTriggerBackstop_Integration",
+          "TestFR_CL_6_UnknownEvidence_Integration",
+          "TestFR_CL_6_AmountLimits_Integration",
+          "TestFR_CL_6_InsufficientBalance_Integration",
+          "TestFR_CL_6_ConcurrentSpendOneBalance_Integration",
+          "TestFR_CL_6_MutualTipsNoDeadlock_Integration",
+          "TestFR_CL_6_BannedAndGuest_Integration",
+          "TestFR_CL_6_TipTotals_Integration",
+          "TestFR_CL_6_TipProductionWiring_Integration",
+          "TestFR_CL_6_SQLEvidences_Integration"
+        ],
+        "output": "make test-fr FR=FR-CL-6 -> ok cmd/api, ok internal/ledger (19 tests, 0 FAIL; concurrent same key on a pool of 2 x 12 requests with and without redis: one tip, one posting; 12 tips racing for one balance: 1 x 201, 11 x 409 INSUFFICIENT_BALANCE; production wiring pool of 2 x 12 tippers all 201). After merging origin/main (df642a6): go test -tags integration -p 1 ./... all ok; golangci-lint and make lint-deps ok; make contract-check cannot run in the sandbox (no PyYAML), left to CI",
+        "journal": "docs/journal/entries/20261224-1200-a-ledger-tip-idem-scope.md"
+      }
     },
     {
       "id": "FR-CL-7",
