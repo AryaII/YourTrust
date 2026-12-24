@@ -12,6 +12,9 @@ VENV_AI   := ai-service/.venv
 AI_BIN    := $(VENV_AI)/bin
 NPM_DIRS  := web extension
 HAS_DOCKER := $(shell command -v docker >/dev/null 2>&1 && echo yes)
+# hash of the Nginx config for the `yt.nginx-conf-sha256` label in docker-compose.yml: `make up` recreates Nginx
+# exactly when the config changed (integration finding 3)
+export YT_NGINX_CONF_SHA256 := $(shell sha256sum infra/nginx/nginx.conf 2>/dev/null | cut -d' ' -f1)
 OAPI_CODEGEN := github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.4.1
 SQLC         := github.com/sqlc-dev/sqlc/cmd/sqlc@v1.27.0
 GOLANGCI     ?= golangci-lint

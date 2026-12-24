@@ -32,3 +32,7 @@ the proof, and section 2b proves that a zone's 429 has the standard body.
 
 When you change `nginx.conf`, run the tests: a new location needs a `limit_req` if it proxies the API, its own
 `error_page 429/403/502…` if it sets any `error_page`, and the same allow list if it is under `/admin`.
+
+Compose mounts the `infra/nginx` directory (not the single file) and starts Nginx with `-c` on the file in it, and
+the Makefile puts the config's SHA-256 into the label `yt.nginx-conf-sha256`. After a `git pull` that changed
+`nginx.conf`, `make up` therefore recreates Nginx by itself; `restart` also works (integration finding 3).

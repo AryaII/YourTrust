@@ -214,8 +214,17 @@ services:
 
   nginx:
     image: nginx:1.27-alpine
+    # Integration finding 3: the config directory is mounted, not the single file. git replaces nginx.conf with a new
+    # file (new inode); a single-file bind mount keeps pointing at the old one, and on Docker Desktop `restart` then
+    # fails with "error mounting ... nginx.conf: no such file or directory". A directory mount always shows the
+    # current file, so `restart` and `nginx -s reload` both work.
+    command: ["nginx", "-c", "/etc/nginx/yt/nginx.conf", "-g", "daemon off;"]
+    # The Makefile sets this hash of infra/nginx/nginx.conf. A changed config changes the service definition, so
+    # `make up` recreates Nginx by itself, without a manual step. Plain `docker compose up` sees "unset".
+    labels:
+      yt.nginx-conf-sha256: "${YT_NGINX_CONF_SHA256:-unset}"
     volumes:
-      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infra/nginx:/etc/nginx/yt:ro
       - ./.data/nginx-certs:/etc/nginx/certs:ro # made by infra/nginx/gen-cert.sh (`make up` runs it)
     depends_on:
       server: { condition: service_healthy }
