@@ -5,14 +5,14 @@ import { api } from '../api/client';
 import { unwrap } from '../api/query';
 import { ClaimCard } from '../components/ClaimCard';
 import { QueryError } from '../components/QueryError';
-import { StartClaimEntry } from '../components/StartClaimEntry';
+import { StartClaimButton } from '../components/StartClaimEntry';
 import { HOT_MAX_PAGE, pageParam } from '../lib/claimRules';
 
 /**
  * Route `/` (FR-CL-1): the hot list, in the server's order (hot_score descending, ties newest first; the
  * client never re-sorts). Guests can read it (FR-AC-8). The server falls back to its PostgreSQL snapshot when
  * Redis is down (E35), so the page looks the same. An open page refetches every minute, matching the
- * server's one-minute refresh.
+ * server's one-minute refresh. 「发起核实」 sits above the list (a guest gets the login prompt).
  */
 export default function HomePage() {
   const [params, setParams] = useSearchParams();
@@ -28,18 +28,20 @@ export default function HomePage() {
 
   return (
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-      <Typography.Title level={3} style={{ margin: 0 }}>
-        热点
-      </Typography.Title>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+        <Typography.Title level={3} style={{ margin: 0 }}>
+          热点
+        </Typography.Title>
+        <StartClaimButton />
+      </div>
       {q.isPending ? (
         <Spin />
       ) : q.isError ? (
         <QueryError error={q.error} onRetry={() => void q.refetch()} />
       ) : q.data.items.length === 0 && page === 1 ? (
-        <Space direction="vertical" style={{ width: '100%' }}>
-          <Empty description="暂时没有热点" />
-          <StartClaimEntry hint="来发起第一条核实吧" />
-        </Space>
+        <Empty description="暂时没有热点">
+          <Typography.Text type="secondary">点右上方「发起核实」，来发起第一条核实吧</Typography.Text>
+        </Empty>
       ) : (
         <>
           <List

@@ -320,21 +320,136 @@ describe('FR-CL-2 create a claim', { timeout: 20_000 }, () => {
     expect(m.to('GET', '/api/v1/claims')[0]!.query.get('q')).toBe('新的说法标题');
   });
 
-  it('E30 a similar title lists the existing claims first; the user may go there or create anyway', async () => {
+  it('E30 while the title is typed, similar claims appear above the submit button; go there or create anyway', async () => {
     const m = signedIn({ [SEARCH]: () => json(200, page([claim(1), claim(2)])), [CREATE]: created });
     renderApp('/claims/new');
     await fill('说法标题第一条');
-    fireEvent.click(screen.getByRole('button', { name: /发\s*起/ }));
+    // No click: the lookup runs after a pause in typing.
     const box = await screen.findByTestId('similar-claims');
+    expect(box).toHaveTextContent('已有相似说法，先看看');
     expect(within(box).getByRole('link', { name: '说法标题第 1 条' })).toHaveAttribute(
       'href',
       `/claims/${claim(1).id}`,
     );
+    // The list sits above the submit button.
+    const button = screen.getByRole('button', { name: '仍然发起' });
+    expect(box.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(m.to('POST', '/api/v1/claims')).toHaveLength(0);
-    fireEvent.click(screen.getByRole('button', { name: '仍然发起' }));
+    fireEvent.click(button);
     await waitFor(() => expect(m.to('POST', '/api/v1/claims')).toHaveLength(1));
     // The same title is not searched twice.
     expect(m.to('GET', '/api/v1/claims')).toHaveLength(1);
+  });
+
+  it('E30 a submit before the lookup answered waits for it and stops to show the list', async () => {
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    const m = signedIn({
+      [SEARCH]: () => held.then(() => json(200, page([claim(1)]))),
+      [CREATE]: created,
+    });
+    renderApp('/claims/new');
+    await fill('说法标题第一条');
+    fireEvent.click(screen.getByRole('button', { name: /^发\s*起$/ }));
+    await waitFor(() => expect(m.to('GET', '/api/v1/claims')).toHaveLength(1));
+    answer();
+    expect(await screen.findByTestId('similar-claims')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '仍然发起' })).toBeInTheDocument();
+    expect(m.to('POST', '/api/v1/claims')).toHaveLength(0);
+    expect(m.to('GET', '/api/v1/claims')).toHaveLength(1);
+  });
+
+  it('E30 a URL typed in the form is looked up: claims bound to it, then related ones', async () => {
+    const m = signedIn({
+      [SEARCH]: () => json(200, page([])),
+      [LOOKUP]: () =>
+        json(200, {
+          result_type: 'exact',
+          exact: [claim(3)],
+          candidates: [{ claim: claim(4), similarity: 0.8, rank: 1, basis: 'title' }],
+          can_create: true,
+          url_hash: 'x',
+        }),
+      [CREATE]: created,
+    });
+    renderApp('/claims/new');
+    await screen.findByRole('textbox', { name: '说法标题' });
+    fireEvent.change(screen.getByRole('textbox', { name: '网址（可选）' }), {
+      target: { value: 'https://www.example.com/a' },
+    });
+    const box = await screen.findByTestId('similar-claims');
+    expect(
+      within(box)
+        .getAllByRole('link')
+        .map((a) => a.textContent),
+    ).toEqual(['说法标题第 3 条', '说法标题第 4 条']);
+    const sent = m.to('POST', '/api/v1/claims/lookup')[0]!.body as { url: string; domain_hash: string };
+    expect(sent.url).toBe('https://www.example.com/a');
+    expect(sent.domain_hash).toMatch(/^[0-9a-f]{16}$/);
+    expect(m.to('POST', '/api/v1/claims')).toHaveLength(0);
+  });
+
+  it('E30 a list from the URL alone does not skip the title lookup: a submit waits for it and stops', async () => {
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    const m = signedIn({
+      [SEARCH]: () => held.then(() => json(200, page([claim(1)]))),
+      [LOOKUP]: () =>
+        json(200, {
+          result_type: 'exact',
+          exact: [claim(3)],
+          candidates: [],
+          can_create: true,
+          url_hash: 'x',
+        }),
+      [CREATE]: created,
+    });
+    renderApp('/claims/new');
+    await screen.findByRole('textbox', { name: '说法标题' });
+    fireEvent.change(screen.getByRole('textbox', { name: '网址（可选）' }), {
+      target: { value: 'https://example.com/a' },
+    });
+    await screen.findByTestId('similar-claims');
+    await fill('说法标题第一条');
+    // The URL list is on screen, so the button reads 「仍然发起」; the title lookup has not answered.
+    fireEvent.click(screen.getByRole('button', { name: '仍然发起' }));
+    await waitFor(() => expect(m.to('GET', '/api/v1/claims')).toHaveLength(1));
+    answer();
+    const box = await screen.findByTestId('similar-claims');
+    await waitFor(() =>
+      expect(within(box).getByRole('link', { name: '说法标题第 1 条' })).toBeInTheDocument(),
+    );
+    expect(m.to('POST', '/api/v1/claims')).toHaveLength(0);
+  });
+
+  it('E33 Enter twice while the first submit runs sends one create request', async () => {
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    const m = signedIn({ [SEARCH]: () => json(200, page([])), [CREATE]: () => held.then(created) });
+    renderApp('/claims/new');
+    await fill('新的说法标题');
+    await waitFor(() => expect(m.to('GET', '/api/v1/claims')).toHaveLength(1));
+    const form = screen.getByRole('button', { name: /^发\s*起$/ }).closest('form')!;
+    fireEvent.submit(form);
+    await waitFor(() => expect(m.to('POST', '/api/v1/claims')).toHaveLength(1));
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    await new Promise((r) => setTimeout(r, 200));
+    answer();
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe(`/claims/${claim(9).id}`));
+    expect(m.to('POST', '/api/v1/claims')).toHaveLength(1);
+  });
+
+  it('E30 a failed lookup never blocks creating', async () => {
+    const m = signedIn({
+      [SEARCH]: () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用'),
+      [CREATE]: created,
+    });
+    renderApp('/claims/new');
+    await fill('新的说法标题');
+    fireEvent.click(screen.getByRole('button', { name: /^发\s*起$/ }));
+    await waitFor(() => expect(m.to('POST', '/api/v1/claims')).toHaveLength(1));
+    expect(screen.queryByTestId('similar-claims')).toBeNull();
   });
 
   it('E30 a title of 101 to 120 characters is checked by its first 100 (the q limit)', async () => {
@@ -342,7 +457,6 @@ describe('FR-CL-2 create a claim', { timeout: 20_000 }, () => {
     renderApp('/claims/new');
     const title = '长'.repeat(110);
     await fill(title);
-    fireEvent.click(screen.getByRole('button', { name: /发\s*起/ }));
     expect(await screen.findByTestId('similar-claims')).toBeInTheDocument();
     expect(m.to('GET', '/api/v1/claims')[0]!.query.get('q')).toBe('长'.repeat(100));
     expect(m.to('POST', '/api/v1/claims')).toHaveLength(0);
@@ -368,13 +482,14 @@ describe('FR-CL-2 create a claim', { timeout: 20_000 }, () => {
     });
     renderApp('/claims/new');
     await fill('说法标题第一条');
-    fireEvent.click(screen.getByRole('button', { name: /发\s*起/ }));
     await screen.findByTestId('similar-claims');
     fireEvent.change(screen.getByRole('textbox', { name: '说法标题' }), {
       target: { value: '另一个说法标题' },
     });
+    // The old list goes at once; the new title is looked up after the pause.
     expect(screen.queryByTestId('similar-claims')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /发\s*起/ }));
+    await waitFor(() => expect(m.to('GET', '/api/v1/claims')).toHaveLength(2));
+    fireEvent.click(screen.getByRole('button', { name: /^发\s*起$/ }));
     await waitFor(() => expect(m.to('POST', '/api/v1/claims')).toHaveLength(1));
     expect(m.to('GET', '/api/v1/claims').map((c) => c.query.get('q'))).toEqual([
       '说法标题第一条',

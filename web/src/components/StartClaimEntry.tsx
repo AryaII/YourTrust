@@ -16,17 +16,24 @@ export function StartClaimEntry({
   sourceUrl?: string;
   hint?: string;
 }) {
-  const navigate = useNavigate();
-  const guard = useRequireLogin();
   return (
     <Card size="small" data-testid="start-claim">
       <Typography.Paragraph type="secondary">{hint}</Typography.Paragraph>
-      <Button
-        type="primary"
-        onClick={() => guard('create_claim', () => navigate(createClaimHref({ title, sourceUrl })))}
-      >
-        发起核实
-      </Button>
+      <StartClaimButton title={title} sourceUrl={sourceUrl} />
     </Card>
+  );
+}
+
+/** The 「发起核实」 button alone (hot list header); same login rule as {@link StartClaimEntry}. */
+export function StartClaimButton({ title, sourceUrl }: { title?: string; sourceUrl?: string }) {
+  const navigate = useNavigate();
+  const guard = useRequireLogin();
+  return (
+    <Button
+      type="primary"
+      onClick={() => guard('create_claim', () => navigate(createClaimHref({ title, sourceUrl })))}
+    >
+      发起核实
+    </Button>
   );
 }
