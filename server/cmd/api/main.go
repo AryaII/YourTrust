@@ -169,8 +169,24 @@ func checkSecrets(cfg config.Config) error {
 	return nil
 }
 
+// checkMinIOPublicURL refuses to start on a bad YT_MINIO_PUBLIC_URL (or an empty one in production) and logs a WARN
+// when it is empty elsewhere (config.CheckMinIOPublicURL).
+func checkMinIOPublicURL(cfg config.Config, log *slog.Logger) error {
+	warn, err := cfg.CheckMinIOPublicURL()
+	if err != nil {
+		return err
+	}
+	if warn != "" {
+		log.Warn(warn)
+	}
+	return nil
+}
+
 func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err := checkSecrets(cfg); err != nil {
+		return err
+	}
+	if err := checkMinIOPublicURL(cfg, log); err != nil {
 		return err
 	}
 	pool, err := db.Open(ctx, cfg.PGDSN)

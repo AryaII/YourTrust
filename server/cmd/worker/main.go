@@ -38,6 +38,19 @@ type Deps struct {
 
 var jobs []Job
 
+// checkMinIOPublicURL refuses to start on a bad YT_MINIO_PUBLIC_URL (or an empty one in production) and logs a WARN
+// when it is empty elsewhere (config.CheckMinIOPublicURL), the same rule as the API server.
+func checkMinIOPublicURL(cfg config.Config, log *slog.Logger) error {
+	warn, err := cfg.CheckMinIOPublicURL()
+	if err != nil {
+		return err
+	}
+	if warn != "" {
+		log.Warn(warn)
+	}
+	return nil
+}
+
 // register adds a job; call it from an init function in this package.
 func register(j Job) { jobs = append(jobs, j) }
 
@@ -61,6 +74,11 @@ func run() error {
 		return err
 	}
 	log := logging.New(cfg.Service, cfg.LogLevel)
+	if len(os.Args) <= 1 { // the long-running worker; one-off commands sign no links
+		if err := checkMinIOPublicURL(cfg, log); err != nil {
+			return err
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 

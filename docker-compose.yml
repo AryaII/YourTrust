@@ -13,6 +13,8 @@ x-go-env: &go-env
   YT_KAFKA_BROKERS: kafka:29092
   YT_ES_URL: http://elasticsearch:9200
   YT_MINIO_ENDPOINT: minio:9000
+  # origin that material links are signed for (the edge proxies /yt-materials/ to MinIO); see .env.example
+  YT_MINIO_PUBLIC_URL: ${YT_MINIO_PUBLIC_URL:-}
   YT_MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env}
   YT_MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
   YT_JWT_SECRET: ${YT_JWT_SECRET:?set YT_JWT_SECRET in .env}

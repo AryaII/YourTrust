@@ -414,7 +414,7 @@ func TestNfrGw_UpstreamsAndStatic(t *testing.T) {
 			ups[u.args[0]] = append(ups[u.args[0]], s.args[0])
 		}
 	}
-	require.Equal(t, map[string][]string{"yt_api": {"server:8080"}, "yt_web": {"web:80"}}, ups)
+	require.Equal(t, map[string][]string{"yt_api": {"server:8080"}, "yt_web": {"web:80"}, "yt_minio": {"minio:9000"}}, ups)
 
 	compose := readRepoFile(t, "docker-compose.yml")
 	serverBlock := regexp.MustCompile(`(?ms)^  server:\n(.*?)^  \S`).FindStringSubmatch(compose)
@@ -445,6 +445,9 @@ func TestNfrGw_ProxyHeadersTimeoutsGzip(t *testing.T) {
 	require.Equal(t, "$remote_addr", hdr["X-Real-IP"])
 	require.Equal(t, "$scheme", hdr["X-Forwarded-Proto"])
 	for _, loc := range g.tls.all("location") {
+		if isMaterialsLocation(loc) { // repeats every one of them, Host aside (TestNfrGw_MaterialsBucketProxied)
+			continue
+		}
 		require.Empty(t, loc.all("proxy_set_header"), "%s would drop the http-level proxy headers", loc)
 	}
 	require.Contains(t, args1(g.tls, "add_header"), []string{"X-Request-ID", "$yt_request_id", "always"})
