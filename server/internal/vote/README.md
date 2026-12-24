@@ -44,7 +44,8 @@ Open questions: `docs/contract-issues.md` CI-B-003. Dislike: CI-O-002 (migration
   `uq_votes`), so a change is visible as soon as it commits. `Reader.Mine` gives a user's `MyVotes`. Both are in
   `api.go` for `getClaim` (FR-CL-3). The vote does not update the `claims` row (no hot row under concurrent votes);
   `claims.vote_count` (both kinds) is rebuilt every minute by the hot-list job (FR-CL-1), so `ClaimSummary.vote_count`
-  lags by up to a minute; use `Reader.Stats` for live counts. `Reader.Activity` gives that job, on its transaction,
+  lags by up to a minute without the `hot-score-updater` consumer (module claim, NFR-CONS (b)), which recomputes the
+  claim on each `vote.cast` within the relay's delay; use `Reader.Stats` for live counts. `Reader.Activity` gives that job, on its transaction,
   per claim: all rows, rows created since the window start, and the latest `updated_at`. The hot score counts
   PostgreSQL rows (distinct users), not `vote.cast` events, which a like/unlike toggle can repeat (CI-B-003).
   There is no Redis counter (CI-B-010 (1)): the stats are cached inside the claim page (`yt:claim:<id>`, module claim),
