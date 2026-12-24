@@ -70,6 +70,7 @@ const btn = (box: HTMLElement, name: RegExp | string) => within(box).getByRole('
 const CREDIBLE = /^可\s*信$/;
 const NOT_CREDIBLE = /^不可信$/;
 const LIKE = /^喜\s*欢$/;
+const DISLIKE = /^不喜欢$/;
 
 /** A promise the test resolves by hand, to hold a request in flight. */
 function deferred<T>() {
@@ -132,16 +133,138 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
     renderApp(PATH);
     const box = await voteBox();
     fireEvent.click(btn(box, LIKE));
-    await waitFor(() => expect(btn(box, '已喜欢')).toHaveAttribute('aria-pressed', 'true'));
+    await waitFor(() => expect(btn(box, LIKE)).toHaveAttribute('aria-pressed', 'true'));
     expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`)[0]!.body).toEqual({
       kind: 'like',
       value: 'like',
     });
     // A like alone shows no statistics: only a credibility vote does (spec 13.2).
     expect(screen.queryByTestId('credibility-bar')).toBeNull();
-    fireEvent.click(btn(box, '已喜欢'));
+    fireEvent.click(btn(box, LIKE));
     await waitFor(() => expect(btn(box, LIKE)).toHaveAttribute('aria-pressed', 'false'));
     expect(m.to('DELETE', `/api/v1/claims/${CLAIM_ID}/votes/like`)).toHaveLength(1);
+  });
+
+  it('dislike (CI-O-002): 不喜欢 sends value dislike, a second click withdraws it with removeLike', async () => {
+    const disliked = { ...NOT_VOTED, my_votes: { like: false, dislike: true, credibility: null } };
+    const m = signedIn(
+      claimPage(NOT_VOTED, {
+        [DETAIL]: [() => json(200, NOT_VOTED), () => json(200, disliked), () => json(200, NOT_VOTED)],
+        [VOTE]: () => json(200, { like: false, dislike: true, credibility: null }),
+        [UNLIKE]: () => json(200, { like: false, dislike: false, credibility: null }),
+      }),
+    );
+    renderApp(PATH);
+    const box = await voteBox();
+    expect(btn(box, DISLIKE)).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(btn(box, DISLIKE));
+    await waitFor(() => expect(btn(box, DISLIKE)).toHaveAttribute('aria-pressed', 'true'));
+    expect(btn(box, LIKE)).toHaveAttribute('aria-pressed', 'false');
+    const sent = m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`);
+    expect(sent.map((c) => c.body)).toEqual([{ kind: 'like', value: 'dislike' }]);
+    expect(sent[0]!.headers.get('Idempotency-Key')).toMatch(KEY);
+    expect(screen.getByText('你不喜欢这条说法')).toBeInTheDocument();
+    expect(screen.getByTestId('like-column')).toHaveTextContent('再点一次可取消');
+    // A dislike alone shows no statistics either.
+    expect(screen.queryByTestId('credibility-bar')).toBeNull();
+    fireEvent.click(btn(box, DISLIKE));
+    await waitFor(() => expect(btn(box, DISLIKE)).toHaveAttribute('aria-pressed', 'false'));
+    expect(m.to('DELETE', `/api/v1/claims/${CLAIM_ID}/votes/like`)).toHaveLength(1);
+    expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`)).toHaveLength(1);
+    expect(screen.getByTestId('like-column')).not.toHaveTextContent('再点一次可取消');
+  });
+
+  it('dislike (CI-O-002): pressing the other one replaces the vote, like → dislike → like, no removeLike', async () => {
+    const liked = { ...NOT_VOTED, my_votes: { like: true, dislike: false, credibility: null } };
+    const disliked = { ...NOT_VOTED, my_votes: { like: false, dislike: true, credibility: null } };
+    const m = signedIn(
+      claimPage(liked, {
+        [DETAIL]: [() => json(200, liked), () => json(200, disliked), () => json(200, liked)],
+        [VOTE]: [
+          () => json(200, { like: false, dislike: true, credibility: null }),
+          () => json(200, { like: true, dislike: false, credibility: null }),
+        ],
+      }),
+    );
+    renderApp(PATH);
+    const box = await voteBox();
+    expect(btn(box, LIKE)).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('你喜欢这条说法')).toBeInTheDocument();
+    fireEvent.click(btn(box, DISLIKE));
+    await waitFor(() => expect(btn(box, DISLIKE)).toHaveAttribute('aria-pressed', 'true'));
+    expect(btn(box, LIKE)).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(btn(box, LIKE));
+    await waitFor(() => expect(btn(box, LIKE)).toHaveAttribute('aria-pressed', 'true'));
+    expect(btn(box, DISLIKE)).toHaveAttribute('aria-pressed', 'false');
+    const sent = m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`);
+    expect(sent.map((c) => c.body)).toEqual([
+      { kind: 'like', value: 'dislike' },
+      { kind: 'like', value: 'like' },
+    ]);
+    // Two different intents, two different keys.
+    expect(sent[0]!.headers.get('Idempotency-Key')).not.toBe(sent[1]!.headers.get('Idempotency-Key'));
+    expect(m.to('DELETE', `/api/v1/claims/${CLAIM_ID}/votes/like`)).toHaveLength(0);
+  });
+
+  it('E33 dislike: a double click is one request, and 喜欢 is disabled meanwhile', async () => {
+    const hold = deferred<Response>();
+    const m = signedIn(
+      claimPage(NOT_VOTED, {
+        [DETAIL]: [
+          () => json(200, NOT_VOTED),
+          () => json(200, { ...NOT_VOTED, my_votes: { like: false, dislike: true, credibility: null } }),
+        ],
+        [VOTE]: () => hold.promise,
+      }),
+    );
+    renderApp(PATH);
+    const box = await voteBox();
+    const dislike = btn(box, DISLIKE);
+    fireEvent.click(dislike);
+    fireEvent.click(dislike);
+    await waitFor(() => expect(btn(box, LIKE)).toBeDisabled());
+    expect(btn(box, CREDIBLE)).toBeDisabled();
+    fireEvent.click(btn(box, LIKE));
+    hold.resolve(json(200, { like: false, dislike: true, credibility: null }));
+    await waitFor(() => expect(btn(box, DISLIKE)).toHaveAttribute('aria-pressed', 'true'));
+    expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`)).toHaveLength(1);
+  });
+
+  it('the author of a folded claim can withdraw a dislike, and nothing else (CI-B-003 (4), CI-O-002)', async () => {
+    const folded = detail({
+      claim: { ...detail().claim, status: 'folded' },
+      creator: { id: USER.id, nickname: USER.nickname },
+      my_votes: { like: false, dislike: true, credibility: null },
+      allowed_actions: [],
+    });
+    const m = signedIn(
+      claimPage(folded, {
+        [DETAIL]: [
+          () => json(200, folded),
+          () => json(200, { ...folded, my_votes: { like: false, dislike: false, credibility: null } }),
+        ],
+        [UNLIKE]: () => json(200, { like: false, dislike: false, credibility: null }),
+      }),
+    );
+    renderApp(PATH);
+    const box = await voteBox();
+    expect(
+      within(box)
+        .getAllByRole('button')
+        .map((b) => b.textContent?.replace(/\s/g, '')),
+    ).toEqual(['不喜欢']);
+    fireEvent.click(btn(box, DISLIKE));
+    await waitFor(() => expect(m.to('DELETE', `/api/v1/claims/${CLAIM_ID}/votes/like`)).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByTestId('vote-columns')).toBeNull());
+    expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`)).toHaveLength(0);
+  });
+
+  it('an older server without my_votes.dislike: 不喜欢 shows as not pressed', async () => {
+    signedIn(claimPage({ ...NOT_VOTED, my_votes: { like: true, credibility: null } }));
+    renderApp(PATH);
+    const box = await voteBox();
+    expect(btn(box, LIKE)).toHaveAttribute('aria-pressed', 'true');
+    expect(btn(box, DISLIKE)).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('E33 a double click is one request: every vote button is disabled until the response', async () => {
@@ -230,7 +353,7 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
     renderApp(PATH);
     const box = await voteBox();
     fireEvent.click(btn(box, LIKE));
-    await waitFor(() => expect(btn(box, '已喜欢')).toHaveAttribute('aria-pressed', 'true'));
+    await waitFor(() => expect(btn(box, LIKE)).toHaveAttribute('aria-pressed', 'true'));
     expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`).map((c) => c.body)).toEqual([
       { kind: 'like', value: 'like' },
     ]);
@@ -257,12 +380,12 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
     expect(
       within(box)
         .getAllByRole('button')
-        .map((b) => b.textContent),
-    ).toEqual(['已喜欢']);
+        .map((b) => b.textContent?.replace(/\s/g, '')),
+    ).toEqual(['喜欢']);
     // The credibility column says why it has no buttons, instead of standing empty.
     expect(screen.getByTestId('credibility-column')).toHaveTextContent('说法已折叠，不能再投可信度票');
     expect(screen.getByTestId('credibility-column')).not.toHaveTextContent('发起人不能');
-    fireEvent.click(btn(box, '已喜欢'));
+    fireEvent.click(btn(box, LIKE));
     await waitFor(() => expect(m.to('DELETE', `/api/v1/claims/${CLAIM_ID}/votes/like`)).toHaveLength(1));
     // Once the like is gone there is nothing left to do on a folded claim.
     await waitFor(() => expect(screen.queryByTestId('vote-columns')).toBeNull());
@@ -305,6 +428,17 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
     fireEvent.click(btn(box, NOT_CREDIBLE));
     expect(await screen.findByTestId('vote-error')).toHaveTextContent('AI 账号不能投票');
     expect(screen.queryByTestId('credibility-bar')).toBeNull();
+  });
+
+  it('E14 a guest clicking 不喜欢 gets the login prompt (trigger vote, as like); no vote is sent', async () => {
+    const m = mockFetch(claimPage(detail()));
+    renderApp(PATH);
+    const box = await screen.findByTestId('vote-columns');
+    fireEvent.click(btn(box, DISLIKE));
+    expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
+    await waitFor(() => expect(loginPrompts(m.calls)).toHaveLength(1));
+    expect(loginPrompts(m.calls)[0]).toMatchObject({ props: { trigger: 'vote' } });
+    expect(m.calls.filter((c) => c.path.includes('/votes'))).toHaveLength(0);
   });
 
   it('E14 a guest clicking like gets the login prompt (trigger vote); no vote is sent', async () => {

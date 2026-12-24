@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
-import { credibilityPercent, likePercent } from '../lib/claimRules';
+import { credibilityPercent, likePercent, likeShare } from '../lib/claimRules';
 import { CLAIM_ID, CREATOR, claim, comment, detail, evidence, page } from '../test/claims';
 import { apiError, json, mockFetch, tokenPair, USER, type Call, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
@@ -65,7 +65,7 @@ describe('FR-CL-3 claim page', () => {
     const box = await screen.findByTestId('vote-columns');
     expect(within(box).getByRole('button', { name: /^可\s*信$/ })).toBeInTheDocument();
     expect(within(box).getByRole('button', { name: /不可信/ })).toBeInTheDocument();
-    expect(within(box).getByRole('button', { name: /喜\s*欢/ })).toBeInTheDocument();
+    expect(within(box).getByRole('button', { name: /^喜\s*欢$/ })).toBeInTheDocument();
     expect(screen.queryByTestId('credibility-bar')).toBeNull();
     await screen.findByText('评论内容 1');
     expect(document.body.textContent).not.toMatch(/%|\d+\s*票|人喜欢/);
@@ -97,10 +97,10 @@ describe('FR-CL-3 claim page', () => {
     // The buttons stay, so the vote can be changed (FR-CL-4); the chosen ones are marked.
     const box = screen.getByTestId('vote-columns');
     expect(within(box).getByRole('button', { name: /^可\s*信$/ })).toHaveAttribute('aria-pressed', 'true');
-    expect(within(box).getByRole('button', { name: '已喜欢' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(box).getByRole('button', { name: /^喜\s*欢$/ })).toHaveAttribute('aria-pressed', 'true');
   });
 
-  it('two columns, 喜爱度 and 可信度, each with its own buttons and its own bar; no 「不喜欢」', async () => {
+  it('two columns, 喜爱度 and 可信度, each with its own buttons and its own bar', async () => {
     signedIn(claimPage(VOTED));
     renderApp(PATH);
     const likeCol = await screen.findByTestId('like-column');
@@ -112,18 +112,17 @@ describe('FR-CL-3 claim page', () => {
     expect(within(credCol).queryByTestId('like-bar')).toBeNull();
     expect(within(likeCol).getByTestId('like-bar')).toHaveTextContent('喜爱度 24%（12 人喜欢）');
     expect(within(likeCol).queryByTestId('credibility-bar')).toBeNull();
-    // The like column has only the like button; the credibility column only 可信 and 不可信.
+    // The like column has only 喜欢 and 不喜欢 (CI-O-002); the credibility column only 可信 and 不可信.
     expect(
       within(likeCol)
         .getAllByRole('button')
-        .map((b) => b.textContent),
-    ).toEqual(['已喜欢']);
+        .map((b) => b.textContent?.replace(/\s/g, '')),
+    ).toEqual(['喜欢', '不喜欢']);
     expect(
       within(credCol)
         .getAllByRole('button')
         .map((b) => b.textContent?.replace(/\s/g, '')),
     ).toEqual(['可信', '不可信']);
-    expect(screen.queryByRole('button', { name: /不喜欢/ })).toBeNull();
   });
 
   it('before any vote: both columns with their buttons, and no bar in either', async () => {
@@ -223,6 +222,76 @@ describe('FR-CL-3 claim page', () => {
     expect(likePercent({ ...base, like_count: 200, participant_count: 200 })).toBe(100);
     // Never above 100, even if a stale cached count were inconsistent.
     expect(likePercent({ ...base, like_count: 7, participant_count: 4 })).toBe(100);
+  });
+
+  it('with dislike_count the like bar is likes ÷ (likes + dislikes), with both numbers (CI-O-002)', async () => {
+    signedIn(
+      claimPage({
+        ...VOTED,
+        stats: {
+          credible_count: 31,
+          not_credible_count: 19,
+          like_count: 12,
+          dislike_count: 4,
+          participant_count: 50,
+        },
+      }),
+    );
+    renderApp(PATH);
+    const like = await screen.findByTestId('like-bar');
+    expect(like).toHaveTextContent('喜爱度 75%（12 人喜欢，4 人不喜欢）');
+    expect(within(like).getByLabelText('喜爱度 75%')).toBeInTheDocument();
+    // participant_count is not the base any more, and the credibility bar is unchanged.
+    expect(like).not.toHaveTextContent('24%');
+    expect(screen.getByTestId('credibility-bar')).toHaveTextContent('可信 62%（31 票）');
+  });
+
+  it('with dislike_count 0 and like_count 0 the like bar shows 0 % and both numbers (CI-O-002)', async () => {
+    signedIn(
+      claimPage({
+        ...VOTED,
+        stats: {
+          credible_count: 1,
+          not_credible_count: 0,
+          like_count: 0,
+          dislike_count: 0,
+          participant_count: 1,
+        },
+      }),
+    );
+    renderApp(PATH);
+    const like = await screen.findByTestId('like-bar');
+    expect(like).toHaveTextContent('喜爱度 0%（0 人喜欢，0 人不喜欢）');
+    expect(within(like).getByLabelText('喜爱度 0%')).toBeInTheDocument();
+  });
+
+  it('only dislikes: 0 %; without dislike_count the bar is the participant_count bar as before', () => {
+    const base = { credible_count: 0, not_credible_count: 0, like_count: 0, participant_count: 5 };
+    expect(likeShare({ ...base, dislike_count: 5 })).toEqual({ like: 0, likes: 0, dislikes: 5 });
+    expect(likeShare({ ...base, like_count: 5, dislike_count: 0 })).toEqual({
+      like: 100,
+      likes: 5,
+      dislikes: 0,
+    });
+    expect(likeShare({ ...base, dislike_count: 0 })).toEqual({ like: 0, likes: 0, dislikes: 0 });
+    expect(likeShare({ ...base, like_count: 1, dislike_count: 2 })?.like).toBe(33);
+    expect(likeShare({ ...base, like_count: 2, dislike_count: 1 })?.like).toBe(67);
+    // Both present: 1..99, so the % never contradicts the two numbers.
+    expect(likeShare({ ...base, like_count: 1, dislike_count: 500 })?.like).toBe(1);
+    expect(likeShare({ ...base, like_count: 500, dislike_count: 1 })?.like).toBe(99);
+    // The credibility counts and participant_count are not read.
+    expect(
+      likeShare({ ...base, like_count: 3, dislike_count: 1, credible_count: 90, participant_count: 999 })
+        ?.like,
+    ).toBe(75);
+    // An older server: no dislike_count, no share; the page falls back to likePercent.
+    expect(likeShare({ ...base, like_count: 3 })).toBeNull();
+  });
+
+  it('the caller’s own dislike is named in the vote line', async () => {
+    signedIn(claimPage({ ...VOTED, my_votes: { like: false, dislike: true, credibility: 'credible' } }));
+    renderApp(PATH);
+    expect(await screen.findByText('你投了：可信；你不喜欢这条说法')).toBeInTheDocument();
   });
 
   it('no vote buttons when the server does not allow voting (banned user)', async () => {

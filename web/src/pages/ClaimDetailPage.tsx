@@ -26,6 +26,7 @@ function MyVotes({ detail }: { detail: ClaimDetail }) {
   const parts: string[] = [];
   if (v.credibility) parts.push(v.credibility === 'credible' ? '你投了：可信' : '你投了：不可信');
   if (v.like) parts.push('你喜欢这条说法');
+  else if (v.dislike) parts.push('你不喜欢这条说法');
   return parts.length ? <Typography.Text type="secondary">{parts.join('；')}</Typography.Text> : null;
 }
 
