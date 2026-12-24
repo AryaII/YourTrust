@@ -11,7 +11,7 @@ import { BountyEntry } from '../components/claim/BountyEntry';
 import { CommentForm } from '../components/claim/CommentForm';
 import { EvidenceForm } from '../components/claim/EvidenceForm';
 import { VotePanel } from '../components/claim/VotePanel';
-import { DOMAIN_LABEL, verdictText } from '../lib/claimLabels';
+import { CREDIBILITY_LABEL, DOMAIN_LABEL, verdictText } from '../lib/claimLabels';
 import { formatTime } from '../lib/time';
 
 type ClaimDetail = components['schemas']['ClaimDetail'];
@@ -24,7 +24,7 @@ function MyVotes({ detail }: { detail: ClaimDetail }) {
   const v = detail.my_votes;
   if (!v) return null;
   const parts: string[] = [];
-  if (v.credibility) parts.push(v.credibility === 'credible' ? '你投了：可信' : '你投了：不可信');
+  if (v.credibility) parts.push(`你投了：${CREDIBILITY_LABEL[v.credibility]}`);
   if (v.like) parts.push('你喜欢这条说法');
   else if (v.dislike) parts.push('你不喜欢这条说法');
   return parts.length ? <Typography.Text type="secondary">{parts.join('；')}</Typography.Text> : null;

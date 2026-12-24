@@ -1,4 +1,4 @@
-import type { ClaimSummary, Evidence, LookupCandidate, Schemas } from '../api/types';
+import type { ClaimSummary, Credibility, Evidence, LookupCandidate, Schemas } from '../api/types';
 
 /** Same labels as web/src/lib/claimLabels.ts (spec 13.2). */
 export const DOMAIN_LABEL: Record<Schemas['Domain'], string> = {
@@ -23,6 +23,19 @@ export const VERDICT_STATE_LABEL: Record<ClaimSummary['verdict_state'], string> 
 export const VERDICT_LABEL: Record<NonNullable<ClaimSummary['verdict']>, string> = {
   supported: '属实',
   refuted: '不实',
+};
+
+/** The three credibility values (CI-O-003), in the order of the prototype. Same as web/src/lib/claimLabels.ts. */
+export const CREDIBILITY_LEVELS: readonly { value: Credibility; label: string }[] = [
+  { value: 'credible', label: '可信' },
+  { value: 'partly_credible', label: '部分可信' },
+  { value: 'not_credible', label: '不可信' },
+];
+
+export const CREDIBILITY_LABEL: Record<Credibility, string> = {
+  credible: '可信',
+  partly_credible: '部分可信',
+  not_credible: '不可信',
 };
 
 export function verdictText(c: Pick<ClaimSummary, 'verdict_state' | 'verdict'>): string {

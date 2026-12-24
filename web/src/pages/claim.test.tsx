@@ -113,7 +113,7 @@ describe('FR-CL-3 claim page', () => {
     expect(within(credCol).queryByTestId('like-bar')).toBeNull();
     expect(within(likeCol).getByTestId('like-bar')).toHaveTextContent('喜爱度 24%（12 人喜欢）');
     expect(within(likeCol).queryByTestId('credibility-bar')).toBeNull();
-    // The like column has only 喜欢 and 不喜欢 (CI-O-002); the credibility column only 可信 and 不可信.
+    // The like column has only 喜欢 and 不喜欢 (CI-O-002); the credibility column the three levels (CI-O-003).
     expect(
       within(likeCol)
         .getAllByRole('button')
@@ -123,7 +123,7 @@ describe('FR-CL-3 claim page', () => {
       within(credCol)
         .getAllByRole('button')
         .map((b) => b.textContent?.replace(/\s/g, '')),
-    ).toEqual(['可信', '不可信']);
+    ).toEqual(['可信', '部分可信', '不可信']);
   });
 
   it('before any vote: both columns with their buttons, and no bar in either', async () => {
@@ -153,12 +153,13 @@ describe('FR-CL-3 claim page', () => {
       participant_count: 50,
     });
     expect(a).toEqual(b);
-    expect(a).toEqual({ credible: 62, notCredible: 38, total: 50 });
-    // Rounded halves always add up to 100.
+    expect(a).toEqual({ credible: 62, partly: 0, notCredible: 38, total: 50 });
+    // Rounded parts always add up to 100.
     expect(
       credibilityPercent({ credible_count: 1, not_credible_count: 2, like_count: 0, participant_count: 3 }),
     ).toEqual({
       credible: 33,
+      partly: 0,
       notCredible: 67,
       total: 3,
     });
@@ -423,5 +424,120 @@ describe('FR-CL-3 claim page', () => {
     expect(await screen.findByText('服务暂时不可用，请稍后再试', {}, { timeout: 3000 })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /重\s*试/ }));
     expect(await screen.findByRole('heading', { name: '喝咖啡会导致骨质疏松' })).toBeInTheDocument();
+  });
+});
+
+describe('FR-CL-3 three credibility levels (CI-O-003)', () => {
+  const base = { like_count: 0, participant_count: 0 };
+
+  it('each part is its count ÷ the sum of the three, in whole percentages that add up to 100', () => {
+    expect(
+      credibilityPercent({ ...base, credible_count: 12, partly_credible_count: 61, not_credible_count: 27 }),
+    ).toEqual({ credible: 12, partly: 61, notCredible: 27, total: 100 });
+    // 1 : 1 : 1 → 33.3 each; the one point left goes to the first part.
+    expect(
+      credibilityPercent({ ...base, credible_count: 1, partly_credible_count: 1, not_credible_count: 1 }),
+    ).toEqual({ credible: 34, partly: 33, notCredible: 33, total: 3 });
+    // 2 : 2 : 3 → 28.57, 28.57, 42.86: the larger remainders win the two left-over points.
+    expect(
+      credibilityPercent({ ...base, credible_count: 2, partly_credible_count: 2, not_credible_count: 3 }),
+    ).toEqual({ credible: 29, partly: 28, notCredible: 43, total: 7 });
+  });
+
+  it('a part with votes never shows 0 %, and no part shows 100 % while another has votes', () => {
+    expect(
+      credibilityPercent({ ...base, credible_count: 1, partly_credible_count: 0, not_credible_count: 999 }),
+    ).toEqual({ credible: 1, partly: 0, notCredible: 99, total: 1000 });
+    expect(
+      credibilityPercent({ ...base, credible_count: 1000, partly_credible_count: 1, not_credible_count: 1 }),
+    ).toEqual({ credible: 98, partly: 1, notCredible: 1, total: 1002 });
+  });
+
+  it('0 % each when the sum is 0', () => {
+    expect(
+      credibilityPercent({ ...base, credible_count: 0, partly_credible_count: 0, not_credible_count: 0 }),
+    ).toEqual({ credible: 0, partly: 0, notCredible: 0, total: 0 });
+  });
+
+  it('an older server without partly_credible_count: it counts as 0', () => {
+    expect(credibilityPercent({ ...base, credible_count: 3, not_credible_count: 1 })).toEqual({
+      credible: 75,
+      partly: 0,
+      notCredible: 25,
+      total: 4,
+    });
+  });
+
+  it('the page shows three parts with percentages and vote counts, in the order 可信, 部分可信, 不可信', async () => {
+    signedIn(
+      claimPage(
+        detail({
+          stats: {
+            credible_count: 12,
+            partly_credible_count: 61,
+            not_credible_count: 27,
+            like_count: 0,
+            participant_count: 100,
+          },
+          my_votes: { like: false, credibility: 'partly_credible' },
+          allowed_actions: ['vote'],
+        }),
+      ),
+    );
+    renderApp(PATH);
+    const bar = await screen.findByTestId('credibility-bar');
+    expect(bar.textContent).toContain('可信 12%（12 票）部分可信 61%（61 票）不可信 27%（27 票）');
+    expect(within(bar).getByRole('img')).toHaveAttribute('aria-label', '可信 12%，部分可信 61%，不可信 27%');
+    expect(within(bar).getByTestId('credibility-part-credible')).toHaveStyle({ width: '12%' });
+    expect(within(bar).getByTestId('credibility-part-partly')).toHaveStyle({ width: '61%' });
+    expect(within(bar).getByTestId('credibility-part-not')).toHaveStyle({ width: '27%' });
+    expect(screen.queryByText('还没有可信度投票')).toBeNull();
+    // The caller's own vote is the pressed button and is named under the title.
+    await screen.findByTestId('user-entry');
+    const col = screen.getByTestId('credibility-column');
+    expect(within(col).getByRole('button', { name: '部分可信' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(col).getByRole('button', { name: /^可\s*信$/ })).toHaveAttribute('aria-pressed', 'false');
+    expect(within(col).getByRole('button', { name: '不可信' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText('你投了：部分可信')).toBeInTheDocument();
+  });
+
+  it('an older server: the 部分可信 part shows 0 % and 0 votes, the other two share the bar', async () => {
+    signedIn(
+      claimPage(
+        detail({
+          stats: { credible_count: 3, not_credible_count: 1, like_count: 0, participant_count: 4 },
+          my_votes: { like: false, credibility: 'credible' },
+          allowed_actions: ['vote'],
+        }),
+      ),
+    );
+    renderApp(PATH);
+    const bar = await screen.findByTestId('credibility-bar');
+    expect(bar.textContent).toContain('可信 75%（3 票）部分可信 0%（0 票）不可信 25%（1 票）');
+    expect(within(bar).queryByTestId('credibility-part-partly')).toBeNull();
+  });
+
+  it('no credibility vote yet (the creator sees stats): an empty bar, 0 % each', async () => {
+    signedIn(
+      claimPage(
+        detail({
+          creator: { id: USER.id, nickname: USER.nickname },
+          stats: {
+            credible_count: 0,
+            partly_credible_count: 0,
+            not_credible_count: 0,
+            like_count: 0,
+            participant_count: 0,
+          },
+          my_votes: { like: false, credibility: null },
+          allowed_actions: ['vote'],
+        }),
+      ),
+    );
+    renderApp(PATH);
+    const bar = await screen.findByTestId('credibility-bar');
+    expect(bar).toHaveTextContent('还没有可信度投票');
+    expect(bar.textContent).toContain('可信 0%（0 票）部分可信 0%（0 票）不可信 0%（0 票）');
+    expect(within(bar).queryAllByTestId(/^credibility-part-/)).toHaveLength(0);
   });
 });
