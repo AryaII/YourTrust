@@ -19,7 +19,8 @@ type DeleteLikeParams struct {
 	UserID  string
 }
 
-// removeLike: cancelling a like deletes the row (migration comment on uq_votes).
+// removeLike: cancelling a like or a dislike deletes the row of kind like, whatever its value (CI-O-002; migration
+// comment on uq_votes).
 func (q *Queries) DeleteLike(ctx context.Context, arg DeleteLikeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteLike, arg.ClaimID, arg.UserID)
 	if err != nil {
@@ -82,7 +83,8 @@ type UpsertVoteParams struct {
 
 // Queries of the vote module (votes). Generated into internal/vote/votedb by `make gen`.
 // One vote per (claim, user, kind) (FR-CL-4, E33): the unique constraint uq_votes decides, so concurrent duplicates
-// leave one row. A different value replaces the old one (a credibility vote may be changed); the same value updates
+// leave one row. A different value replaces the old one (a credibility vote may be changed; like and dislike replace
+// each other, CI-O-002); the same value updates
 // nothing and returns no row, so the caller writes no event for it.
 func (q *Queries) UpsertVote(ctx context.Context, arg UpsertVoteParams) (string, error) {
 	row := q.db.QueryRow(ctx, upsertVote,
@@ -150,7 +152,8 @@ func (q *Queries) VoteActivity(ctx context.Context, arg VoteActivityParams) ([]V
 }
 
 const voteStats = `-- name: VoteStats :one
-SELECT count(*) FILTER (WHERE kind = 'like')::bigint                                AS like_count,
+SELECT count(*) FILTER (WHERE kind = 'like' AND value = 'like')::bigint             AS like_count,
+       count(*) FILTER (WHERE kind = 'like' AND value = 'dislike')::bigint          AS dislike_count,
        count(*) FILTER (WHERE kind = 'credibility' AND value = 'credible')::bigint     AS credible_count,
        count(*) FILTER (WHERE kind = 'credibility' AND value = 'not_credible')::bigint AS not_credible_count,
        count(DISTINCT user_id)::bigint                                                 AS participant_count
@@ -160,19 +163,22 @@ WHERE claim_id = $1
 
 type VoteStatsRow struct {
 	LikeCount        int64
+	DislikeCount     int64
 	CredibleCount    int64
 	NotCredibleCount int64
 	ParticipantCount int64
 }
 
 // ClaimStats from the rows (PostgreSQL is the truth; a Redis counter may cache it later, NFR-CACHE). Uses the
-// claim_id prefix of uq_votes. participant_count: distinct users with any vote, a like or a credibility vote
-// (CI-C-002 (1); the like bar is like_count ÷ participant_count).
+// claim_id prefix of uq_votes. A vote of kind like has the value like or dislike (CI-O-002, migration 0008), so the
+// two counts filter on the value. participant_count: distinct users with any vote (a like, a dislike or a credibility
+// vote), unchanged by CI-O-002 (CI-C-002 (1)); the like bar is like_count ÷ (like_count + dislike_count).
 func (q *Queries) VoteStats(ctx context.Context, claimID string) (VoteStatsRow, error) {
 	row := q.db.QueryRow(ctx, voteStats, claimID)
 	var i VoteStatsRow
 	err := row.Scan(
 		&i.LikeCount,
+		&i.DislikeCount,
 		&i.CredibleCount,
 		&i.NotCredibleCount,
 		&i.ParticipantCount,

@@ -57,21 +57,26 @@ func (Reader) Stats(ctx context.Context, q votedb.DBTX, claimID string) (oapi.Cl
 	if err != nil {
 		return oapi.ClaimStats{}, fmt.Errorf("vote stats %s: %w", claimID, err)
 	}
-	return oapi.ClaimStats{LikeCount: int(r.LikeCount), CredibleCount: int(r.CredibleCount), NotCredibleCount: int(r.NotCredibleCount),
-		ParticipantCount: int(r.ParticipantCount)}, nil
+	s := NoStats()
+	s.LikeCount, *s.DislikeCount = int(r.LikeCount), int(r.DislikeCount)
+	s.CredibleCount, s.NotCredibleCount, s.ParticipantCount = int(r.CredibleCount), int(r.NotCredibleCount), int(r.ParticipantCount)
+	return s, nil
 }
 
-// Mine returns userID's votes on claimID (like false and credibility null when there are none).
+// Mine returns userID's votes on claimID (like and dislike false, credibility null when there are none). dislike is
+// always sent, so a client never has to guess whether false or an older server is meant (CI-O-002). like and dislike
+// are never both true: they are two values of the one row of kind like.
 func (Reader) Mine(ctx context.Context, q votedb.DBTX, claimID, userID string) (oapi.MyVotes, error) {
 	rows, err := votedb.New(q).MyVotes(ctx, votedb.MyVotesParams{ClaimID: claimID, UserID: userID})
 	if err != nil {
 		return oapi.MyVotes{}, fmt.Errorf("my votes %s: %w", claimID, err)
 	}
-	var m oapi.MyVotes
+	m := NoVotes()
 	for _, r := range rows {
 		switch r.Kind {
 		case KindLike:
-			m.Like = true
+			m.Like = r.Value == ValueLike
+			*m.Dislike = r.Value == ValueDislike
 		case KindCredibility:
 			c := oapi.MyVotesCredibility(r.Value)
 			m.Credibility = &c
@@ -80,11 +85,25 @@ func (Reader) Mine(ctx context.Context, q votedb.DBTX, claimID, userID string) (
 	return m, nil
 }
 
-// ClaimActivity is the vote activity of one claim for the hot-list job (FR-CL-1).
+// NoVotes is the MyVotes of a user who has cast nothing: like and dislike false, credibility null.
+func NoVotes() oapi.MyVotes {
+	f := false
+	return oapi.MyVotes{Dislike: &f}
+}
+
+// NoStats is the ClaimStats of a claim without votes: every count 0, dislike_count included (CI-O-002).
+func NoStats() oapi.ClaimStats {
+	z := 0
+	return oapi.ClaimStats{DislikeCount: &z}
+}
+
+// ClaimActivity is the vote activity of one claim for the hot-list job (FR-CL-1). A change between like and dislike
+// is participation as a changed credibility vote is: it moves LastAt, but it is no new row, so Recent and Total stay
+// (one row per user and kind, however often the value flips; CI-O-002, CI-B-009).
 type ClaimActivity struct {
-	Total  int64     // all vote rows of both kinds (claims.vote_count, CI-B-003 (5))
+	Total  int64     // all vote rows of both kinds, dislikes included (claims.vote_count, CI-B-003 (5))
 	Recent int64     // rows created at or after since: new votes in the window, counted as rows (CI-B-003 (6))
-	LastAt time.Time // the latest vote write (created, or a credibility vote changed)
+	LastAt time.Time // the latest vote write (created, or a value changed: credibility, or like ↔ dislike)
 }
 
 // Activity returns the vote activity per claim id: of every claim with votes when claimIDs is nil, otherwise of those

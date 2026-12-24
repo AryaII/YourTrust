@@ -62,10 +62,19 @@ func TestFR_CL_3_ClaimPageProductionWiring_Integration(t *testing.T) {
 	require.Equal(t, http.StatusOK, do(http.MethodPost, "/api/v1/claims/"+c+"/votes", `{"kind":"like","value":"like"}`, bearer).Code)
 	require.Nil(t, detail(bearer).Stats, "a like does not open the stats")
 	require.Equal(t, http.StatusOK, do(http.MethodPost, "/api/v1/claims/"+c+"/votes", `{"kind":"credibility","value":"credible"}`, bearer).Code)
-	require.Equal(t, &oapi.ClaimStats{LikeCount: 1, CredibleCount: 1, ParticipantCount: 1}, detail(bearer).Stats)
-	require.Equal(t, http.StatusOK, do(http.MethodDelete, "/api/v1/claims/"+c+"/votes/like", "", bearer).Code)
+	require.Equal(t, wantStats(oapi.ClaimStats{LikeCount: 1, CredibleCount: 1, ParticipantCount: 1}), detail(bearer).Stats)
+	// CI-O-002: a dislike replaces the like; the cached page is dropped as for a like, so the next read shows it
+	require.Equal(t, http.StatusOK, do(http.MethodPost, "/api/v1/claims/"+c+"/votes", `{"kind":"like","value":"dislike"}`, bearer).Code)
 	d := detail(bearer)
-	require.Equal(t, &oapi.ClaimStats{LikeCount: 0, CredibleCount: 1, ParticipantCount: 1}, d.Stats, "removing the like leaves credibility")
+	one := 1
+	require.Equal(t, wantStats(oapi.ClaimStats{DislikeCount: &one, CredibleCount: 1, ParticipantCount: 1}), d.Stats, "the dislike replaced the like")
+	require.True(t, *d.MyVotes.Dislike)
+	require.False(t, d.MyVotes.Like)
+	require.Equal(t, 2, d.Claim.VoteCount, "a dislike is a vote row")
+	require.Equal(t, http.StatusOK, do(http.MethodDelete, "/api/v1/claims/"+c+"/votes/like", "", bearer).Code)
+	d = detail(bearer)
+	require.Equal(t, wantStats(oapi.ClaimStats{LikeCount: 0, CredibleCount: 1, ParticipantCount: 1}), d.Stats, "removeLike removed the dislike, credibility stays")
+	require.False(t, *d.MyVotes.Dislike)
 	require.Nil(t, detail("").Stats, "guest")
 
 	w := do(http.MethodPost, "/api/v1/claims/"+c+"/comments", `{"body":"生产装配下的评论"}`, bearer)
@@ -77,6 +86,15 @@ func TestFR_CL_3_ClaimPageProductionWiring_Integration(t *testing.T) {
 	require.Len(t, p.Items, 1)
 	require.Equal(t, "生产装配下的评论", p.Items[0].Body)
 	require.Equal(t, 1, detail("").Claim.CommentCount)
+}
+
+// wantStats is the expected stats: dislike_count is always sent (CI-O-002), 0 unless the case sets it.
+func wantStats(s oapi.ClaimStats) *oapi.ClaimStats {
+	if s.DislikeCount == nil {
+		z := 0
+		s.DislikeCount = &z
+	}
+	return &s
 }
 
 // TestFR_CL_3_ClaimPagePoolOfTwo_Integration (AGENTS.md §8): on the production wiring the ban state is read from
