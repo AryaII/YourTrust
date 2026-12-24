@@ -40,7 +40,9 @@ type handlers struct {
 }
 
 func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
-	r.API.GET("/claims", h.searchClaims) // security: [{}, bearerAuth] — guests may search (FR-AC-8)
+	// security: [{}, bearerAuth]: guests may search (FR-AC-8); a sent token is checked (401 when bad, CI-044) and
+	// counts against the per-user limit like every other guest-callable read (CI-A-014 (1)).
+	r.API.GET("/claims", g.Optional(), h.searchClaims)
 	r.API.POST("/claims", g.Active(), h.createClaim)
 	r.API.GET("/claims/hot", g.Optional(), h.getHotClaims) // static segment: gin matches it before :claim_id
 	r.API.GET("/claims/:claim_id", g.Optional(), h.getClaim)

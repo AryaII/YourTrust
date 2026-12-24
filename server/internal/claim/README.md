@@ -9,7 +9,7 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
 
 | Operation | Route | Notes |
 |---|---|---|
-| `searchClaims` | `GET /api/v1/claims` | guests allowed. `q` trimmed, ≤ 100 characters; empty → newest. `domain`, `page`, `page_size` (≤ 50), depth `page × page_size` ≤ 10 000. Folded claims never appear |
+| `searchClaims` | `GET /api/v1/claims` | `gates.Optional()` (CI-A-014 (1)): guests allowed, a token that is sent but bad → 401, a logged-in caller counts against `ratelimit.user_per_minute`; the result does not depend on the caller. `q` trimmed, ≤ 100 characters; empty → newest. `domain`, `page`, `page_size` (≤ 50), depth `page × page_size` ≤ 10 000. Folded claims never appear |
 | `getHotClaims` | `GET /api/v1/claims/hot` | FR-CL-1. `gates.Optional()`: guests allowed, a token that is sent but bad → 401. `page` (default 1; not a positive integer → 400); `hot.page_size` (20) per page, `hot.top_n` (100) in all, a page past the list is empty (conventions §5). Order `hot_score DESC`, then newest. `total` = claims in the list. Redis ZSET first; Redis down, absent or the ZSET empty → `claims.hot_score` (E35). 200 `ClaimPage` |
 | `createClaim` | `POST /api/v1/claims` | `gates.Active()` (banned → 403 `ACCOUNT_BANNED`), `Idempotency-Key`. Title trimmed, 5–120 characters, no control characters; `domain` from the 9 codes; `source_url` optional (normalised with `lookup.NormalizeURL`); `via` optional, default `web` (CI-B-001). 201 `ClaimDetail` |
 | `getClaim` | `GET /api/v1/claims/{claim_id}` | `gates.Optional()`: guests allowed, a token that is sent but bad → 401. Malformed or unknown id → 404. A folded claim is shown to its author only (PRD 13 "仅作者和后台"); others get 404. 200 `ClaimDetail` |

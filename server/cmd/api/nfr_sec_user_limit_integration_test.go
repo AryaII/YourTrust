@@ -109,9 +109,6 @@ func TestNfrSec_UserLimit_EveryAuthenticatedRoute_Integration(t *testing.T) {
 		switch {
 		case r.Admin():
 			require.Equal(t, http.StatusForbidden, w.Code, "%s", r)
-		case pendingOptional[r.Op.ID] != "":
-			require.NotEqual(t, http.StatusTooManyRequests, w.Code,
-				"%s is limited now: remove it from pendingOptional (%s)", r, pendingOptional[r.Op.ID])
 		case acceptsBearer(c, r.Op):
 			limited++
 			if !assert.Equal(t, http.StatusTooManyRequests, w.Code, "%s", r) {
@@ -130,13 +127,6 @@ func TestNfrSec_UserLimit_EveryAuthenticatedRoute_Integration(t *testing.T) {
 	require.Positive(t, limited)
 	require.Positive(t, open)
 	t.Logf("%d authenticated routes refused, %d guest-only routes not limited", limited, open)
-}
-
-// pendingOptional are operations whose contract accepts a token but whose module mounts no auth middleware, so the
-// per-user limit cannot see the caller. Each entry names its contract issue; the test fails once the route is
-// limited, so the entry goes away with the fix.
-var pendingOptional = map[string]string{
-	"searchClaims": "CI-A-014 (1): module claim mounts GET /claims without g.Optional()",
 }
 
 // acceptsBearer reports whether the operation's security (or the global one) lists a non-empty requirement.
