@@ -269,6 +269,7 @@ export default function App({ deps }: { deps: PanelDeps }) {
         sourceNote={blocked ? SOURCE_WITHHELD[blocked] : null}
         sourceAtClick={sourceAtClick}
         ensureUser={ensureUser}
+        userId={auth.status === 'user' ? auth.user.id : null}
         onCreated={() => {
           // The reused result is no longer true: the page may now be bound to the new claim.
           if (phase.kind === 'done') void forgetLookup(deps.cache, phase.tabId);
@@ -387,14 +388,16 @@ function Skipped({
   onOpenSettings: () => void;
 }) {
   const [busy, setBusy] = useState(false);
-  const entry = host === null ? undefined : list.find((d) => isSkipped(host, [d]));
+  // Every entry that covers this site: 「移出名单并查询」 removes all of them, so all are named.
+  const entries = host === null ? [] : list.filter((d) => isSkipped(host, [d]));
   return (
     <div data-testid="skipped" style={{ ...COLUMN, gap: 12 }}>
       <Typography.Text style={TITLE}>{MSG_SKIPPED}</Typography.Text>
       <Typography.Text>
-        {entry ? `你把 ${entry} 加入了不查询名单，` : ''}所以没有读取这个页面，也没有查询。
+        {entries.length > 0 ? `你把 ${entries.join('、')} 加入了不查询名单，` : ''}
+        所以没有读取这个页面，也没有查询。
       </Typography.Text>
-      {host !== null && entry !== undefined && (
+      {host !== null && entries.length > 0 && (
         <Button
           type="primary"
           size="large"

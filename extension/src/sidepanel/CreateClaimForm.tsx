@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, Input, Typography, theme } from 'antd';
 import { NETWORK_MESSAGE, errorText, type Api, type UiError } from '../api/http';
 import type { Schemas } from '../api/types';
@@ -22,15 +22,17 @@ export const MSG_TITLE_LONG = `说法最多 ${TITLE_MAX} 个字`;
 export function titleProblem(raw: string): string | null {
   const t = raw.trim();
   if (!t) return MSG_TITLE_EMPTY;
-  if (t.length < TITLE_MIN) return MSG_TITLE_SHORT;
-  if (t.length > TITLE_MAX) return MSG_TITLE_LONG;
+  // Counted in characters (code points), as the server counts runes and as the prefill is cut.
+  const n = Array.from(t).length;
+  if (n < TITLE_MIN) return MSG_TITLE_SHORT;
+  if (n > TITLE_MAX) return MSG_TITLE_LONG;
   return null;
 }
 
 /**
  * 「发起核实」 inside the panel (FR-CL-2 with `via: plugin`; prototype `Main.dc.html`, 未匹配): the claim text
  * (prefilled with the page title, editable), the domain, and the page address attached as the source when the
- * settings allow it. The candidates above the form are the similar claims (E30). A guest gets the login prompt
+ * settings allow it. For a `related` result the candidates above are the similar claims (E30). A guest gets the login prompt
  * (trigger `create_claim`) and nothing is sent.
  *
  * `sourceUrl` is what the form shows; `sourceAtClick` is asked again at the click, because the settings may have
@@ -47,8 +49,11 @@ export function CreateClaimForm({
   sourceAtClick,
   ensureUser,
   onCreated,
+  userId,
 }: {
   api: Api;
+  /** The signed-in user, or null. */
+  userId: string | null;
   heading: string;
   initialTitle: string;
   sourceUrl: string | null;
@@ -69,6 +74,16 @@ export function CreateClaimForm({
   const [created, setCreated] = useState<ClaimDetail | null>(null);
   const inFlight = useRef(false);
   const slot = useRef<{ body: string; key: string } | null>(null);
+  // Bumped when the user changes: a late answer from before is dropped, the key slot starts empty (the typed text
+  // stays, so a guest who signs in from the prompt does not lose it).
+  const epoch = useRef(0);
+  useEffect(() => {
+    epoch.current += 1;
+    inFlight.current = false;
+    slot.current = null;
+    setBusy(false);
+    setError(null);
+  }, [userId]);
 
   if (created) {
     const id = created.claim.id;
@@ -100,16 +115,18 @@ export function CreateClaimForm({
 
   async function submit() {
     if (inFlight.current) return;
-    const p = titleProblem(title);
-    if (p) {
-      setProblem(p);
-      return;
-    }
     inFlight.current = true;
     setBusy(true);
     setError(null);
+    const at = epoch.current;
     try {
-      if (!(await ensureUser())) return; // FR-AC-8: nothing is sent
+      // FR-AC-8: a guest gets the login prompt first (before any check of the text), and nothing is sent.
+      if (!(await ensureUser())) return;
+      const p = titleProblem(title);
+      if (p) {
+        setProblem(p);
+        return;
+      }
       const url = sourceAtClick();
       const body = {
         title: title.trim(),
@@ -123,6 +140,8 @@ export function CreateClaimForm({
       const r = await api
         .POST('/api/v1/claims', { headers: { 'Idempotency-Key': sent.key }, body })
         .catch(() => null);
+      // Signed out or another account meanwhile: this answer belongs to nobody on screen now.
+      if (at !== epoch.current) return;
       if (!r) {
         setError({ code: 'NETWORK', message: NETWORK_MESSAGE });
         return;
@@ -136,8 +155,10 @@ export function CreateClaimForm({
       setCreated(r.data);
       onCreated(r.data);
     } finally {
-      inFlight.current = false;
-      setBusy(false);
+      if (at === epoch.current) {
+        inFlight.current = false;
+        setBusy(false);
+      }
     }
   }
 

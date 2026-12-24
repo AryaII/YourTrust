@@ -50,7 +50,9 @@ first, as in the prototype); the page address is attached as `source_url` when t
 checked again at the click; the form says when it is not attached). A guest gets the login prompt (trigger
 `create_claim`). One `Idempotency-Key` per request body until it succeeds; a double click is one request. On success
 the form becomes 「已创建说法，状态：…」 with 「打开说法页」 and 「发起悬赏核实」, and the reused lookup result is dropped.
-The candidates above the form are the similar claims (E30).
+For a `related` result the candidates above the form are the similar claims (E30); for `none` the lookup found no
+claim similar to the page. A guest gets the login prompt before the text is checked; an answer that arrives after a
+sign-out or an account switch is dropped. The length is counted in characters (code points), as on the server.
 
 **An opened matched card** (`MatchedClaim`), top to bottom:
 

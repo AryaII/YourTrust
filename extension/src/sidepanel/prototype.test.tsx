@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App, { MSG_SKIPPED } from './App';
-import { MSG_TITLE_EMPTY, MSG_TITLE_SHORT } from './CreateClaimForm';
+import { MSG_TITLE_EMPTY, MSG_TITLE_LONG, MSG_TITLE_SHORT, TITLE_MAX, titleProblem } from './CreateClaimForm';
 import { MARK_MS } from './MatchedClaim';
 import { SUMMARY_MAX_RETRIES } from './useAiSummary';
 import {
@@ -364,6 +364,87 @@ describe('FR-PL-1 发起核实 inside the panel (FR-CL-2, via plugin)', () => {
     render(<App deps={again.deps} />);
     expect(await screen.findByText('暂无说法')).toBeInTheDocument();
     expect(lookups(again.calls)).toHaveLength(0);
+  });
+
+  it('E12 full-URL lookup turned off after the result is on screen: the address is not attached at the click', async () => {
+    const account = { ...DEFAULT_SETTINGS, is_reviewer: false, is_arbitrator: false };
+    const t = none({
+      [CREATE]: createdDetail,
+      'GET /api/v1/settings': () => json(200, account),
+      'PUT /api/v1/settings': (c) => json(200, { ...account, ...(c.body as object) }),
+    });
+    await ready();
+    expect(screen.getByTestId('create-claim-source')).toHaveTextContent(`来源：${PAGE.url}`);
+    expect(await t.deps.settings.update({ full_url_lookup: false })).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByTestId('create-claim-source')).toHaveTextContent(
+        '来源网址不会附上：已关闭完整网址查询',
+      ),
+    );
+    submit();
+    await screen.findByTestId('claim-created');
+    expect(creates(t.calls)[0]!.body).not.toHaveProperty('source_url');
+    expect(lookups(t.calls)).toHaveLength(1); // no new lookup: the check is made at the click
+  });
+
+  it('review: signing out while the claim is being created drops the late answer; the guest sees the form', async () => {
+    let answer!: (r: Response) => void;
+    none({ [CREATE]: () => new Promise<Response>((r) => (answer = r)) });
+    await ready();
+    submit();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /发起核实/ })).toHaveClass('ant-btn-loading'),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^退\s?出$/ }));
+    await screen.findByText(/^访客 /);
+    answer(
+      json(201, {
+        claim: claim(),
+        creator: { id: USER.id, nickname: '小明' },
+        stats: null,
+        my_votes: null,
+        ai_summary_available: false,
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByTestId('claim-created')).toBeNull();
+    expect(screen.getByRole('button', { name: '发起核实' })).toBeEnabled();
+  });
+
+  it('FR-AC-8 a guest with an empty text gets the login prompt, not the text check', async () => {
+    const t = none({}, false);
+    fireEvent.change(await screen.findByRole('textbox', { name: '要核实的说法' }), { target: { value: '' } });
+    submit();
+    expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
+    expect(screen.queryByText(MSG_TITLE_EMPTY)).toBeNull();
+    expect(creates(t.calls)).toHaveLength(0);
+  });
+
+  it('review: the length is counted in characters, so a 120-character title with emoji is accepted', () => {
+    expect(titleProblem('😀'.repeat(TITLE_MAX))).toBeNull();
+    expect(titleProblem('😀'.repeat(TITLE_MAX + 1))).toBe(MSG_TITLE_LONG);
+    expect(titleProblem('😀😀😀😀')).toBe(MSG_TITLE_SHORT);
+  });
+});
+
+describe('FR-PL-4 the skipped state names every entry it would remove', () => {
+  it('a site covered by two entries names both; 「移出名单并查询」 removes both', async () => {
+    const t = setup({
+      page: { ...PAGE, url: 'https://news.example.com/a' },
+      routes: { [LOOKUP]: () => json(200, lookup({})) },
+    });
+    await t.local.set(
+      GUEST_SETTINGS_KEY,
+      JSON.stringify({ ...DEFAULT_SETTINGS, skip_domains: ['example.com', 'news.example.com', 'other.org'] }),
+    );
+    render(<App deps={t.deps} />);
+    expect(await screen.findByText(MSG_SKIPPED)).toBeInTheDocument();
+    expect(screen.getByText(/你把 example\.com、news\.example\.com 加入了不查询名单/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '移出名单并查询' }));
+    expect(await screen.findByText('暂无说法')).toBeInTheDocument();
+    expect(JSON.parse((await t.local.get(GUEST_SETTINGS_KEY))!)).toMatchObject({
+      skip_domains: ['other.org'],
+    });
   });
 });
 
