@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -31,7 +32,7 @@ func realStore(t *testing.T) *MinIOMaterials {
 		t.Skip("YT_TEST_MINIO_ENDPOINT not set: no MinIO")
 	}
 	m, err := NewMinIOMaterials(MinIOConfig{
-		Endpoint: ep, PublicEndpoint: ep, AccessKey: os.Getenv("YT_MINIO_ACCESS_KEY"), SecretKey: os.Getenv("YT_MINIO_SECRET_KEY"),
+		Endpoint: ep, PublicURL: ep, AccessKey: os.Getenv("YT_MINIO_ACCESS_KEY"), SecretKey: os.Getenv("YT_MINIO_SECRET_KEY"),
 		Region: DefaultRegion, Bucket: ns.NS(os.Getenv("YT_NS")).Bucket(MaterialsBucket),
 	})
 	require.NoError(t, err)
@@ -105,6 +106,70 @@ func TestFR_CL_5_MinIOUploadAndVerify_Integration(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, body, fetch(t, link), mime)
 	}
+}
+
+// viaEdge sends a link signed for a public origin the way the Nginx edge does (`location ^~ /yt-materials/`): to the
+// real MinIO at ep, path and query unchanged, Host as the browser sent it (host). It returns the status and body.
+func viaEdge(t *testing.T, ep, method, link, host string, headers map[string]string, body []byte) (int, []byte) {
+	t.Helper()
+	u, err := url.Parse(link)
+	require.NoError(t, err)
+	u.Scheme, u.Host = "http", strings.TrimPrefix(strings.TrimPrefix(ep, "http://"), "https://")
+	if strings.HasPrefix(ep, "https://") {
+		u.Scheme = "https"
+	}
+	req, err := http.NewRequest(method, u.String(), bytes.NewReader(body))
+	require.NoError(t, err)
+	if body == nil {
+		req.Body, req.ContentLength = nil, 0
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	req.Host = host
+	res, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = res.Body.Close() }()
+	b, err := io.ReadAll(res.Body)
+	require.NoError(t, err)
+	return res.StatusCode, b
+}
+
+// TestFR_CL_5_MinIOPublicURL_Integration (integration finding 1): links signed for a public origin (the edge,
+// YT_MINIO_PUBLIC_URL) work when the request reaches MinIO with the browser's Host, as the edge passes it: the upload
+// stores the file, Verify (internal endpoint) accepts it, the download returns the bytes. The Host is signed: the same
+// link sent with the internal address as Host is refused, so a link only works through the origin it was signed for.
+func TestFR_CL_5_MinIOPublicURL_Integration(t *testing.T) {
+	internal := realStore(t)
+	ep := os.Getenv("YT_TEST_MINIO_ENDPOINT")
+	m, err := NewMinIOMaterials(MinIOConfig{
+		Endpoint: ep, PublicURL: "https://localhost", AccessKey: os.Getenv("YT_MINIO_ACCESS_KEY"),
+		SecretKey: os.Getenv("YT_MINIO_SECRET_KEY"), Region: DefaultRegion, Bucket: internal.bucket,
+	})
+	require.NoError(t, err)
+	ctx := context.Background()
+	u := ids.NewULID()
+	body := samples["image/png"]
+	up, err := m.PresignUpload(ctx, u, "image/png", int64(len(body)))
+	require.NoError(t, err)
+	removeLater(t, internal, up.Key)
+	require.True(t, strings.HasPrefix(up.URL, "https://localhost/"+internal.bucket+"/evidence/"), "signed for the public origin")
+
+	status, _ := viaEdge(t, ep, http.MethodPut, up.URL, "localhost", up.Headers, body)
+	require.Equal(t, http.StatusOK, status)
+	got, err := m.Verify(ctx, u, []string{up.Key})
+	require.NoError(t, err, "the server checks the object on the internal endpoint")
+	require.Equal(t, []Material{{Key: up.Key, Mime: "image/png", Size: int64(len(body))}}, got)
+
+	link, err := m.DownloadURL(ctx, up.Key)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(link, "https://localhost/"+internal.bucket+"/"+up.Key+"?"))
+	status, b := viaEdge(t, ep, http.MethodGet, link, "localhost", nil, nil)
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, body, b)
+
+	status, _ = viaEdge(t, ep, http.MethodGet, link, "minio:9000", nil, nil)
+	require.Equal(t, http.StatusForbidden, status, "the Host is part of the signature")
 }
 
 // TestFR_CL_5_MinIOSignedHeaders_Integration: the upload link is bound to the type and the size it was signed for:

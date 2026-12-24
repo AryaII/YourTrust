@@ -1,16 +1,24 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/url"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/internal/bounty"
 	"github.com/AryaII/yourtrust/server/internal/claim"
+	"github.com/AryaII/yourtrust/server/internal/platform/config"
+	"github.com/AryaII/yourtrust/server/internal/platform/ids"
+	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 )
 
 // fakeClaimMaterials is a claim.MaterialVerifier without MinIO: every key is a 1 KiB PNG unless err is set.
@@ -62,3 +70,51 @@ func TestFR_BT_4_BountyMaterialsAdapter(t *testing.T) {
 	_, err = bountyMaterials{claim.NoMaterials{}}.Verify(ctx, "U1", []string{"a"})
 	assert.ErrorIs(t, err, bounty.ErrMaterialsUnavailable)
 }
+
+// TestFR_CL_5_MaterialStorePublicURL (integration finding 1): YT_MINIO_PUBLIC_URL, as written in .env and normalised
+// by config.Load, reaches the presigner through materialStore: links go to that origin under /yt-materials/. With a
+// namespace and no public URL they stay on YT_MINIO_ENDPOINT, and a namespace with a public URL is logged as a WARN.
+func TestFR_CL_5_MaterialStorePublicURL(t *testing.T) {
+	old, oldTimeout := getenv, bucketCheckTimeout
+	t.Cleanup(func() { getenv, bucketCheckTimeout = old, oldTimeout })
+	bucketCheckTimeout = 50 * time.Millisecond
+	getenv = func(k string) string {
+		return map[string]string{
+			"YT_MINIO_ENDPOINT": "127.0.0.1:1", "YT_MINIO_ACCESS_KEY": "ak", "YT_MINIO_SECRET_KEY": fakeMinIOSecret, // gitleaks:allow
+		}[k]
+	}
+	t.Setenv("YT_PG_DSN", "postgres://unused")
+	t.Setenv("YT_MINIO_PUBLIC_URL", "HTTPS://LocalHost:443/")
+	cfg, err := config.Load("api")
+	require.NoError(t, err)
+
+	link := func(nsp ns.NS, publicURL string) (*url.URL, string) {
+		var buf bytes.Buffer
+		_, up := materialStore(nsp, publicURL, slog.New(slog.NewJSONHandler(&buf, nil)))
+		require.NotNil(t, up)
+		u, err := up.PresignUpload(context.Background(), ids.NewULID(), "image/png", 10)
+		require.NoError(t, err)
+		l, err := url.Parse(u.URL)
+		require.NoError(t, err)
+		return l, buf.String()
+	}
+
+	l, logs := link("", cfg.MinIOPublicURL)
+	assert.Equal(t, "https", l.Scheme)
+	assert.Equal(t, "localhost", l.Host, "the browser's Host for https://localhost")
+	assert.True(t, strings.HasPrefix(l.Path, "/yt-materials/evidence/"), l.Path)
+	assert.NotContains(t, logs, "YT_MINIO_PUBLIC_URL is set in a namespace")
+
+	l, logs = link("a2", "")
+	assert.Equal(t, "http", l.Scheme)
+	assert.Equal(t, "127.0.0.1:1", l.Host, "no public URL: unchanged")
+	assert.True(t, strings.HasPrefix(l.Path, "/a2-yt-materials/evidence/"), l.Path)
+	assert.NotContains(t, logs, "YT_MINIO_PUBLIC_URL is set in a namespace")
+
+	_, logs = link("a2", cfg.MinIOPublicURL)
+	assert.Contains(t, logs, "YT_MINIO_PUBLIC_URL is set in a namespace")
+	assert.NotContains(t, logs, fakeMinIOSecret, "the secret is never logged")
+}
+
+// fakeMinIOSecret is distinctive, so any leak into a log line (a value or inside error text) is found.
+const fakeMinIOSecret = "fake-minio-secret-7Qx2" // gitleaks:allow

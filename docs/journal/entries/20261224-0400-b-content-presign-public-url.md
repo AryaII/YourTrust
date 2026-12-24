@@ -1,0 +1,9 @@
+# 预签名链接按公开地址签名：浏览器经边缘上传 / Presigned links signed for the public origin: browsers upload through the edge
+- agent: b-content
+- feature: 联调问题 1（CI-B-006 (4)、CI-A-015）/ integration finding 1 (CI-B-006 (4), CI-A-015)
+- type: bug found and fixed
+- context（中）：宿主机联调时浏览器上传失败：链接签给了 `minio:9000`，只有 Docker 网络认识这个地址。签名器读的 `YT_MINIO_PUBLIC_ENDPOINT` 从来没被设置过。/ (EN) In host integration browser uploads failed: links were signed for `minio:9000`, which only the Docker network knows. The signer read `YT_MINIO_PUBLIC_ENDPOINT`, which nothing ever set.
+- choice（中）：签名客户端改用 `config.Config.MinIOPublicURL`（由 `cmd/api` 传入，空时退回内部地址），删掉旧变量，只剩一个。服务端自己的 stat、读取仍走内部地址。SigV4 只签 `Host`（上传另签自己的三个头），边缘原样转发 `Host`，所以签名在 MinIO 那边对得上；不需要在边缘改写签名。/ (EN) The signing client now uses `config.Config.MinIOPublicURL` (passed in by `cmd/api`, internal address when empty) and the old variable is gone, so one is left. The server's own stat and reads stay on the internal address. SigV4 signs only `Host` (plus the upload's three headers), and the edge passes `Host` unchanged, so the signature matches at MinIO; nothing has to be re-signed at the edge.
+- how found: 负责人联调第 1 项 / (EN) the owner's integration step 1.
+- result（中）：真实 MinIO 测试模拟边缘（发往内部地址、`Host: localhost`）：上传 200、校验通过、下载字节一致；同一链接用 `Host: minio:9000` 发送返回 403，说明链接只在签给它的地址上有效。/ (EN) A real-MinIO test plays the edge (sent to the internal address with `Host: localhost`): upload 200, Verify passes, the download returns the same bytes; the same link sent with `Host: minio:9000` is 403, so a link works only through the origin it was signed for.
+- risk（中）：边缘只转发 compose 的桶 `/yt-materials/`；带命名空间时设置公开地址会签出边缘不转发的链接，现在启动时记 WARN。/ (EN) The edge routes only the compose bucket `/yt-materials/`; a public URL set in a namespace gives links the edge does not route, which is now a startup WARN.

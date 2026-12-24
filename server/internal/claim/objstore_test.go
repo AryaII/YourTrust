@@ -32,23 +32,28 @@ func TestFR_CL_5_MaterialKey(t *testing.T) {
 	}
 }
 
-// TestFR_CL_5_MinIOConfig: defaults (public endpoint = endpoint, region us-east-1), Configured, endpoint forms.
+// TestFR_CL_5_MinIOConfig: defaults (public URL = endpoint, region us-east-1), Configured, endpoint forms. The public
+// URL comes from the caller (config.Config.MinIOPublicURL); the retired YT_MINIO_PUBLIC_ENDPOINT is not read.
 func TestFR_CL_5_MinIOConfig(t *testing.T) {
 	env := map[string]string{"YT_MINIO_ENDPOINT": "minio:9000", "YT_MINIO_ACCESS_KEY": "ak", "YT_MINIO_SECRET_KEY": "sk"} // gitleaks:allow
-	c := MinIOConfigFromEnv(func(k string) string { return env[k] }, "a2-yt-materials")
+	c := MinIOConfigFromEnv(func(k string) string { return env[k] }, "a2-yt-materials", "")
 	require.Equal(t, MinIOConfig{
-		Endpoint: "minio:9000", PublicEndpoint: "minio:9000", AccessKey: "ak", SecretKey: "sk", // gitleaks:allow
+		Endpoint: "minio:9000", PublicURL: "minio:9000", AccessKey: "ak", SecretKey: "sk", // gitleaks:allow
 		Region: DefaultRegion, Bucket: "a2-yt-materials",
 	}, c)
 	require.True(t, c.Configured())
-	env["YT_MINIO_PUBLIC_ENDPOINT"], env["YT_MINIO_REGION"] = "https://files.example.com", "cn-east-1"
-	c = MinIOConfigFromEnv(func(k string) string { return env[k] }, "b")
-	require.Equal(t, "https://files.example.com", c.PublicEndpoint)
+	env["YT_MINIO_PUBLIC_ENDPOINT"] = "https://old.example.com"
+	require.Equal(t, "minio:9000", MinIOConfigFromEnv(func(k string) string { return env[k] }, "b", "").PublicURL,
+		"one variable only: YT_MINIO_PUBLIC_ENDPOINT is gone")
+	env["YT_MINIO_REGION"] = "cn-east-1"
+	c = MinIOConfigFromEnv(func(k string) string { return env[k] }, "b", "https://localhost")
+	require.Equal(t, "https://localhost", c.PublicURL)
+	require.Equal(t, "minio:9000", c.Endpoint, "the server's own calls keep the internal endpoint")
 	require.Equal(t, "cn-east-1", c.Region)
 	for _, k := range []string{"YT_MINIO_ENDPOINT", "YT_MINIO_ACCESS_KEY", "YT_MINIO_SECRET_KEY"} {
 		e := map[string]string{"YT_MINIO_ENDPOINT": "m:9000", "YT_MINIO_ACCESS_KEY": "a", "YT_MINIO_SECRET_KEY": "s"} // gitleaks:allow
 		delete(e, k)
-		require.False(t, MinIOConfigFromEnv(func(k string) string { return e[k] }, "b").Configured(), k)
+		require.False(t, MinIOConfigFromEnv(func(k string) string { return e[k] }, "b", "https://localhost").Configured(), k)
 	}
 	_, err := NewMinIOMaterials(MinIOConfig{})
 	require.Error(t, err)
@@ -72,7 +77,7 @@ func TestFR_CL_5_MinIOConfig(t *testing.T) {
 func offline(t *testing.T) *MinIOMaterials {
 	t.Helper()
 	m, err := NewMinIOMaterials(MinIOConfig{
-		Endpoint: "127.0.0.1:1", PublicEndpoint: "https://files.example.com", AccessKey: "ak", SecretKey: "sk", // gitleaks:allow
+		Endpoint: "127.0.0.1:1", PublicURL: "https://files.example.com", AccessKey: "ak", SecretKey: "sk", // gitleaks:allow
 		Region: DefaultRegion, Bucket: "a2-yt-materials",
 	})
 	require.NoError(t, err)
@@ -111,6 +116,56 @@ func TestFR_CL_5_SigningIsLocal(t *testing.T) {
 	require.Equal(t, "files.example.com", pd.Host)
 	require.Equal(t, "900", pd.Query().Get("X-Amz-Expires"))
 	require.Less(t, time.Since(start), time.Second, "no network round trip")
+}
+
+// signedLinks returns the upload and the download link of a store built from MinIOConfigFromEnv on an internal
+// endpoint that accepts no connection, so any request to it would fail.
+func signedLinks(t *testing.T, bucket, publicURL string) (up, down *url.URL) {
+	t.Helper()
+	env := map[string]string{"YT_MINIO_ENDPOINT": "127.0.0.1:1", "YT_MINIO_ACCESS_KEY": "ak", "YT_MINIO_SECRET_KEY": "sk"} // gitleaks:allow
+	m, err := NewMinIOMaterials(MinIOConfigFromEnv(func(k string) string { return env[k] }, bucket, publicURL))
+	require.NoError(t, err)
+	u := ids.NewULID()
+	ul, err := m.PresignUpload(context.Background(), u, "image/png", 10)
+	require.NoError(t, err)
+	up, err = url.Parse(ul.URL)
+	require.NoError(t, err)
+	dl, err := m.DownloadURL(context.Background(), ul.Key)
+	require.NoError(t, err)
+	down, err = url.Parse(dl)
+	require.NoError(t, err)
+	require.Equal(t, "/"+bucket+"/"+ul.Key, up.Path)
+	require.Equal(t, up.Path, down.Path)
+	return up, down
+}
+
+// TestFR_CL_5_PresignPublicURL (integration finding 1): with YT_MINIO_PUBLIC_URL set, upload and download links are
+// signed for that origin (scheme, host and port), path-style under /yt-materials/, which the edge passes to MinIO with
+// the browser's Host; the signature covers only the host (and the upload's own headers), so it matches what MinIO
+// sees behind the edge. With a namespace and an empty public URL the links stay on the internal endpoint, as before.
+func TestFR_CL_5_PresignPublicURL(t *testing.T) {
+	for _, tc := range []struct{ publicURL, scheme, host string }{
+		{"https://localhost", "https", "localhost"},
+		{"https://localhost:8443", "https", "localhost:8443"},
+		{"http://yt.test:8080", "http", "yt.test:8080"},
+	} {
+		up, down := signedLinks(t, MaterialsBucket, tc.publicURL)
+		for _, l := range []*url.URL{up, down} {
+			require.Equal(t, tc.scheme, l.Scheme, tc.publicURL)
+			require.Equal(t, tc.host, l.Host, tc.publicURL)
+			require.True(t, strings.HasPrefix(l.Path, "/yt-materials/evidence/"), l.Path)
+			require.Equal(t, DefaultRegion, strings.Split(l.Query().Get("X-Amz-Credential"), "/")[2], "region set: no lookup")
+		}
+		require.Equal(t, "host", down.Query().Get("X-Amz-SignedHeaders"))
+		require.Equal(t, "content-length;content-type;host;if-none-match", up.Query().Get("X-Amz-SignedHeaders"))
+	}
+
+	up, down := signedLinks(t, "a2-yt-materials", "")
+	for _, l := range []*url.URL{up, down} {
+		require.Equal(t, "http", l.Scheme)
+		require.Equal(t, "127.0.0.1:1", l.Host, "empty public URL: the internal endpoint, unchanged")
+		require.True(t, strings.HasPrefix(l.Path, "/a2-yt-materials/evidence/"), l.Path)
+	}
 }
 
 // TestFR_CL_5_VerifyOffline: a key outside the caller's prefix is refused before any request (ErrMaterialInvalid);
