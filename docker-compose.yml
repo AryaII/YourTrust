@@ -213,7 +213,9 @@ services:
     build: { context: ., dockerfile: web/Dockerfile }
 
   nginx:
-    image: nginx:1.27-alpine
+    # Pinned: `server ... resolve` in nginx.conf needs open-source Nginx >= 1.27.3 (integration finding 6). A floating
+    # 1.27 tag could stay on an older cached image that refuses the config.
+    image: nginx:1.27.5-alpine
     # Integration finding 3: the config directory is mounted, not the single file. git replaces nginx.conf with a new
     # file (new inode); a single-file bind mount keeps pointing at the old one, and on Docker Desktop `restart` then
     # fails with "error mounting ... nginx.conf: no such file or directory". A directory mount always shows the
