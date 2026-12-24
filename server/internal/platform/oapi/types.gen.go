@@ -474,10 +474,11 @@ const (
 
 // Defines values for ReportRequestTargetType.
 const (
-	ReportRequestTargetTypeBounty  ReportRequestTargetType = "bounty"
-	ReportRequestTargetTypeClaim   ReportRequestTargetType = "claim"
-	ReportRequestTargetTypeComment ReportRequestTargetType = "comment"
-	ReportRequestTargetTypeUser    ReportRequestTargetType = "user"
+	ReportRequestTargetTypeBounty   ReportRequestTargetType = "bounty"
+	ReportRequestTargetTypeClaim    ReportRequestTargetType = "claim"
+	ReportRequestTargetTypeComment  ReportRequestTargetType = "comment"
+	ReportRequestTargetTypeEvidence ReportRequestTargetType = "evidence"
+	ReportRequestTargetTypeUser     ReportRequestTargetType = "user"
 )
 
 // Defines values for ResolveRequestAction.
@@ -821,7 +822,14 @@ type AiSummary struct {
 	EvidenceCount int       `json:"evidence_count"`
 	GeneratedAt   time.Time `json:"generated_at"`
 	Model         string    `json:"model"`
-	Summary       string    `json:"summary"`
+
+	// References Which evidence each marker in summary points to (CI-C-008 (9)). summary may contain markers [1], [2] ...; every marker has exactly one entry here with the same n, and evidence_id is an evidence item of this claim. Absent or empty: the summary has no markers (older summaries).
+	References *[]struct {
+		// EvidenceId 26-char ULID (docs/conventions.md §1)
+		EvidenceId Ulid `json:"evidence_id"`
+		N          int  `json:"n"`
+	} `json:"references,omitempty"`
+	Summary string `json:"summary"`
 }
 
 // AiTraceDetail defines model for AiTraceDetail.
@@ -1247,9 +1255,12 @@ type ClaimDetail struct {
 		Id       Ulid   `json:"id"`
 		Nickname string `json:"nickname"`
 	} `json:"creator"`
-	MyVotes      *MyVotes    `json:"my_votes"`
-	SourcesCount *int        `json:"sources_count,omitempty"`
-	Stats        *ClaimStats `json:"stats"`
+
+	// MyFavouriteId Id of the caller favourite of this claim, the value removeFavourite takes; null for a guest and when the claim is not saved (CI-C-008 (3)). Absent on a server that does not build FR-CL-7 yet: treat as null.
+	MyFavouriteId *Ulid       `json:"my_favourite_id"`
+	MyVotes       *MyVotes    `json:"my_votes"`
+	SourcesCount  *int        `json:"sources_count,omitempty"`
+	Stats         *ClaimStats `json:"stats"`
 }
 
 // ClaimPage Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000, hot list).

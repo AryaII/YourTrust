@@ -54,7 +54,7 @@ yourself**: write the problem to `docs/contract-issues.md` and carry on with som
 | `server/internal/account/`, `claim/`, `vote/`, `lookup/` (+ `review/`, `moderation/`, `admin/`, `notification/` in P1/P2) | **B** | auth, claims, evidence, votes, hot list, page association |
 | `server/cmd/worker/` | A (outbox relay, timeout scans, reconcile)  (outbox relay and ai-task-dispatcher: D, a3, since 2026-12-22) and B (cache/ES consumers) — separate files | one `main`, each module registers via `Register(...)` |
 | `ai-service/` | **D** | FastAPI, model adapter, search adapter, evals |
-| `web/`, `extension/` | **C** | React + TS; generated API client from `api/openapi.yaml` |
+| `web/`, `extension/` | **C** | React + TS; generated API client from `api/openapi.yaml`. From 2026-12-25, **D** (a3) may also change the page files that an Update in its brief names, to bring them in line with `docs/prototype/`; everything shared (theme, layout, navigation, shared components, test setup, `web/screens/`, `extension/`) stays with C, and D asks C for changes there |
 | `tests/e2e/`, `perf/` | **Owner + test agent** (phase 2 and 4) | Testcontainers, k6 |
 | `docs/journal/`, `docs/interview/` | each agent writes entries; **journal agent** curates | see §7 |
 

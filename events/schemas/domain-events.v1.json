@@ -1684,6 +1684,29 @@
             "tokens_out": {
               "type": "integer",
               "minimum": 0
+            },
+            "references": {
+              "type": "array",
+              "maxItems": 20,
+              "description": "CI-C-008 (9): one entry per marker [n] in summary; evidence_id is an item of the evidence snapshot the task read. Optional: absent means no markers.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "n": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20
+                  },
+                  "evidence_id": {
+                    "$ref": "#/$defs/ulid"
+                  }
+                },
+                "required": [
+                  "n",
+                  "evidence_id"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "required": [

@@ -6,6 +6,17 @@ Why you start now: M3 needs only the frozen contracts in `events/` and `api/`, p
 
 Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-3, E4, E54, E57, E58, E61, the §9 AI row), `docs/spec/architecture.md` §10, `docs/spec/milestone-plan.md` (M3), `events/topics.yaml`, `events/schemas/envelope.v1.json`, `events/schemas/domain-events.v1.json`, `events/examples/domain.examples.json`, `api/ai-service.openapi.yaml`, and the existing code: `ai-service/README.md`, `ai-service/yt_ai/consumer.py`, `ai-service/yt_ai/events.py`, `ai-service/yt_ai/config.py`, `ai-service/yt_ai/providers/base.py`, `ai-service/yt_ai/providers/fake.py`, `ai-service/tests/test_consumer.py`.
 
+## Update (owner, 2026-12-25): the summary cites its evidence (CI-C-008 (9), migration 0010)
+Your next PR, in `ai-service/` only. The contract is merged: `ai.summary_completed.payload.references` in `events/schemas/domain-events.v1.json`, an optional array of `{n, evidence_id}`, at most 20.
+1. The summary task asks the model for structured output: the summary text with markers `[1]`, `[2]` … and the list that maps each `n` to one `evidence_id` of the snapshot it read (`/internal/ai/evidence/{claim_id}`). Evidence bodies are untrusted data, as today.
+2. Check before you publish, in code, never by trusting the model: every marker in the text has exactly one entry; every entry's `evidence_id` is in the snapshot; numbers start at 1 without gaps; no entry without a marker. A reference that fails is removed together with its marker; if the text is then empty or the output cannot be parsed, the task fails as today (no half result). Publish `references` only when it is not empty.
+3. The fake model (`YT_ENV` dev or ci) returns markers and references for the snapshot it is given, so the compose stack shows them.
+4. Evals: add cases to the summary eval set and report two numbers in the PR: the share of markers that point to an item of the snapshot (must be 100 % after your check), and the share of sentences that state a fact and carry a marker (report only; no gate yet). Add injection cases: an evidence body that tells the model to cite an id that is not in the snapshot, or to drop all markers.
+5. Say in the PR what the owner sees on the host stack and how to check it.
+The server side (a2) checks the ids again against PostgreSQL before it stores them; do not rely on that, and it does not rely on you.
+
+**Pages later.** When a4's baseline (claim page, side panel) is merged, an Update here will give you three website pages to bring in line with `docs/prototype/`. `AGENTS.md` §3 now allows it; do not start before that Update.
+
 ## Update (owner, 2026-12-24): CI-D-005 and CI-B-014 are decided
 - compose now passes `YT_ENV` to ai-service (CI-D-005), so your host end-to-end check can reach B9 on the compose stack.
 - An empty summary is invalid (CI-B-014, `minLength: 1`): report `INVALID_OUTPUT`, never `ai.summary_completed` with an empty text. Add the test if it is missing.

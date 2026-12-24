@@ -4602,6 +4602,11 @@ components:
       properties:
         claim:
           $ref: '#/components/schemas/ClaimSummary'
+        my_favourite_id:
+          oneOf:
+          - $ref: '#/components/schemas/Ulid'
+          - type: 'null'
+          description: 'Id of the caller favourite of this claim, the value removeFavourite takes; null for a guest and when the claim is not saved (CI-C-008 (3)). Absent on a server that does not build FR-CL-7 yet: treat as null.'
         creator:
           type: object
           properties:
@@ -4913,6 +4918,21 @@ components:
           type: integer
         model:
           type: string
+        references:
+          type: array
+          maxItems: 20
+          description: 'Which evidence each marker in summary points to (CI-C-008 (9)). summary may contain markers [1], [2] ...; every marker has exactly one entry here with the same n, and evidence_id is an evidence item of this claim. Absent or empty: the summary has no markers (older summaries).'
+          items:
+            type: object
+            properties:
+              n:
+                type: integer
+                minimum: 1
+              evidence_id:
+                $ref: '#/components/schemas/Ulid'
+            required:
+            - n
+            - evidence_id
       required:
       - claim_id
       - summary
@@ -5896,6 +5916,7 @@ components:
           enum:
           - claim
           - comment
+          - evidence
           - bounty
           - user
         target_id:
