@@ -60,7 +60,7 @@ function loginPrompts(calls: Call[]) {
 }
 
 async function voteBox() {
-  const box = await screen.findByTestId('vote-buttons');
+  const box = await screen.findByTestId('vote-columns');
   // Wait for the session to be restored (the user entry shows the nickname).
   await screen.findByTestId('user-entry');
   return box;
@@ -88,7 +88,7 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
     );
     renderApp(PATH);
     const box = await voteBox();
-    expect(screen.queryByTestId('claim-stats')).toBeNull();
+    expect(screen.queryByTestId('credibility-bar')).toBeNull();
     fireEvent.click(btn(box, CREDIBLE));
     expect(await screen.findByTestId('credibility-bar')).toHaveTextContent('可信 62%（31 票）');
     const sent = m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`);
@@ -138,7 +138,7 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
       value: 'like',
     });
     // A like alone shows no statistics: only a credibility vote does (spec 13.2).
-    expect(screen.queryByTestId('claim-stats')).toBeNull();
+    expect(screen.queryByTestId('credibility-bar')).toBeNull();
     fireEvent.click(btn(box, '已喜欢'));
     await waitFor(() => expect(btn(box, LIKE)).toHaveAttribute('aria-pressed', 'false'));
     expect(m.to('DELETE', `/api/v1/claims/${CLAIM_ID}/votes/like`)).toHaveLength(1);
@@ -262,7 +262,7 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
     fireEvent.click(btn(box, '已喜欢'));
     await waitFor(() => expect(m.to('DELETE', `/api/v1/claims/${CLAIM_ID}/votes/like`)).toHaveLength(1));
     // Once the like is gone there is nothing left to do on a folded claim.
-    await waitFor(() => expect(screen.queryByTestId('vote-buttons')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('vote-columns')).toBeNull());
   });
 
   it('while the session is restoring there is no vote button to click and no login prompt', async () => {
@@ -273,7 +273,7 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
     await waitFor(() => expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(1));
     await new Promise((r) => setTimeout(r, 300));
     // The claim is read once the user is known, so nothing can be clicked as a "guest" meanwhile.
-    expect(screen.queryByTestId('vote-buttons')).toBeNull();
+    expect(screen.queryByTestId('vote-columns')).toBeNull();
     refresh.resolve(json(200, tokenPair(2)));
     const box = await voteBox();
     expect(btn(box, CREDIBLE)).toBeEnabled();
@@ -292,7 +292,7 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
     fireEvent.click(btn(box, CREDIBLE));
     expect(await screen.findByTestId('vote-error')).toHaveTextContent('该说法已折叠');
     await waitFor(() => expect(m.to('GET', `/api/v1/claims/${CLAIM_ID}`).length).toBeGreaterThan(before));
-    expect(screen.queryByTestId('claim-stats')).toBeNull();
+    expect(screen.queryByTestId('credibility-bar')).toBeNull();
   });
 
   it('a refused vote (403) shows the server message and no statistics', async () => {
@@ -301,13 +301,13 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
     const box = await voteBox();
     fireEvent.click(btn(box, NOT_CREDIBLE));
     expect(await screen.findByTestId('vote-error')).toHaveTextContent('AI 账号不能投票');
-    expect(screen.queryByTestId('claim-stats')).toBeNull();
+    expect(screen.queryByTestId('credibility-bar')).toBeNull();
   });
 
   it('E14 a guest clicking like gets the login prompt (trigger vote); no vote is sent', async () => {
     const m = mockFetch(claimPage(detail()));
     renderApp(PATH);
-    const box = await screen.findByTestId('vote-buttons');
+    const box = await screen.findByTestId('vote-columns');
     fireEvent.click(btn(box, LIKE));
     expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
     await waitFor(() => expect(loginPrompts(m.calls)).toHaveLength(1));
@@ -552,6 +552,125 @@ describe('FR-CL-5 evidence and comments on the claim page', { timeout: 20_000 },
     expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/evidences`)).toHaveLength(0);
   });
 
+  /** Presign answers OBJ1, OBJ2, ...; the PUT of each object answers what `put(n)` says. */
+  function uploadsAnswering(put: (n: number) => number) {
+    let n = 0;
+    const handlers: Record<string, Handler> = {
+      [PRESIGN]: () => {
+        n += 1;
+        return json(200, {
+          object_key: `evidence/${USER.id}/OBJ${n}`,
+          upload_url: `https://minio.test/b/OBJ${n}`,
+          method: 'PUT',
+          headers: {},
+          expires_in: 900,
+        });
+      },
+    };
+    for (let i = 1; i <= 5; i += 1) handlers[`PUT /b/OBJ${i}`] = () => new Response(null, { status: put(i) });
+    return handlers;
+  }
+
+  const evidencePosts = (m: { to: (method: string, path: string) => Call[] }) =>
+    m.to('POST', `/api/v1/claims/${CLAIM_ID}/evidences`);
+
+  it('a failed upload is never sent: 重试 and 移除 are offered, and submit stays blocked until it is retried', async () => {
+    const m = signedIn(
+      claimPage(NOT_VOTED, {
+        ...uploadsAnswering((n) => (n === 1 ? 500 : 200)),
+        [ADD_EVIDENCE]: () => json(201, CREATED),
+      }),
+    );
+    renderApp(PATH);
+    const form = await openEvidenceForm();
+    fill(form, { stance: '支持', body: '截图' });
+    await choose(form, file('a.png', 'image/png'));
+    submit(form);
+    const failed = await within(form).findByTestId('material-failed');
+    expect(failed).toHaveTextContent('a.png：材料上传失败，请重试');
+    // The same message next to the field (Ant Design shows field errors a moment later).
+    await waitFor(() =>
+      expect(form.querySelector('.ant-form-item-explain-error')).toHaveTextContent('材料上传失败，请重试'),
+    );
+    expect(evidencePosts(m)).toHaveLength(0);
+    // A second submit neither sends the request nor uploads behind the user's back.
+    submit(form);
+    expect(await within(form).findByText('有材料上传失败，请重试或移除')).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(evidencePosts(m)).toHaveLength(0);
+    expect(m.to('POST', '/api/v1/uploads/presign')).toHaveLength(1);
+    fireEvent.click(within(failed).getByRole('button', { name: /^重\s*试$/ }));
+    await waitFor(() => expect(within(form).queryByTestId('material-failed')).toBeNull());
+    await waitFor(() => expect(within(form).queryByText('有材料上传失败，请重试或移除')).toBeNull());
+    submit(form);
+    expect(await screen.findByTestId('evidence-done')).toBeInTheDocument();
+    expect(evidencePosts(m)).toHaveLength(1);
+    expect(evidencePosts(m)[0]!.body).toMatchObject({ material_keys: [`evidence/${USER.id}/OBJ2`] });
+    // The retried file was uploaded once more; the submit after it uploaded nothing again.
+    expect(m.to('POST', '/api/v1/uploads/presign')).toHaveLength(2);
+  });
+
+  it('移除 a failed file: the evidence is sent with the link only', async () => {
+    const m = signedIn(
+      claimPage(NOT_VOTED, {
+        ...uploadsAnswering(() => 403),
+        [ADD_EVIDENCE]: () => json(201, CREATED),
+      }),
+    );
+    renderApp(PATH);
+    const form = await openEvidenceForm();
+    fill(form, { stance: '支持', body: '截图', url: 'https://example.com/a' });
+    await choose(form, file('a.png', 'image/png'));
+    submit(form);
+    const failed = await within(form).findByTestId('material-failed');
+    fireEvent.click(within(failed).getByRole('button', { name: /^移\s*除$/ }));
+    await waitFor(() => expect(within(form).queryByText('a.png')).toBeNull());
+    submit(form);
+    expect(await screen.findByTestId('evidence-done')).toBeInTheDocument();
+    expect(evidencePosts(m)[0]!.body).toEqual({
+      stance: 'support',
+      body: '截图',
+      source_url: 'https://example.com/a',
+    });
+  });
+
+  it('a 400 on material_keys shows the server message; the files must be uploaded again before the next submit', async () => {
+    const m = signedIn(
+      claimPage(NOT_VOTED, {
+        ...uploadsAnswering(() => 200),
+        [ADD_EVIDENCE]: [
+          () =>
+            apiError(400, 'VALIDATION_FAILED', '填写的内容不符合要求', {
+              details: { fields: [{ field: 'material_keys', message: '材料无效或已过期，请重新上传' }] },
+            }),
+          () => json(201, CREATED),
+        ],
+      }),
+    );
+    renderApp(PATH);
+    const form = await openEvidenceForm();
+    fill(form, { stance: '支持', body: '截图' });
+    await choose(form, file('a.png', 'image/png'));
+    submit(form);
+    const failed = await within(form).findByTestId('material-failed');
+    expect(failed).toHaveTextContent('a.png：材料无效或已过期，请重新上传');
+    submit(form);
+    expect(await within(form).findByText('有材料上传失败，请重试或移除')).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(evidencePosts(m)).toHaveLength(1);
+    fireEvent.click(within(failed).getByRole('button', { name: /^重\s*试$/ }));
+    await waitFor(() => expect(within(form).queryByTestId('material-failed')).toBeNull());
+    submit(form);
+    expect(await screen.findByTestId('evidence-done')).toBeInTheDocument();
+    const posts = evidencePosts(m);
+    expect(posts.map((c) => (c.body as { material_keys: string[] }).material_keys)).toEqual([
+      [`evidence/${USER.id}/OBJ1`],
+      [`evidence/${USER.id}/OBJ2`],
+    ]);
+    // New content, new intent: the second request has its own Idempotency-Key.
+    expect(posts[1]!.headers.get('Idempotency-Key')).not.toBe(posts[0]!.headers.get('Idempotency-Key'));
+  });
+
   it('E31 a field error from the server is shown next to its field', async () => {
     signedIn(
       claimPage(NOT_VOTED, {
@@ -769,7 +888,7 @@ describe('FR-PL-3 AI summary only after a credibility vote', { timeout: 20_000 }
     expect(await screen.findByTestId('ai-unavailable')).toHaveTextContent('AI 暂不可用');
     expect(screen.getByTestId('credibility-bar')).toBeInTheDocument();
     expect(await screen.findByText('证据说明 1')).toBeInTheDocument();
-    expect(btn(screen.getByTestId('vote-buttons'), NOT_CREDIBLE)).toBeEnabled();
+    expect(btn(screen.getByTestId('vote-columns'), NOT_CREDIBLE)).toBeEnabled();
   });
 });
 
@@ -838,7 +957,7 @@ describe('FR-PL-3 AI summary retries while it is being made', { timeout: 20_000 
     // 1 request + 5 retries, then nothing on its own.
     expect(sentAt).toHaveLength(6);
     // The rest of the page works as usual.
-    expect(btn(screen.getByTestId('vote-buttons'), NOT_CREDIBLE)).toBeEnabled();
+    expect(btn(screen.getByTestId('vote-columns'), NOT_CREDIBLE)).toBeEnabled();
     fireEvent.click(within(card).getByRole('button', { name: /重\s*试/ }));
     await waitFor(() => expect(sentAt).toHaveLength(7));
     expect(await screen.findByTestId('ai-generating')).toBeInTheDocument();

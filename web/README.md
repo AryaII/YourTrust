@@ -48,16 +48,20 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
 ## Claims (FR-CL-1, FR-CL-2, FR-CL-3)
 
 - `/` hot list (`getHotClaims`): the server's order, 20 per page, at most 5 pages (`?page=`); refetched every minute.
-  Empty → 「暂时没有热点」 and 「发起核实」.
+  「发起核实」 sits above the list (and in the top navigation); empty → 「暂时没有热点」.
 - `/search`: keyword box (`searchClaims`, `?q=`, trimmed, 1 to 100 characters; an empty keyword sends nothing;
   records `search_submitted` with length and count only) and URL box (`lookupClaims` with `url` and `domain_hash`,
   `?url=`; must start with http or https, else 「请输入完整网址」). Results: exact, related (candidates with their
   similarity), none (「暂无说法」), unverifiable (「暂不核实」, no create entry). No result → 「发起核实」 on the right.
-- `/claims/new` (login only, trigger `create_claim`): title, domain, optional URL. Before the first submit of a title
-  the page searches for similar claims (E30) and lists them; the user can go there or submit anyway. One
-  `Idempotency-Key` per content; a retry of the same content reuses it.
-- `/claims/:id`: the claim, then the two bars only when the server sends `stats` (after a credibility vote, or for
-  the creator). Credibility bar = 可信 / 不可信 split; like bar = `like_count` ÷ `participant_count`
+- `/claims/new` (login only, trigger `create_claim`; reached from the top navigation, the hot list and search):
+  title, domain, optional URL. While the user types, after a 400 ms pause, the page runs the existing lookups
+  (`searchClaims` for the title, `lookupClaims` for the URL) and lists what they find above the submit button
+  (「已有相似说法，先看看」, E30); the button then reads 「仍然发起」. A submit before the title lookup answered
+  waits for it and stops if it found anything. A failed lookup never blocks creating; the server rule is
+  unchanged. One `Idempotency-Key` per content; a retry of the same content reuses it.
+- `/claims/:id`: the claim, then the votes as two columns, 喜爱度 and 可信度, each with its own buttons and its own
+  bar. The bars appear only when the server sends `stats` (after a credibility vote, or for
+  the creator). There is no 「不喜欢」 (the contract has no such value). Credibility bar = 可信 / 不可信 split; like bar = `like_count` ÷ `participant_count`
   (people with any vote on the claim), rounded and kept in 1–99 when some but not all liked, with the like count beside it; 「还没有人投票」 and no number when
   `participant_count` is 0 (CI-C-002 (1)). Before that: the vote buttons and no number anywhere. Evidence and comments are separate lists with
   separate counts and 「加载更多」. All text is plain text; an evidence source or material is a link only when it is
@@ -72,7 +76,8 @@ Components in `src/components/claim/`. Each write is shown only when `allowed_ac
 the telemetry enum has no evidence trigger, CI-C-003). Every POST carries an `Idempotency-Key` from
 `src/lib/intentKey.ts`: the same body keeps its key until it succeeds, so a retry never acts twice.
 
-- `VotePanel` (`castVote`, `removeLike`): 可信 / 不可信 / 喜欢, completely separate. The credibility vote can be
+- `VotePanel` (`castVote`, `removeLike`): two columns, 喜欢 with the like bar and 可信 / 不可信 with the
+  credibility bar, completely separate. The credibility vote can be
   changed; the chosen value is marked (`aria-pressed`) and clicking it again sends nothing. 喜欢 toggles (a second
   click is `removeLike`). All buttons are disabled from the click to the response, and a second click while a
   request is in flight sends nothing (E33). After a vote the claim is read again at once (stats within 5 s). The
@@ -83,6 +88,10 @@ the telemetry enum has no evidence trigger, CI-C-003). Every POST carries an `Id
   `http://` or `https://` (E31, shown next to the source field); the link is never fetched (E32). Materials are
   uploaded on submit by `src/lib/upload.ts`: presign, then a PUT with the signed headers straight to the object
   store, without the bearer token. An uploaded file keeps its `object_key`, so a retry does not upload it again.
+  A file whose upload failed is never part of a request (`src/lib/materialUploads.ts`,
+  `src/components/MaterialPicker.tsx`): it shows its message with 「重试」 and 「移除」, and the form refuses to
+  submit (「有材料上传失败，请重试或移除」) until each failed file is retried or removed. A 400 on
+  `material_keys` (invalid, expired or used) shows the server's message and marks the files failed the same way.
   Server field errors go next to their fields.
 - `CommentForm` (`createComment`): 1 to 500 characters, trimmed; comments never go into the evidence list.
 - `AiSummaryCard` (`getAiSummary`): requested only for a signed-in user who has cast a credibility vote (or when
@@ -150,7 +159,9 @@ reasons, the reject reason and the timeline. All user and AI text is plain text.
   `BOUNTY_DEADLINE_PASSED`; E50 shows how many points are missing from `details {required, current, missing}`.
 - Submit (FR-BT-4, FR-BT-5): 1 to 10 items (the add button stops at 10), each with stance, explanation and a
   http(s) link or up to 5 materials, at least one (E52, checked on submit from the submitted values), and an
-  optional note up to 1000. Materials are uploaded like claim evidence (`src/lib/upload.ts`). Server field errors
+  optional note up to 1000. Materials are uploaded like claim evidence (`src/lib/upload.ts`), with the same
+  failed-file rule (「重试」, 「移除」, no submit while one has failed; a 400 on `evidence[i].material_keys` marks
+  that item's files failed with the server's message). Server field errors
   such as `evidence[1].source_url` go next to that item. The deadline is the server's (E53). After a failed
   precheck the taker sees the reasons, and 「还可提交 n 次」 only when `allowed_actions` has `submit`.
   Submitted materials are download links for the poster and the taker (`SubmissionEvidence.materials`, links

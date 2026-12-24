@@ -1,17 +1,75 @@
-import { Alert, Button, Space, Typography } from 'antd';
+import { Alert, Button, Card, Col, Progress, Row, Space, Typography } from 'antd';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { api } from '../../api/client';
 import { errorText, networkError, toUiError } from '../../api/errors';
 import type { components } from '../../api/schema';
 import { useRequireLogin, useSession } from '../../auth/useSession';
+import { credibilityPercent, likePercent } from '../../lib/claimRules';
 import { useIntentKey } from '../../lib/intentKey';
 
 type ClaimDetail = components['schemas']['ClaimDetail'];
+type ClaimStats = components['schemas']['ClaimStats'];
 type MyVotes = components['schemas']['MyVotes'];
 type Intent = 'credible' | 'not_credible' | 'like' | 'unlike';
 
+/** Credibility, split between 可信 and 不可信 (FR-CL-3). Reads only the credibility counts. */
+function CredibilityBar({ stats }: { stats: ClaimStats }) {
+  const c = credibilityPercent(stats);
+  return (
+    <div data-testid="credibility-bar">
+      {c.total === 0 ? (
+        <Typography.Paragraph type="secondary">还没有可信度投票</Typography.Paragraph>
+      ) : (
+        <>
+          <Progress
+            percent={c.credible}
+            showInfo={false}
+            strokeColor="#52c41a"
+            trailColor="#ff7875"
+            aria-label={`可信 ${c.credible}%`}
+          />
+          <Space size="large" wrap>
+            <Typography.Text>
+              可信 {c.credible}%（{stats.credible_count} 票）
+            </Typography.Text>
+            <Typography.Text>
+              不可信 {c.notCredible}%（{stats.not_credible_count} 票）
+            </Typography.Text>
+          </Space>
+        </>
+      )}
+    </div>
+  );
+}
+
 /**
+ * Likes as a share of the people who voted on the claim at all (`participant_count`, CI-C-002 (1)). Reads only
+ * the like counts, so a credibility vote never moves it.
+ */
+function LikeBar({ stats }: { stats: ClaimStats }) {
+  const like = likePercent(stats);
+  return (
+    <div data-testid="like-bar">
+      {like === null ? (
+        <Typography.Paragraph type="secondary">还没有人投票</Typography.Paragraph>
+      ) : (
+        <>
+          <Progress percent={like} showInfo={false} strokeColor="#eb2f96" aria-label={`喜爱度 ${like}%`} />
+          <Typography.Text>
+            喜爱度 {like}%（{stats.like_count} 人喜欢）
+          </Typography.Text>
+        </>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The two kinds of vote as two columns, 喜爱度 and 可信度, each with its own buttons and its own bar (FR-CL-3,
+ * FR-CL-4). The bars appear only when the server sends `stats` (after a credibility vote, or for the creator:
+ * CI-B-004 (7)). There is no 「不喜欢」: the contract has no such value (owner, 2026-12-24).
+ *
  * Like and credibility votes (FR-CL-4, spec 13.2): one vote of each kind, completely separate. A credibility vote
  * can be changed to the other value; a like can be withdrawn (`removeLike`). Every button is disabled from the
  * click until the response (spec 13.2), and a second click while a request is in flight sends nothing, so a
@@ -37,7 +95,9 @@ export function VotePanel({ claimId, detail }: { claimId: string; detail: ClaimD
   const allowed = (detail.allowed_actions ?? []).includes('vote');
   // A like on a folded claim can still be withdrawn (CI-B-003 (4)); only its author sees the claim.
   const unlikeOnly = !guest && !restoring && !allowed && detail.claim.status === 'folded' && mine.like;
-  if (!guest && !restoring && !allowed && !unlikeOnly) return null;
+  const canVote = guest || restoring || allowed || unlikeOnly;
+  const stats = detail.stats;
+  if (!canVote && !stats) return null;
   const creator = !guest && user?.id === detail.creator.id;
   const detailKey = ['claims', claimId, 'detail'];
   const path = { claim_id: claimId };
@@ -88,46 +148,66 @@ export function VotePanel({ claimId, detail }: { claimId: string; detail: ClaimD
   const click = (intent: Intent) => guard('vote', () => void send(intent));
   const disabled = busy !== null || restoring;
 
+  const credibilityButtons = canVote && !creator && !unlikeOnly;
+
   return (
-    <Space direction="vertical" data-testid="vote-buttons">
-      {!creator && !unlikeOnly && !mine.credibility && (
-        <Typography.Text type="secondary">投了可信度票后才能看到统计和 AI 总结</Typography.Text>
-      )}
-      <Space wrap>
-        {!creator && !unlikeOnly && (
-          <>
-            <Button
-              type={mine.credibility === 'credible' ? 'primary' : 'default'}
-              aria-pressed={mine.credibility === 'credible'}
-              loading={busy === 'credible'}
-              disabled={disabled && busy !== 'credible'}
-              onClick={() => click('credible')}
-            >
-              可信
-            </Button>
-            <Button
-              type={mine.credibility === 'not_credible' ? 'primary' : 'default'}
-              danger={mine.credibility === 'not_credible'}
-              aria-pressed={mine.credibility === 'not_credible'}
-              loading={busy === 'not_credible'}
-              disabled={disabled && busy !== 'not_credible'}
-              onClick={() => click('not_credible')}
-            >
-              不可信
-            </Button>
-          </>
-        )}
-        <Button
-          type={mine.like ? 'primary' : 'default'}
-          aria-pressed={mine.like}
-          loading={busy === 'like' || busy === 'unlike'}
-          disabled={disabled && busy !== 'like' && busy !== 'unlike'}
-          onClick={() => click(mine.like ? 'unlike' : 'like')}
-        >
-          {mine.like ? '已喜欢' : '喜欢'}
-        </Button>
-      </Space>
-      {creator && <Typography.Text type="secondary">发起人不能给自己的说法投可信度票</Typography.Text>}
+    <Space direction="vertical" style={{ width: '100%' }}>
+      <Row gutter={[16, 16]} data-testid="vote-columns">
+        <Col xs={24} md={12}>
+          <Card size="small" title="喜爱度" data-testid="like-column" style={{ height: '100%' }}>
+            <Space direction="vertical" style={{ width: '100%' }}>
+              {stats && <LikeBar stats={stats} />}
+              {canVote && (
+                <Button
+                  type={mine.like ? 'primary' : 'default'}
+                  aria-pressed={mine.like}
+                  loading={busy === 'like' || busy === 'unlike'}
+                  disabled={disabled && busy !== 'like' && busy !== 'unlike'}
+                  onClick={() => click(mine.like ? 'unlike' : 'like')}
+                >
+                  {mine.like ? '已喜欢' : '喜欢'}
+                </Button>
+              )}
+            </Space>
+          </Card>
+        </Col>
+        <Col xs={24} md={12}>
+          <Card size="small" title="可信度" data-testid="credibility-column" style={{ height: '100%' }}>
+            <Space direction="vertical" style={{ width: '100%' }}>
+              {stats && <CredibilityBar stats={stats} />}
+              {credibilityButtons && !mine.credibility && (
+                <Typography.Text type="secondary">投了可信度票后才能看到统计和 AI 总结</Typography.Text>
+              )}
+              {credibilityButtons && (
+                <Space wrap>
+                  <Button
+                    type={mine.credibility === 'credible' ? 'primary' : 'default'}
+                    aria-pressed={mine.credibility === 'credible'}
+                    loading={busy === 'credible'}
+                    disabled={disabled && busy !== 'credible'}
+                    onClick={() => click('credible')}
+                  >
+                    可信
+                  </Button>
+                  <Button
+                    type={mine.credibility === 'not_credible' ? 'primary' : 'default'}
+                    danger={mine.credibility === 'not_credible'}
+                    aria-pressed={mine.credibility === 'not_credible'}
+                    loading={busy === 'not_credible'}
+                    disabled={disabled && busy !== 'not_credible'}
+                    onClick={() => click('not_credible')}
+                  >
+                    不可信
+                  </Button>
+                </Space>
+              )}
+              {canVote && creator && (
+                <Typography.Text type="secondary">发起人不能给自己的说法投可信度票</Typography.Text>
+              )}
+            </Space>
+          </Card>
+        </Col>
+      </Row>
       {error && <Alert type="error" showIcon message={error} data-testid="vote-error" />}
     </Space>
   );

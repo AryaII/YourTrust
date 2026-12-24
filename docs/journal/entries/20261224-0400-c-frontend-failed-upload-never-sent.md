@@ -1,0 +1,8 @@
+# 上传失败的材料不再进入请求 / A material whose upload failed never reaches the request
+- agent: c-frontend · feature: FR-CL-5, FR-BT-4（负责人 2026-12-24 首次浏览器联调 / owner's first browser run） · type: bug + trade-off
+- context / 背景: 证据表单和悬赏提交在点「提交」时上传材料（先 presign，再 PUT 到对象存储）。/ The evidence form and the bounty submission upload materials on submit (presign, then PUT to the object store).
+- bug / 缺陷: 出现「材料上传失败，请重试」后表单仍可能发出请求并得到 400。失败只是字段旁的一句话，文件本身没有状态：下次提交会悄悄重传，被服务器拒绝的 key 也会被一再发送。/ After 「材料上传失败，请重试」 the form could still send the request and get 400. The failure was only a message next to the field and the file had no state: the next submit retried the upload silently, and a key the server had refused was sent again and again.
+- how found / 发现: 负责人联调（浏览器拦截了 `http://minio:9000/...`，这是服务器配置问题，由 a1/a2 修）；用 PUT 失败、POST 对 `material_keys` 回 400 的测试复现。/ Owner's integration run (the browser blocked `http://minio:9000/...`, a server configuration problem a1/a2 are fixing); reproduced in tests where the PUT fails or the POST answers 400 on `material_keys`.
+- fix / 选择: 每个 `UploadFile` 带 `status`（error / uploading / done）；有失败或上传中的文件时字段规则阻止提交；「重试」只重传这一个文件，「移除」去掉它；对 `material_keys` 的 400 会忘掉这些 key，并把文件标为失败、显示服务器的原话。没有选“选中文件就上传”：放弃表单时会在存储里留下孤儿对象。/ Each `UploadFile` carries `status` (error / uploading / done). The field rule blocks submit while a file has failed or is uploading. 「重试」 uploads that one file again, 「移除」 drops it. A 400 on `material_keys` forgets the keys and marks the files failed with the server's message. Not chosen: upload when the file is picked, which leaves orphan objects when the form is abandoned.
+- result / 结果: 新增 4 个测试（证据 3 个、悬赏 1 个）；网站 344 个测试全部通过。/ 4 new tests (3 evidence, 1 bounty); the web suite passes, 344 tests.
+- follow-up / 后续: 无 / none

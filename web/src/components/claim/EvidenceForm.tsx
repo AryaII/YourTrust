@@ -1,16 +1,16 @@
-import { Alert, Button, Form, Input, Radio, Space, Typography, Upload, type UploadFile } from 'antd';
+import { Alert, Button, Form, Input, Radio, Space, Typography, type UploadFile } from 'antd';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { api } from '../../api/client';
 import { networkError, toUiError } from '../../api/errors';
-import { asUiError } from '../../api/query';
 import type { components } from '../../api/schema';
 import { applyFieldErrors } from '../../auth/formErrors';
 import { useRequireLogin, useSession } from '../../auth/useSession';
+import { materialListError, useMaterialUploads } from '../../lib/materialUploads';
+import { MaterialPicker } from '../MaterialPicker';
 import {
   EVIDENCE_BODY_MAX,
   MATERIAL_MAX_COUNT,
-  MATERIAL_MIMES,
   SOURCE_REQUIRED_MESSAGE,
   evidenceBodyError,
   evidenceSourceError,
@@ -18,7 +18,6 @@ import {
   sourceUrlValue,
 } from '../../lib/evidenceRules';
 import { useIntentKey } from '../../lib/intentKey';
-import { uploadMaterial } from '../../lib/upload';
 
 type CreateEvidenceRequest = components['schemas']['CreateEvidenceRequest'];
 
@@ -39,7 +38,9 @@ const FIELDS = ['stance', 'body', 'source_url', 'material_keys'] as const;
  *
  * Materials are uploaded when the form is submitted: `presignUpload`, then a PUT to the object store. An uploaded
  * file keeps its `object_key`, so a retry does not upload it again, and the same content keeps the same
- * `Idempotency-Key`: a retry never creates the evidence twice. A guest gets the login prompt (FR-AC-8).
+ * `Idempotency-Key`: a retry never creates the evidence twice. A file whose upload failed is never sent: the
+ * form stays blocked until it is uploaded again (重试) or removed (移除). A 400 on `material_keys` (invalid,
+ * expired or used) marks the files failed with the server's message. A guest gets the login prompt (FR-AC-8).
  */
 export function EvidenceForm({ claimId, allowed }: { claimId: string; allowed: boolean }) {
   const { status } = useSession();
@@ -51,8 +52,7 @@ export function EvidenceForm({ claimId, allowed }: { claimId: string; allowed: b
   const [submitting, setSubmitting] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
   const [done, setDone] = useState(false);
-  /** `UploadFile.uid` → `object_key` of a file already uploaded. */
-  const uploaded = useRef(new Map<string, string>());
+  const uploads = useMaterialUploads(form);
   /** Set synchronously on submit: Enter in a field submits too, and the button's `loading` does not stop that. */
   const inFlight = useRef(false);
 
@@ -80,19 +80,6 @@ export function EvidenceForm({ claimId, allowed }: { claimId: string; allowed: b
     );
   }
 
-  const uploadAll = async (list: UploadFile[]): Promise<string[]> => {
-    const out: string[] = [];
-    for (const f of list) {
-      let key = uploaded.current.get(f.uid);
-      if (!key) {
-        key = await uploadMaterial(f.originFileObj as File);
-        uploaded.current.set(f.uid, key);
-      }
-      out.push(key);
-    }
-    return out;
-  };
-
   const onFinish = async (v: EvidenceFormValues) => {
     if (inFlight.current) return;
     setAlert(null);
@@ -105,13 +92,8 @@ export function EvidenceForm({ claimId, allowed }: { claimId: string; allowed: b
     inFlight.current = true;
     setSubmitting(true);
     try {
-      let materialKeys: string[];
-      try {
-        materialKeys = await uploadAll(v.material_keys ?? []);
-      } catch (e) {
-        form.setFields([{ name: 'material_keys', errors: [asUiError(e).message] }]);
-        return;
-      }
+      const materialKeys = await uploads.keysFor('material_keys', v.material_keys ?? []);
+      if (materialKeys === null) return;
       const url = sourceUrlValue(v.source_url);
       const body: CreateEvidenceRequest = {
         stance: v.stance!,
@@ -126,7 +108,7 @@ export function EvidenceForm({ claimId, allowed }: { claimId: string; allowed: b
         });
         if (data) {
           keys.done();
-          uploaded.current.clear();
+          uploads.clear();
           form.resetFields();
           setOpen(false);
           setDone(true);
@@ -135,6 +117,8 @@ export function EvidenceForm({ claimId, allowed }: { claimId: string; allowed: b
         }
         const e = toUiError(error, response);
         setAlert(applyFieldErrors(form, e, FIELDS));
+        const refused = e.fields.find((f) => f.field === 'material_keys');
+        if (refused) uploads.refuse('material_keys', refused.message);
         if (e.code === 'CLAIM_FOLDED') void qc.invalidateQueries({ queryKey: ['claims', claimId, 'detail'] });
       } catch {
         setAlert(networkError().message);
@@ -198,19 +182,12 @@ export function EvidenceForm({ claimId, allowed }: { claimId: string; allowed: b
               const l = list ?? [];
               if (l.length > MATERIAL_MAX_COUNT) return check(`最多上传 ${MATERIAL_MAX_COUNT} 个文件`);
               const bad = l.map((f) => materialFileError({ type: f.type ?? '', size: f.size ?? 0 }));
-              return check(bad.find((m) => m !== null) ?? null);
+              return check(bad.find((m) => m !== null) ?? materialListError(l));
             },
           },
         ]}
       >
-        <Upload
-          accept={MATERIAL_MIMES.join(',')}
-          multiple
-          maxCount={MATERIAL_MAX_COUNT}
-          beforeUpload={() => false}
-        >
-          <Button>选择文件</Button>
-        </Upload>
+        <MaterialPicker onRetry={(uid) => void uploads.retry('material_keys', uid)} />
       </Form.Item>
       {alert && (
         <Alert
