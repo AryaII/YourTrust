@@ -1,0 +1,8 @@
+# 合并后 `make up` 不加载新的 Nginx 配置，restart 失败 / After a merge `make up` kept the old Nginx config and restart failed
+- agent: a1 (integration finding 3) · feature: none (infra, gateway) · type: bug, trade-off
+- context: 负责人主机（WSL 上的 Docker Desktop）合并 #104 之后 / owner's host (Docker Desktop on WSL) after merging #104
+- problem / decision: compose 服务定义没变，所以 `make up` 不重建 Nginx；单文件挂载指向旧 inode，git 替换文件后 restart 报 `error mounting ... no such file or directory` / the compose service definition did not change, so `make up` did not recreate Nginx; the single-file mount points at the old inode, and after git replaced the file restart failed with `error mounting ... no such file or directory`
+- how found: 负责人报告；只有 `up -d --force-recreate --no-deps nginx` 有效 / owner's report; only `up -d --force-recreate --no-deps nginx` worked
+- fix / choice: 两者都做：挂载目录（restart 和 reload 可用）+ Makefile 把配置的 SHA-256 写进标签 `yt.nginx-conf-sha256`（配置一变，服务定义就变，`make up` 自动重建）。只挂目录不够：运行中的 Nginx 仍用内存里的旧配置。未选：每次 `make up` 都强制重建（每次都中断一下）/ both: mount the directory (restart and reload work) + the Makefile writes the config's SHA-256 into the label `yt.nginx-conf-sha256` (a changed config changes the service definition, `make up` recreates). The directory mount alone is not enough: running Nginx keeps the old config in memory. Rejected: force-recreate on every `make up` (a blip every time)
+- result: `TestNfrGw_*` 通过；沙箱无 Docker，未在真实栈上验证 / `TestNfrGw_*` pass; not verified on a real stack (no Docker in the sandbox)
+- follow-up: #104 的主机步骤已在 #104 下用评论更正（令牌不能修改 PR 描述）/ #104's host step corrected by a comment on #104 (the token cannot edit PR descriptions)

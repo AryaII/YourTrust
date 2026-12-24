@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # make smoke — health of the running compose stack (owner's host or CI; needs Docker):
-#   every service healthy, /healthz through Nginx, /yt-materials/ through Nginx answered by MinIO, 45 tables + default telemetry partition + seed rows,
+#   every service healthy, /healthz through Nginx, /yt-materials/ through Nginx answered by MinIO, 45 tables + default telemetry partition + seed rows (config, system ledger accounts),
 #   7 Kafka topics + .dlq, Kafka produce/consume round trip, MinIO bucket, Elasticsearch green.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -75,8 +75,11 @@ part=$(q "select count(*) from pg_class where relname='telemetry_events_default'
 [ "$part" = 1 ] && pass "postgres: telemetry_events_default partition" || fail "postgres: default telemetry partition missing"
 cfg=$(q "select count(*) from config_params")
 [ "$cfg" = 91 ] && pass "postgres: 91 config_params" || fail "postgres: $cfg config_params (want 91)"
-acc=$(q "select count(*) from ledger_accounts")
-[ "$acc" = 3 ] && pass "postgres: 3 ledger accounts" || fail "postgres: $acc ledger accounts (want 3)"
+# system accounts only (owner_type platform/external, seeded by 0002): user accounts are created at registration, so the
+# total row count grows with use (integration finding 2). Expect exactly the three seeded rows, ids and kinds included.
+acc=$(q "select string_agg(id||':'||owner_type||':'||kind, ' ' order by id) from ledger_accounts where owner_type <> 'user'")
+want_acc="01ACC000000000000000000001:platform:platform_income 01ACC000000000000000000002:platform:platform_payable 01ACC000000000000000000003:external:source"
+[ "$acc" = "$want_acc" ] && pass "postgres: 3 system ledger accounts" || fail "postgres: system ledger accounts are '$acc' (want '$want_acc')"
 
 # 4. Kafka topics and a round trip
 want=$(DRY_RUN=1 TOPICS_FILE=events/topics.yaml bash infra/kafka/create-topics.sh | tail -n +2 | sort)

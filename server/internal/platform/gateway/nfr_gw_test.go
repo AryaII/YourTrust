@@ -344,7 +344,14 @@ func TestNfrGw_TLSTermination(t *testing.T) {
 
 	compose := readRepoFile(t, "docker-compose.yml")
 	require.Contains(t, compose, "./.data/nginx-certs:/etc/nginx/certs:ro")
-	require.Contains(t, compose, "./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro")
+	// integration finding 3: directory mount (git replaces the file; a single-file mount keeps the old inode), the
+	// main config named with -c, and the config hash as a label so `make up` recreates Nginx when it changed
+	require.Contains(t, compose, "./infra/nginx:/etc/nginx/yt:ro")
+	require.NotContains(t, compose, "./infra/nginx/nginx.conf:")
+	require.Contains(t, compose, `command: ["nginx", "-c", "/etc/nginx/yt/nginx.conf", "-g", "daemon off;"]`)
+	require.Contains(t, compose, `yt.nginx-conf-sha256: "${YT_NGINX_CONF_SHA256:-unset}"`)
+	require.Regexp(t, `(?m)^export YT_NGINX_CONF_SHA256 := \$\(shell sha256sum infra/nginx/nginx\.conf `,
+		readRepoFile(t, "Makefile"))
 	require.Contains(t, readRepoFile(t, "infra", "nginx", "gen-cert.sh"), `DIR="${1:-.data/nginx-certs}"`)
 
 	health := g.serverListening(t, "8088")
