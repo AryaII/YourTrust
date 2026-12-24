@@ -25,6 +25,9 @@ func TestNfrGw_UpstreamsResolveAtRunTime(t *testing.T) {
 	var valid time.Duration
 	for _, a := range res[0].args[1:] {
 		if v, ok := strings.CutPrefix(a, "valid="); ok {
+			if v != "" && v[len(v)-1] >= '0' && v[len(v)-1] <= '9' {
+				v += "s" // Nginx reads a bare number as seconds
+			}
 			d, err := time.ParseDuration(v)
 			require.NoError(t, err, a)
 			valid = d
