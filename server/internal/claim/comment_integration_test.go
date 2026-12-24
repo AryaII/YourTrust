@@ -129,28 +129,28 @@ func TestFR_CL_3_TwoIndependentBars_Integration(t *testing.T) {
 
 	d := h.detail(u, c)
 	require.Nil(t, d.Stats, "not voted yet: buttons first, no stats")
-	require.Equal(t, &oapi.MyVotes{Like: false, Credibility: nil}, d.MyVotes)
+	require.Equal(t, wantVotes(oapi.MyVotes{Like: false, Credibility: nil}), d.MyVotes)
 	require.Equal(t, &[]string{ActionVote, ActionComment, ActionAddEvidence, ActionCreateBounty}, d.AllowedActions)
 
 	h.vote(c, u, "like", "like")
 	d = h.detail(u, c)
 	require.Nil(t, d.Stats, "a like alone does not open the stats (spec 8.1: credibility vote)")
-	require.Equal(t, &oapi.MyVotes{Like: true}, d.MyVotes)
+	require.Equal(t, wantVotes(oapi.MyVotes{Like: true}), d.MyVotes)
 
 	h.vote(c, u, "credibility", "credible")
 	d = h.detail(u, c)
-	require.Equal(t, &oapi.ClaimStats{LikeCount: 2, CredibleCount: 1, NotCredibleCount: 1, ParticipantCount: 2}, d.Stats)
-	require.Equal(t, &oapi.MyVotes{Like: true, Credibility: cred("credible")}, d.MyVotes)
+	require.Equal(t, wantStats(oapi.ClaimStats{LikeCount: 2, CredibleCount: 1, NotCredibleCount: 1, ParticipantCount: 2}), d.Stats)
+	require.Equal(t, wantVotes(oapi.MyVotes{Like: true, Credibility: cred("credible")}), d.MyVotes)
 	require.Equal(t, 4, d.Claim.VoteCount)
 
 	h.vote(c, u, "credibility", "not_credible")
 	d = h.detail(u, c)
-	require.Equal(t, &oapi.ClaimStats{LikeCount: 2, CredibleCount: 0, NotCredibleCount: 2, ParticipantCount: 2}, d.Stats, "changing credibility leaves likes alone")
+	require.Equal(t, wantStats(oapi.ClaimStats{LikeCount: 2, CredibleCount: 0, NotCredibleCount: 2, ParticipantCount: 2}), d.Stats, "changing credibility leaves likes alone")
 
 	h.vote(c, u, "like", "")
 	d = h.detail(u, c)
-	require.Equal(t, &oapi.ClaimStats{LikeCount: 1, CredibleCount: 0, NotCredibleCount: 2, ParticipantCount: 2}, d.Stats, "removing the like leaves credibility alone")
-	require.Equal(t, &oapi.MyVotes{Like: false, Credibility: cred("not_credible")}, d.MyVotes)
+	require.Equal(t, wantStats(oapi.ClaimStats{LikeCount: 1, CredibleCount: 0, NotCredibleCount: 2, ParticipantCount: 2}), d.Stats, "removing the like leaves credibility alone")
+	require.Equal(t, wantVotes(oapi.MyVotes{Like: false, Credibility: cred("not_credible")}), d.MyVotes)
 
 	require.NotNil(t, h.detail(other, c).Stats, "another voter sees the same stats")
 	require.Nil(t, h.detail("", c).Stats, "guests still see none")
@@ -165,18 +165,18 @@ func TestFR_CL_3_CreatorSeesStats_Integration(t *testing.T) {
 	c := testenv.NewClaim(t, h.pool, creator, false).ID
 
 	d := h.detail(creator, c)
-	require.Equal(t, &oapi.ClaimStats{}, d.Stats, "no votes yet: zero bars, not null")
-	require.Equal(t, &oapi.MyVotes{Like: false, Credibility: nil}, d.MyVotes)
+	require.Equal(t, wantStats(oapi.ClaimStats{}), d.Stats, "no votes yet: zero bars, not null")
+	require.Equal(t, wantVotes(oapi.MyVotes{Like: false, Credibility: nil}), d.MyVotes)
 
 	h.vote(c, voter, "like", "like")
 	h.vote(c, voter, "credibility", "not_credible")
-	want := &oapi.ClaimStats{LikeCount: 1, NotCredibleCount: 1, ParticipantCount: 1}
+	want := wantStats(oapi.ClaimStats{LikeCount: 1, NotCredibleCount: 1, ParticipantCount: 1})
 	require.Equal(t, want, h.detail(creator, c).Stats)
 	require.Nil(t, h.detail(unvoted, c).Stats, "an unvoted user who is not the creator still sees no stats")
 	require.Nil(t, h.detail("", c).Stats, "guests still see none")
 
 	folded := testenv.NewClaim(t, h.pool, creator, true).ID
-	require.Equal(t, &oapi.ClaimStats{}, h.detail(creator, folded).Stats, "the author of a folded claim sees its stats too")
+	require.Equal(t, wantStats(oapi.ClaimStats{}), h.detail(creator, folded).Stats, "the author of a folded claim sees its stats too")
 }
 
 // TestFR_CL_3_GetClaimVisibility_Integration: unknown and malformed ids are 404 (the contract has no 400 here); a

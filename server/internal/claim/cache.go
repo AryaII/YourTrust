@@ -178,6 +178,9 @@ func (s *Service) loadPage(ctx context.Context, claimID string) (pageEntry, erro
 			HotScore: row.HotScore, LastActivityAt: row.LastActivityAt, CreatedAt: row.CreatedAt,
 		})
 		e.Claim.VoteCount = stats.LikeCount + stats.CredibleCount + stats.NotCredibleCount
+		if stats.DislikeCount != nil { // every vote row counts, a dislike too (CI-O-002), as claims.vote_count of the hot job
+			e.Claim.VoteCount += *stats.DislikeCount
+		}
 		e.Claim.CommentCount = int(comments)
 		e.Claim.EvidenceCount = int(evidences)
 		e.CreatorID, e.CreatorNickname = row.CreatorID, nick
