@@ -61,9 +61,10 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
   unchanged. One `Idempotency-Key` per content; a retry of the same content reuses it.
 - `/claims/:id`: the claim, then the votes as two columns, 喜爱度 and 可信度, each with its own buttons and its own
   bar. The bars appear only when the server sends `stats` (after a credibility vote, or for
-  the creator). There is no 「不喜欢」 (the contract has no such value). Credibility bar = 可信 / 不可信 split; like bar = `like_count` ÷ `participant_count`
-  (people with any vote on the claim), rounded and kept in 1–99 when some but not all liked, with the like count beside it; 「还没有人投票」 and no number when
-  `participant_count` is 0 (CI-C-002 (1)). Before that: the vote buttons and no number anywhere. Evidence and comments are separate lists with
+  the creator). Credibility bar = 可信 / 不可信 split; like bar = `like_count` ÷ (`like_count` + `dislike_count`)
+  (CI-O-002), 0 % when both are 0, kept in 1–99 when both are positive, with both numbers beside it. When the server
+  sends no `dislike_count` (older server) the like bar is `like_count` ÷ `participant_count` as before (CI-C-002 (1)):
+  rounded and kept in 1–99, with the like count; 「还没有人投票」 and no number when `participant_count` is 0. Before that: the vote buttons and no number anywhere. Evidence and comments are separate lists with
   separate counts and 「加载更多」. All text is plain text; an evidence source or material is a link only when it is
   http(s), opened with `rel="noopener noreferrer"`. 404 (missing, or folded and not yours) → 「说法不存在」; the
   author of a folded claim sees a notice.
@@ -76,10 +77,12 @@ Components in `src/components/claim/`. Each write is shown only when `allowed_ac
 the telemetry enum has no evidence trigger, CI-C-003). Every POST carries an `Idempotency-Key` from
 `src/lib/intentKey.ts`: the same body keeps its key until it succeeds, so a retry never acts twice.
 
-- `VotePanel` (`castVote`, `removeLike`): two columns, 喜欢 with the like bar and 可信 / 不可信 with the
+- `VotePanel` (`castVote`, `removeLike`): two columns, 喜欢 / 不喜欢 with the like bar and 可信 / 不可信 with the
   credibility bar, completely separate. The credibility vote can be
-  changed; the chosen value is marked (`aria-pressed`) and clicking it again sends nothing. 喜欢 toggles (a second
-  click is `removeLike`). All buttons are disabled from the click to the response, and a second click while a
+  changed; the chosen value is marked (`aria-pressed`) and clicking it again sends nothing. In the like column
+  (CI-O-002) pressing the active one sends `removeLike`, pressing the other sends `{kind: like, value}` and replaces
+  the vote; 「再点一次可取消」 shows while one is active. On a folded claim its author sees only the active one, to
+  withdraw it. All buttons are disabled from the click to the response, and a second click while a
   request is in flight sends nothing (E33). After a vote the claim is read again at once (stats within 5 s). The
   creator gets no credibility buttons on their own claim (CI-B-003 (1)). 409 `CLAIM_FOLDED` (E34) shows the
   message and re-reads the claim.

@@ -34,6 +34,24 @@ export function likePercent(s: ClaimStats): number | null {
   return Math.min(99, Math.max(1, Math.round((s.like_count * 100) / s.participant_count)));
 }
 
+/**
+ * The like bar (CI-O-002): `like_count` ÷ (`like_count` + `dislike_count`), 0 % when both are 0. The share is
+ * kept within 1..99 while both counts are positive, so the % never contradicts the two numbers beside it.
+ * `null` when the server sends no `dislike_count` (an older server): the page then shows the
+ * `participant_count` bar of {@link likePercent}.
+ */
+export function likeShare(s: ClaimStats): { like: number; likes: number; dislikes: number } | null {
+  if (typeof s.dislike_count !== 'number') return null;
+  const likes = Math.max(0, s.like_count);
+  const dislikes = Math.max(0, s.dislike_count);
+  const total = likes + dislikes;
+  let like: number;
+  if (likes === 0) like = 0;
+  else if (dislikes === 0) like = 100;
+  else like = Math.min(99, Math.max(1, Math.round((likes * 100) / total)));
+  return { like, likes, dislikes };
+}
+
 /** Length in characters (code points), as JSON Schema `maxLength` counts. */
 export function charLength(s: string): number {
   return Array.from(s).length;

@@ -5,13 +5,13 @@ import { api } from '../../api/client';
 import { errorText, networkError, toUiError } from '../../api/errors';
 import type { components } from '../../api/schema';
 import { useRequireLogin, useSession } from '../../auth/useSession';
-import { credibilityPercent, likePercent } from '../../lib/claimRules';
+import { credibilityPercent, likePercent, likeShare } from '../../lib/claimRules';
 import { useIntentKey } from '../../lib/intentKey';
 
 type ClaimDetail = components['schemas']['ClaimDetail'];
 type ClaimStats = components['schemas']['ClaimStats'];
 type MyVotes = components['schemas']['MyVotes'];
-type Intent = 'credible' | 'not_credible' | 'like' | 'unlike';
+type Intent = 'credible' | 'not_credible' | 'like' | 'dislike' | 'unlike';
 
 /** Credibility, split between 可信 and 不可信 (FR-CL-3). Reads only the credibility counts. */
 function CredibilityBar({ stats }: { stats: ClaimStats }) {
@@ -44,10 +44,28 @@ function CredibilityBar({ stats }: { stats: ClaimStats }) {
 }
 
 /**
- * Likes as a share of the people who voted on the claim at all (`participant_count`, CI-C-002 (1)). Reads only
- * the like counts, so a credibility vote never moves it.
+ * The like bar. With `dislike_count` (CI-O-002): likes ÷ (likes + dislikes), 0 % when both are 0, and the two
+ * numbers. Without it (an older server): likes as a share of `participant_count` (CI-C-002 (1)), as before.
+ * Reads only the like counts, so a credibility vote never moves it.
  */
 function LikeBar({ stats }: { stats: ClaimStats }) {
+  const share = likeShare(stats);
+  if (share) {
+    return (
+      <div data-testid="like-bar">
+        <Progress
+          percent={share.like}
+          showInfo={false}
+          strokeColor="#eb2f96"
+          trailColor={share.dislikes > 0 ? '#8c8c8c' : undefined}
+          aria-label={`喜爱度 ${share.like}%`}
+        />
+        <Typography.Text>
+          喜爱度 {share.like}%（{share.likes} 人喜欢，{share.dislikes} 人不喜欢）
+        </Typography.Text>
+      </div>
+    );
+  }
   const like = likePercent(stats);
   return (
     <div data-testid="like-bar">
@@ -68,15 +86,16 @@ function LikeBar({ stats }: { stats: ClaimStats }) {
 /**
  * The two kinds of vote as two columns, 喜爱度 and 可信度, each with its own buttons and its own bar (FR-CL-3,
  * FR-CL-4). The bars appear only when the server sends `stats` (after a credibility vote, or for the creator:
- * CI-B-004 (7)). There is no 「不喜欢」: the contract has no such value (owner, 2026-12-24).
+ * CI-B-004 (7)).
  *
  * Like and credibility votes (FR-CL-4, spec 13.2): one vote of each kind, completely separate. A credibility vote
- * can be changed to the other value; a like can be withdrawn (`removeLike`). Every button is disabled from the
+ * can be changed to the other value. The like kind has 「喜欢」 and 「不喜欢」 (CI-O-002): pressing the one that
+ * is active removes the vote (`removeLike`), pressing the other replaces it. Every button is disabled from the
  * click until the response (spec 13.2), and a second click while a request is in flight sends nothing, so a
  * double click is one request (E33). Clicking the value already chosen sends nothing either.
  *
  * After a vote the claim is read again at once, so the bars appear or move well within the 5 s of FR-CL-4.
- * The creator cannot cast a credibility vote on their own claim (CI-B-003 (1), 403), only like it.
+ * The creator cannot cast a credibility vote on their own claim (CI-B-003 (1), 403), only like or dislike it.
  * A guest gets the login prompt (trigger `vote`, FR-AC-8) and nothing is sent.
  */
 export function VotePanel({ claimId, detail }: { claimId: string; detail: ClaimDetail }) {
@@ -93,8 +112,12 @@ export function VotePanel({ claimId, detail }: { claimId: string; detail: ClaimD
   const restoring = status === 'loading';
   const mine: MyVotes = detail.my_votes ?? { like: false, credibility: null };
   const allowed = (detail.allowed_actions ?? []).includes('vote');
-  // A like on a folded claim can still be withdrawn (CI-B-003 (4)); only its author sees the claim.
-  const unlikeOnly = !guest && !restoring && !allowed && detail.claim.status === 'folded' && mine.like;
+  const liked = mine.like;
+  // An older server sends no `dislike`; the contract says the two are never both true.
+  const disliked = !liked && mine.dislike === true;
+  // A like or dislike on a folded claim can still be withdrawn (CI-B-003 (4)); only its author sees the claim.
+  const unlikeOnly =
+    !guest && !restoring && !allowed && detail.claim.status === 'folded' && (liked || disliked);
   const canVote = guest || restoring || allowed || unlikeOnly;
   const stats = detail.stats;
   if (!canVote && !stats) return null;
@@ -114,8 +137,8 @@ export function VotePanel({ claimId, detail }: { claimId: string; detail: ClaimD
           ? await api.DELETE('/api/v1/claims/{claim_id}/votes/like', { params: { path } })
           : await (() => {
               const body =
-                intent === 'like'
-                  ? ({ kind: 'like', value: 'like' } as const)
+                intent === 'like' || intent === 'dislike'
+                  ? ({ kind: 'like', value: intent } as const)
                   : ({ kind: 'credibility', value: intent } as const);
               return api.POST('/api/v1/claims/{claim_id}/votes', {
                 params: { path, header: { 'Idempotency-Key': keys.keyFor(body) } },
@@ -158,15 +181,34 @@ export function VotePanel({ claimId, detail }: { claimId: string; detail: ClaimD
             <Space direction="vertical" style={{ width: '100%' }}>
               {stats && <LikeBar stats={stats} />}
               {canVote && (
-                <Button
-                  type={mine.like ? 'primary' : 'default'}
-                  aria-pressed={mine.like}
-                  loading={busy === 'like' || busy === 'unlike'}
-                  disabled={disabled && busy !== 'like' && busy !== 'unlike'}
-                  onClick={() => click(mine.like ? 'unlike' : 'like')}
-                >
-                  {mine.like ? '已喜欢' : '喜欢'}
-                </Button>
+                <Space wrap>
+                  {/* On a folded claim only the active one is left, to withdraw it. */}
+                  {(!unlikeOnly || liked) && (
+                    <Button
+                      type={liked ? 'primary' : 'default'}
+                      aria-pressed={liked}
+                      loading={busy === 'like' || (busy === 'unlike' && liked)}
+                      disabled={disabled && busy !== 'like' && !(busy === 'unlike' && liked)}
+                      onClick={() => click(liked ? 'unlike' : 'like')}
+                    >
+                      喜欢
+                    </Button>
+                  )}
+                  {(!unlikeOnly || disliked) && (
+                    <Button
+                      type={disliked ? 'primary' : 'default'}
+                      aria-pressed={disliked}
+                      loading={busy === 'dislike' || (busy === 'unlike' && disliked)}
+                      disabled={disabled && busy !== 'dislike' && !(busy === 'unlike' && disliked)}
+                      onClick={() => click(disliked ? 'unlike' : 'dislike')}
+                    >
+                      不喜欢
+                    </Button>
+                  )}
+                </Space>
+              )}
+              {canVote && (liked || disliked) && (
+                <Typography.Text type="secondary">再点一次可取消</Typography.Text>
               )}
             </Space>
           </Card>
