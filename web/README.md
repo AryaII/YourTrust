@@ -29,6 +29,7 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
 | `src/theme.ts`                                     | Ant Design theme shared with the extension                                                                                             |
 | `src/test/`                                        | test setup, `mockFetch` (API mocked at the fetch boundary), `renderApp`                                                                |
 | `e2e/`                                             | Playwright tests (`npx playwright install chromium` once, then `npm run e2e`)                                                          |
+| `screens/`                                         | screenshot script: one PNG per page and state into `docs/screens/` (`npm run screens`, `make screens`; see below)                      |
 
 ## Session (FR-AC-1, conventions §7)
 
@@ -194,6 +195,22 @@ VITE_PROXY_TARGET=http://localhost:8080 npm run dev   # proxy to another backend
 
 `/mock-gateway/` is the dev-only payment page behind a top-up's `pay_url` (CI-A-011 (3)): only the real backend
 serves it (Prism answers 404).
+
+## Screenshots (owner, integration 2)
+
+`make screens` (or `npm run screens` here) builds the website and the side panel, serves both with `vite preview`
+(`127.0.0.1`, ports 4183 and 4184), opens every case of `screens/cases.ts` in Chromium and writes `docs/screens/<case>.png`:
+`web-*` at 1280 px wide, `ext-*` (side panel) at 400 px, full page, clock fixed at 2026-12-24 10:00 Beijing time,
+guest id 「fedcba」. The API is answered in the browser by `page.route` from the case's routes (`screens/router.ts`);
+the side panel gets a `chrome.*` stub (`screens/chromeStub.ts`: storage in memory, one fixed tab and page). A call
+without a fixture fails the case and is named. Needs `npx playwright install chromium` once; not in CI yet.
+
+Checked without a browser (`npm test`): the router and the stub (`screens/screens.test.ts`), every website case drawn
+in jsdom from its own routes with its ready text and no missing fixture (`screens/cases.test.tsx`), and the stub
+against the panel's real `localStore` and `readActiveTab` (`extension/src/test/screensChromeStub.test.ts`).
+
+A PR that changes a page adds a case here when the page or state is new, runs `make screens` and commits the PNGs
+of the changed pages.
 
 ## Against the real backend (status 2026-12-23)
 

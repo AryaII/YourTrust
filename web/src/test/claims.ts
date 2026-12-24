@@ -1,5 +1,5 @@
 import type { components } from '../api/schema';
-import { USER } from './fetchMock';
+import { USER } from './users';
 
 type ClaimSummary = components['schemas']['ClaimSummary'];
 type ClaimDetail = components['schemas']['ClaimDetail'];
