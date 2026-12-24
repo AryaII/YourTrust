@@ -252,5 +252,6 @@ def test_fr_pl_3_eval_summary_cli(fake_env: None, tmp_path: Path, capsys: pytest
 
 def test_fr_pl_3_eval_sentences_and_markers_counted_independently() -> None:
     assert sentences("甲[1]。乙；丙！\n[2]。") == ["甲[1]。", "乙；", "丙！"]
+    assert sentences("甲。[1][2]乙。") == ["甲[1][2]。", "乙。"]  # a marker after the full stop stays with its sentence
     assert count_markers("甲[1][2][3]", [{"n": 1, "evidence_id": "A"}, {"n": 2, "evidence_id": "Z"}], {"A"}) == (3, 1)
     assert count_markers("甲[1]", "junk", {"A"}) == (1, 0)

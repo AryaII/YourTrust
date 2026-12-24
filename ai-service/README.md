@@ -148,7 +148,8 @@ messages of the integration tests in the same namespace.
   marker; it is kept only when exactly one entry has its `n` (1–20) and that entry's `evidence_id` is ULID-shaped
   and an item the model was shown; every other marker is removed from the text and every other entry is dropped, as
   is an entry without a marker. Survivors are renumbered 1..k by their old number (no gaps; markers that cite the
-  same item share one number; the text never grows). Text blank after that → `INVALID_OUTPUT`. `references` is in
+  same item share one number, `[1][1]` side by side is written once; the text never grows). Full-width brackets
+  are not markers and stay as text. Text blank after that → `INVALID_OUTPUT`. `references` is in
   the event only when non-empty. Removals are logged as counts (`summary references removed`), never ids or text.
   a2 checks the ids again against PostgreSQL; neither side relies on the other.
 - Count in code: 1–2 items → `count_note(n)` (for example `（目前共 2 条证据，不足 3 条）`) is put in front, so the

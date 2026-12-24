@@ -512,6 +512,7 @@ def provider_request(items: list[EvidenceItem]) -> Any:
 
 # ── references (CI-C-008 (9)): checked in code, never trusted ───────────────────────────────────────────────────────
 A, B, C = (it.evidence_id for it in ITEMS)
+FULL_WIDTH = "甲\uff3b1\uff3d【2】[1]。"  # full-width brackets are text, not markers
 FOREIGN = ulid(9999)  # a well-formed id that is not in the snapshot
 
 
@@ -539,6 +540,10 @@ def refs(*pairs: tuple[int, str]) -> list[dict[str, Any]]:
             "甲[3]乙[1]。", refs((3, B), (1, A)), "甲[2]乙[1]。", refs((1, A), (2, B)), 0, id="old-order-kept"
         ),
         pytest.param("没有角标。", [], "没有角标。", [], 0, id="no-markers"),
+        pytest.param("甲[1][2]。", refs((1, A), (2, A)), "甲[1]。", refs((1, A)), 0, id="adjacent-same-collapsed"),
+        pytest.param("甲[1234567]乙[1]。", refs((1, A)), "甲乙[1]。", refs((1, A)), 1, id="long-digits-removed"),
+        pytest.param("甲[" + "9" * 5000 + "]。", [], "甲。", [], 1, id="huge-digits-no-int-limit"),
+        pytest.param(FULL_WIDTH, refs((1, A)), FULL_WIDTH, refs((1, A)), 0, id="full-width-is-text"),
     ],
 )
 def test_fr_pl_3_references_checked_in_code(
@@ -549,7 +554,7 @@ def test_fr_pl_3_references_checked_in_code(
     # The published pair always agrees: numbers 1..k, one entry per marker, every marker has an entry.
     ns = [r["n"] for r in got.references]
     assert ns == list(range(1, len(ns) + 1))
-    assert {int(m) for m in summary.MARKER.findall(got.text)} == set(ns)
+    assert {summary.marker_number(m) for m in summary.MARKER.findall(got.text)} == set(ns)
     assert len(got.text) <= len(text)
 
 

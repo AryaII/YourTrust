@@ -49,8 +49,18 @@ FEW_ITEMS = 3
 MAX_REFERENCES = 20  # events/schemas: references maxItems 20, n maximum 20
 # Every `[digits]` in the model's text is treated as a marker: it is published only with a checked entry, otherwise
 # removed, so a reader never sees a marker that points nowhere.
-MARKER = re.compile(r"\[(\d{1,6})\]")
+# Full-width brackets (U+FF3B/U+FF3D, `【1】`) are not markers in the contract and stay as text.
+MARKER = re.compile(r"\[(\d+)\]")
+ADJACENT_SAME = re.compile(r"(\[\d+\])\1+")
 ULID = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")
+
+
+def marker_number(digits: str) -> int:
+    """The number of a marker; 0 (never valid) when it has more than 3 digits, so a very long digit string neither
+    counts as a reference nor hits Python's int-parsing limit."""
+    return int(digits) if len(digits) <= 3 else 0
+
+
 NO_EVIDENCE_SUMMARY = "目前还没有证据，暂无可整理的内容。"
 
 
@@ -140,11 +150,13 @@ def clean_references(text: str, refs: list[dict[str, Any]], allowed_ids: Collect
     exactly one entry has that `n`, its `evidence_id` is ULID-shaped and in `allowed_ids` (the items the model was
     shown), and n is 1..MAX_REFERENCES; every other marker is removed from the text and every other entry is dropped,
     as is an entry whose marker is not in the text. The survivors are renumbered 1..k by their old number (so no
-    marker gets longer and the text never grows); markers that cite the same item share its number."""
+    marker gets longer and the text never grows); markers that cite the same item share its number, and the same
+    marker repeated side by side (`[1][1]`) is written once. Two entries with the same `n` both fail, even when their
+    ids are equal (strict, never ambiguous)."""
     by_n: dict[int, list[str]] = {}
     for r in refs:
         by_n.setdefault(int(r["n"]), []).append(str(r["evidence_id"]))
-    in_text = {int(m) for m in MARKER.findall(text)}
+    in_text = {marker_number(m) for m in MARKER.findall(text)}
     good: dict[int, str] = {
         n: ids[0]
         for n, ids in by_n.items()
@@ -154,7 +166,8 @@ def clean_references(text: str, refs: list[dict[str, Any]], allowed_ids: Collect
     by_id: dict[str, int] = {}
     for n in sorted(good):
         new_n[n] = by_id.setdefault(good[n], len(by_id) + 1)
-    out = MARKER.sub(lambda m: f"[{new_n[int(m.group(1))]}]" if int(m.group(1)) in new_n else "", text)
+    out = MARKER.sub(lambda m: f"[{new_n[k]}]" if (k := marker_number(m.group(1))) in new_n else "", text)
+    out = ADJACENT_SAME.sub(r"\1", out)
     removed = sum(len(ids) for n, ids in by_n.items() if n not in good) + len(in_text - set(good))
     return CleanedSummary(out.strip(), [{"n": n, "evidence_id": i} for i, n in by_id.items()], removed)
 

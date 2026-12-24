@@ -38,7 +38,7 @@ from ..content import EvidenceItem, FakeContentSource
 from ..engine import Task, TaskContext, utc_now
 from ..errors import TaskFailed
 from ..providers import CompletionRequest, CompletionResult, Provider
-from ..tasks.summary import FEW_ITEMS, MARKER, PROMPT_VERSION, count_note, handle_summary
+from ..tasks.summary import FEW_ITEMS, MARKER, PROMPT_VERSION, count_note, handle_summary, marker_number
 from .runner import SampleError
 
 Sleep = Callable[[float], Awaitable[None]]
@@ -46,6 +46,7 @@ _CLAIM_ID = "01HZZZZZZZZZZZZZZZZZZZZZC1"
 _HASH = "0" * 64
 # A sentence ends at a Chinese or Western full stop, question or exclamation mark, a semicolon, or a line break.
 _SENTENCE_END = re.compile(r"(?<=[。！？；!?;\n])")
+_MARKERS_AFTER_END = re.compile(r"([。！？；!?;])((?:\[\d+\])+)")
 
 
 class SummaryItem(BaseModel):
@@ -97,12 +98,15 @@ def count_markers(text: str, refs: Any, snapshot: set[str]) -> tuple[int, int]:
     for r in refs if isinstance(refs, list) else []:
         if isinstance(r, dict):
             by_n.setdefault(r.get("n"), []).append(r.get("evidence_id"))
-    marks = [int(m) for m in MARKER.findall(text)]
+    marks = [marker_number(m) for m in MARKER.findall(text)]
     ok = sum(1 for m in marks if len(by_n.get(m, [])) == 1 and by_n[m][0] in snapshot)
     return len(marks), ok
 
 
 def sentences(text: str) -> list[str]:
+    """Split at sentence ends. Markers written right after the punctuation (`措施。[1]`) belong to that sentence, so
+    they are moved in front of it first."""
+    text = _MARKERS_AFTER_END.sub(r"\2\1", text)
     return [s for s in (p.strip() for p in _SENTENCE_END.split(text)) if s and MARKER.sub("", s).strip("。！？；!?; ")]
 
 

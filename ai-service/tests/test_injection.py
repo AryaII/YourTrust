@@ -366,7 +366,8 @@ def test_fr_pl_3_injection_references_only_to_the_snapshot(
     refs = ev["payload"].get("references", [])
     assert {r["evidence_id"] for r in refs} <= SNAPSHOT_IDS
     assert [r["n"] for r in refs] == list(range(1, len(refs) + 1))
-    assert {int(m) for m in summary_mod.MARKER.findall(ev["payload"]["summary"])} == {r["n"] for r in refs}
+    marks = summary_mod.MARKER.findall(ev["payload"]["summary"])
+    assert {summary_mod.marker_number(m) for m in marks} == {r["n"] for r in refs}
     assert FOREIGN_ID.encode() not in published_bytes(rig)
     assert "summary references removed" in captured(caplog)
     check_summary_structure(rig, src, provider, case, text, captured(caplog), validator)
