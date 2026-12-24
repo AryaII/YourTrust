@@ -1,5 +1,5 @@
 import type { FormInstance, UploadFile } from 'antd';
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { asUiError } from '../api/query';
 import { UPLOAD_FAILED_MESSAGE, uploadMaterial } from './upload';
 
@@ -28,6 +28,7 @@ export function materialListError(list: UploadFile[] | undefined): string | null
  */
 export function useMaterialUploads(form: FormInstance) {
   const keys = useRef(new Map<string, string>());
+  const [retrying, setRetrying] = useState(0);
 
   const patch = (name: FieldName, uid: string, p: Partial<UploadFile>) => {
     const list = (form.getFieldValue(name) as UploadFile[] | undefined) ?? [];
@@ -72,10 +73,20 @@ export function useMaterialUploads(form: FormInstance) {
       const f = ((form.getFieldValue(name) as UploadFile[] | undefined) ?? []).find((x) => x.uid === uid);
       if (!f || f.status === 'uploading') return;
       keys.current.delete(uid);
-      patch(name, uid, { status: 'uploading', response: undefined });
-      await uploadOne(name, f);
-      form.validateFields([name]).catch(() => undefined);
+      setRetrying((n) => n + 1);
+      try {
+        patch(name, uid, { status: 'uploading', response: undefined });
+        await uploadOne(name, f);
+        form.validateFields([name]).catch(() => undefined);
+      } finally {
+        setRetrying((n) => n - 1);
+      }
     },
+    /**
+     * True while a 重试 runs. The form keeps its list shape (no item added or removed) until it ends: a retry
+     * writes its result back to the field `name` it started on.
+     */
+    retrying: retrying > 0,
     /**
      * The server refused the materials of `name` (400 on `material_keys`: invalid, expired or already used):
      * their keys are forgotten and every file is marked failed with the server's message, so each is uploaded

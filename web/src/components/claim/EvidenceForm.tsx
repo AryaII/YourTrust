@@ -187,7 +187,10 @@ export function EvidenceForm({ claimId, allowed }: { claimId: string; allowed: b
           },
         ]}
       >
-        <MaterialPicker onRetry={(uid) => void uploads.retry('material_keys', uid)} />
+        <MaterialPicker
+          disabled={submitting || uploads.retrying}
+          onRetry={(uid) => void uploads.retry('material_keys', uid)}
+        />
       </Form.Item>
       {alert && (
         <Alert

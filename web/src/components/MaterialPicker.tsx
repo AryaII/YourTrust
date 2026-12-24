@@ -10,7 +10,10 @@ export function MaterialPicker({
   fileList,
   onChange,
   onRetry,
+  disabled = false,
 }: {
+  /** While the form submits or a retry runs: the list cannot change under it. */
+  disabled?: boolean;
   fileList?: UploadFile[];
   onChange?: (info: { fileList: UploadFile[] }) => void;
   onRetry: (uid: string) => void;
@@ -23,6 +26,7 @@ export function MaterialPicker({
       beforeUpload={() => false}
       fileList={fileList}
       onChange={onChange}
+      disabled={disabled}
       itemRender={(node, file, _list, actions) =>
         file.status !== 'error' ? (
           node
@@ -33,10 +37,10 @@ export function MaterialPicker({
               <Typography.Text type="danger">
                 {file.name}：{String(file.response ?? UPLOAD_FAILED_MESSAGE)}
               </Typography.Text>
-              <Button size="small" type="link" onClick={() => onRetry(file.uid)}>
+              <Button size="small" type="link" disabled={disabled} onClick={() => onRetry(file.uid)}>
                 重试
               </Button>
-              <Button size="small" type="link" danger onClick={actions.remove}>
+              <Button size="small" type="link" danger disabled={disabled} onClick={actions.remove}>
                 移除
               </Button>
             </Space>
@@ -44,7 +48,7 @@ export function MaterialPicker({
         )
       }
     >
-      <Button>选择文件</Button>
+      <Button disabled={disabled}>选择文件</Button>
     </Upload>
   );
 }

@@ -81,8 +81,9 @@ async function similarByUrl(url: string, host: string): Promise<ClaimSummary[]> 
  *
  * E30: while the user types the title or the URL, the page runs the existing lookups (keyword search for the
  * title, `lookupClaims` for the URL) after a short pause and lists the claims found above the submit button
- * (「已有相似说法，先看看」); the button then reads 「仍然发起」. If the user submits before the title lookup
- * has answered, the submit waits for it, and stops to show the list if it found anything. The server does not
+ * (「已有相似说法，先看看」); the button then reads 「仍然发起」. If the user submits before the lookup for the
+ * current title has answered (even while a list from the URL is shown), the submit waits for it, and stops to
+ * show the list if it found anything. The server does not
  * refuse a similar title (server/internal/claim/README.md), and a failed lookup never blocks creating.
  *
  * Idempotency (docs/conventions.md §6): one `Idempotency-Key` per intent. A retry of the same content (after a
@@ -96,6 +97,7 @@ export default function CreateClaimPage() {
   const [alert, setAlert] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const intent = useRef<{ body: string; key: string } | null>(null);
+  const inFlight = useRef(false);
 
   const initialTitle = firstChars((params.get('title') ?? '').trim(), TITLE_MAX);
   // Never cut a URL: a cut URL is another URL. An over-long one is refused by the field rule.
@@ -153,13 +155,17 @@ export default function CreateClaimPage() {
     }
   };
 
-  const onFinish = async (v: CreateForm, seenSimilar: boolean) => {
+  const onFinish = async (v: CreateForm, titleAnswered: boolean) => {
+    // Set synchronously: Enter twice submits twice, and `loading` on the button does not stop that.
+    if (inFlight.current) return;
+    inFlight.current = true;
     setAlert(null);
     setSubmitting(true);
     try {
       const t = v.title.trim();
-      if (!seenSimilar) {
-        // The title lookup has not answered yet (or found nothing): ask now, the same query the list uses.
+      if (!titleAnswered) {
+        // The lookup for this title has not answered yet (a list from the URL alone does not count): ask now,
+        // the same query the list uses, and stop to show what it finds.
         flushTitle();
         const items = await qc.fetchQuery({
           queryKey: titleKey(t),
@@ -171,11 +177,14 @@ export default function CreateClaimPage() {
       const u = v.source_url?.trim();
       await create({ title: t, domain: v.domain!, ...(u ? { source_url: u } : {}), via: 'web' });
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
   };
 
   const hasSimilar = shown.length > 0;
+  // The list on screen already holds the answer for the title as it is now (empty or not).
+  const titleAnswered = debouncedTitle === title && byTitle.data !== undefined;
 
   return (
     <Card title="发起核实" style={{ maxWidth: 720, margin: '0 auto' }}>
@@ -183,7 +192,7 @@ export default function CreateClaimPage() {
         form={form}
         layout="vertical"
         initialValues={{ title: initialTitle, source_url: initialUrl }}
-        onFinish={(v) => void onFinish(v, hasSimilar)}
+        onFinish={(v) => void onFinish(v, titleAnswered)}
         onValuesChange={() => setAlert(null)}
       >
         <Form.Item label="说法标题" name="title" rules={[rule(titleError)]}>

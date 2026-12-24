@@ -201,8 +201,11 @@ export function VotePanel({ claimId, detail }: { claimId: string; detail: ClaimD
                   </Button>
                 </Space>
               )}
-              {canVote && creator && (
+              {canVote && creator && !unlikeOnly && (
                 <Typography.Text type="secondary">发起人不能给自己的说法投可信度票</Typography.Text>
+              )}
+              {unlikeOnly && !stats && (
+                <Typography.Text type="secondary">说法已折叠，不能再投可信度票</Typography.Text>
               )}
             </Space>
           </Card>

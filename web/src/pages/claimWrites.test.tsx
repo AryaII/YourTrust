@@ -259,6 +259,9 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
         .getAllByRole('button')
         .map((b) => b.textContent),
     ).toEqual(['已喜欢']);
+    // The credibility column says why it has no buttons, instead of standing empty.
+    expect(screen.getByTestId('credibility-column')).toHaveTextContent('说法已折叠，不能再投可信度票');
+    expect(screen.getByTestId('credibility-column')).not.toHaveTextContent('发起人不能');
     fireEvent.click(btn(box, '已喜欢'));
     await waitFor(() => expect(m.to('DELETE', `/api/v1/claims/${CLAIM_ID}/votes/like`)).toHaveLength(1));
     // Once the like is gone there is nothing left to do on a folded claim.

@@ -389,6 +389,57 @@ describe('FR-CL-2 create a claim', { timeout: 20_000 }, () => {
     expect(m.to('POST', '/api/v1/claims')).toHaveLength(0);
   });
 
+  it('E30 a list from the URL alone does not skip the title lookup: a submit waits for it and stops', async () => {
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    const m = signedIn({
+      [SEARCH]: () => held.then(() => json(200, page([claim(1)]))),
+      [LOOKUP]: () =>
+        json(200, {
+          result_type: 'exact',
+          exact: [claim(3)],
+          candidates: [],
+          can_create: true,
+          url_hash: 'x',
+        }),
+      [CREATE]: created,
+    });
+    renderApp('/claims/new');
+    await screen.findByRole('textbox', { name: '说法标题' });
+    fireEvent.change(screen.getByRole('textbox', { name: '网址（可选）' }), {
+      target: { value: 'https://example.com/a' },
+    });
+    await screen.findByTestId('similar-claims');
+    await fill('说法标题第一条');
+    // The URL list is on screen, so the button reads 「仍然发起」; the title lookup has not answered.
+    fireEvent.click(screen.getByRole('button', { name: '仍然发起' }));
+    await waitFor(() => expect(m.to('GET', '/api/v1/claims')).toHaveLength(1));
+    answer();
+    const box = await screen.findByTestId('similar-claims');
+    await waitFor(() =>
+      expect(within(box).getByRole('link', { name: '说法标题第 1 条' })).toBeInTheDocument(),
+    );
+    expect(m.to('POST', '/api/v1/claims')).toHaveLength(0);
+  });
+
+  it('E33 Enter twice while the first submit runs sends one create request', async () => {
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    const m = signedIn({ [SEARCH]: () => json(200, page([])), [CREATE]: () => held.then(created) });
+    renderApp('/claims/new');
+    await fill('新的说法标题');
+    await waitFor(() => expect(m.to('GET', '/api/v1/claims')).toHaveLength(1));
+    const form = screen.getByRole('button', { name: /^发\s*起$/ }).closest('form')!;
+    fireEvent.submit(form);
+    await waitFor(() => expect(m.to('POST', '/api/v1/claims')).toHaveLength(1));
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    await new Promise((r) => setTimeout(r, 200));
+    answer();
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe(`/claims/${claim(9).id}`));
+    expect(m.to('POST', '/api/v1/claims')).toHaveLength(1);
+  });
+
   it('E30 a failed lookup never blocks creating', async () => {
     const m = signedIn({
       [SEARCH]: () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用'),

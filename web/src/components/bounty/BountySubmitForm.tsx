@@ -116,7 +116,8 @@ export function BountySubmitForm({
     }
   };
 
-  const busy = submitting || uploading;
+  // A running 重试 counts too: no item may be added or removed while it writes its result back (review, 2026-12-24).
+  const busy = submitting || uploading || uploads.retrying;
 
   return (
     <Card size="small" title="提交证据" data-testid="submit-form">
@@ -207,6 +208,7 @@ export function BountySubmitForm({
                     ]}
                   >
                     <MaterialPicker
+                      disabled={busy}
                       onRetry={(uid) => void uploads.retry(['evidence', field.name, 'material_keys'], uid)}
                     />
                   </Form.Item>

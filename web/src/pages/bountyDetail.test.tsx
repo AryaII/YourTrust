@@ -478,6 +478,45 @@ describe('FR-BT-4 cancel, submit before the deadline', { timeout: 20_000 }, () =
     ]);
   });
 
+  it('while a 重试 runs no item can be added or removed, so its result lands on the right file', async () => {
+    let n = 0;
+    let finish!: () => void;
+    const held = new Promise<void>((r) => (finish = r));
+    signedIn({
+      [DETAIL]: () => json(200, IN_PROGRESS_TAKER),
+      [PRESIGN]: () => {
+        n += 1;
+        return json(200, {
+          object_key: `evidence/${USER.id}/OBJ${n}`,
+          upload_url: `https://minio.test/b/OBJ${n}`,
+          method: 'PUT',
+          headers: {},
+          expires_in: 900,
+        });
+      },
+      'PUT /b/OBJ1': () => new Response(null, { status: 500 }),
+      'PUT /b/OBJ2': () => held.then(() => new Response(null, { status: 200 })),
+    });
+    renderApp(PATH);
+    await screen.findByTestId('submit-form');
+    fireEvent.click(screen.getByTestId('add-item'));
+    fillItem(0, { stance: '支持', body: '链接', url: 'https://example.com/a' });
+    const item = fillItem(1, { stance: '支持', body: '截图' });
+    const f = new File(['x'], 'shot.png', { type: 'image/png' });
+    fireEvent.change(item.querySelector('input[type="file"]')!, { target: { files: [f] } });
+    await within(item).findByText('shot.png');
+    sendSubmit();
+    const failed = await within(item).findByTestId('material-failed');
+    fireEvent.click(within(failed).getByRole('button', { name: name('重试') }));
+    const first = screen.getAllByTestId('submit-item')[0]!;
+    await waitFor(() => expect(within(first).getByRole('button', { name: name('删除') })).toBeDisabled());
+    expect(screen.getByTestId('add-item')).toBeDisabled();
+    finish();
+    await waitFor(() => expect(within(first).getByRole('button', { name: name('删除') })).toBeEnabled());
+    expect(within(item).queryByTestId('material-failed')).toBeNull();
+    expect(within(item).queryByText('材料正在上传，请稍候')).toBeNull();
+  });
+
   it('a precheck that sent it back: its reasons as plain text and 「还可提交 2 次」', async () => {
     const failed = submission(1, {
       precheck_status: 'fail',
