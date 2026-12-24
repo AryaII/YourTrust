@@ -15,7 +15,6 @@ from typing import Any
 import pytest
 
 from yt_ai.content import PrecheckInput
-from yt_ai.providers import FAKE_ANSWERS
 from yt_ai.tasks.summary import count_note
 
 from . import test_e2e_stack as e2e
@@ -128,9 +127,9 @@ def handler(st: Stub) -> type[BaseHTTPRequestHandler]:
                 if time.monotonic() - asked < st.delay:
                     return self.send(503, {"code": "AI_UNAVAILABLE", "message": "x"})
                 n = len(st.claims[c])
-                text = count_note(n) + FAKE_ANSWERS["summary"]["summary"]
-                out = {"claim_id": c, "summary": text, "generated_at": "2026-12-23T00:00:00Z", "evidence_count": n,
-                       "model": "fake-1"}  # fmt: skip
+                text, refs = e2e.expected_fake_summary([(e["id"], e["stance"]) for e in st.claims[c]])
+                out = {"claim_id": c, "summary": count_note(n) + text, "generated_at": "2026-12-23T00:00:00Z",
+                       "evidence_count": n, "model": "fake-1", "references": refs}  # fmt: skip
                 return self.send(200, out)
             if path.startswith("/internal/ai/"):
                 if self.headers.get("X-Internal-Token") != TOKEN:

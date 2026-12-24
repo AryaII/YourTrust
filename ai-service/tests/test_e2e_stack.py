@@ -39,7 +39,7 @@ import httpx
 from yt_ai import config
 from yt_ai.content import ContentChanged, ContentUnavailable, EvidenceItem, PrecheckInput, PrecheckItem
 from yt_ai.content_http import HttpContentSource
-from yt_ai.providers import FAKE_ANSWERS
+from yt_ai.providers import CompletionRequest, fake_summary
 from yt_ai.tasks.summary import count_note
 
 try:  # the ai-service image has no pytest: the file must also import without it
@@ -178,6 +178,15 @@ def _make_seed() -> Seed:
     return Seed(poster, taker, claim_id, bounty_id, sub["id"])
 
 
+def expected_fake_summary(evidence: list[tuple[str, str]]) -> tuple[str, list[dict[str, Any]]]:
+    """What the dev fake model answers for these (evidence_id, stance) items: the snapshot is ordered by id ascending
+    (api/internal.openapi.yaml), and the fake reads only ids and stances."""
+    items = [{"id": i, "stance": st} for i, st in sorted(evidence, key=lambda e: e[0].encode())]
+    req = CompletionRequest(task="summary", instructions="", data={"items": items}, response_schema={})
+    out = fake_summary(req)
+    return str(out["summary"]), list(out["references"])
+
+
 def differences(got: Any, want: Any) -> str:
     """Names of the differing fields, without their values (they may hold user text): the plain-script mode has no
     pytest assertion rewriting."""
@@ -288,9 +297,11 @@ def test_fr_pl_3_e2e_summary_after_vote_through_kafka() -> None:
     seed = seeded()
     a = api()
     claim_id = a.claim(seed.poster_token, "端到端总结")
+    created: list[tuple[str, str]] = []
     for item in SUBMITTED:
         body = {"stance": item.stance, "body": item.body, "source_url": item.source_url}
-        a.call("POST", f"/api/v1/claims/{claim_id}/evidences", seed.poster_token, body, want=201)
+        ev = a.call("POST", f"/api/v1/claims/{claim_id}/evidences", seed.poster_token, body, want=201)
+        created.append((str(ev["id"]), item.stance))
     path = f"/api/v1/claims/{claim_id}/ai-summary"
     r = a.http.get(a.base + path, headers={"Authorization": "Bearer " + seed.taker_token})
     assert (r.status_code, _error_code(r)) == (403, "VOTE_REQUIRED_FOR_SUMMARY"), f"before voting: {r.status_code}"
@@ -309,9 +320,13 @@ def test_fr_pl_3_e2e_summary_after_vote_through_kafka() -> None:
         time.sleep(POLL_S)
     assert seen[-1] == 200, f"no summary after {WAIT_S:.0f} s (503 throughout: a hop is down or the task failed)"
     out = r.json()
-    want = count_note(2) + FAKE_ANSWERS["summary"]["summary"]
+    text, refs = expected_fake_summary(created)
+    want = count_note(2) + text
     assert out["claim_id"] == claim_id and out["evidence_count"] == 2, "claim_id or evidence_count differs"
     assert out["summary"] == want, f"summary differs ({len(out['summary'])} chars, expected {len(want)})"
+    # CI-C-008 (9): the fake cites both items; the server returns them as `references` (absent before a2's change).
+    if "references" in out:
+        assert out["references"] == refs, f"references differ: {differences(out['references'], refs)}"
     r = a.http.get(a.base + path, headers={"Authorization": "Bearer " + seed.poster_token})
     assert r.status_code == 200, f"the creator reads without a vote (CI-C-003 (3)): {r.status_code}"
 
