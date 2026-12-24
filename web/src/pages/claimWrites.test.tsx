@@ -315,7 +315,7 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
     expect(keys[2]).not.toBe(keys[1]);
   });
 
-  it('the creator has no credibility buttons on their own claim, only the like (CI-B-003 (1))', async () => {
+  it('the creator has no credibility buttons on their own claim, only 喜欢 and 不喜欢 (CI-B-003 (1))', async () => {
     signedIn(
       claimPage(
         detail({
@@ -331,7 +331,61 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
     await waitFor(() => expect(within(box).queryByRole('button', { name: CREDIBLE })).toBeNull());
     expect(within(box).queryByRole('button', { name: NOT_CREDIBLE })).toBeNull();
     expect(btn(box, LIKE)).toBeInTheDocument();
+    expect(btn(box, DISLIKE)).toBeInTheDocument();
     expect(box).toHaveTextContent('发起人不能给自己的说法投可信度票');
+  });
+
+  it('the creator may dislike their own claim, under the same rule as like (CI-O-002)', async () => {
+    const mine = detail({
+      creator: { id: USER.id, nickname: USER.nickname },
+      stats: {
+        credible_count: 0,
+        not_credible_count: 0,
+        like_count: 0,
+        dislike_count: 0,
+        participant_count: 0,
+      },
+      my_votes: { like: false, dislike: false, credibility: null },
+      allowed_actions: ALL,
+    });
+    const m = signedIn(
+      claimPage(mine, {
+        [DETAIL]: [
+          () => json(200, mine),
+          () => json(200, { ...mine, my_votes: { like: false, dislike: true, credibility: null } }),
+        ],
+        [VOTE]: () => json(200, { like: false, dislike: true, credibility: null }),
+      }),
+    );
+    renderApp(PATH);
+    const box = await voteBox();
+    fireEvent.click(btn(box, DISLIKE));
+    await waitFor(() => expect(btn(box, DISLIKE)).toHaveAttribute('aria-pressed', 'true'));
+    expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`).map((c) => c.body)).toEqual([
+      { kind: 'like', value: 'dislike' },
+    ]);
+  });
+
+  it('E33 withdrawing a dislike: a double click is one removeLike', async () => {
+    const hold = deferred<Response>();
+    const disliked = { ...NOT_VOTED, my_votes: { like: false, dislike: true, credibility: null } };
+    const m = signedIn(
+      claimPage(disliked, {
+        [DETAIL]: [() => json(200, disliked), () => json(200, NOT_VOTED)],
+        [UNLIKE]: () => hold.promise,
+      }),
+    );
+    renderApp(PATH);
+    const box = await voteBox();
+    const dislike = btn(box, DISLIKE);
+    fireEvent.click(dislike);
+    fireEvent.click(dislike);
+    await waitFor(() => expect(btn(box, LIKE)).toBeDisabled());
+    fireEvent.click(btn(box, LIKE));
+    hold.resolve(json(200, { like: false, dislike: false, credibility: null }));
+    await waitFor(() => expect(btn(box, DISLIKE)).toHaveAttribute('aria-pressed', 'false'));
+    expect(m.to('DELETE', `/api/v1/claims/${CLAIM_ID}/votes/like`)).toHaveLength(1);
+    expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`)).toHaveLength(0);
   });
 
   it('the creator may like their own claim', async () => {
