@@ -1785,6 +1785,8 @@ export interface components {
         /** @description Guests: stats=null, my_votes=null. Logged in but not yet voted: stats=null. allowed_actions e.g. vote, comment, add_evidence, create_bounty, favourite, report, request_review_arbitration (only for the lone dissenting reviewer of a 2:1 panel, either direction, FR-RV-8) */
         ClaimDetail: {
             claim: components["schemas"]["ClaimSummary"];
+            /** @description Id of the caller favourite of this claim, the value removeFavourite takes; null for a guest and when the claim is not saved (CI-C-008 (3)). Absent on a server that does not build FR-CL-7 yet: treat as null. */
+            my_favourite_id?: components["schemas"]["Ulid"] | null;
             /** @description Public user reference */
             creator: {
                 id: components["schemas"]["Ulid"];
@@ -1894,6 +1896,11 @@ export interface components {
             generated_at: string;
             evidence_count: number;
             model: string;
+            /** @description Which evidence each marker in summary points to (CI-C-008 (9)). summary may contain markers [1], [2] ...; every marker has exactly one entry here with the same n, and evidence_id is an evidence item of this claim. Absent or empty: the summary has no markers (older summaries). */
+            references?: {
+                n: number;
+                evidence_id: components["schemas"]["Ulid"];
+            }[];
         };
         PresignRequest: {
             filename: string;
@@ -2199,7 +2206,7 @@ export interface components {
         };
         ReportRequest: {
             /** @enum {string} */
-            target_type: "claim" | "comment" | "bounty" | "user";
+            target_type: "claim" | "comment" | "evidence" | "bounty" | "user";
             target_id: components["schemas"]["Ulid"];
             /** @enum {string} */
             category: "fake_evidence" | "privacy_leak" | "vote_manipulation" | "violence_incitement" | "ad_spam" | "malicious_report" | "other";

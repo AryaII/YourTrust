@@ -14,7 +14,7 @@
 <div style="width:1280px;height:1100px;background:#fff;color:#17232e;font:14px/1.6 'Noto Sans SC',sans-serif;display:flex;flex-direction:column;overflow:hidden">
   <header style="height:56px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 56px;background:#17324d;color:#fff"><b style="font-size:18px">有据 YourTrust</b><span><a href="Home.dc.html" style="color:#fff;margin-left:20px">热点</a><a href="Rules.dc.html" style="color:#fff;margin-left:20px">社区规则</a><a href="Plaza.dc.html" style="color:#fff;margin-left:20px">悬赏</a><a href="Review.dc.html" style="color:#fff;margin-left:20px">评审</a><a href="Notice.dc.html" style="color:#fff;margin-left:20px">通知</a><a href="Profile.dc.html" style="color:#fff;margin-left:20px">我的主页</a></span></header>
   <div style="padding:28px 56px 20px;border-bottom:1px solid #cfd8df;display:flex;flex-direction:column;gap:8px">
-    <div style="color:#5b6873">事件：某市停水传言（虚构示例）· 关联网页 14 个</div>
+    <div style="color:#5b6873">关联网页 14 个（虚构示例）</div>
     <h1 style="margin:0;font-size:30px">本市本周末全城停水 48 小时</h1>
     <div style="display:flex;gap:16px;align-items:center">
       <span style="background:#fdf0d5;color:#7a4d00;border-radius:6px;padding:4px 12px;font-weight:700">暂定：部分属实</span>
@@ -35,8 +35,6 @@
           <div><b>{{c.who}}</b>　<span style="color:#5b6873">{{c.meta}}</span></div>
           <div>{{c.text}}</div>
           <div style="display:flex;gap:8px;align-items:center">
-            <button onClick="{{c.up}}" style="{{c.upStyle}}">赞 {{c.n}}</button>
-            <button style="height:44px;padding:0 14px;border:1px solid #9aa8b4;border-radius:8px;background:#fff">踩</button>
             <button onClick="{{c.toggleTip}}" style="{{c.tipBtn}}">打赏</button>
             <span style="{{c.tipTextStyle}}">{{c.tipText}}</span>
             <span style="flex:1"></span>
@@ -58,10 +56,10 @@
       <textarea aria-label="发表证据或观点" placeholder="发表证据或观点（证据请附链接或图片）" style="height:88px;flex:none;box-sizing:border-box;border:1px solid #9aa8b4;border-radius:8px;padding:10px;font:inherit"></textarea>
     </main>
     <aside style="width:340px;flex:none;display:flex;flex-direction:column;gap:22px">
-      <sc-if value="{{notVoted}}"><section style="display:flex;flex-direction:column;gap:8px"><b>你觉得它是真的吗？</b><div style="display:flex;gap:8px"><sc-for list="{{truth}}" as="t"><button onClick="{{t.pick}}" style="height:44px;flex:1;border:1px solid #17324d;border-radius:8px;background:#fff;color:#17324d">{{t.label}}</button></sc-for></div></section></sc-if>
+      <section style="display:flex;flex-direction:column;gap:8px"><b>你觉得它是真的吗？</b><div style="display:flex;gap:8px"><sc-for list="{{truth}}" as="t"><button onClick="{{t.pick}}" aria-pressed="{{t.pressed}}" style="{{t.style}}">{{t.label}}</button></sc-for></div><div style="color:#5b6873">{{truthHint}}</div></section>
       <section style="display:flex;flex-direction:column;gap:8px"><b>你喜欢这条说法吗？</b><div style="display:flex;gap:8px"><sc-for list="{{likes}}" as="l"><button onClick="{{l.pick}}" aria-pressed="{{l.pressed}}" style="{{l.style}}">{{l.label}}</button></sc-for></div><div style="color:#5b6873">喜爱度和可信度互不影响；再点一次取消</div></section>
       <sc-if value="{{voted}}"><section style="display:flex;flex-direction:column;gap:8px"><b>投票统计（示例数据）</b><div>可信度 · 89 人</div><div aria-hidden="true" style="display:flex;height:14px;border-radius:7px;overflow:hidden"><div style="width:12%;background:#1e7a4c"></div><div style="width:61%;background:#e0a526"></div><div style="width:27%;background:#a3342a"></div></div><div style="display:flex;gap:12px;flex-wrap:wrap"><span><span style="display:inline-block;width:10px;height:10px;background:#1e7a4c;margin-right:4px"></span>可信 12%</span><span><span style="display:inline-block;width:10px;height:10px;background:#e0a526;margin-right:4px"></span>部分可信 61%</span><span><span style="display:inline-block;width:10px;height:10px;background:#a3342a;margin-right:4px"></span>不可信 27%</span></div><div>喜爱度 · 120 人 · 喜欢 ÷（喜欢 + 不喜欢）</div><div aria-hidden="true" style="display:flex;height:14px;border-radius:7px;overflow:hidden"><div style="width:38%;background:#2b6f9e"></div><div style="width:62%;background:#9aa8b4"></div></div><div style="display:flex;gap:12px;flex-wrap:wrap"><span><span style="display:inline-block;width:10px;height:10px;background:#2b6f9e;margin-right:4px"></span>喜欢 38%</span><span><span style="display:inline-block;width:10px;height:10px;background:#9aa8b4;margin-right:4px"></span>不喜欢 62%</span></div></section></sc-if>
-      <section style="border:1px solid #cfd8df;border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:8px"><b>悬赏核实 · 200 积分</b><div>停水的具体范围和时间是什么？<br><span style="color:#5b6873">UTrust AI 已提交结果，待发起人验收</span></div><button style="height:44px;border:0;border-radius:8px;background:#17324d;color:#fff">追加悬赏</button></section>
+      <section style="border:1px solid #cfd8df;border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:8px"><b>悬赏核实 · 200 积分</b><div>停水的具体范围和时间是什么？<br><span style="color:#5b6873">UTrust AI 已提交结果，待发起人验收</span></div><button style="height:44px;border:0;border-radius:8px;background:#17324d;color:#fff">发悬赏</button></section>
       <section><b>结论记录</b><div>12 月 12 日 09:10　创建说法，尚无定论<br>12 月 12 日 14:30　收到公告证据<br>12 月 12 日 19:00　评审 2:1 暂定部分属实</div></section>
     </aside>
   </div>
@@ -69,7 +67,7 @@
 </x-dc>
 <script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1100}}'>
 class Component extends DCLogic {
-  constructor(props){ super(props); this.state={tab:'fact',like:'',liked:{},voted:false,tipOpen:'',amt:20,balance:520,tipped:{},notes:{},fav:false}; }
+  constructor(props){ super(props); this.state={tab:'fact',like:'',truth:'',liked:{},voted:false,tipOpen:'',amt:20,balance:520,tipped:{},notes:{},fav:false}; }
   chips(key, names){
     return names.map(([id,label]) => ({label, pick:()=>this.setState({[key]:id}),
       style:'flex:1 0 auto;min-height:44px;padding:0 14px;border-radius:8px;border:1px solid #17324d;'+(this.state[key]===id?'background:#17324d;color:#fff':'background:#fff;color:#17324d')}));
@@ -90,7 +88,9 @@ class Component extends DCLogic {
       favStyle:'height:44px;padding:0 16px;border-radius:8px;border:1px solid #17324d;font-weight:700;'+(s.fav?'background:#17324d;color:#fff':'background:#fff;color:#17324d'),
       likes:[['up','喜欢'],['down','不喜欢']].map(([id,label])=>({label,pressed:String(s.like===id),pick:()=>this.setState({like:s.like===id?'':id}),
         style:'height:44px;flex:1;border:1px solid #17324d;border-radius:8px;'+(s.like===id?'background:#17324d;color:#fff':'background:#fff;color:#17324d')})),
-      truth:['可信','部分可信','不可信'].map(label=>({label,pick:()=>this.setState({voted:true})})),
+      truth:['可信','部分可信','不可信'].map(label=>({label,pressed:String(s.truth===label),pick:()=>this.setState({voted:true,truth:label}),
+        style:'height:44px;flex:1;border:1px solid #17324d;border-radius:8px;'+(s.truth===label?'background:#17324d;color:#fff':'background:#fff;color:#17324d')})),
+      truthHint:s.voted?'可以改投另一项':'投票后显示 AI 总结和投票统计',
       tabs:[...this.chips('tab',[['fact','事实证据 3'],['op','观点 1']])].map(b=>({...b,style:b.style.replace('flex:1 0 auto','flex:none')})),
       items:all[s.tab].map(([id,who,meta,text,n,base])=>{
         const isOp=s.tab==='op';

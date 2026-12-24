@@ -27,6 +27,7 @@ chmod +x ~/yourtrust-work/yt-*.sh             # 加可执行权限
 | `yt-sync.sh aN` | 只同步，不发命令 / sync only, types nothing | agent 有本地半成品、不能清空对话时 / when the agent holds local work in progress and must keep its conversation | `PR #n synced` |
 | `yt-copy.sh aN [行数]` | 把该 agent 分屏最近的内容复制到 Windows 剪贴板 / copies the last lines of the pane to the Windows clipboard | 要把 agent 的话转给别人看时 / to show someone what the agent said | `copied N lines` |
 | `yt-gen.sh` | 在容器里跑 `make gen`（生成 Go 和 TypeScript 类型、sqlc）/ runs `make gen` in containers | 每次改了 `api/openapi.yaml` 或 sqlc 查询之后 / after every change to `api/openapi.yaml` or to sqlc queries | 列出被生成器改动的文件 / lists the files the generators changed |
+| `yt-screens.sh` | 在容器里跑 `make screens`，重新生成 `docs/screens/` 的截图 / runs `make screens` in the Playwright image and rewrites the screenshots in `docs/screens/` | 合并了改页面的 PR 之后；然后把变了的图片提交上来 / after merging a PR that changes a page; then commit the changed pictures |
 
 ## 状态板的结论 / verdicts of the board
 

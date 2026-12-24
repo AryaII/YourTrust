@@ -8,6 +8,12 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-25): CI-C-008 is decided; summary references on the claim page
+- **CI-C-008**: your nine items are decided one by one (see the entry). Dropped from the prototype: "event", up and down on evidence and opinions, "add to a bounty" (the button is 「发悬赏」, as you built it). The credibility buttons stay after a vote, as you built it. `docs/prototype/Claim.dc.html` is updated to match. (2) and (8) come with review, (3) and (4) are in the contract and come with their features: do not build them now.
+- **Summary references** (one small PR, after a2's server side is merged; build against the mock first): where `AiSummary.references` is present, each marker `[n]` in the summary is a link that scrolls to that evidence item and marks it briefly; the evidence list shows the same numbers. A marker without an entry is shown as plain text. No `references`: as today.
+- **Screenshots**: the owner runs them on the host (`tools/owner/yt-screens.sh`) after merging a page PR, because your sandbox has no browser. Keep adding cases to `web/screens/cases.ts` with each page PR.
+- Next after this: the side panel as in `Main.dc.html`, then `Home`, `Plaza`, `Bounty`. An Update will then split the remaining pages between you and a3; the shared files (theme, layout, navigation, shared components, test setup, `web/screens/`) stay yours.
+
 ## Update (owner, 2026-12-24, integration 2): follow the prototype; screenshots; three credibility levels (CI-O-003)
 Integration finding 5: the pages do not look like the owner's design prototype, because it was not in the repository. It is now: read `docs/prototype/README.md` first. In this order, one PR each.
 1. **Three credibility levels** (contract merged; server by a2): the claim page and the side panel offer 可信、部分可信、不可信; the credibility bar has three parts (each count ÷ the sum of the three, 0 % when the sum is 0); when `partly_credible_count` is absent (older server) treat it as 0. Tests for each state.
