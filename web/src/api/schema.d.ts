@@ -360,7 +360,7 @@ export interface paths {
         put?: never;
         /**
          * 打赏证据
-         * @description Cannot tip own evidence (403). Posting P-TIP, no reputation effect.
+         * @description Cannot tip own evidence (403 FORBIDDEN). Refused too (CI-A-016 (4)): evidence that is folded or belongs to a folded claim (409 CLAIM_FOLDED); evidence whose author is banned or is an AI account (403 FORBIDDEN, details.reason author_not_tippable). Posting P-TIP, no reputation effect.
          */
         post: operations["tipEvidence"];
         delete?: never;

@@ -8,6 +8,8 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-25): refused tips (CI-A-016 (4))
+In your next claim page PR: `tipEvidence` can answer 409 `CLAIM_FOLDED` and 403 `FORBIDDEN` with `details.reason` = `author_not_tippable`; show the server's message in the tip box and keep the box open. Do not hide the tip button by guessing: the page does not know whether an author is an AI account.
 ## Update (owner, 2026-12-25): pages for review and arbitration come after their back ends
 Not now: after a2's review PR 2 (panels and votes) the review page (`docs/prototype/Review.dc.html`), after a1's arbitration PR 3 the arbitration page (`Arbitration.dc.html`). An Update will say so. Until then keep to the order of the section below (side panel, summary references, then `Home`, `Plaza`, `Bounty`).
 

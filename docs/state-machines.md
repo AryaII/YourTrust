@@ -172,7 +172,7 @@ Accounts (`ledger_accounts.kind`): `available` (用户可用), `frozen` (用户�
 | `P-MEDIATE` | mediated split | `bounty:{id}:mediate` | `poster.frozen → taker.available (floor(F×ratio/100))`; `poster.frozen → poster.available (F − that)` |
 | `P-COMPENSATE` | compensation to the taker, arbitrators and platform (outcome `taker`) | `bounty:{id}:compensate` | `poster.frozen → taker.available (taker)`; `poster.frozen → arbitrator_i.available (each)` ×3; `poster.frozen → platform_income (platform)`; amounts per conventions §3; the three amounts sum to `T`, the hold is consumed exactly |
 | `P-RELEASE` | unfreeze the hold when the bounty ends in any way except outcome `taker` (B3, B4, B6, B10, B12, B15, B16, B17) | `bounty:{id}:hold_release` | `poster.frozen → poster.available (T)`; skipped when `hold_state='none'` |
-| `P-TIP` | tip evidence | `tip:{idem}:pay` | `tipper.available → author.available (amount)`; tipper ≠ author; no reputation effect |
+| `P-TIP` | tip evidence | `tip:{idem}:pay` | `tipper.available → author.available (amount)`; tipper ≠ author; no reputation effect. `{idem}` = `<tipper_id>.<Idempotency-Key>` (keys are per user, the posting key is global; CI-A-016 (1)). Refused: folded evidence or evidence of a folded claim (409 `CLAIM_FOLDED`); an author who is banned or an AI account (403 `FORBIDDEN`, `details.reason` = `author_not_tippable`) (CI-A-016 (4)) |
 | `P-SHOP` | shop order | `shop:{order}:pay` | `user.available → platform_income (price)` |
 | `P-ADJUST` | manual adjustment | `adjust:{approval}:post` | per approved direction against `platform_payable`; > 500 needs two-person approval |
 
