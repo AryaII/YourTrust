@@ -1,6 +1,8 @@
 import '@testing-library/jest-dom/vitest';
 import { configure } from '@testing-library/react';
 import { createRequire } from 'node:module';
+import { beforeEach } from 'vitest';
+import { seedAnonId } from './anon';
 
 /**
  * jsdom matches CSS selectors with nwsapi, which keeps compiled selectors in an LRU cache of 1000 entries.
@@ -73,3 +75,6 @@ if (!window.matchMedia) {
       dispatchEvent: () => false,
     }) as MediaQueryList;
 }
+
+// A fixed guest id on every page, so no test sees a random 「访客 xxxxxx」 (see src/test/anon.ts).
+beforeEach(seedAnonId);

@@ -60,7 +60,7 @@ describe('FR-CL-3 claim page', () => {
   });
 
   it('before a credibility vote: the vote buttons first, and no number or percentage anywhere', async () => {
-    mockFetch(claimPage(detail({ claim: claim(1, { id: CLAIM_ID, vote_count: 50 }) })));
+    mockFetch(claimPage(detail({ claim: claim(1, { id: CLAIM_ID, vote_count: 987654 }) })));
     renderApp(PATH);
     const box = await screen.findByTestId('vote-columns');
     expect(within(box).getByRole('button', { name: /^可\s*信$/ })).toBeInTheDocument();
@@ -69,7 +69,8 @@ describe('FR-CL-3 claim page', () => {
     expect(screen.queryByTestId('credibility-bar')).toBeNull();
     await screen.findByText('评论内容 1');
     expect(document.body.textContent).not.toMatch(/%|\d+\s*票|人喜欢/);
-    expect(document.body.textContent).not.toContain('50');
+    // 987654 is in no fixture text, and the guest id in the header is fixed and has no digit (src/test/anon.ts).
+    expect(document.body.textContent).not.toContain('987654');
   });
 
   it('E14 a guest who clicks a vote button gets the login prompt (trigger vote) and nothing is sent', async () => {

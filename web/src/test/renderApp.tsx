@@ -5,6 +5,7 @@ import { vi } from 'vitest';
 import { AppRoutes, Providers } from '../App';
 import { session } from '../api/client';
 import { routerFuture } from '../routes';
+import { seedAnonId } from './anon';
 
 /** Current router location, for assertions (`screen.getByTestId('location')`). */
 function LocationProbe() {
@@ -35,5 +36,6 @@ export function resetAll() {
   vi.unstubAllGlobals();
   localStorage.clear();
   sessionStorage.clear();
+  seedAnonId();
   session.resetForTests();
 }

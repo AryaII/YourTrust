@@ -4,12 +4,19 @@ import type { ClaimSummary, Evidence, LookupResponse, TokenPair } from '../api/t
 import { ExtSession, REFRESH_TOKEN_KEY } from '../auth/session';
 import type { PageInfo } from '../content/readPage';
 import { memoryStore, type KeyValueStore } from '../lib/storage';
-import { makeTelemetry } from '../lib/telemetry';
+import { ANON_ID_KEY, makeTelemetry } from '../lib/telemetry';
 import { PrivacySettingsStore } from '../settings/privacy';
 import type { PanelDeps, ReadGuard, TabPage } from '../sidepanel/deps';
 
 /** The API is mocked at the fetch boundary: every request the panel sends is recorded here. */
 export const BASE = 'http://yt.test';
+
+/**
+ * The guest id every panel starts with. The header shows 「访客」 + its first 6 characters; a random one made
+ * whole-panel assertions flaky (「'4321' nowhere in the panel」 failed whenever the random id contained it).
+ * The shown part, 「fedcba」, has no digit, so it can never match a number in a test.
+ */
+export const TEST_ANON_ID = 'fedcba00-0000-4000-8000-000000000000';
 
 export interface Call {
   method: string;
@@ -141,7 +148,9 @@ export function setup(opts: {
     ...opts.routes,
   };
   const m = mockFetch(routes);
-  const local = opts.local ?? memoryStore(opts.signedIn ? { [REFRESH_TOKEN_KEY]: 'rt1' } : {});
+  const local =
+    opts.local ??
+    memoryStore({ [ANON_ID_KEY]: TEST_ANON_ID, ...(opts.signedIn ? { [REFRESH_TOKEN_KEY]: 'rt1' } : {}) });
   const session = new ExtSession({ store: local, baseUrl: BASE, fetchFn: m.fetchFn, locks: null });
   const api = makeApi(BASE, session.fetch);
   const telemetry = makeTelemetry({ session, api, tokenless: makeApi(BASE, m.fetchFn), store: local });
