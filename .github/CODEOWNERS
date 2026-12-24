@@ -13,6 +13,7 @@
 /docs/state-machines.md         @ARYAII
 /docs/conventions.md            @ARYAII
 /docs/doc-sync-map.md           @ARYAII
+/docs/prototype/                @ARYAII
 /tools/contract_check.py        @ARYAII
 /tools/owner/                   @ARYAII
 

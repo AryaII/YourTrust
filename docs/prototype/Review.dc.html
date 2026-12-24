@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>评审页</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&amp;display=swap">
+<style>body{margin:0}button,textarea{font:inherit}button{cursor:pointer}a{color:#17557f}a:hover{color:#0d3450}</style>
+</helmet>
+<div style="width:1280px;height:960px;background:#fff;color:#17232e;font:14px/1.6 'Noto Sans SC',sans-serif;overflow:hidden">
+  <header style="height:56px;display:flex;align-items:center;justify-content:space-between;padding:0 56px;background:#17324d;color:#fff"><b style="font-size:18px">有据 YourTrust</b><span>评审员工作台<a href="Home.dc.html" style="color:#fff;margin-left:20px">返回首页</a></span></header>
+  <div style="padding:28px 56px 0;display:flex;flex-direction:column;gap:6px">
+    <div style="color:#5b6873">待评审说法 · 进入评审已满 24 小时</div>
+    <h1 style="margin:0;font-size:28px">本市本周末全城停水 48 小时</h1>
+    <div>评审组：你、评审员 B、评审员 C。两票相同即形成暂定结论；三人互不相同则保持“尚无定论”。投票提交前互不可见。</div>
+  </div>
+  <div style="display:flex;gap:48px;padding:22px 56px">
+    <main style="flex:1;display:flex;flex-direction:column;gap:18px;min-width:0">
+      <section style="background:#eef4f8;border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:6px">
+        <b>定论条件检查（AI 辅助，不投票）</b>
+        <div>✔ 独立证据 3 条，满足至少 2 条</div>
+        <div>✔ 含一手来源：供水公司公告 [1]</div>
+        <div>⚠ “全城”和“48 小时”没有任何来源支持</div>
+        <div>✔ 评审员与说法发起人、证据提交人、悬赏双方无关联</div>
+      </section>
+      <section style="display:flex;flex-direction:column;gap:10px"><b>证据</b>
+        <div>[1] 供水公司公告（一手）：仅东区两个片区停水，周六 8:00–20:00。<a href="#e1">原文</a></div>
+        <div>[2] 小区通知照片（用户上传）：与公告一致。<a href="#e2">图片</a></div>
+        <div>[3] 供水热线记录（本地新闻认证）：西部城区不受影响。<a href="#e3">记录</a></div>
+      </section>
+      <section style="display:flex;flex-direction:column;gap:10px"><b>你的结论</b>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><sc-for list="{{verdicts}}" as="v"><button onClick="{{v.pick}}" style="{{v.style}}">{{v.label}}</button></sc-for></div>
+        <textarea aria-label="评审理由" placeholder="写明依据了哪些证据。理由将署名公开" value="{{reason}}" onChange="{{setReason}}" style="height:88px;box-sizing:border-box;border:1px solid #9aa8b4;border-radius:8px;padding:10px"></textarea>
+        <button onClick="{{submit}}" style="height:48px;border:0;border-radius:8px;background:#17324d;color:#fff;font-weight:700">提交评审</button>
+        <div style="color:#a3342a;font-weight:700">{{err}}</div>
+      </section>
+    </main>
+    <aside style="width:380px;flex:none;display:flex;flex-direction:column;gap:14px">
+      <b>评审进度</b>
+      <div style="border:1px solid #cfd8df;border-radius:10px;padding:14px">你：{{mine}}<br>评审员 B：{{b}}<br>评审员 C：{{c}}</div>
+      <sc-if value="{{done}}">
+        <div style="background:#fdf0d5;border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:6px"><b>{{outcome}}</b><div>{{next}}</div></div>
+      </sc-if>
+      <div style="color:#5b6873">评审员 B、C 的投票为示例固定值。评审理由、评审员署名和修改记录都会公开显示在说法页的“结论记录”里。</div>
+    </aside>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":960}}'>
+class Component extends DCLogic {
+  constructor(props){ super(props); this.state={pick:'',reason:'',err:'',done:false}; }
+  renderVals(){
+    const s=this.state;
+    const names=['属实','部分属实','不实','断章取义或过时','尚无定论'];
+    const others=['部分属实','部分属实'];
+    const all=[s.pick,...others];
+    const maj=names.find(n=>all.filter(x=>x===n).length>=2);
+    const set=(k,v)=>this.setState({[k]:v,err:''});
+    return {
+      reason:s.reason, done:s.done, err:s.err,
+      setReason:e=>set('reason',e.target.value),
+      verdicts:names.map(n=>({label:n,pick:()=>this.setState({pick:n,err:'',done:false}),style:'min-height:44px;padding:0 16px;border-radius:8px;border:1px solid #17324d;'+(s.pick===n?'background:#17324d;color:#fff':'background:#fff;color:#17324d')})),
+      submit:()=>this.setState(!s.pick?{err:'请选择结论'}:!s.reason.trim()?{err:'请写明评审理由'}:{done:true,err:''}),
+      mine:s.done?s.pick:(s.pick?'已选择，未提交':'未提交'),
+      b:s.done?others[0]:'已提交，对你不可见', c:s.done?others[1]:'已提交，对你不可见',
+      outcome:maj?'暂定结论：'+maj+'（'+all.filter(x=>x===maj).length+'票）':'三人意见不一，保持尚无定论',
+      next:maj&&maj!=='尚无定论'?'进入 48 小时观察期，期间有效异议或新证据可重新评审；期满后转为定论并结算信誉。':'补充证据后可重新发起评审。'
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>悬赏广场</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&amp;display=swap">
+<style>body{margin:0}button{font-family:inherit;cursor:pointer}a{color:#17557f}a:hover{color:#0d3450}</style>
+</helmet>
+<div style="width:1280px;height:1000px;background:#fff;color:#17232e;font:14px/1.6 'Noto Sans SC',sans-serif;overflow:hidden">
+  <header style="height:56px;display:flex;align-items:center;justify-content:space-between;padding:0 56px;background:#17324d;color:#fff"><b style="font-size:18px">有据 YourTrust</b><span><a href="Home.dc.html" style="color:#fff;margin-left:20px">热点</a><a href="Rules.dc.html" style="color:#fff;margin-left:20px">社区规则</a><a href="Plaza.dc.html" style="color:#fff;margin-left:20px">悬赏</a><a href="Review.dc.html" style="color:#fff;margin-left:20px">评审</a><a href="Notice.dc.html" style="color:#fff;margin-left:20px">通知</a><a href="Profile.dc.html" style="color:#fff;margin-left:20px">我的主页</a></span></header>
+  <div style="padding:26px 56px 0;display:flex;flex-direction:column;gap:12px">
+    <h1 style="margin:0;font-size:28px">悬赏广场</h1>
+    <div style="display:flex;gap:8px;align-items:center"><span style="width:72px;font-weight:700">状态</span><sc-for list="{{statusChips}}" as="c"><button onClick="{{c.pick}}" style="{{c.style}}">{{c.label}}</button></sc-for></div>
+    <div style="display:flex;gap:8px;align-items:center"><span style="width:72px;font-weight:700">核实方式</span><sc-for list="{{whoChips}}" as="c"><button onClick="{{c.pick}}" style="{{c.style}}">{{c.label}}</button></sc-for><span style="flex:1"></span><button onClick="{{toggleSort}}" style="height:44px;padding:0 18px;border:1px solid #17324d;border-radius:8px;background:#fff;color:#17324d">排序：{{sortLabel}}</button></div>
+  </div>
+  <div style="display:flex;gap:48px;padding:16px 56px">
+    <main style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <sc-if value="{{empty}}"><div style="padding:20px 0;color:#5b6873">没有符合条件的悬赏。换一个状态或核实方式试试。</div></sc-if>
+      <sc-for list="{{items}}" as="b">
+        <article style="padding:14px 0;border-bottom:1px solid #dfe5ea;display:flex;gap:20px;align-items:center">
+          <div style="flex:1;display:flex;flex-direction:column;gap:4px;min-width:0">
+            <a href="DetailTaker.dc.html" style="font-size:17px;font-weight:700;color:#17232e;text-decoration:none">{{b.title}}</a>
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span style="{{b.badge}}">{{b.status}}</span><span style="color:#5b6873">{{b.meta}}</span></div>
+            <div style="color:#5b6873">{{b.rule}}</div>
+            <div role="status" style="{{b.noteStyle}}">{{b.note}}</div>
+          </div>
+          <div style="flex:none;width:150px;display:flex;flex-direction:column;gap:6px;align-items:flex-end"><b style="font-size:20px">{{b.points}} 积分</b><button onClick="{{b.act}}" style="{{b.btn}}">{{b.label}}</button></div>
+        </article>
+      </sc-for>
+    </main>
+    <aside style="width:340px;flex:none;display:flex;flex-direction:column;gap:20px">
+      <section style="background:#eef4f8;border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:6px"><b>我的核实信誉</b><div>民生 82 · 健康 56 · 科技 40</div><div style="color:#5b6873">接单要达到悬赏要求的领域信誉，信誉不能购买。</div></section>
+      <section style="border:1px solid #cfd8df;border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:6px"><b>接单规则</b>
+        <div>接单后要在截止前提交证据。</div>
+        <div>AI 初审最多退回 2 次，之后重新开放接单。</div>
+        <div>截止没人接或没交证据，积分自动退还发起人。</div>
+        <div>选“UTrust AI”的悬赏由 AI 账号处理，真人不能接。</div>
+      </section>
+      <a href="Bounty.dc.html" style="display:flex;align-items:center;justify-content:center;height:48px;border-radius:8px;background:#17324d;color:#fff;font-weight:700;text-decoration:none">发起悬赏</a>
+    </aside>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1000}}'>
+class Component extends DCLogic {
+  constructor(props){ super(props); this.state={st:'all',who:'all',sort:'points',taken:{},notes:{}}; }
+  chips(key, names){
+    return names.map(([id,label]) => ({label, pick:()=>this.setState({[key]:id}),
+      style:'min-height:44px;padding:0 16px;border-radius:8px;border:1px solid #17324d;'+(this.state[key]===id?'background:#17324d;color:#fff':'background:#fff;color:#17324d')}));
+  }
+  renderVals(){
+    const s=this.state;
+    const mine={'民生':82,'健康':56,'科技':40};
+    // [id, 问题, 领域, 积分, 状态, 核实方式, 剩余小时, 发起人, 服务评价, 信誉要求]
+    const data=[
+      ['b1','停水的具体范围和时间是什么？','民生',200,'review','ai',0,'林同学（你）','4.6',0],
+      ['b2','奶粉批次是否在召回名单内？','健康',150,'open','human',46,'王先生','4.8',60],
+      ['b3','景区滞留人数有多少？','社会',80,'doing','human',20,'李女士','4.5',0],
+      ['b4','某补贴文件的原文出处是哪里？','政策',120,'open','ai',26,'陈同学','4.9',0],
+      ['b5','视频里的手机型号是哪一款？','科技',60,'open','human',70,'赵先生','4.2',30],
+      ['b6','路段封闭通知是否属实？','民生',100,'done','human',0,'吴女士','4.7',0]
+    ];
+    const SL={open:'待接单',doing:'进行中',review:'待验收',done:'已结算'};
+    const SC={open:'#dfe9f5;color:#17557f',doing:'#fdf0d5;color:#7a4d00',review:'#eadff5;color:#5b2d8a',done:'#dff0e6;color:#1e5c3a'};
+    let rows=data.map(d=>({id:d[0],title:d[1],dom:d[2],points:d[3],st:s.taken[d[0]]?'doing':d[4],who:d[5],hours:d[6],by:d[7],rate:d[8],need:d[9]}));
+    rows=rows.filter(r=>(s.st==='all'||r.st===s.st)&&(s.who==='all'||r.who===s.who));
+    rows.sort((a,b)=>s.sort==='points'?b.points-a.points:(a.hours||9999)-(b.hours||9999));
+    const note=(id,t)=>({notes:{...s.notes,[id]:t}});
+    return {
+      statusChips:this.chips('st',[['all','全部'],['open','待接单'],['doing','进行中'],['review','待验收'],['done','已结算']]),
+      whoChips:this.chips('who',[['all','不限'],['human','真人核实'],['ai','UTrust AI']]),
+      sortLabel:s.sort==='points'?'赏金从高到低':'截止时间最近',
+      toggleSort:()=>this.setState({sort:s.sort==='points'?'time':'points'}),
+      empty:rows.length===0,
+      items:rows.map(r=>{
+        const taken=!!s.taken[r.id];
+        const lack=r.need>0&&mine[r.dom]<r.need;
+        const isMine=r.by.includes('你');
+        let label='查看详情', btn='height:44px;padding:0 18px;border:1px solid #17324d;border-radius:8px;background:#fff;color:#17324d', act=()=>{};
+        let rule=r.who==='ai'?'由 UTrust AI 核实':'由真人核实'+(r.need>0?'，需要 '+r.dom+' 领域信誉 ≥ '+r.need:'');
+        if(r.st==='open'&&r.who==='human'){
+          label='接单'; btn='height:44px;padding:0 24px;border:0;border-radius:8px;background:#17324d;color:#fff;font-weight:700';
+          act=()=>{
+            if(isMine) return this.setState(note(r.id,'不能接自己发起的悬赏'));
+            if(lack) return this.setState(note(r.id,'信誉不足：'+r.dom+'需要 '+r.need+'，你目前是 '+mine[r.dom]));
+            this.setState({taken:{...s.taken,[r.id]:true},...note(r.id,'已接单，请在截止前提交证据')});
+          };
+        } else if(r.st==='open'&&r.who==='ai'){
+          label='AI 自动处理'; btn='height:44px;padding:0 14px;border:1px solid #9aa8b4;border-radius:8px;background:#eef0f2;color:#4a5864';
+          act=()=>this.setState(note(r.id,'这条悬赏由 UTrust AI 接单，真人不能接'));
+        } else if(taken){ label='去提交证据'; }
+        const n=s.notes[r.id]||'';
+        const time=r.st==='done'?'已结算':r.st==='review'?'等待发起人验收':'剩 '+r.hours+' 小时截止';
+        return {title:r.title,status:SL[r.st],badge:'border-radius:6px;padding:2px 10px;font-weight:700;background:'+SC[r.st],
+          meta:r.dom+' · '+time+' · 发起人 '+r.by+'（服务评价 '+r.rate+'）',rule,points:r.points,label,btn,act,
+          note:n,noteStyle:n?('font-weight:700;color:'+(n.startsWith('已接单')?'#1e6b45':'#a3342a')):'display:none'};
+      })
+    };
+  }
+}
+</script>
+</body>
+</html>
