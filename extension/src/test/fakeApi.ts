@@ -23,6 +23,7 @@ export interface Call {
   path: string;
   query: string;
   auth: string | null;
+  idempotencyKey: string | null;
   body: unknown;
 }
 
@@ -54,6 +55,7 @@ export function mockFetch(routes: Record<string, Handler>) {
       path: u.pathname,
       query: u.search,
       auth: req.headers.get('Authorization'),
+      idempotencyKey: req.headers.get('Idempotency-Key'),
       body: text ? JSON.parse(text) : undefined,
     };
     calls.push(call);

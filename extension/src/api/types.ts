@@ -18,3 +18,4 @@ export type TokenPair = Schemas['TokenPair'];
 export type UserMe = Schemas['UserMe'];
 export type Settings = Schemas['Settings'];
 export type SettingsUpdate = Schemas['SettingsUpdate'];
+export type Credibility = NonNullable<Schemas['MyVotes']['credibility']>;

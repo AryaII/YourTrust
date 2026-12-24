@@ -61,7 +61,10 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
   unchanged. One `Idempotency-Key` per content; a retry of the same content reuses it.
 - `/claims/:id`: the claim, then the votes as two columns, 喜爱度 and 可信度, each with its own buttons and its own
   bar. The bars appear only when the server sends `stats` (after a credibility vote, or for
-  the creator). Credibility bar = 可信 / 不可信 split; like bar = `like_count` ÷ (`like_count` + `dislike_count`)
+  the creator). Credibility bar (CI-O-003) = three parts 可信 / 部分可信 / 不可信 in the theme's success, warning and
+  error colours, each count ÷ the sum of the three, whole percentages that add up to 100 (largest remainder; a part
+  with votes never shows 0 %), each with its count; 0 % each and 「还没有可信度投票」 when the sum is 0; a missing
+  `partly_credible_count` (older server) counts as 0. Like bar = `like_count` ÷ (`like_count` + `dislike_count`)
   (CI-O-002), 0 % when both are 0, kept in 1–99 when both are positive, with both numbers beside it. When the server
   sends no `dislike_count` (older server) the like bar is `like_count` ÷ `participant_count` as before (CI-C-002 (1)):
   rounded and kept in 1–99, with the like count; 「还没有人投票」 and no number when `participant_count` is 0. Before that: the vote buttons and no number anywhere. Evidence and comments are separate lists with
@@ -77,9 +80,9 @@ Components in `src/components/claim/`. Each write is shown only when `allowed_ac
 the telemetry enum has no evidence trigger, CI-C-003). Every POST carries an `Idempotency-Key` from
 `src/lib/intentKey.ts`: the same body keeps its key until it succeeds, so a retry never acts twice.
 
-- `VotePanel` (`castVote`, `removeLike`): two columns, 喜欢 / 不喜欢 with the like bar and 可信 / 不可信 with the
-  credibility bar, completely separate. The credibility vote can be
-  changed; the chosen value is marked (`aria-pressed`) and clicking it again sends nothing. In the like column
+- `VotePanel` (`castVote`, `removeLike`): two columns, 喜欢 / 不喜欢 with the like bar and 可信 / 部分可信 / 不可信
+  (CI-O-003) with the credibility bar, completely separate. The credibility vote can be
+  changed to any of the three values; the chosen value is marked (`aria-pressed`) and clicking it again sends nothing. In the like column
   (CI-O-002) pressing the active one sends `removeLike`, pressing the other sends `{kind: like, value}` and replaces
   the vote; 「再点一次可取消」 shows while one is active. On a folded claim its author sees only the active one, to
   withdraw it. All buttons are disabled from the click to the response, and a second click while a

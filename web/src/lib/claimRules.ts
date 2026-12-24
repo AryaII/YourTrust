@@ -12,12 +12,43 @@ export function pageParam(raw: string | null, max = Number.MAX_SAFE_INTEGER): nu
   return Number.isInteger(n) && n >= 1 ? Math.min(n, max) : 1;
 }
 
-/** Percentages of the credibility bar, rounded so the two halves add up to 100. Likes are not part of it. */
-export function credibilityPercent(s: ClaimStats): { credible: number; notCredible: number; total: number } {
-  const total = s.credible_count + s.not_credible_count;
-  if (total === 0) return { credible: 0, notCredible: 0, total };
-  const credible = Math.round((s.credible_count * 100) / total);
-  return { credible, notCredible: 100 - credible, total };
+export type CredibilityShare = { credible: number; partly: number; notCredible: number; total: number };
+
+/**
+ * The credibility bar has three parts (CI-O-003): each count ÷ the sum of the three, 0 % each when the sum is 0.
+ * `partly_credible_count` absent (an older server) counts as 0. Whole percentages that always add up to 100
+ * (largest remainder). A part with at least one vote never shows 0 %, so no part shows 100 % while another has
+ * votes: a percentage never contradicts the vote numbers beside it. Likes are not part of it.
+ */
+export function credibilityPercent(s: ClaimStats): CredibilityShare {
+  const parts = [s.credible_count, s.partly_credible_count ?? 0, s.not_credible_count].map((n, order) => ({
+    n: Math.max(0, n),
+    order,
+    pct: 0,
+    rest: 0,
+  }));
+  const total = parts.reduce((sum, p) => sum + p.n, 0);
+  if (total === 0) return { credible: 0, partly: 0, notCredible: 0, total };
+  for (const p of parts) {
+    p.pct = Math.floor((p.n * 100) / total);
+    p.rest = (p.n * 100) % total;
+  }
+  let left = 100 - parts.reduce((sum, p) => sum + p.pct, 0); // 0, 1 or 2
+  for (const p of [...parts].sort((a, b) => b.rest - a.rest || a.order - b.order)) {
+    if (left === 0) break;
+    p.pct++;
+    left--;
+  }
+  // A part with votes that rounded down to 0 % takes 1 point from the largest part (at least 34 %).
+  for (const p of parts) {
+    if (p.n > 0 && p.pct === 0) {
+      const largest = parts.reduce((a, b) => (b.pct > a.pct ? b : a));
+      largest.pct--;
+      p.pct = 1;
+    }
+  }
+  const [credible, partly, notCredible] = parts.map((p) => p.pct) as [number, number, number];
+  return { credible, partly, notCredible, total };
 }
 
 /**

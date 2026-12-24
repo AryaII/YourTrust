@@ -1,4 +1,4 @@
-import { Alert, Button, Card, Col, Progress, Row, Space, Typography } from 'antd';
+import { Alert, Button, Card, Col, Progress, Row, Space, Typography, theme as antTheme } from 'antd';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { api } from '../../api/client';
@@ -6,39 +6,84 @@ import { errorText, networkError, toUiError } from '../../api/errors';
 import type { components } from '../../api/schema';
 import { useRequireLogin, useSession } from '../../auth/useSession';
 import { credibilityPercent, likePercent, likeShare } from '../../lib/claimRules';
+import { CREDIBILITY_LEVELS, type Credibility } from '../../lib/claimLabels';
 import { useIntentKey } from '../../lib/intentKey';
 
 type ClaimDetail = components['schemas']['ClaimDetail'];
 type ClaimStats = components['schemas']['ClaimStats'];
 type MyVotes = components['schemas']['MyVotes'];
-type Intent = 'credible' | 'not_credible' | 'like' | 'dislike' | 'unlike';
 
-/** Credibility, split between 可信 and 不可信 (FR-CL-3). Reads only the credibility counts. */
+type Intent = Credibility | 'like' | 'dislike' | 'unlike';
+const isCredibility = (i: Intent): i is Credibility => CREDIBILITY_LEVELS.some((l) => l.value === i);
+
+/**
+ * Credibility in three parts, 可信, 部分可信 and 不可信 (FR-CL-3, CI-O-003): each count ÷ the sum of the three,
+ * 0 % each when the sum is 0. A missing `partly_credible_count` (an older server) counts as 0. Reads only the
+ * credibility counts. Colours are the theme's success, warning and error, as the prototype's green, amber, red.
+ */
 function CredibilityBar({ stats }: { stats: ClaimStats }) {
+  const { token } = antTheme.useToken();
   const c = credibilityPercent(stats);
+  const parts = [
+    {
+      key: 'credible',
+      label: '可信',
+      pct: c.credible,
+      count: stats.credible_count,
+      color: token.colorSuccess,
+    },
+    {
+      key: 'partly',
+      label: '部分可信',
+      pct: c.partly,
+      count: stats.partly_credible_count ?? 0,
+      color: token.colorWarning,
+    },
+    {
+      key: 'not',
+      label: '不可信',
+      pct: c.notCredible,
+      count: stats.not_credible_count,
+      color: token.colorError,
+    },
+  ];
+  const summary = parts.map((p) => `${p.label} ${p.pct}%`).join('，');
   return (
     <div data-testid="credibility-bar">
-      {c.total === 0 ? (
-        <Typography.Paragraph type="secondary">还没有可信度投票</Typography.Paragraph>
-      ) : (
-        <>
-          <Progress
-            percent={c.credible}
-            showInfo={false}
-            strokeColor="#52c41a"
-            trailColor="#ff7875"
-            aria-label={`可信 ${c.credible}%`}
-          />
-          <Space size="large" wrap>
-            <Typography.Text>
-              可信 {c.credible}%（{stats.credible_count} 票）
-            </Typography.Text>
-            <Typography.Text>
-              不可信 {c.notCredible}%（{stats.not_credible_count} 票）
-            </Typography.Text>
-          </Space>
-        </>
-      )}
+      {c.total === 0 && <Typography.Paragraph type="secondary">还没有可信度投票</Typography.Paragraph>}
+      <div
+        role="img"
+        aria-label={summary}
+        style={{
+          display: 'flex',
+          height: 10,
+          borderRadius: 5,
+          overflow: 'hidden',
+          background: token.colorFillSecondary,
+          margin: '4px 0 8px',
+        }}
+      >
+        {parts.map((p) =>
+          p.pct > 0 ? (
+            <div
+              key={p.key}
+              data-testid={`credibility-part-${p.key}`}
+              style={{ width: `${p.pct}%`, background: p.color }}
+            />
+          ) : null,
+        )}
+      </div>
+      <Space size="large" wrap>
+        {parts.map((p) => (
+          <Typography.Text key={p.key}>
+            <span
+              aria-hidden
+              style={{ display: 'inline-block', width: 10, height: 10, marginRight: 4, background: p.color }}
+            />
+            {p.label} {p.pct}%（{p.count} 票）
+          </Typography.Text>
+        ))}
+      </Space>
     </div>
   );
 }
@@ -89,7 +134,7 @@ function LikeBar({ stats }: { stats: ClaimStats }) {
  * CI-B-004 (7)).
  *
  * Like and credibility votes (FR-CL-4, spec 13.2): one vote of each kind, completely separate. A credibility vote
- * can be changed to the other value. The like kind has 「喜欢」 and 「不喜欢」 (CI-O-002): pressing the one that
+ * can be changed to another of its three values (可信, 部分可信, 不可信; CI-O-003). The like kind has 「喜欢」 and 「不喜欢」 (CI-O-002): pressing the one that
  * is active removes the vote (`removeLike`), pressing the other replaces it. Every button is disabled from the
  * click until the response (spec 13.2), and a second click while a request is in flight sends nothing, so a
  * double click is one request (E33). Clicking the value already chosen sends nothing either.
@@ -150,8 +195,7 @@ export function VotePanel({ claimId, detail }: { claimId: string; detail: ClaimD
         const votes = r.data;
         qc.setQueryData<ClaimDetail>(detailKey, (old) => (old ? { ...old, my_votes: votes } : old));
         // A summary request refused before the vote must not stay cached (FR-PL-3).
-        if (intent === 'credible' || intent === 'not_credible')
-          void qc.invalidateQueries({ queryKey: ['claims', claimId, 'ai-summary'] });
+        if (isCredibility(intent)) void qc.invalidateQueries({ queryKey: ['claims', claimId, 'ai-summary'] });
         await qc.invalidateQueries({ queryKey: detailKey });
         return;
       }
@@ -222,25 +266,19 @@ export function VotePanel({ claimId, detail }: { claimId: string; detail: ClaimD
               )}
               {credibilityButtons && (
                 <Space wrap>
-                  <Button
-                    type={mine.credibility === 'credible' ? 'primary' : 'default'}
-                    aria-pressed={mine.credibility === 'credible'}
-                    loading={busy === 'credible'}
-                    disabled={disabled && busy !== 'credible'}
-                    onClick={() => click('credible')}
-                  >
-                    可信
-                  </Button>
-                  <Button
-                    type={mine.credibility === 'not_credible' ? 'primary' : 'default'}
-                    danger={mine.credibility === 'not_credible'}
-                    aria-pressed={mine.credibility === 'not_credible'}
-                    loading={busy === 'not_credible'}
-                    disabled={disabled && busy !== 'not_credible'}
-                    onClick={() => click('not_credible')}
-                  >
-                    不可信
-                  </Button>
+                  {CREDIBILITY_LEVELS.map(({ value, label }) => (
+                    <Button
+                      key={value}
+                      type={mine.credibility === value ? 'primary' : 'default'}
+                      danger={value === 'not_credible' && mine.credibility === value}
+                      aria-pressed={mine.credibility === value}
+                      loading={busy === value}
+                      disabled={disabled && busy !== value}
+                      onClick={() => click(value)}
+                    >
+                      {label}
+                    </Button>
+                  ))}
                 </Space>
               )}
               {canVote && creator && !unlikeOnly && (
