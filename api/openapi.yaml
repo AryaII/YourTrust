@@ -867,6 +867,7 @@ paths:
       tags:
       - claims
       summary: 取消喜欢
+      description: 'Removes the caller vote of kind like, whether its value is like or dislike (CI-O-002). 204 also when there was none.'
       security:
       - bearerAuth: []
       parameters:
@@ -4562,6 +4563,9 @@ components:
           type: integer
         like_count:
           type: integer
+        dislike_count:
+          type: integer
+          description: 'Number of dislike votes. The like bar is like_count / (like_count + dislike_count), 0 % when both are 0 (CI-O-002).'
         participant_count:
           type: integer
       required:
@@ -4575,6 +4579,9 @@ components:
       properties:
         like:
           type: boolean
+        dislike:
+          type: boolean
+          description: 'True when the caller voted dislike; like and dislike are never both true (CI-O-002).'
         credibility:
           oneOf:
           - type: string
@@ -4665,12 +4672,13 @@ components:
           type: string
           enum:
           - like
+          - dislike
           - credible
           - not_credible
       required:
       - kind
       - value
-      description: like -> value like; credibility -> credible|not_credible
+      description: 'kind like takes value like or dislike; kind credibility takes credible or not_credible. A second vote of the same kind replaces the first (like to dislike and back).'
     MaterialRef:
       type: object
       properties:

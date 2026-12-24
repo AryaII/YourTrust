@@ -304,6 +304,14 @@ To add an entry, put it **directly above your own marker line** (`<!-- new entri
 **Problem (English).** CI-043 (6) is decided: the server telemetry event `user_registered` comes from a new `user.registered` domain event through the outbox and `telemetry-bridge`, with `channel` inside the event and no new column on `users`. This needs contract edits that this PR does not make: (a) the event schema and an example; (b) a topic for account events in `events/topics.yaml` (there is no registration topic yet) and a consumer group; (c) PRD chapter 12 naming the source; (d) who builds the consumer.
 **Proposal (English).** A separate small PR, in the next round of contract edits after a2's FR-AC-1. Until then a2 only validates `channel` and writes no event.
 
+### CI-O-002 | decided | owner | `api/openapi.yaml` (`VoteRequest`, `MyVotes`, `ClaimStats`, `removeLike`), `db/migrations/0008`, PRD FR-CL-3、FR-CL-4
+**问题（中文）。** 第一次联调时负责人发现：说法页的喜爱度只有“喜欢”，没有“不喜欢”，和可信度那一栏不对称，也看不出反对的人有多少。PRD v1.4 只定义了“喜欢”和“取消喜欢”。
+**建议（中文）。** 喜爱度增加“不喜欢”：`kind=like` 的 `value` 可以是 `like` 或 `dislike`，两者互相替换；喜爱度的百分比改成 喜欢 ÷（喜欢 + 不喜欢）。
+**Problem (English).** Found by the owner in the first integration run: the claim page has "like" only, no "dislike", so the like column is not symmetric with the credibility column and shows no opposition. PRD v1.4 defines like and un-like only.
+**Proposal (English).** Add dislike: `kind=like` takes `value` `like` or `dislike`, each replacing the other; the like percentage becomes like ÷ (like + dislike).
+**负责人决定（中文）。** 日期：2026-12-24。同意，按建议做。迁移 0008 放宽 `ck_votes_value`；`ClaimStats.dislike_count` 和 `MyVotes.dislike` 是新增字段；`removeLike` 删除喜欢或不喜欢；`participant_count` 不变（仍是投过任何票的人数）。创建者可以投不喜欢，规则和喜欢相同。PRD 文字在下次修订时改（`docs/deferred.md` 第 19 条）。服务端由 a2 做，页面由 a4 做。
+**Owner decision (English).** 2026-12-24. Agreed as proposed. Migration 0008 widens `ck_votes_value`; `ClaimStats.dislike_count` and `MyVotes.dislike` are new fields; `removeLike` removes a like or a dislike; `participant_count` is unchanged (people who cast any vote). The creator may dislike, under the same rule as like. The PRD wording changes at the next revision (`docs/deferred.md` row 19). Server by a2, pages by a4.
+
 <!-- new entries of the owner go above this line -->
 
 ## Entries - agent A, a1 (CI-A-nnn)
