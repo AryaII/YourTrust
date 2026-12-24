@@ -3,7 +3,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -36,6 +38,13 @@ type Config struct {
 	// MockGateway serves the mock payment page (CI-C-004 (1)). Fail closed: only YT_ENV exactly "dev" or "ci" turns
 	// it on; an unset, empty or unknown YT_ENV counts as production, even though Env then defaults to "dev".
 	MockGateway bool
+	// Production is true unless YT_ENV is exactly "dev" or "ci" (fail closed, the same rule as MockGateway).
+	Production bool
+	// MinIOPublicURL is YT_MINIO_PUBLIC_URL: the origin (scheme, host, optional port; no path) that presigned material
+	// links are signed for, i.e. the address the browser uses (CI-B-006 (4)). With compose that is the Nginx edge, e.g.
+	// https://localhost, which proxies /yt-materials/ to MinIO unchanged. Stored without a trailing slash. Empty means
+	// "sign for MinIOEndpoint" (today's behaviour). The API server and the worker validate it with CheckMinIOPublicURL.
+	MinIOPublicURL string
 }
 
 // DefaultMockGatewayURL is the default of YT_MOCK_GATEWAY_URL and the route prefix of the mock payment page
@@ -71,6 +80,8 @@ func load(svc string, get func(string) string) (Config, error) {
 		MockGatewayURL: def(get("YT_MOCK_GATEWAY_URL"), DefaultMockGatewayURL),
 		AIServiceToken: get("AI_SERVICE_TOKEN"),
 		MockGateway:    MockGatewayEnvs[get("YT_ENV")],
+		Production:     !MockGatewayEnvs[get("YT_ENV")],
+		MinIOPublicURL: strings.TrimSuffix(strings.TrimSpace(get("YT_MINIO_PUBLIC_URL")), "/"),
 	}
 	var err error
 	if c.ShutdownTimeout, err = duration(get, "YT_SHUTDOWN_TIMEOUT", 15*time.Second); err != nil {
@@ -86,6 +97,41 @@ func load(svc string, get func(string) string) (Config, error) {
 		return c, fmt.Errorf("YT_PG_DSN is required")
 	}
 	return c, nil
+}
+
+// CheckMinIOPublicURL validates YT_MINIO_PUBLIC_URL. The API server and the worker call it before they start; Load
+// does not, so `api migrate` keeps working where the variable is not set. A value that is set must be http or https
+// with a host and nothing else: no path, query, fragment or user info (the signer appends /<bucket>/<key>). In
+// production it is required and must be https (an https page may not load an http link: mixed content). Elsewhere
+// empty is allowed and comes back as a warning to log: links are then signed for MinIOEndpoint.
+func (c Config) CheckMinIOPublicURL() (warning string, err error) {
+	v := c.MinIOPublicURL
+	if v == "" {
+		if c.Production {
+			return "", errors.New("YT_MINIO_PUBLIC_URL is required in production: the https origin browsers reach the materials bucket through")
+		}
+		return "YT_MINIO_PUBLIC_URL is empty: material links are signed for YT_MINIO_ENDPOINT, which a browser may not reach", nil
+	}
+	u, err := url.Parse(v)
+	if err != nil {
+		return "", fmt.Errorf("YT_MINIO_PUBLIC_URL %q: %w", v, err)
+	}
+	switch {
+	case u.Scheme != "http" && u.Scheme != "https":
+		return "", fmt.Errorf("YT_MINIO_PUBLIC_URL %q: scheme must be http or https", v)
+	case u.Hostname() == "":
+		return "", fmt.Errorf("YT_MINIO_PUBLIC_URL %q: host missing", v)
+	case u.User != nil || u.Opaque != "" || u.Path != "" || u.RawQuery != "" || u.ForceQuery || strings.Contains(v, "#"):
+		return "", fmt.Errorf("YT_MINIO_PUBLIC_URL %q: scheme, host and optional port only", v)
+	case c.Production && u.Scheme != "https":
+		return "", fmt.Errorf("YT_MINIO_PUBLIC_URL %q: must be https in production", v)
+	}
+	if p := u.Port(); p != "" || strings.HasSuffix(u.Host, ":") {
+		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+			return "", fmt.Errorf("YT_MINIO_PUBLIC_URL %q: bad port", v)
+		}
+	}
+	return "", nil
 }
 
 // ValidNS reports whether s is a legal namespace name: [a-z][a-z0-9]{1,15} (same rule as infra/ns/ns-create.sh).

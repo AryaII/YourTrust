@@ -66,6 +66,74 @@ func TestFR_AC_3_MockGatewayFailClosed(t *testing.T) {
 	require.Regexp(t, `(?m)^YT_ENV=dev$`, string(example))
 }
 
+// TestNfrGw_MinIOPublicURL (integration finding 1, CI-B-006 (4)): the origin material links are signed for. Empty
+// is a warning outside production and refused in production; a set value is an origin only; production needs https.
+func TestNfrGw_MinIOPublicURL(t *testing.T) {
+	check := func(ytEnv, v string) (Config, string, error) {
+		m := map[string]string{"YT_PG_DSN": "x", "YT_MINIO_PUBLIC_URL": v}
+		if ytEnv != "-" {
+			m["YT_ENV"] = ytEnv
+		}
+		c, err := load("api-server", env(m))
+		require.NoError(t, err, "Load never refuses on this variable (api migrate must keep working)")
+		w, err := c.CheckMinIOPublicURL()
+		return c, w, err
+	}
+
+	// empty: dev and ci warn and keep today's behaviour; production (prod, unknown, unset YT_ENV) refuses
+	for _, e := range []string{"dev", "ci"} {
+		c, w, err := check(e, "")
+		require.NoError(t, err, e)
+		require.Contains(t, w, "YT_MINIO_PUBLIC_URL", e)
+		require.Empty(t, c.MinIOPublicURL)
+		require.False(t, c.Production, e)
+	}
+	for _, e := range []string{"prod", "staging", "", "-"} {
+		c, _, err := check(e, "")
+		require.Error(t, err, "YT_ENV=%q", e)
+		require.True(t, c.Production, e)
+	}
+
+	// accepted origins, stored without the trailing slash
+	ok := map[string]string{
+		"https://localhost": "https://localhost", "https://localhost/": "https://localhost",
+		" https://localhost:8443 ": "https://localhost:8443", "https://files.example.com": "https://files.example.com",
+		"https://[::1]:8443": "https://[::1]:8443",
+	}
+	for in, want := range ok {
+		for _, e := range []string{"dev", "prod"} {
+			c, w, err := check(e, in)
+			require.NoError(t, err, "%s %q", e, in)
+			require.Empty(t, w)
+			require.Equal(t, want, c.MinIOPublicURL)
+		}
+	}
+	// http only outside production
+	_, _, err := check("dev", "http://localhost:9000")
+	require.NoError(t, err)
+	_, _, err = check("prod", "http://localhost:9000")
+	require.ErrorContains(t, err, "https")
+
+	for _, bad := range []string{
+		"localhost", "localhost:9000", "minio:9000", "ftp://localhost", "https://", "https://:443",
+		"https://localhost/yt-materials", "https://localhost/a/", "https://localhost?x=1", "https://localhost?",
+		"https://localhost#f", "https://user:pw@localhost", "https://localhost:0", "https://localhost:99999",
+		"https://localhost:", "https://localhost:abc", "//localhost",
+	} {
+		_, _, err := check("dev", bad)
+		require.Error(t, err, bad)
+		require.ErrorContains(t, err, "YT_MINIO_PUBLIC_URL")
+	}
+
+	// compose passes the variable to the Go services; .env.example, which dev and CI copy, sets the edge origin
+	compose, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "docker-compose.yml"))
+	require.NoError(t, err)
+	require.Contains(t, string(compose), "YT_MINIO_PUBLIC_URL: ${YT_MINIO_PUBLIC_URL:-}")
+	example, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".env.example"))
+	require.NoError(t, err)
+	require.Regexp(t, `(?m)^YT_MINIO_PUBLIC_URL=https://localhost$`, string(example))
+}
+
 func TestValidNS(t *testing.T) {
 	cases := map[string]bool{
 		"a1": true, "agent0123456789x": true, "a": false, "1a": false, "A1": false, "a-1": false, "agent0123456789xy": false, "": false,

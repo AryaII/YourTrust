@@ -114,7 +114,7 @@ func TestNfrSkel_AppServicesWaitForTheirMiddleware(t *testing.T) {
 		"ai-service": {"kafka", "kafka-init"},
 		"kafka-init": {"kafka"},
 		"minio-init": {"minio", "minio-ready"},
-		"nginx":      {"server", "web"},
+		"nginx":      {"server", "web", "minio"}, // upstream yt_minio: Nginx resolves minio at start
 	}
 	for svc, deps := range want {
 		require.Contains(t, s.services, svc)

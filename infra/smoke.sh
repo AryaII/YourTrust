@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # make smoke — health of the running compose stack (owner's host or CI; needs Docker):
-#   every service healthy, /healthz through Nginx, 45 tables + default telemetry partition + seed rows,
+#   every service healthy, /healthz through Nginx, /yt-materials/ through Nginx answered by MinIO, 45 tables + default telemetry partition + seed rows,
 #   7 Kafka topics + .dlq, Kafka produce/consume round trip, MinIO bucket, Elasticsearch green.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -57,6 +57,14 @@ for _ in $(seq 1 20); do
 done
 echo "$got429" | grep -q '"code":"RATE_LIMITED"' && pass "nginx: rate limit answers 429 RATE_LIMITED" \
   || fail "nginx: no 429 RATE_LIMITED after 20 rapid POST /api/v1/events"
+# materials bucket through the edge (integration finding 1): presigned links point at $GW/yt-materials/..., so MinIO
+# must answer there (an S3 XML error for this unsigned request), not the web app's index.html
+mb=$(curl -ks -w '\n%{content_type}' "$GW/yt-materials/" || true)
+if echo "$mb" | grep -q '<Error>' && echo "$mb" | grep -q '<Code>' && ! echo "$mb" | grep -qi '<html'; then
+  pass "nginx: /yt-materials/ answered by MinIO ($(echo "$mb" | grep -o '<Code>[^<]*</Code>' | head -n1))"
+else
+  fail "nginx: /yt-materials/ not answered by MinIO: $(echo "$mb" | head -c 200)"
+fi
 
 # 3. PostgreSQL: schema and seed (counts from db/schema-overview.md)
 q() { "${C[@]}" exec -T postgres sh -c 'psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' sh "$1"; }

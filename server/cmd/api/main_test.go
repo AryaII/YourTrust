@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,4 +81,23 @@ func TestEnvExamplePlaceholdersAreLongEnough(t *testing.T) {
 	cfg := config.Config{JWTSecret: vals["YT_JWT_SECRET"], GatewaySecret: vals["YT_GATEWAY_SECRET"],
 		AIServiceToken: vals["AI_SERVICE_TOKEN"]}
 	require.NoError(t, checkSecrets(cfg))
+}
+
+// TestNfrGw_ServeChecksMinIOPublicURL: serve logs a WARN for an empty YT_MINIO_PUBLIC_URL outside production and
+// refuses to start in production (config.CheckMinIOPublicURL has the full table).
+func TestNfrGw_ServeChecksMinIOPublicURL(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&buf, nil))
+	require.NoError(t, checkMinIOPublicURL(config.Config{}, log))
+	require.Contains(t, buf.String(), `"level":"WARN"`)
+	require.Contains(t, buf.String(), "YT_MINIO_PUBLIC_URL")
+
+	buf.Reset()
+	require.Error(t, checkMinIOPublicURL(config.Config{Production: true}, log))
+	require.NoError(t, checkMinIOPublicURL(config.Config{Production: true, MinIOPublicURL: "https://yt.example"}, log))
+	require.Empty(t, buf.String())
+
+	src, err := os.ReadFile("main.go")
+	require.NoError(t, err)
+	require.Contains(t, string(src), "if err := checkMinIOPublicURL(cfg, log); err != nil {")
 }
