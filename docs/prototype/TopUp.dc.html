@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>积分充值</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&amp;display=swap">
+<style>body{margin:0}button,input{font-family:inherit}button{cursor:pointer}a{color:#17557f}label{font-weight:700;display:flex;flex-direction:column;gap:6px}input{box-sizing:border-box;border:1px solid #9aa8b4;border-radius:8px;padding:8px 12px;font-weight:400;height:44px}</style>
+</helmet>
+<div style="width:1280px;height:900px;background:#fff;color:#17232e;font:14px/1.6 'Noto Sans SC',sans-serif;overflow:hidden">
+  <header style="height:56px;display:flex;align-items:center;justify-content:space-between;padding:0 56px;background:#17324d;color:#fff"><b style="font-size:18px">有据 YourTrust</b><a href="Profile.dc.html" style="color:#fff">返回个人主页</a></header>
+  <div style="padding:24px 56px;display:flex;flex-direction:column;gap:16px">
+    <h1 style="margin:0;font-size:28px">积分充值</h1>
+    <div style="display:flex;gap:48px">
+      <main style="flex:1;display:flex;flex-direction:column;gap:14px">
+        <div>当前可用积分 <b style="font-size:26px">{{balance}}</b></div>
+        <b>选择金额（1 元 = 10 积分，示例汇率）</b>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><sc-for list="{{packs}}" as="p"><button onClick="{{p.pick}}" style="{{p.style}}">{{p.label}}</button></sc-for></div>
+        <sc-if value="{{custom}}"><label>自定义金额（元，10 到 5000 的整数）<input aria-label="自定义金额" value="{{customVal}}" onChange="{{setCustom}}"></label></sc-if>
+        <b>支付方式（示例，不会真的扣款）</b>
+        <div style="display:flex;gap:8px"><sc-for list="{{pays}}" as="p"><button onClick="{{p.pick}}" style="{{p.style}}">{{p.label}}</button></sc-for></div>
+        <button role="checkbox" aria-checked="{{agreeAria}}" onClick="{{toggleAgree}}" style="text-align:left;min-height:44px;border:0;background:none;color:#17232e;padding:0"><span style="{{boxStyle}}">{{boxMark}}</span>　我知道积分只能在平台内使用，不能提现，充值后不可退款</button>
+        <button onClick="{{pay}}" style="height:48px;border:0;border-radius:8px;background:#17324d;color:#fff;font-weight:700">确认支付 {{amountText}}</button>
+        <div role="status" style="{{msgStyle}}">{{msg}}</div>
+      </main>
+      <aside style="width:420px;flex:none;display:flex;flex-direction:column;gap:14px">
+        <div style="background:#eef4f8;border-radius:10px;padding:14px"><b>订单摘要</b><div>充值 {{amountText}}，获得 {{gain}} 积分</div><div>支付后余额：{{after}} 积分</div></div>
+        <div style="border:1px solid #cfd8df;border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:6px"><b>充值记录</b>
+          <sc-for list="{{orders}}" as="o"><div>{{o}}</div></sc-for></div>
+        <div style="background:#fdf0d5;border-radius:10px;padding:14px">积分只能用来发悬赏、打赏、兑换商品。信誉分不能购买。支付失败时订单自动取消，不会重复到账。</div>
+      </aside>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props){ super(props); this.state={balance:520,pack:50,customVal:'',pay:'alipay',agree:false,msg:'',ok:true,paying:false,no:3,orders:['12 月 12 日　充值 ¥50　+500 积分　成功']}; }
+  renderVals(){
+    const s=this.state;
+    const custom=s.pack==='c';
+    const yuan=custom?(/^\d+$/.test(s.customVal)?parseInt(s.customVal,10):0):s.pack;
+    const chip=on=>'min-height:44px;padding:0 18px;border-radius:8px;border:1px solid #17324d;'+(on?'background:#17324d;color:#fff':'background:#fff;color:#17324d');
+    return {
+      balance:s.balance,custom,customVal:s.customVal,setCustom:e=>this.setState({customVal:e.target.value,msg:''}),
+      packs:[[10,'¥10'],[50,'¥50'],[100,'¥100'],[500,'¥500'],['c','自定义']].map(([v,l])=>({label:l,pick:()=>this.setState({pack:v,msg:''}),style:chip(s.pack===v)})),
+      pays:[['alipay','支付宝'],['wechat','微信支付'],['card','银行卡']].map(([v,l])=>({label:l,pick:()=>this.setState({pay:v}),style:chip(s.pay===v)})),
+      agreeAria:s.agree?'true':'false',toggleAgree:()=>this.setState({agree:!s.agree,msg:''}),
+      boxStyle:'display:inline-block;width:20px;height:20px;line-height:20px;text-align:center;border:2px solid #17324d;border-radius:4px;vertical-align:middle;'+(s.agree?'background:#17324d;color:#fff':'background:#fff'),
+      boxMark:s.agree?'✓':'',
+      amountText:'¥'+yuan,gain:yuan*10,after:s.balance+yuan*10,orders:s.orders,
+      msg:s.msg,msgStyle:s.msg?'font-weight:700;color:'+(s.ok?'#1e6b45':'#a3342a'):'display:none',
+      pay:()=>{
+        if(yuan<10||yuan>5000) return this.setState({msg:'单次充值 10 到 5000 元',ok:false});
+        if(!s.agree) return this.setState({msg:'请先确认充值须知',ok:false});
+        const names={alipay:'支付宝',wechat:'微信支付',card:'银行卡'};
+        this.setState({balance:s.balance+yuan*10,orders:['12 月 13 日　充值 ¥'+yuan+'　+'+yuan*10+' 积分　'+names[s.pay]+'　订单 P'+s.no+'　成功',...s.orders],no:s.no+1,agree:false,msg:'充值成功，到账 '+yuan*10+' 积分',ok:true});
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

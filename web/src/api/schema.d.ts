@@ -1765,9 +1765,11 @@ export interface components {
             total?: number | null;
             has_more: boolean;
         };
-        /** @description Only returned to a user who has already voted credibility (spec 8.1). participant_count is the number of people who cast any vote on the claim (a like or a credibility vote) and the like percentage is like_count divided by participant_count (CI-C-002) */
+        /** @description Only returned to a user who has already voted credibility (spec 8.1). participant_count is the number of people who cast any vote on the claim. The like bar is like_count / (like_count + dislike_count) (CI-O-002, which replaces the participant_count rule of CI-C-002); the credibility bar is described at partly_credible_count. */
         ClaimStats: {
             credible_count: number;
+            /** @description Number of partly_credible votes (CI-O-003). The credibility bar has three parts: each count divided by the sum of the three counts, 0 % each when the sum is 0. */
+            partly_credible_count?: number;
             not_credible_count: number;
             like_count: number;
             /** @description Number of dislike votes. The like bar is like_count / (like_count + dislike_count), 0 % when both are 0 (CI-O-002). */
@@ -1778,7 +1780,7 @@ export interface components {
             like: boolean;
             /** @description True when the caller voted dislike; like and dislike are never both true (CI-O-002). */
             dislike?: boolean;
-            credibility: ("credible" | "not_credible") | null;
+            credibility: ("credible" | "partly_credible" | "not_credible") | null;
         };
         /** @description Guests: stats=null, my_votes=null. Logged in but not yet voted: stats=null. allowed_actions e.g. vote, comment, add_evidence, create_bounty, favourite, report, request_review_arbitration (only for the lone dissenting reviewer of a 2:1 panel, either direction, FR-RV-8) */
         ClaimDetail: {
@@ -1804,12 +1806,12 @@ export interface components {
             /** @enum {string} */
             via?: "plugin" | "web" | "bounty";
         };
-        /** @description kind like takes value like or dislike; kind credibility takes credible or not_credible. A second vote of the same kind replaces the first (like to dislike and back). */
+        /** @description kind like takes value like or dislike; kind credibility takes credible, partly_credible or not_credible (CI-O-003). A second vote of the same kind replaces the first. */
         VoteRequest: {
             /** @enum {string} */
             kind: "like" | "credibility";
             /** @enum {string} */
-            value: "like" | "dislike" | "credible" | "not_credible";
+            value: "like" | "dislike" | "credible" | "partly_credible" | "not_credible";
         };
         MaterialRef: {
             id: components["schemas"]["Ulid"];

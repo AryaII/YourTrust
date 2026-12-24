@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>仲裁页</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&amp;display=swap">
+<style>body{margin:0}button,input,textarea{font-family:inherit}button{cursor:pointer}a{color:#17557f}a:hover{color:#0d3450}label{font-weight:700;display:flex;flex-direction:column;gap:6px}input,textarea{box-sizing:border-box;border:1px solid #9aa8b4;border-radius:8px;padding:8px 12px;font-weight:400}</style>
+</helmet>
+<div style="width:1280px;height:1060px;background:#fff;color:#17232e;font:14px/1.6 'Noto Sans SC',sans-serif;overflow:hidden">
+  <header style="height:56px;display:flex;align-items:center;justify-content:space-between;padding:0 56px;background:#17324d;color:#fff"><b style="font-size:18px">有据 YourTrust</b><a href="Profile.dc.html" style="color:#fff">返回个人主页（我的记录）</a></header>
+  <div style="padding:24px 56px;display:flex;flex-direction:column;gap:14px">
+    <h1 style="margin:0;font-size:28px">我的仲裁案件（当事人）</h1>
+    <div style="color:#5b6873">你是这些案件的当事人。悬赏出现验收争议时，由 3 名与双方无利益关系的仲裁员裁决。AI 只整理双方证据要点，不参与裁决。</div>
+    <div style="background:#fdf0d5;border-radius:10px;padding:10px 14px"><b>仲裁规则</b>　① 调解最多 3 次，3 次都没谈拢就由仲裁组裁决。② 48 小时内没有操作：没回应调解视为接受，没提交陈述视为败诉。③ 发起人败诉且双方没有接受调解，需额外支付订单费的 20%（10% 补偿接单人，9% 由 3 位仲裁员平分，1% 归平台）。</div>
+    <div style="display:flex;gap:40px">
+      <section style="width:360px;flex:none;display:flex;flex-direction:column">
+        <sc-for list="{{list}}" as="c"><button onClick="{{c.pick}}" style="{{c.style}}"><b>{{c.title}}</b><br><span style="color:#5b6873">{{c.meta}}</span><br><span style="{{c.badge}}">{{c.status}}</span></button></sc-for>
+      </section>
+      <section style="flex:1;min-width:0;display:flex;flex-direction:column;gap:12px">
+        <div><div style="color:#5b6873">{{sel.id}} · 你的身份：{{sel.role}} · 涉及 {{sel.points}} 积分（冻结中）</div><div style="font-size:20px;font-weight:700">{{sel.title}}</div></div>
+        <div aria-hidden="true" style="display:flex;gap:6px"><div style="{{sel.s1}}"></div><div style="{{sel.s2}}"></div><div style="{{sel.s3}}"></div><div style="{{sel.s4}}"></div><div style="{{sel.s5}}"></div></div>
+        <div style="display:flex;justify-content:space-between;color:#5b6873"><span>已受理</span><span>双方陈述</span><span>仲裁组审议</span><span>裁决</span><span>执行</span></div>
+        <div style="font-weight:700">当前：{{sel.now}}　<span style="color:#a3342a">{{sel.deadline}}</span></div>
+        <div style="display:flex;gap:16px">
+          <div style="flex:1;border:1px solid #cfd8df;border-radius:10px;padding:12px"><b>发起人陈述</b><div>{{sel.posterText}}</div></div>
+          <div style="flex:1;border:1px solid #cfd8df;border-radius:10px;padding:12px"><b>接单人陈述</b><div>{{sel.takerText}}</div></div>
+        </div>
+        <div style="border:1px solid #cfd8df;border-radius:10px;padding:12px"><b>AI 证据要点整理</b><div>{{sel.ai}}</div><div style="color:#5b6873">仅供仲裁员参考，不构成裁决。</div></div>
+        <sc-if value="{{sel.hasMediation}}"><div style="background:#fdf0d5;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px"><b>第 {{sel.round}} / 3 次调解方案（系统提议）</b><div>{{sel.medText}}</div><div style="color:#5b6873">调解最多 3 次。48 小时内未回应，视为接受。</div><div style="display:flex;gap:10px"><button onClick="{{accept}}" style="height:44px;padding:0 18px;border:0;border-radius:8px;background:#17324d;color:#fff;font-weight:700">接受调解</button><button onClick="{{decline}}" style="height:44px;padding:0 18px;border:1px solid #17324d;border-radius:8px;background:#fff;color:#17324d;font-weight:700">拒绝，继续仲裁</button></div></div></sc-if>
+        <sc-if value="{{sel.canStatement}}"><div style="display:flex;flex-direction:column;gap:8px"><label>我的陈述<textarea aria-label="我的陈述" placeholder="说明事实经过和你的主张，至少 10 个字" onChange="{{setText}}" style="height:84px">{{text}}</textarea></label><label>补充证据链接（选填）<input aria-label="补充证据链接" value="{{link}}" onChange="{{setLink}}" style="height:44px"></label><div style="display:flex;gap:12px;align-items:center"><button onClick="{{submit}}" style="height:44px;padding:0 20px;border:0;border-radius:8px;background:#17324d;color:#fff;font-weight:700">提交陈述</button><span role="status" style="color:#a3342a;font-weight:700">{{err}}</span></div></div></sc-if>
+        <sc-if value="{{sel.hasResult}}"><div style="background:#dff0e6;border-radius:10px;padding:12px"><b>裁决结果</b><div>{{sel.result}}</div></div></sc-if>
+        <sc-if value="{{hasDemo}}"><div style="border-top:1px dashed #9aa8b4;padding-top:10px;display:flex;flex-direction:column;gap:8px"><div style="color:#5b6873">演示用：模拟时间流逝或仲裁组裁决</div><div style="display:flex;gap:10px;flex-wrap:wrap"><sc-for list="{{demos}}" as="a"><button onClick="{{a.go}}" style="min-height:44px;padding:0 14px;border:1px dashed #5b6873;border-radius:8px;background:#fff;color:#4a5864">{{a.label}}</button></sc-for></div></div></sc-if>
+        <div><b>仲裁记录</b><sc-for list="{{log}}" as="l"><div>{{l}}</div></sc-for></div>
+      </section>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1060}}'>
+class Component extends DCLogic {
+  constructor(props){
+    super(props);
+    this.state={sel:'A1',text:'',link:'',err:'',cases:[
+      {id:'A1',title:'停水的具体范围和时间是什么？',role:'发起人',points:200,done:2,status:'待你陈述',now:'双方陈述（你还没有提交陈述）',deadline:'剩 36 小时，超时视为败诉（示例）',
+       poster:'（你还没有陈述）',taker:'我提交了供水公司公告截图，但发起人认为没有写明具体时间段。',ai:'接单人证据：公告截图 1 张，写明东区两个片区；缺少「具体时间段」。发起人诉求：需要具体到小时。',mediation:true,med:1,result:'',
+       log:['12 月 12 日 21:00　接单人申请仲裁，悬赏积分继续冻结','12 月 12 日 21:05　系统受理，通知双方陈述','12 月 12 日 21:06　系统生成调解方案']},
+      {id:'A2',title:'景区滞留人数有多少？',role:'接单人',points:80,done:5,status:'已裁决',now:'已执行',deadline:'',
+       poster:'提交的数字没有来源。',taker:'已附景区官方通报链接，数字出自通报。',ai:'接单人证据：官方通报链接 1 条，数字与通报一致。',mediation:false,result:'支持接单人。80 积分已结算给你，发起人信誉不扣。三位仲裁员均署名公开理由。',
+       log:['12 月 5 日　申请仲裁','12 月 6 日　双方陈述完毕','12 月 7 日　3 名仲裁员一致裁决','12 月 7 日　积分结算完成']}
+    ]};
+  }
+  planText(n){ const t=[70,60,50][n-1]; return '接单人获得 '+t+'%（'+(200*t/100)+' 积分），发起人取回 '+(100-t)+'%（'+(200*(100-t)/100)+' 积分），双方信誉都不受影响，没有额外补偿。'; }
+  accept(c,patch,auto){
+    const t=[70,60,50][(c.med||1)-1];
+    this.setState({cases:patch(c.id,{mediation:false,status:'已调解',done:5,now:'已执行（调解）',deadline:'',result:'按第 '+(c.med||1)+' 次调解方案执行：接单人获得 '+(200*t/100)+' 积分，你取回 '+(200*(100-t)/100)+' 积分。双方接受了调解，不收额外补偿。',
+      log:[...c.log,auto?'刚刚　48 小时未回应，视为接受调解':'刚刚　你接受第 '+(c.med||1)+' 次调解方案','刚刚　积分已按方案结算']})});
+  }
+  decline(c,patch){
+    const n=c.med||1;
+    if(n<3) return this.setState({cases:patch(c.id,{med:n+1,log:[...c.log,'刚刚　你拒绝第 '+n+' 次调解方案','刚刚　系统提出第 '+(n+1)+' 次调解方案']})});
+    this.setState({cases:patch(c.id,{mediation:false,...(c.status==='待你陈述'?{}:{status:'仲裁组审议中',done:3,now:'仲裁组审议（3 次调解均未达成）'}),log:[...c.log,'刚刚　你拒绝第 3 次调解方案，3 次调解已用完，不再调解']})});
+  }
+  lose(c,patch,why){
+    this.setState({cases:patch(c.id,{mediation:false,status:'已裁决',done:5,now:'已执行',deadline:'',result:'你败诉：200 积分支付给接单人。双方没有接受调解，你需额外支付订单费 20%（40 积分）：20 积分补偿接单人，18 积分由 3 位仲裁员平分（每人 6 积分），2 积分归平台。',log:[...c.log,'刚刚　'+why,'刚刚　你败诉，额外 40 积分已扣除（20 给接单人，18 由 3 位仲裁员平分，2 归平台）']})});
+  }
+  renderVals(){
+    const s=this.state;
+    const c=s.cases.find(x=>x.id===s.sel);
+    const bar=o=>[1,2,3,4,5].reduce((a,i)=>{a['s'+i]='flex:1;height:8px;border-radius:4px;background:'+(i<=o.done?'#17324d':i===o.done+1?'#e0a526':'#e3e9ee');return a;},{});
+    const badge=st=>'border-radius:6px;padding:0 10px;font-weight:700;display:inline-block;'+(st==='已裁决'||st==='已调解'?'background:#dff0e6;color:#1e5c3a':'background:#fdf0d5;color:#7a4d00');
+    const patch=(id,p)=>s.cases.map(x=>x.id===id?{...x,...p}:x);
+    const open=c.done<=2;
+    const demos=[];
+    if(c.done<5){
+      if(c.mediation) demos.push({label:'【演示】模拟 48 小时未回应调解，视为接受',go:()=>this.accept(c,patch,true)});
+      if(c.status==='待你陈述') demos.push({label:'【演示】模拟 48 小时未提交陈述，视为败诉',go:()=>this.lose(c,patch,'48 小时未提交陈述，视为败诉')});
+      if(c.status==='仲裁组审议中'){ demos.push({label:'【演示】模拟裁决：支持接单人（我败诉）',go:()=>this.lose(c,patch,'仲裁组裁决支持接单人')}); demos.push({label:'【演示】模拟裁决：支持发起人（我胜诉）',go:()=>this.setState({cases:patch(c.id,{status:'已裁决',done:5,now:'已执行',deadline:'',mediation:false,result:'仲裁支持你：200 积分退还给你。',log:[...c.log,'刚刚　仲裁组裁决支持发起人，积分退还']})})}); }
+    }
+    return {
+      hasDemo:demos.length>0,
+      list:s.cases.map(x=>({title:x.title,meta:x.id+' · '+x.role,status:x.status,badge:badge(x.status),pick:()=>this.setState({sel:x.id,err:''}),
+        style:'text-align:left;padding:12px;border:0;border-bottom:1px solid #dfe5ea;color:#17232e;background:'+(x.id===c.id?'#eef4f8':'#fff')})),
+      sel:{...bar(c),id:c.id,title:c.title,role:c.role,points:c.points,now:c.now,deadline:c.deadline,posterText:c.poster,takerText:c.taker,ai:c.ai,
+        hasMediation:c.mediation&&open,round:c.med||1,medText:this.planText(c.med||1),canStatement:c.status==='待你陈述',hasResult:!!c.result,result:c.result},
+      log:c.log,text:s.text,link:s.link,err:s.err,
+      setText:e=>this.setState({text:e.target.value,err:''}),setLink:e=>this.setState({link:e.target.value}),
+      submit:()=>{
+        if(s.text.trim().length<10) return this.setState({err:'请写至少 10 个字'});
+        this.setState({cases:patch(c.id,{poster:s.text.trim()+(s.link?'（附链接）':''),status:'仲裁组审议中',done:3,now:'仲裁组审议（预计 48 小时内裁决，示例）',deadline:'',
+          log:[...c.log,'刚刚　发起人提交陈述，进入仲裁组审议']}),text:'',link:'',err:''});
+      },
+      accept:()=>this.accept(c,patch),
+      decline:()=>this.decline(c,patch),
+      demos,
+    };
+  }
+}
+</script>
+</body>
+</html>

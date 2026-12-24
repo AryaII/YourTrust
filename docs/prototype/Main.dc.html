@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>插件侧边栏</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&amp;display=swap">
+<style>body{margin:0}button,input,textarea{font-family:inherit}button{cursor:pointer}a{color:#17557f}a:hover{color:#0d3450}</style>
+</helmet>
+<div style="width:1280px;height:860px;display:flex;flex-direction:column;background:#fff;color:#17232e;font:14px/1.6 'Noto Sans SC',sans-serif;overflow:hidden">
+  <div style="height:52px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;background:#fff6d6;color:#5a4300">
+    <span>演示用：切换当前网页类型</span>
+    <sc-for list="{{kinds}}" as="k"><button onClick="{{k.pick}}" style="{{k.style}}">{{k.label}}</button></sc-for>
+    <span style="margin-left:12px">模拟设置页的选择：</span>
+    <button onClick="{{demoUrl}}" aria-pressed="{{demoUrlPressed}}" style="{{demoUrlStyle}}">关闭完整网址查询</button>
+    <button onClick="{{demoExcl}}" aria-pressed="{{demoExclPressed}}" style="{{demoExclStyle}}">本站在不查询名单</button>
+  </div>
+  <div style="height:56px;flex:none;display:flex;align-items:center;gap:12px;padding:0 16px;background:#dfe5ea">
+    <div style="flex:1;background:#fff;border-radius:18px;padding:5px 16px;color:#4a5864">{{url}}（虚构示例）</div>
+    <button onClick="{{toggle}}" aria-label="打开或关闭有据侧边栏" style="height:44px;border:0;border-radius:10px;background:#17324d;color:#fff;padding:0 14px;font-weight:700">{{badge}}</button>
+  </div>
+  <div style="flex:1;display:flex;min-height:0">
+    <div style="flex:1;padding:48px 56px;display:flex;flex-direction:column;gap:18px">
+      <sc-if value="{{pageNews}}">
+        <h1 style="margin:0;font-size:30px;line-height:1.4">网传：某市自来水本周末将停水 48 小时</h1>
+        <div style="color:#5b6873">某地方资讯号 · 12 月 12 日</div>
+        <p style="margin:0;font-size:17px">多个社交群流传消息称，本市将于本周末全城停水 48 小时，提醒居民提前储水。部分超市出现排队购买瓶装水的情况。</p>
+        <p style="margin:0;font-size:17px"><mark style="background:#ffe9a8">消息称停水范围覆盖全市所有城区。</mark>截至发稿，发布者未给出通知原文。</p>
+      </sc-if>
+      <sc-if value="{{pageBlog}}">
+        <h1 style="margin:0;font-size:30px;line-height:1.4">新地铁 5 号线要通车了？沿线居民这样说</h1>
+        <div style="color:#5b6873">社区博客 · 12 月 11 日</div>
+        <p style="margin:0;font-size:17px">最近在业主群里看到不少讨论，说施工围挡已经陆续拆除，试运行的传闻也越来越多。</p>
+        <p style="margin:0;font-size:17px"><mark style="background:#ffe9a8">新地铁 5 号线将于明年 3 月全线通车。</mark>有人说这是内部消息，但没有人拿出过正式通知。</p>
+      </sc-if>
+      <sc-if value="{{pageShop}}">
+        <h1 style="margin:0;font-size:30px;line-height:1.4">无线耳机 Pro 限时特价 ¥299</h1>
+        <div style="color:#5b6873">商品页 · 库存紧张</div>
+        <p style="margin:0;font-size:17px">主动降噪，续航 30 小时，佩戴轻盈。下单即送收纳盒，七天无理由退换。</p>
+        <p style="margin:0;font-size:17px">好声音，值得拥有。立即抢购。</p>
+      </sc-if>
+    </div>
+    <sc-if value="{{open}}">
+    <aside style="width:400px;flex:none;border-left:1px solid #cfd8df;overflow-y:auto;padding:18px;box-sizing:border-box;display:flex;flex-direction:column;gap:16px">
+      <div style="display:flex;align-items:center;justify-content:space-between"><b style="font-size:16px">有据</b><a href="Settings.dc.html" aria-label="打开设置" style="display:inline-flex;align-items:center;height:44px;padding:0 14px;border:1px solid #17324d;border-radius:8px;background:#fff;color:#17324d;text-decoration:none">设置</a></div>
+
+      <sc-if value="{{isBlocked}}">
+        <div style="font-size:18px;font-weight:700">{{blockTitle}}</div>
+        <div>{{blockText}}</div>
+        <button onClick="{{blockAction}}" style="height:44px;border:0;border-radius:8px;background:#17324d;color:#fff">{{blockBtn}}</button>
+        <a href="Settings.dc.html" style="display:flex;align-items:center;justify-content:center;height:44px;border:1px solid #17324d;border-radius:8px;background:#fff;color:#17324d;text-decoration:none">打开隐私设置</a>
+      </sc-if>
+
+      <sc-if value="{{isMatched}}">
+        <div>
+          <div style="color:#5b6873">已匹配说法</div>
+          <div style="font-size:18px;font-weight:700">本市本周末全城停水 48 小时</div>
+          <div style="margin-top:8px;display:inline-block;background:#fdf0d5;color:#7a4d00;border-radius:6px;padding:2px 10px;font-weight:700">暂定：部分属实 · 观察期剩 31 小时</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div style="font-weight:700">你觉得它是真的吗？</div>
+          <div style="display:flex;gap:8px"><sc-for list="{{truth}}" as="t"><button onClick="{{t.pick}}" style="{{t.style}}">{{t.label}}</button></sc-for></div>
+          <div style="display:flex;gap:8px;align-items:center"><span style="flex:1;font-weight:700">喜欢这篇内容吗？</span><sc-for list="{{likes}}" as="l"><button onClick="{{l.pick}}" style="{{l.style}}">{{l.label}}</button></sc-for></div>
+        </div>
+        <sc-if value="{{voted}}">
+        <div style="background:#eef4f8;border-radius:10px;padding:12px">
+          <div style="font-weight:700">AI 总结（只整理证据，不下结论）</div>
+          <div>供水公司公告显示停水仅涉及东部两个片区，时长 12 小时 [1]。一位居民上传的小区通知与之一致 [2]。未找到“全城停水”的来源。</div>
+        </div>
+        </sc-if>
+        <sc-if value="{{notVoted}}"><div style="color:#5b6873">投票后显示 AI 总结</div></sc-if>
+        <div style="font-weight:700">事实证据</div>
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div><b>[1] UTrust AI</b>（AI 账号）· 供水公司公告<br>仅东区两个片区停水，周六 8:00–20:00。<br><a href="#src1">查看原文</a></div>
+          <div><b>[2] 林同学</b> · 民生领域信誉 82<br>小区门口通知照片，时间与公告一致。<br><a href="#src2">查看图片</a></div>
+          <div><b>[3] 周记者</b> · 本地新闻认证<br>供水热线确认：停水不涉及西部城区。<br><a href="#src3">查看记录</a></div>
+        </div>
+        <div style="display:flex;gap:8px">
+          <input aria-label="证据链接" placeholder="粘贴证据链接" value="{{link}}" onChange="{{type}}" style="flex:1;min-width:0;height:44px;box-sizing:border-box;border:1px solid #9aa8b4;border-radius:8px;padding:0 10px">
+          <button onClick="{{send}}" style="height:44px;border:0;border-radius:8px;background:#17324d;color:#fff;padding:0 14px">提交证据</button>
+        </div>
+        <div style="color:#1e6b45">{{sent}}</div>
+        <div style="display:flex;justify-content:space-between"><a href="Claim.dc.html">打开说法页</a><a href="Bounty.dc.html">发起悬赏核实</a></div>
+      </sc-if>
+
+      <sc-if value="{{isShop}}">
+        <div>
+          <div style="font-size:18px;font-weight:700">这个页面暂不核实</div>
+          <div>AI 判断：这是商品页，内容是价格和宣传语，没有可以查证的事实说法。</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center"><span style="flex:1;font-weight:700">喜欢这个页面吗？</span><sc-for list="{{likes}}" as="l"><button onClick="{{l.pick}}" style="{{l.style}}">{{l.label}}</button></sc-for></div>
+        <div style="border:1px solid #cfd8df;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px"><b>判断错了？</b><div>如果页面里有可以查证的事实，比如“全网最低价”“销量第一”，可以发起核实。</div><button onClick="{{startOverride}}" style="height:44px;border:1px solid #17324d;border-radius:8px;background:#fff;color:#17324d">页面里有可核实的说法</button></div>
+      </sc-if>
+
+      <sc-if value="{{isNoMatch}}">
+        <div>
+          <div style="font-size:18px;font-weight:700">这个网页还没有关联说法</div>
+          <div style="color:#5b6873">如果页面里的说法可以查证，可以由你发起核实。</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center"><span style="flex:1;font-weight:700">喜欢这篇内容吗？</span><sc-for list="{{likes}}" as="l"><button onClick="{{l.pick}}" style="{{l.style}}">{{l.label}}</button></sc-for></div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <b>可能相关的说法</b>
+          <sc-for list="{{related}}" as="r"><div style="display:flex;gap:8px;align-items:center;justify-content:space-between"><span>{{r.title}}<br><span style="color:#5b6873">{{r.meta}}</span></span><button onClick="{{r.link}}" style="flex:none;height:44px;padding:0 12px;border:1px solid #17324d;border-radius:8px;background:#fff;color:#17324d">关联到这条</button></div></sc-for>
+          <div role="status" style="color:#1e6b45">{{relMsg}}</div>
+        </div>
+        <sc-if value="{{formOpen}}">
+        <div style="border:2px solid #17324d;border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:10px;background:#eef4f8">
+          <b>都不是？发起核实</b>
+          <label style="font-weight:700;display:flex;flex-direction:column;gap:6px">要核实的说法
+            <textarea aria-label="要核实的说法" placeholder="写清楚谁在什么时候说了什么" onChange="{{setClaim}}" style="height:84px;box-sizing:border-box;border:1px solid #9aa8b4;border-radius:8px;padding:8px 10px;font-weight:400">{{claimText}}</textarea>
+          </label>
+          <div style="color:#5b6873">{{claimNote}}</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap"><sc-for list="{{domains}}" as="d"><button onClick="{{d.pick}}" style="{{d.style}}">{{d.label}}</button></sc-for></div>
+          <div style="color:#5b6873">来源：{{url}}（自动附上）<br>只受理可以查证的事实，观点、预测和广告不受理。</div>
+          <button onClick="{{createClaim}}" style="height:48px;border:0;border-radius:8px;background:#17324d;color:#fff;font-weight:700">发起核实</button>
+          <div role="status" style="color:#a3342a;font-weight:700">{{formMsg}}</div>
+        </div>
+        </sc-if>
+        <sc-if value="{{created}}">
+        <div style="background:#dff0e6;border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:6px"><b>已创建说法，状态：尚无定论</b><div>你可以补充证据，或发起悬赏请人核实。</div><div style="display:flex;justify-content:space-between"><a href="Claim.dc.html">打开说法页</a><a href="Bounty.dc.html">发起悬赏核实</a></div></div>
+        </sc-if>
+      </sc-if>
+    </aside>
+    </sc-if>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":860}}'>
+class Component extends DCLogic {
+  constructor(props){
+    super(props);
+    this.state={open:true,kind:'news',settings:false,truth:'',like:'',link:'',sent:'',
+      urlQuery:true,autoHint:false,once:false,autoMsg:'',excluded:['mail.example.com','bank.example.com'],newSite:'',siteMsg:'',clearMsg:'',
+      claim:null,domain:'民生',formMsg:'',created:false,relMsg:'',override:false};
+  }
+  chips(key, names){
+    return names.map(([id,label]) => ({label, pick:()=>this.setState({[key]:id}),
+      style:'flex:1 0 auto;min-height:44px;padding:0 12px;border-radius:8px;border:1px solid #17324d;'+(this.state[key]===id?'background:#17324d;color:#fff':'background:#fff;color:#17324d')}));
+  }
+  renderVals(){
+    const s=this.state;
+    const K={
+      news:{url:'news.example.com/city/water-notice',host:'news.example.com',badge:'有据 · 1 条待核实'},
+      blog:{url:'community.example.org/posts/metro-line5',host:'community.example.org',badge:'有据 · 未匹配'},
+      shop:{url:'shop.example.com/earbuds-pro',host:'shop.example.com',badge:'有据 · 不核实'}
+    };
+    const k=K[s.kind];
+    const reason=(!s.urlQuery&&!s.once)?'off':(s.excluded.includes(k.host)?'excl':'');
+    const mode=s.kind==='news'?'matched':(s.kind==='blog'||s.override)?'nomatch':'shop';
+    const view=s.settings?'settings':reason?'blocked':mode;
+    const pill=on=>'padding:2px 12px;border-radius:12px;font-weight:700;flex:none;'+(on?'background:#17324d;color:#fff':'background:#e3e9ee;color:#4a5864');
+    const autoOn=s.autoHint&&s.urlQuery;
+    const claimDefault=s.kind==='blog'?'新地铁 5 号线将于明年 3 月全线通车':'';
+    const claimText=s.claim===null?claimDefault:s.claim;
+    const reset={claim:null,override:false,created:false,formMsg:'',relMsg:'',truth:'',like:'',once:false};
+    const cleanSite=v=>v.trim().toLowerCase().replace(/^https?:\/\//,'').split('/')[0];
+    return {
+      open:s.open, toggle:()=>this.setState({open:!s.open}),
+      url:k.url, badge:reason?'有据 · 未查询':k.badge,
+      pageNews:s.kind==='news', pageBlog:s.kind==='blog', pageShop:s.kind==='shop',
+      kinds:[['news','已匹配的新闻页'],['blog','未匹配的博客页'],['shop','不可核实的商品页']].map(([id,label])=>({label,pick:()=>this.setState({kind:id,...reset}),
+        style:'height:44px;padding:0 14px;border-radius:8px;border:1px solid #5a4300;'+(s.kind===id?'background:#5a4300;color:#fff':'background:#fff;color:#5a4300')})),
+      demoUrlPressed:String(!s.urlQuery),demoUrl:()=>this.setState({urlQuery:!s.urlQuery,once:false}),
+      demoUrlStyle:'height:44px;padding:0 14px;border-radius:8px;border:1px solid #5a4300;'+(!s.urlQuery?'background:#5a4300;color:#fff':'background:#fff;color:#5a4300'),
+      demoExclPressed:String(s.excluded.includes(k.host)),demoExcl:()=>this.setState({excluded:s.excluded.includes(k.host)?s.excluded.filter(x=>x!==k.host):[...s.excluded,k.host]}),
+      demoExclStyle:'height:44px;padding:0 14px;border-radius:8px;border:1px solid #5a4300;'+(s.excluded.includes(k.host)?'background:#5a4300;color:#fff':'background:#fff;color:#5a4300'),
+      isSettings:false, isBlocked:view==='blocked', isMatched:view==='matched', isShop:view==='shop', isNoMatch:view==='nomatch',
+      settingsLabel:s.settings?'返回':'设置',
+      toggleSettings:()=>this.setState({settings:!s.settings}),
+      // 设置
+      urlChecked:String(s.urlQuery), urlPill:s.urlQuery?'已开启':'已关闭', urlPillStyle:pill(s.urlQuery),
+      toggleUrl:()=>this.setState({urlQuery:!s.urlQuery,autoHint:s.urlQuery?false:s.autoHint,once:false,autoMsg:''}),
+      autoChecked:String(autoOn), autoPill:autoOn?'已开启':'已关闭', autoPillStyle:pill(autoOn),
+      toggleAuto:()=>s.urlQuery?this.setState({autoHint:!s.autoHint,autoMsg:''}):this.setState({autoMsg:'需要先开启“查询网页完整地址”'}),
+      autoMsg:s.autoMsg,
+      excluded:s.excluded.map(site=>({site,remove:()=>this.setState({excluded:s.excluded.filter(x=>x!==site),siteMsg:'已移出名单'})})),
+      newSite:s.newSite, setSite:e=>this.setState({newSite:e.target.value,siteMsg:''}),
+      addSite:()=>{
+        const v=cleanSite(s.newSite);
+        if(!v) return this.setState({siteMsg:'请输入网站域名'});
+        if(s.excluded.includes(v)) return this.setState({siteMsg:'已经在名单里'});
+        this.setState({excluded:[...s.excluded,v],newSite:'',siteMsg:'已加入不查询名单'});
+      },
+      siteMsg:s.siteMsg,
+      clearHistory:()=>this.setState({clearMsg:'已清除网址查询记录'}), clearMsg:s.clearMsg,
+      // 未查询
+      blockTitle:reason==='off'?'完整网址查询已关闭':'这个网站在你的不查询名单里',
+      blockText:reason==='off'?'这个页面没有自动匹配。你可以只查询这一页一次，也可以在设置里重新开启。':'你把 '+k.host+' 加入了不查询名单，所以没有查询。',
+      blockBtn:reason==='off'?'只查询这一页一次':'移出名单并查询',
+      blockAction:()=>reason==='off'?this.setState({once:true}):this.setState({excluded:s.excluded.filter(x=>x!==k.host)}),
+      // 已匹配
+      truth:this.chips('truth',[['y','可信'],['p','部分可信'],['n','不可信']]),
+      voted:!!s.truth, notVoted:!s.truth,
+      likes:this.chips('like',[['up','喜欢'],['down','不喜欢']]).map((b,i)=>{const id=i?'down':'up';return {...b,pick:()=>this.setState({like:s.like===id?'':id})};}),
+      link:s.link, type:(e)=>this.setState({link:e.target.value,sent:''}),
+      send:()=>this.setState(s.link.trim()?{link:'',sent:'已提交，AI 初筛中'}:{sent:'请先粘贴链接'}),
+      sent:s.sent,
+      // 不可核实
+      startOverride:()=>this.setState({override:true}),
+      // 未匹配
+      related:[['某地铁线路延期至明年通车','社会 · 暂定：部分属实'],['地铁 5 号线站点调整公告','民生 · 尚无定论']].map(([title,meta])=>({title,meta,link:()=>this.setState({relMsg:'已把这个网页关联到「'+title+'」，之后别人打开它会看到这条说法'})})),
+      relMsg:s.relMsg,
+      formOpen:!s.created, created:s.created,
+      claimText, claimNote:(s.kind==='blog'&&s.claim===null)?'已从页面选中的文字填入，可以修改。':'选中页面上的文字，或直接输入。',
+      setClaim:e=>this.setState({claim:e.target.value,formMsg:''}),
+      domains:['民生','健康','政策','科技','社会'].map(d=>({label:d,pick:()=>this.setState({domain:d}),
+        style:'min-height:44px;padding:0 14px;border-radius:8px;border:1px solid #17324d;'+(s.domain===d?'background:#17324d;color:#fff':'background:#fff;color:#17324d')})),
+      createClaim:()=>{
+        const t=claimText.trim();
+        if(!t) return this.setState({formMsg:'请写明要核实的说法'});
+        if(t.length<6) return this.setState({formMsg:'说法太短，请写清楚谁在什么时候说了什么'});
+        this.setState({created:true,formMsg:''});
+      },
+      formMsg:s.formMsg
+    };
+  }
+}
+</script>
+</body>
+</html>
