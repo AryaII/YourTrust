@@ -201,7 +201,13 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   as es-indexer-claims). Other events of the topic are skipped; a malformed envelope or one without a claim aggregate
   is permanent (logged, committed); a database error is retried (offset not committed); a Redis failure is no error
   (PostgreSQL updated, readers fall back, E35). The minute job stays: it applies the time decay and repairs anything
-  an event missed. Cost: one `Recompute` per event (one short read transaction, at most one `UPDATE`, the top
+  an event missed. An event whose `occurred_at` is older than `HotEventMaxAge` (2 min, two periods of the minute job
+  at its 60 s bound; the job also runs once when the worker starts) is skipped without a recompute, because a
+  minute-job run has read its row since: a new group starts at the first offset (`kafka.NewReader`), and without the
+  skip its first deployment, or a catch-up after an outage, would recompute once per old event while live votes wait
+  behind them. The minute job's full run holds `hotRecomputeMu` for the whole scan, so a consumer event waits for it;
+  how long that is with many claims is measured in M6 (`make perf`; if it is over 1 s, coalesce events per claim or
+  lock the ZSET rebuild apart from the scan). Cost: one `Recompute` per event (one short read transaction, at most one `UPDATE`, the top
   `hot.top_n` read and one `MULTI`/`EXEC` of ≤ 1000 members); batching events of one claim is left for the
   performance phase (M6, `make perf`).
 - **getHotClaims**: reads only `hot.top_n` and `hot.page_size` (a bad job parameter cannot break the home page).
@@ -400,12 +406,14 @@ production wiring).
 part (b)): unit: the handler recomputes exactly the claim of each consumed event, skips the other events, makes
 malformed records permanent and database errors transient; the consumed events equal `events/topics.yaml`.
 `cmd/api` `TestNfrCons_HotAndStatsWithin5sAfterVotes_Integration` (needs PostgreSQL, Redis and Kafka; skips
-without them): production API wiring, the real outbox relay and Kafka, the handler on every partition of
-`claim.events`; 14 users at once cast likes, dislikes and the three credibility values with changes and removals on
+without them): production API wiring, the real outbox relay and Kafka, and the handler (not the worker's group
+reader: it reads every partition of `claim.events` from the current end, so the topic is not replayed); 14 users at once cast likes, dislikes and the three credibility values with changes and removals on
 two claims whose order the votes reverse; from the last vote's answer it polls until `getClaim`'s stats (cached page
 filled before the votes), `claims.hot_score`, `claims.vote_count`, the ZSET score and `getHotClaims` (order, items)
 all equal values this test counts from the rows with its own SQL, and fails after 5 s; then it handles every
-received event again and nothing changes.
+received event again and nothing changes. The scores are compared exactly under one fake clock, so no real worker may
+run in the test namespace (`YT_NS`) meanwhile: its jobs would rewrite the two claims with the real clock's decay.
+`TestNfrCons_HotUpdaterSkipsEventsTheMinuteJobCovered` (unit): events older than `MaxAge` are skipped.
 
 `go test -run TestNfrEs ./internal/claim/ ./cmd/worker/` (add `-tags integration`; `make test-fr FR=NFR-ES` looks
 for `TestNFR_ES_`, not the `TestNfrEs` pattern of `docs/features.json`, CI-B-015):

@@ -248,7 +248,7 @@ func TestNfrCons_HotAndStatsWithin5sAfterVotes_Integration(t *testing.T) {
 	relay := &kafka.Relay{Pool: pool, Producer: live, NS: ns.NS(os.Getenv("YT_NS")), Log: quiet, Idle: 50 * time.Millisecond}
 	wg.Add(1)
 	go func() { defer wg.Done(); _ = relay.Run(run) }()
-	updater := &claim.HotUpdater{Job: job, Log: quiet}
+	updater := &claim.HotUpdater{Job: job, Clock: clk, Log: quiet} // the outbox rows carry the same fake time: age 0
 	var recMu sync.Mutex
 	var received []kafka.Record
 	for p, off := range starts {
