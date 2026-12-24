@@ -69,6 +69,7 @@ async function voteBox() {
 const btn = (box: HTMLElement, name: RegExp | string) => within(box).getByRole('button', { name });
 const CREDIBLE = /^可\s*信$/;
 const NOT_CREDIBLE = /^不可信$/;
+const PARTLY = /^部分可信$/;
 const LIKE = /^喜\s*欢$/;
 const DISLIKE = /^不喜欢$/;
 
@@ -119,6 +120,38 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
     expect(btn(box, CREDIBLE)).toHaveAttribute('aria-pressed', 'false');
     const sent = m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`);
     expect(sent.map((c) => c.body)).toEqual([{ kind: 'credibility', value: 'not_credible' }]);
+  });
+
+  it('部分可信 is a credibility vote of its own (CI-O-003): sent, shown, changed, and a repeat sends nothing', async () => {
+    const partly = { ...NOT_VOTED, stats: STATS, my_votes: { like: false, credibility: 'partly_credible' } };
+    const credible = { ...partly, my_votes: { like: false, credibility: 'credible' } };
+    const m = signedIn(
+      claimPage(NOT_VOTED, {
+        [DETAIL]: [() => json(200, NOT_VOTED), () => json(200, partly), () => json(200, credible)],
+        [VOTE]: [
+          () => json(200, { like: false, credibility: 'partly_credible' }),
+          () => json(200, { like: false, credibility: 'credible' }),
+        ],
+      }),
+    );
+    renderApp(PATH);
+    const box = await voteBox();
+    fireEvent.click(btn(box, PARTLY));
+    // Any of the three values counts as having voted: the bars appear.
+    expect(await screen.findByTestId('credibility-bar')).toBeInTheDocument();
+    await waitFor(() => expect(btn(box, PARTLY)).toHaveAttribute('aria-pressed', 'true'));
+    expect(screen.getByText('你投了：部分可信')).toBeInTheDocument();
+    fireEvent.click(btn(box, PARTLY)); // the value already chosen: nothing is sent
+    fireEvent.click(btn(box, CREDIBLE));
+    await waitFor(() => expect(btn(box, CREDIBLE)).toHaveAttribute('aria-pressed', 'true'));
+    expect(btn(box, PARTLY)).toHaveAttribute('aria-pressed', 'false');
+    const sent = m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`);
+    expect(sent.map((c) => c.body)).toEqual([
+      { kind: 'credibility', value: 'partly_credible' },
+      { kind: 'credibility', value: 'credible' },
+    ]);
+    // Two different intents, two different keys.
+    expect(sent[0]!.headers.get('Idempotency-Key')).not.toBe(sent[1]!.headers.get('Idempotency-Key'));
   });
 
   it('like and unlike: a like is a vote of its own kind, and a second click withdraws it', async () => {

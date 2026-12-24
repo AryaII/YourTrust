@@ -13,7 +13,7 @@ import type { KeyValueStore } from './storage';
  */
 export const ANON_ID_KEY = 'yt.anon_id';
 
-export type LoginTrigger = 'bind_confirm' | 'create_claim' | 'profile' | 'other';
+export type LoginTrigger = 'bind_confirm' | 'create_claim' | 'vote' | 'profile' | 'other';
 
 export type PluginEvent =
   | { name: 'panel_opened'; props: { domain_hash: string } }

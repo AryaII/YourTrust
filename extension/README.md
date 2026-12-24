@@ -2,23 +2,23 @@
 
 TypeScript · Vite · React 18 · Ant Design 5 (same theme as `web/`).
 
-| Path                               | What                                                                                                                                                                          |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `public/manifest.json`             | MV3 manifest: side panel, module service worker, permissions `sidePanel activeTab scripting storage`, `host_permissions` only the API origin (CI-C-006)                       |
-| `src/background/service-worker.ts` | stub: opens the side panel on toolbar click                                                                                                                                   |
-| `src/content/content-script.ts`    | **not** in the manifest; injected by the side panel when it opens (or on 重新查询), answers one message with `{url, title, snippet}`                                          |
-| `src/content/readPage.ts`          | reads `location.href`, `document.title`, the first 500 characters of the page text (never logged)                                                                             |
-| `src/shared/normalizeUrl.ts`       | URL normaliser + `url_hash` / `domain_hash` (`docs/conventions.md` §9, §1) — real code                                                                                        |
-| `src/shared/config.ts`             | `VITE_API_BASE_URL` (default `http://localhost:4010`, the Prism mock) and `VITE_WEB_BASE_URL` (default `http://localhost:5173`), read at build time                           |
-| `src/api/types.ts`                 | type-only import of `web/src/api/schema.d.ts` (one generated file for both clients)                                                                                           |
-| `src/api/http.ts`                  | thin typed fetch client over the generated `paths`; error texts by `ErrorCode` (CI-C-006: `openapi-fetch` is not in this lock file)                                           |
-| `src/auth/session.ts`              | login, rotating refresh (token in `chrome.storage.local`, access token in memory), logout, 401 handling                                                                       |
-| `src/lookup/lookup.ts`             | FR-PL-1 request building (E23, E24, E25), 3 s limit (E13), 5 s reuse per tab in `chrome.storage.session`                                                                      |
-| `src/settings/privacy.ts`          | FR-PL-4 settings store (guest copy and account copy, two keys), skip-list normalising and matching                                                                            |
-| `src/lib/telemetry.ts`             | plugin events `panel_opened`, `lookup_result`, `lookup_bind_confirmed`, `login_prompted`; `anon_id` only for guests; never URL, title or snippet                              |
-| `src/sidepanel/`                   | `App` (result states), `ClaimList` (cards, 「就是这条」), `EvidenceList` (3 items, no vote numbers), `LoginDialog` (FR-AC-8 prompt + login), `deps` (wiring, `readActiveTab`) |
-| `../testdata/url_normalize.json`   | shared table of cases (rules + expected output + hashes); the Go server must pass the same file                                                                               |
-| `scripts/check-build.mjs`          | post-build: manifest files exist, content script has no `import`/`export`, theme equals `web/src/theme.ts`                                                                    |
+| Path                               | What                                                                                                                                                                                                                     |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `public/manifest.json`             | MV3 manifest: side panel, module service worker, permissions `sidePanel activeTab scripting storage`, `host_permissions` only the API origin (CI-C-006)                                                                  |
+| `src/background/service-worker.ts` | stub: opens the side panel on toolbar click                                                                                                                                                                              |
+| `src/content/content-script.ts`    | **not** in the manifest; injected by the side panel when it opens (or on 重新查询), answers one message with `{url, title, snippet}`                                                                                     |
+| `src/content/readPage.ts`          | reads `location.href`, `document.title`, the first 500 characters of the page text (never logged)                                                                                                                        |
+| `src/shared/normalizeUrl.ts`       | URL normaliser + `url_hash` / `domain_hash` (`docs/conventions.md` §9, §1) — real code                                                                                                                                   |
+| `src/shared/config.ts`             | `VITE_API_BASE_URL` (default `http://localhost:4010`, the Prism mock) and `VITE_WEB_BASE_URL` (default `http://localhost:5173`), read at build time                                                                      |
+| `src/api/types.ts`                 | type-only import of `web/src/api/schema.d.ts` (one generated file for both clients)                                                                                                                                      |
+| `src/api/http.ts`                  | thin typed fetch client over the generated `paths`; error texts by `ErrorCode` (CI-C-006: `openapi-fetch` is not in this lock file)                                                                                      |
+| `src/auth/session.ts`              | login, rotating refresh (token in `chrome.storage.local`, access token in memory), logout, 401 handling                                                                                                                  |
+| `src/lookup/lookup.ts`             | FR-PL-1 request building (E23, E24, E25), 3 s limit (E13), 5 s reuse per tab in `chrome.storage.session`                                                                                                                 |
+| `src/settings/privacy.ts`          | FR-PL-4 settings store (guest copy and account copy, two keys), skip-list normalising and matching                                                                                                                       |
+| `src/lib/telemetry.ts`             | plugin events `panel_opened`, `lookup_result`, `lookup_bind_confirmed`, `login_prompted`; `anon_id` only for guests; never URL, title or snippet                                                                         |
+| `src/sidepanel/`                   | `App` (result states), `ClaimList` (cards, 「就是这条」), `CredibilityVote` (三档 vote, no numbers), `EvidenceList` (3 items, no vote numbers), `LoginDialog` (FR-AC-8 prompt + login), `deps` (wiring, `readActiveTab`) |
+| `../testdata/url_normalize.json`   | shared table of cases (rules + expected output + hashes); the Go server must pass the same file                                                                                                                          |
+| `scripts/check-build.mjs`          | post-build: manifest files exist, content script has no `import`/`export`, theme equals `web/src/theme.ts`                                                                                                               |
 
 ## What the side panel does (FR-PL-1, FR-PL-2, FR-PL-5)
 
@@ -40,6 +40,14 @@ plain text. No vote count, no like count, no percentage and no AI summary (FR-PL
 user (a guest gets 「完整功能请登录」, E14); it is disabled while the request runs and then reads 「已确认」; a
 repeat (E27) shows the same, a refusal (E28 `BIND_RATE_LIMITED`, `CLAIM_FOLDED`) shows the server message on the
 card. 「发起核实」 opens the website form `/claims/new?title=…&source_url=…`.
+
+An opened card of an `exact` result (the prototype's 已匹配; not the candidates of `related`) starts with
+「你觉得它是真的吗？」 and 可信 / 部分可信 / 不可信 (`src/sidepanel/CredibilityVote.tsx`, CI-O-003). A guest gets the
+login prompt (trigger `vote`) and nothing is sent or read. A signed-in user's current vote and `allowed_actions`
+come from `getClaim`: no `vote` allowed, or the claim cannot be read → no row; the creator gets
+「发起人不能给自己的说法投可信度票」. `castVote` carries an `Idempotency-Key` kept per value until it succeeds; all
+three buttons are disabled until the answer and the value already chosen sends nothing. After the vote the panel
+shows 「你投了：…」 and still no numbers (FR-PL-2); the AI summary in the panel comes with the prototype PR.
 
 ## Privacy settings (FR-PL-4)
 

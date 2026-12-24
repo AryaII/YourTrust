@@ -301,6 +301,7 @@ export default function App({ deps }: { deps: PanelDeps }) {
               bindBlocked={blocked}
               onBind={(c) => void bind(c)}
               startEntry={startEntry}
+              voting={{ auth, onLoginPrompt: () => prompt('vote') }}
             />
           )}
         </div>
@@ -336,6 +337,7 @@ function Result({
   bindBlocked,
   onBind,
   startEntry,
+  voting,
 }: {
   phase: Extract<Phase, { kind: 'done' }>;
   deps: PanelDeps;
@@ -343,6 +345,8 @@ function Result({
   bindBlocked: string | null;
   onBind: (c: LookupCandidate) => void;
   startEntry: React.ReactNode;
+  /** Offered on the claims bound to this page (prototype: 已匹配), not on the candidates. */
+  voting: React.ComponentProps<typeof ClaimList>['voting'];
 }) {
   const { data } = phase;
   switch (data.result_type) {
@@ -365,6 +369,7 @@ function Result({
             api={deps.api}
             rows={data.exact.slice(0, EXACT_SHOWN).map((claim) => ({ claim }))}
             openFirst
+            voting={voting}
           />
         </Space>
       );
