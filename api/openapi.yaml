@@ -7,7 +7,8 @@ info:
   description: 'Contract for PRD v1.4 chapter 8 (+ added endpoints marked x-added-by-contract). Source of truth for Go handlers, TypeScript clients
     (openapi-typescript) and Prism mocks. Conventions: docs/conventions.md. Errors: every non-2xx body is `Error`; `code` values are the ErrorCode
     enum (stable), `message` is Chinese. Every state-changing POST with x-idempotent=true requires the Idempotency-Key header. Guests (no token)
-    may call operations whose `security` includes `{}`. Extensions: x-fr (requirement ids), x-priority (P0/P1/P2), x-owner (A/B/C/D agent), x-errors,
+    may call operations whose `security` includes `{}`. Any request
+    with an accepted token may answer 429 `RATE_LIMITED` (the per-user limit, CI-A-014), also where the operation does not list 429. Extensions: x-fr (requirement ids), x-priority (P0/P1/P2), x-owner (A/B/C/D agent), x-errors,
     x-spec-e (exception ids in PRD ch.11/13), x-roles (admin roles).'
 servers:
 - url: http://localhost:8080

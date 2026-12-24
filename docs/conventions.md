@@ -128,6 +128,8 @@ Agents run in a sandbox without Docker access (`AGENTS.md` §10), so they cannot
 
 `make ns-create NS=a1` and `make ns-drop NS=a1` are run **by the owner** on the host (they need the superuser credentials, which agents never get); `ns-drop` removes only that namespace's database, keys, topics, indices and bucket. The residual risk of the three conventional ones is accepted: the data is local, synthetic and rebuilt by `make infra-reset`.
 
+**Public address of the object store (CI-A-015).** `YT_MINIO_PUBLIC_URL` is the origin a browser uses for presigned links (the edge, for example `https://localhost`; Nginx passes `/yt-materials/` to MinIO with the browser's Host header). Set it **only in a deployment without a namespace** (the owner's host stack, CI, production). In a namespace leave it empty: the bucket is `<ns>-yt-materials`, the edge route does not match it, and links are signed for the internal endpoint.
+
 ## 14. One fact, one authoritative file (anti-drift rule, from CI-004 and CI-012)
 
 Both CI-004 (telemetry `reason` list) and CI-012 (telemetry topic) were found because a fact lived in three hand-written places (PRD, architecture, contract files) and the later contract work never reached the earlier prose. Rule: every fact has **one authoritative file**; the mirrors are updated in the same change, and wherever a machine can compare them, `make contract-check` does.
