@@ -319,7 +319,10 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** 取消喜欢 */
+        /**
+         * 取消喜欢
+         * @description Removes the caller vote of kind like, whether its value is like or dislike (CI-O-002). 204 also when there was none.
+         */
         delete: operations["removeLike"];
         options?: never;
         head?: never;
@@ -1767,10 +1770,14 @@ export interface components {
             credible_count: number;
             not_credible_count: number;
             like_count: number;
+            /** @description Number of dislike votes. The like bar is like_count / (like_count + dislike_count), 0 % when both are 0 (CI-O-002). */
+            dislike_count?: number;
             participant_count: number;
         };
         MyVotes: {
             like: boolean;
+            /** @description True when the caller voted dislike; like and dislike are never both true (CI-O-002). */
+            dislike?: boolean;
             credibility: ("credible" | "not_credible") | null;
         };
         /** @description Guests: stats=null, my_votes=null. Logged in but not yet voted: stats=null. allowed_actions e.g. vote, comment, add_evidence, create_bounty, favourite, report, request_review_arbitration (only for the lone dissenting reviewer of a 2:1 panel, either direction, FR-RV-8) */
@@ -1797,12 +1804,12 @@ export interface components {
             /** @enum {string} */
             via?: "plugin" | "web" | "bounty";
         };
-        /** @description like -> value like; credibility -> credible|not_credible */
+        /** @description kind like takes value like or dislike; kind credibility takes credible or not_credible. A second vote of the same kind replaces the first (like to dislike and back). */
         VoteRequest: {
             /** @enum {string} */
             kind: "like" | "credibility";
             /** @enum {string} */
-            value: "like" | "credible" | "not_credible";
+            value: "like" | "dislike" | "credible" | "not_credible";
         };
         MaterialRef: {
             id: components["schemas"]["Ulid"];

@@ -608,6 +608,7 @@ const (
 // Defines values for VoteRequestValue.
 const (
 	VoteRequestValueCredible    VoteRequestValue = "credible"
+	VoteRequestValueDislike     VoteRequestValue = "dislike"
 	VoteRequestValueLike        VoteRequestValue = "like"
 	VoteRequestValueNotCredible VoteRequestValue = "not_credible"
 )
@@ -1270,10 +1271,13 @@ type ClaimRef struct {
 
 // ClaimStats Only returned to a user who has already voted credibility (spec 8.1). participant_count is the number of people who cast any vote on the claim (a like or a credibility vote) and the like percentage is like_count divided by participant_count (CI-C-002)
 type ClaimStats struct {
-	CredibleCount    int `json:"credible_count"`
-	LikeCount        int `json:"like_count"`
-	NotCredibleCount int `json:"not_credible_count"`
-	ParticipantCount int `json:"participant_count"`
+	CredibleCount int `json:"credible_count"`
+
+	// DislikeCount Number of dislike votes. The like bar is like_count / (like_count + dislike_count), 0 % when both are 0 (CI-O-002).
+	DislikeCount     *int `json:"dislike_count,omitempty"`
+	LikeCount        int  `json:"like_count"`
+	NotCredibleCount int  `json:"not_credible_count"`
+	ParticipantCount int  `json:"participant_count"`
 }
 
 // ClaimSummary defines model for ClaimSummary.
@@ -1651,7 +1655,10 @@ type MediationRequestResponse string
 // MyVotes defines model for MyVotes.
 type MyVotes struct {
 	Credibility *MyVotesCredibility `json:"credibility"`
-	Like        bool                `json:"like"`
+
+	// Dislike True when the caller voted dislike; like and dislike are never both true (CI-O-002).
+	Dislike *bool `json:"dislike,omitempty"`
+	Like    bool  `json:"like"`
 }
 
 // MyVotesCredibility defines model for MyVotes.Credibility.
@@ -2201,7 +2208,7 @@ type VersionRequest struct {
 	Version int `json:"version"`
 }
 
-// VoteRequest like -> value like; credibility -> credible|not_credible
+// VoteRequest kind like takes value like or dislike; kind credibility takes credible or not_credible. A second vote of the same kind replaces the first (like to dislike and back).
 type VoteRequest struct {
 	Kind  VoteRequestKind  `json:"kind"`
 	Value VoteRequestValue `json:"value"`
