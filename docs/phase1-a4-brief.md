@@ -8,6 +8,9 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-24, integration): dislike (CI-O-002)
+One small PR after a2's server side is merged (the contract is merged now, so you can build against the mock first): the 喜爱度 column of the claim page gets 「喜欢」 and 「不喜欢」; pressing the one that is active removes the vote (`removeLike`), pressing the other replaces it. The like bar shows like_count ÷ (like_count + dislike_count), 0 % when both are 0, and the two numbers. When `dislike_count` is absent (older server) show the bar as today. Same telemetry trigger as like. Tests for each state.
+
 ## Update (owner, 2026-12-24): the three contract additions you waited for
 One small PR:
 1. **CI-C-005 (1)**: `SubmissionEvidence.materials` (`MaterialRef` with a 15-minute `download_url`) is in the contract: the bounty page shows the taker's uploaded files as links for the poster and the taker. Until the server sends it, the field is absent: keep showing the number of files then.
