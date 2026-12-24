@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Space, Typography } from 'antd';
-import { errorText, type Api, type UiError } from '../api/http';
+import { NETWORK_MESSAGE, errorText, type Api, type UiError } from '../api/http';
 import type { Credibility } from '../api/types';
 import type { SessionState } from '../auth/session';
 import { CREDIBILITY_LEVELS, CREDIBILITY_LABEL } from './labels';
@@ -18,8 +18,9 @@ type Mine =
  * A guest gets the login prompt (trigger `vote`, FR-AC-8) and nothing is sent. A signed-in user's current vote
  * and `allowed_actions` come from `getClaim`; the buttons are offered only when `vote` is allowed, and the creator
  * gets a note instead (a creator cannot cast a credibility vote, CI-B-003 (1)). A vote goes out with an
- * `Idempotency-Key` that is kept for the same value until it succeeds, so a retry after a lost answer is the same
- * request. All buttons are disabled from the click until the answer, and clicking the value already chosen sends
+ * `Idempotency-Key` that is kept while the user retries the same value and replaced when another value is chosen
+ * (one slot), so a retry after a lost answer is the same request and a change is never a replay. An answer that
+ * comes back after a sign-out or an account switch is dropped. All buttons are disabled from the click until the answer, and clicking the value already chosen sends
  * nothing.
  */
 export function CredibilityVote({
@@ -37,22 +38,35 @@ export function CredibilityVote({
   const [busy, setBusy] = useState<Credibility | null>(null);
   const [error, setError] = useState<UiError | null>(null);
   const inFlight = useRef(false);
-  const keys = useRef(new Map<Credibility, string>());
+  // One slot, as the website's `useIntentKey`: the key belongs to one value until that vote succeeds; another value
+  // gets a new key. A per-value store would replay an old answer: 可信 applied but answer lost → 不可信 succeeds →
+  // 可信 again with the first key returns the stored result and changes nothing (review finding 1).
+  const slot = useRef<{ value: Credibility; key: string } | null>(null);
+  // Bumped when the user or the claim changes; a late answer from before is dropped (review finding 2).
+  const epoch = useRef(0);
   const userId = auth.status === 'user' ? auth.user.id : null;
 
   useEffect(() => {
+    epoch.current += 1;
+    inFlight.current = false;
+    slot.current = null;
+    setBusy(null);
     setMine({ kind: 'unknown' });
     setError(null);
-    keys.current.clear();
     if (!userId) return;
     let live = true;
-    void api.GET('/api/v1/claims/{claim_id}', { path: { claim_id: claimId } }).then((r) => {
-      if (!live) return;
-      if (r.error) setMine({ kind: 'hidden' });
-      else if (r.data.creator.id === userId) setMine({ kind: 'creator' });
-      else if (!(r.data.allowed_actions ?? []).includes('vote')) setMine({ kind: 'hidden' });
-      else setMine({ kind: 'ok', value: r.data.my_votes?.credibility ?? null });
-    });
+    api
+      .GET('/api/v1/claims/{claim_id}', { path: { claim_id: claimId } })
+      .then((r) => {
+        if (!live) return;
+        if (r.error) setMine({ kind: 'hidden' });
+        else if (r.data.creator.id === userId) setMine({ kind: 'creator' });
+        else if (!(r.data.allowed_actions ?? []).includes('vote')) setMine({ kind: 'hidden' });
+        else setMine({ kind: 'ok', value: r.data.my_votes?.credibility ?? null });
+      })
+      .catch(() => {
+        if (live) setMine({ kind: 'hidden' });
+      });
     return () => {
       live = false;
     };
@@ -75,24 +89,30 @@ export function CredibilityVote({
     inFlight.current = true;
     setBusy(value);
     setError(null);
-    let key = keys.current.get(value);
-    if (!key) {
-      key = crypto.randomUUID();
-      keys.current.set(value, key);
-    }
-    const r = await api.POST('/api/v1/claims/{claim_id}/votes', {
-      path: { claim_id: claimId },
-      headers: { 'Idempotency-Key': key },
-      body: { kind: 'credibility', value },
-    });
+    if (slot.current?.value !== value) slot.current = { value, key: crypto.randomUUID() };
+    const sent = slot.current;
+    const at = epoch.current;
+    const r = await api
+      .POST('/api/v1/claims/{claim_id}/votes', {
+        path: { claim_id: claimId },
+        headers: { 'Idempotency-Key': sent.key },
+        body: { kind: 'credibility', value },
+      })
+      .catch(() => null);
+    // Signed out, another account, or another claim meanwhile: this answer belongs to nobody on screen now.
+    if (at !== epoch.current) return;
     inFlight.current = false;
     setBusy(null);
+    if (!r) {
+      setError({ code: 'NETWORK', message: NETWORK_MESSAGE });
+      return;
+    }
     if (r.error) {
       // LOGIN_REQUIRED: the session handler already shows the login prompt.
       if (r.error.code !== 'LOGIN_REQUIRED') setError(r.error);
       return;
     }
-    keys.current.delete(value);
+    if (slot.current === sent) slot.current = null;
     setMine({ kind: 'ok', value: r.data.credibility ?? null });
   }
 

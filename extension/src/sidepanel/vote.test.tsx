@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
+import { CredibilityVote } from './CredibilityVote';
 import {
   USER,
   claim,
@@ -11,6 +12,7 @@ import {
   json,
   lookup,
   setup,
+  tokenPair,
   type Call,
   type Handler,
 } from '../test/fakeApi';
@@ -243,5 +245,112 @@ describe('FR-PL-2 credibility vote in the side panel (CI-O-003)', () => {
     fireEvent.click(await screen.findByText(c.title));
     await screen.findAllByTestId('evidence-item');
     expect(screen.queryByTestId('credibility-vote')).toBeNull();
+  });
+
+  it('review 1: A lost on the network, then B, then A again: the second A gets a new Idempotency-Key', async () => {
+    const answers: (() => Response)[] = [
+      () => {
+        throw new TypeError('network'); // the server may have applied it; the answer is lost
+      },
+      () => json(200, { like: false, credibility: 'not_credible' }),
+      () => json(200, { like: false, credibility: 'credible' }),
+    ];
+    const t = matched(
+      {
+        [DETAIL]: (c) => json(200, detailOf(claim({ id: c.path.split('/')[4] }))),
+        [VOTE]: () => answers.shift()!(),
+      },
+      true,
+    );
+    await screen.findByText('小明');
+    const row = await voteRow();
+    await waitFor(() => expect(row.getByRole('button', { name: CREDIBLE })).toBeEnabled());
+    fireEvent.click(row.getByRole('button', { name: CREDIBLE }));
+    expect(await row.findByText('网络连接失败，请检查网络后重试')).toBeInTheDocument();
+    fireEvent.click(row.getByRole('button', { name: NOT_CREDIBLE }));
+    expect(await row.findByText('你投了：不可信')).toBeInTheDocument();
+    fireEvent.click(row.getByRole('button', { name: CREDIBLE }));
+    expect(await row.findByText('你投了：可信')).toBeInTheDocument();
+    const keys = votes(t.calls).map((c) => c.idempotencyKey);
+    expect(keys).toHaveLength(3);
+    expect(new Set(keys).size).toBe(3);
+  });
+
+  it('review 2: signing out while a vote is in flight: the late answer is dropped, the guest sees no 「你投了」', async () => {
+    let answer!: (r: Response) => void;
+    const t = matched(
+      {
+        [DETAIL]: (c) => json(200, detailOf(claim({ id: c.path.split('/')[4] }))),
+        [VOTE]: () => new Promise<Response>((r) => (answer = r)),
+        'POST /api/v1/auth/logout': () => json(204, undefined),
+      },
+      true,
+    );
+    await screen.findByText('小明');
+    const row = await voteRow();
+    await waitFor(() => expect(row.getByRole('button', { name: CREDIBLE })).toBeEnabled());
+    const partly = row.getByRole('button', { name: PARTLY });
+    fireEvent.click(partly);
+    await waitFor(() => expect(votes(t.calls)).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: /^退\s?出$/ }));
+    await screen.findByText(/^访客 /);
+    answer(json(200, { like: false, credibility: 'partly_credible' }));
+    await waitFor(() => expect(partly).toBeEnabled());
+    expect(partly).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByText(/你投了/)).toBeNull();
+  });
+
+  it('while the session is being restored the buttons are disabled and nothing is read; then the own vote is read', async () => {
+    // Rendered on its own: in the panel the lookup itself waits for the restore, so no card shows before it.
+    const c = claim();
+    const t = setup({
+      routes: { [DETAIL]: () => json(200, detailOf(c, { credibility: 'not_credible' })) },
+    });
+    const prompt = vi.fn();
+    const view = render(
+      <CredibilityVote
+        api={t.deps.api}
+        claimId={c.id}
+        auth={{ status: 'loading', user: null }}
+        onLoginPrompt={prompt}
+      />,
+    );
+    const row = await voteRow();
+    for (const b of row.getAllByRole('button')) expect(b).toBeDisabled();
+    expect(detailReads(t.calls)).toHaveLength(0);
+    view.rerender(
+      <CredibilityVote
+        api={t.deps.api}
+        claimId={c.id}
+        auth={{ status: 'user', user: USER }}
+        onLoginPrompt={prompt}
+      />,
+    );
+    await waitFor(() =>
+      expect(row.getByRole('button', { name: NOT_CREDIBLE })).toHaveAttribute('aria-pressed', 'true'),
+    );
+    expect(row.getByRole('button', { name: CREDIBLE })).toBeEnabled();
+    expect(detailReads(t.calls)).toHaveLength(1);
+    expect(prompt).not.toHaveBeenCalled();
+  });
+
+  it('a guest who signs in from the prompt gets the own vote read and can vote', async () => {
+    const t = matched(
+      {
+        'POST /api/v1/auth/login': () => json(200, tokenPair(5)),
+        [DETAIL]: (c) =>
+          json(200, detailOf(claim({ id: c.path.split('/')[4] }), { credibility: 'credible' })),
+      },
+      false,
+    );
+    const row = await voteRow();
+    expect(detailReads(t.calls)).toHaveLength(0);
+    await t.deps.session.login('a@example.com', 'pw-123456'); // gitleaks:allow
+    await screen.findByText('小明');
+    await waitFor(() =>
+      expect(row.getByRole('button', { name: CREDIBLE })).toHaveAttribute('aria-pressed', 'true'),
+    );
+    expect(detailReads(t.calls)).toHaveLength(1);
+    expect(detailReads(t.calls)[0]!.auth).toBe('Bearer at5');
   });
 });
