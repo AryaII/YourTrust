@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -154,6 +155,13 @@ type hotRow struct {
 	last                       time.Time
 }
 
+// hotRecomputeMu serialises every Recompute of the process: the minute job and the hot-score-updater consumer run in
+// one worker, and two overlapping runs could otherwise commit an older snapshot's scores, or EXEC an older top list
+// into the ZSET, after a newer run (a lost update until the next run). With one run at a time, each run reads a
+// snapshot taken after the previous run's writes, so the last write reflects the newest committed rows. Several
+// worker processes are not covered (one worker in compose; README "Hot list").
+var hotRecomputeMu sync.Mutex
+
 // Recompute runs the job over every claim (claimIDs nil, the minute job) or over the given claims only (the claims an
 // event touched, the M5 hot-score-updater). Either way the ZSET is rebuilt from the top hot.top_n of PostgreSQL. A
 // Redis failure is logged and leaves PostgreSQL updated (getHotClaims falls back to it, E35); it is not an error.
@@ -163,6 +171,8 @@ func (j *HotJob) Recompute(ctx context.Context, claimIDs []string) (HotRun, erro
 	if err != nil {
 		return run, err
 	}
+	hotRecomputeMu.Lock()
+	defer hotRecomputeMu.Unlock()
 	now := j.Clock.Now()
 	rows, scanned, err := j.read(ctx, cfg, now, claimIDs)
 	if err != nil {
