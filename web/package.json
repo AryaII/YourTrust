@@ -12,7 +12,8 @@
     "format": "prettier --write .",
     "typecheck": "tsc",
     "test": "vitest run",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "screens": "playwright test -c playwright.screens.config.ts"
   },
   "dependencies": {
     "@tanstack/react-query": "5.62.11",
