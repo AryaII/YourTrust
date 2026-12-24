@@ -64,6 +64,11 @@ func errTipAmount(lo, hi int64) *yterr.Error {
 // The tips row and the posting share one key, tip:{TipIdem}:pay. The Idempotency-Key flow already replays a repeated
 // request; if its stored response is gone (kept 7 days), the unique tips.idem_key still finds the first tip, and the
 // posting replays as a no-op, so a key never pays twice. The same key with another evidence or amount → 422.
+// That late retry answers 201 with the first tip_id but without Idempotent-Replayed, and available_after is the
+// tipper's balance now (it may differ from the first answer if points moved since); no point moves again.
+//
+// Checks run in this order: amount (400), then evidence (404/403), then balance (409). An unknown evidence with a bad
+// amount is therefore 400: the amount check needs no database read.
 func (s *Service) Tip(ctx context.Context, tx pgx.Tx, cfg TipConfig, tipperID, idemKey, evidenceID, rawAmount string) (oapi.TipResult, error) {
 	if s.Evidences == nil {
 		return oapi.TipResult{}, errNoEvidences
@@ -132,12 +137,16 @@ func (h *handlers) tipEvidence(c *gin.Context) {
 		httpx.WriteError(c, badJSON())
 		return
 	}
+	uid, key := userID(c), c.GetHeader(idempotency.HeaderKey)
+	if !idempotency.ValidKey(key) { // Handle answers the same; checked first so a keyless request reads no params
+		httpx.WriteError(c, idempotency.ErrKeyRequired)
+		return
+	}
 	cfg, err := h.svc.TipConfig(c.Request.Context()) // before the transaction (AGENTS.md §8)
 	if err != nil {
 		httpx.WriteError(c, err)
 		return
 	}
-	uid, key := userID(c), c.GetHeader(idempotency.HeaderKey)
 	h.idem.Handle(c, uid, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
 		var req map[string]json.RawMessage
 		if err := json.Unmarshal(body, &req); err != nil {

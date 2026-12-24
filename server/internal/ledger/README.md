@@ -84,7 +84,8 @@ No reputation change, no state machine, no domain event (only the `ledger.posted
 `tips.idem_key` and `ledger_txns.biz_key` are unique over all users: with the bare key, two users who sent the same key
 would collide. Three layers stop a double payment: the stored response of the key (`idempotency_keys`, 7 days), the
 unique `tips.idem_key` (after that: the retry finds the first tip and the posting replays as a no-op; another
-evidence or amount → 422 `IDEMPOTENCY_KEY_REUSED`), and the unique posting key.
+evidence or amount → 422 `IDEMPOTENCY_KEY_REUSED`), and the unique posting key. Such a late retry answers 201 with
+the first `tip_id` but without `Idempotent-Replayed`, and `available_after` is the balance at the retry.
 
 `TipTotals(ctx, q, evidenceIDs)` (in `api.go`) is the read-only Σ per evidence for `Evidence.tips_total`; module claim
 still answers 0 until it is wired through `cmd/api` (CI-A-016).
