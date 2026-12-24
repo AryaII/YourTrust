@@ -1,9 +1,12 @@
 package main
 
 import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -51,18 +54,34 @@ func TestNfrMq_DLQReplayKnowsEveryTopic(t *testing.T) {
 func TestNfrMq_EveryConsumerDeadLetters(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	require.NoError(t, err)
-	lit := regexp.MustCompile(`&kafka\.Consumer\{[^}]*\}`)
 	found := 0
+	fset := token.NewFileSet()
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
 		}
-		src, err := os.ReadFile(f)
+		file, err := parser.ParseFile(fset, f, nil, 0)
 		require.NoError(t, err)
-		for _, m := range lit.FindAllString(string(src), -1) {
+		ast.Inspect(file, func(n ast.Node) bool {
+			cl, ok := n.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			sel, ok := cl.Type.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "Consumer" || fmt.Sprint(sel.X) != "kafka" {
+				return true
+			}
 			found++
-			assert.Contains(t, m, "DLQ: d.DLQ", "%s: %s", f, m)
-		}
+			dlq := false
+			for _, e := range cl.Elts {
+				if kv, ok := e.(*ast.KeyValueExpr); ok && fmt.Sprint(kv.Key) == "DLQ" {
+					v, isSel := kv.Value.(*ast.SelectorExpr)
+					dlq = isSel && fmt.Sprint(v.X) == "d" && v.Sel.Name == "DLQ"
+				}
+			}
+			assert.True(t, dlq, "%s: a kafka.Consumer without DLQ: d.DLQ", fset.Position(cl.Pos()))
+			return true
+		})
 	}
-	assert.GreaterOrEqual(t, found, 3, "ai-task-dispatcher, ai-result-handler, es-indexer-claims")
+	assert.GreaterOrEqual(t, found, 4, "ai-task-dispatcher, ai-result-handler, es-indexer-claims, hot-score-updater")
 }

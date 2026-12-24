@@ -29,6 +29,7 @@ func runHotScoreUpdater(ctx context.Context, d Deps) error {
 	j := &claim.HotJob{Pool: d.Pool, Redis: rdb, NS: n, Clock: clk, Votes: hotVotes{}, Params: params.New(d.Pool, clk), Log: log}
 	f := kafka.NewReader(d.Cfg.KafkaBrokers, n.Topic(topicClaimEvents), n.Group(claim.GroupHotScoreUpdater))
 	defer func() { _ = f.Close() }()
-	c := &kafka.Consumer{Group: claim.GroupHotScoreUpdater, Fetcher: f, Handle: (&claim.HotUpdater{Job: j, Clock: clk, Log: log}).Handle, Log: log}
+	c := &kafka.Consumer{Group: claim.GroupHotScoreUpdater, Fetcher: f, Handle: (&claim.HotUpdater{Job: j, Clock: clk, Log: log}).Handle, Log: log,
+		DLQ: d.DLQ}
 	return c.Run(ctx)
 }
