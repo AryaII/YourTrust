@@ -20,8 +20,8 @@ func isMaterialsLocation(loc *directive) bool {
 // YT_MINIO_PUBLIC_URL, the edge, and the edge passes them to MinIO unchanged. Checked here: one `^~` location takes
 // every path of the bucket; proxy_pass has no URI part (the request line goes on as the client sent it, path and
 // query with the signature); Host is the client's Host header with its port (SigV4 signs it); GET, HEAD and PUT only;
-// 12m bodies, streamed; the per-address zone and no other; the http-level forwarding headers are all repeated; the
-// access log never writes the query string (it holds the signature). `make smoke` proves MinIO answers there.
+// 12m bodies, streamed; the per-address zone and no other; the http-level forwarding headers are all repeated; no log
+// writes the query string (it holds the signature). `make smoke` proves MinIO answers there.
 func TestNfrGw_MaterialsBucketProxied(t *testing.T) {
 	g := loadGateway(t)
 
@@ -102,7 +102,11 @@ func TestNfrGw_MaterialsBucketProxied(t *testing.T) {
 	}
 	require.Len(t, got, len(args1(g.http, "proxy_set_header")))
 
-	// the access log never writes the query string: it carries X-Amz-Signature and X-Amz-Credential
+	// the signature (X-Amz-Signature, X-Amz-Credential in the query) is never logged. The error log writes the whole
+	// request line on a rate-limit hit (warn) or an upstream failure (error): only crit is logged here, and the
+	// http-level levels stay below it. The access log writes the path, never the query string.
+	require.Equal(t, [][]string{{"/dev/stderr", "crit"}}, args1(loc, "error_log"))
+	require.Equal(t, [][]string{{"warn"}}, args1(g.http, "limit_req_log_level"))
 	formats := args1(g.http, "log_format")
 	require.NotEmpty(t, formats)
 	for _, f := range formats {

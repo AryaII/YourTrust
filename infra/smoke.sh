@@ -60,7 +60,8 @@ echo "$got429" | grep -q '"code":"RATE_LIMITED"' && pass "nginx: rate limit answ
 # materials bucket through the edge (integration finding 1): presigned links point at $GW/yt-materials/..., so MinIO
 # must answer there (an S3 XML error for this unsigned request), not the web app's index.html
 mb=$(curl -ks -w '\n%{content_type}' "$GW/yt-materials/" || true)
-if echo "$mb" | grep -q '<Error>' && echo "$mb" | grep -q '<Code>' && ! echo "$mb" | grep -qi '<html'; then
+if echo "$mb" | grep -q '<Error>' && echo "$mb" | grep -q '<Code>' && ! echo "$mb" | grep -qi '<html' \
+  && echo "$mb" | tail -n1 | grep -qi 'application/xml'; then
   pass "nginx: /yt-materials/ answered by MinIO ($(echo "$mb" | grep -o '<Code>[^<]*</Code>' | head -n1))"
 else
   fail "nginx: /yt-materials/ not answered by MinIO: $(echo "$mb" | head -c 200)"

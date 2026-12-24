@@ -42,7 +42,8 @@ type Config struct {
 	Production bool
 	// MinIOPublicURL is YT_MINIO_PUBLIC_URL: the origin (scheme, host, optional port; no path) that presigned material
 	// links are signed for, i.e. the address the browser uses (CI-B-006 (4)). With compose that is the Nginx edge, e.g.
-	// https://localhost, which proxies /yt-materials/ to MinIO unchanged. Stored without a trailing slash. Empty means
+	// https://localhost, which proxies /yt-materials/ to MinIO unchanged. Stored as the browser sends Host (lower case, no
+	// default port, no trailing slash; normalizeOrigin). Empty means
 	// "sign for MinIOEndpoint" (today's behaviour). The API server and the worker validate it with CheckMinIOPublicURL.
 	MinIOPublicURL string
 }
@@ -81,7 +82,7 @@ func load(svc string, get func(string) string) (Config, error) {
 		AIServiceToken: get("AI_SERVICE_TOKEN"),
 		MockGateway:    MockGatewayEnvs[get("YT_ENV")],
 		Production:     !MockGatewayEnvs[get("YT_ENV")],
-		MinIOPublicURL: strings.TrimSuffix(strings.TrimSpace(get("YT_MINIO_PUBLIC_URL")), "/"),
+		MinIOPublicURL: normalizeOrigin(get("YT_MINIO_PUBLIC_URL")),
 	}
 	var err error
 	if c.ShutdownTimeout, err = duration(get, "YT_SHUTDOWN_TIMEOUT", 15*time.Second); err != nil {
@@ -97,6 +98,32 @@ func load(svc string, get func(string) string) (Config, error) {
 		return c, fmt.Errorf("YT_PG_DSN is required")
 	}
 	return c, nil
+}
+
+// normalizeOrigin writes an origin the way a browser sends it in the Host header, which SigV4 signs: scheme and host
+// in lower case, no default port (:443 for https, :80 for http), no trailing slash. Anything it cannot read as an
+// http(s) origin comes back trimmed only, for CheckMinIOPublicURL to refuse.
+func normalizeOrigin(v string) string {
+	v = strings.TrimSuffix(strings.TrimSpace(v), "/")
+	u, err := url.Parse(v)
+	if err != nil {
+		return v
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Opaque != "" || u.User != nil || u.Path != "" ||
+		u.RawQuery != "" || u.ForceQuery || strings.Contains(v, "#") {
+		return v
+	}
+	host, port := strings.ToLower(u.Hostname()), u.Port()
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]" // IPv6 literal
+	}
+	if port != "" && !(scheme == "https" && port == "443") && !(scheme == "http" && port == "80") {
+		host += ":" + port
+	} else if port == "" && strings.HasSuffix(u.Host, ":") {
+		host += ":" // keep the empty port for CheckMinIOPublicURL to refuse
+	}
+	return scheme + "://" + host
 }
 
 // CheckMinIOPublicURL validates YT_MINIO_PUBLIC_URL. The API server and the worker call it before they start; Load

@@ -99,6 +99,10 @@ func TestNfrGw_MinIOPublicURL(t *testing.T) {
 		"https://localhost": "https://localhost", "https://localhost/": "https://localhost",
 		" https://localhost:8443 ": "https://localhost:8443", "https://files.example.com": "https://files.example.com",
 		"https://[::1]:8443": "https://[::1]:8443",
+		// as the browser sends Host (SigV4 signs it): lower case, no default port (review finding 3)
+		"https://LocalHost": "https://localhost", "HTTPS://localhost": "https://localhost",
+		"https://localhost:443": "https://localhost", "https://localhost:443/": "https://localhost",
+		"https://localhost:80": "https://localhost:80", "https://[::1]:443": "https://[::1]",
 	}
 	for in, want := range ok {
 		for _, e := range []string{"dev", "prod"} {
@@ -111,6 +115,11 @@ func TestNfrGw_MinIOPublicURL(t *testing.T) {
 	// http only outside production
 	_, _, err := check("dev", "http://localhost:9000")
 	require.NoError(t, err)
+	for in, want := range map[string]string{"http://localhost:80": "http://localhost", "http://localhost:443": "http://localhost:443"} {
+		c, _, err := check("dev", in)
+		require.NoError(t, err, in)
+		require.Equal(t, want, c.MinIOPublicURL, in)
+	}
 	_, _, err = check("prod", "http://localhost:9000")
 	require.ErrorContains(t, err, "https")
 
