@@ -48,7 +48,8 @@ type Service struct {
 	Clock         clock.Clock
 	Out           outbox.Writer
 	GatewaySecret []byte
-	PayURL        string // base of TopupOrder.pay_url; "/<order id>" is appended
+	PayURL        string    // base of TopupOrder.pay_url; "/<order id>" is appended
+	Evidences     Evidences // author of a tipped evidence (module claim's table, passed in by cmd/api)
 }
 
 // TopupConfig is the snapshot of config_params that one top-up order uses.
@@ -345,6 +346,8 @@ func Describe(bizKey string) string {
 		return "悬赏结算"
 	case "bounty:refund":
 		return "悬赏退款"
+	case "tip:pay":
+		return "证据打赏"
 	case "bounty:hold_release":
 		return "补偿保证金解冻"
 	}

@@ -67,7 +67,7 @@ func buildHarness(t *testing.T, withRedis bool, maxConns int32) *harness {
 	log := logging.NewTo(io.Discard, "api-server", "error")
 	d := Deps{
 		Pool: pool, Redis: rdb, NS: n, Clock: clk, Gates: authtest.Gates(&authtest.Accounts{}), Log: log,
-		GatewaySecret: testGatewaySecret, PayURL: "/mock-gateway/topup", MockGateway: true,
+		GatewaySecret: testGatewaySecret, PayURL: "/mock-gateway/topup", MockGateway: true, Evidences: testEvidences{},
 	}
 	e := httpx.NewEngine(log)
 	httpx.Mount(e, []httpx.Module{Module(d)})

@@ -25,7 +25,8 @@ type Deps struct {
 	Log           *slog.Logger
 	GatewaySecret []byte
 	PayURL        string
-	MockGateway   bool // serve the mock payment page (config.MockGateway: YT_ENV dev or ci only, fail closed)
+	MockGateway   bool      // serve the mock payment page (config.MockGateway: YT_ENV dev or ci only, fail closed)
+	Evidences     Evidences // tipEvidence: author of an evidence (module claim's table; cmd/api passes the adapter)
 }
 
 // NewService builds the top-up/wallet service from deps (also used by the worker's timeout scan).
@@ -33,7 +34,7 @@ func NewService(d Deps) *Service {
 	return &Service{
 		Pool: d.Pool, Poster: NewPoster(d.Clock, outbox.ProducerServer), Params: params.New(d.Pool, d.Clock),
 		Clock: d.Clock, Out: outbox.Writer{Producer: outbox.ProducerServer, Clock: d.Clock},
-		GatewaySecret: d.GatewaySecret, PayURL: d.PayURL,
+		GatewaySecret: d.GatewaySecret, PayURL: d.PayURL, Evidences: d.Evidences,
 	}
 }
 

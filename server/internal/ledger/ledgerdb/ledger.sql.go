@@ -72,6 +72,29 @@ func (q *Queries) EnsureUserAccount(ctx context.Context, arg EnsureUserAccountPa
 	return err
 }
 
+const getTipByIdemKey = `-- name: GetTipByIdemKey :one
+SELECT id, evidence_id, from_user, amount FROM tips WHERE idem_key = $1
+`
+
+type GetTipByIdemKeyRow struct {
+	ID         string
+	EvidenceID string
+	FromUser   string
+	Amount     int64
+}
+
+func (q *Queries) GetTipByIdemKey(ctx context.Context, idemKey string) (GetTipByIdemKeyRow, error) {
+	row := q.db.QueryRow(ctx, getTipByIdemKey, idemKey)
+	var i GetTipByIdemKeyRow
+	err := row.Scan(
+		&i.ID,
+		&i.EvidenceID,
+		&i.FromUser,
+		&i.Amount,
+	)
+	return i, err
+}
+
 const getTopupOrder = `-- name: GetTopupOrder :one
 SELECT id, user_id, amount_cny, points, status, gateway_ref, expires_at, paid_at, txn_id
 FROM topup_orders WHERE id = $1
@@ -155,6 +178,36 @@ func (q *Queries) InsertEntry(ctx context.Context, arg InsertEntryParams) error 
 		arg.RefID,
 	)
 	return err
+}
+
+const insertTip = `-- name: InsertTip :one
+INSERT INTO tips (id, evidence_id, from_user, amount, idem_key)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (idem_key) DO NOTHING
+RETURNING id
+`
+
+type InsertTipParams struct {
+	ID         string
+	EvidenceID string
+	FromUser   string
+	Amount     int64
+	IdemKey    string
+}
+
+// P-TIP (FR-CL-6). idem_key is unique: a second insert of the same key returns no row and the caller reads the
+// first tip. The trigger trg_tips_not_self refuses a tip on the tipper's own evidence (check_violation).
+func (q *Queries) InsertTip(ctx context.Context, arg InsertTipParams) (string, error) {
+	row := q.db.QueryRow(ctx, insertTip,
+		arg.ID,
+		arg.EvidenceID,
+		arg.FromUser,
+		arg.Amount,
+		arg.IdemKey,
+	)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const insertTopupOrder = `-- name: InsertTopupOrder :one
@@ -469,6 +522,38 @@ func (q *Queries) ResolveAccounts(ctx context.Context, userIds []string) ([]Reso
 	return items, nil
 }
 
+const tipTotals = `-- name: TipTotals :many
+SELECT evidence_id, SUM(amount)::bigint AS total FROM tips
+WHERE evidence_id = ANY($1::bpchar[])
+GROUP BY evidence_id
+`
+
+type TipTotalsRow struct {
+	EvidenceID string
+	Total      int64
+}
+
+// Σ tips per evidence (Evidence.tips_total); evidences without a tip are absent.
+func (q *Queries) TipTotals(ctx context.Context, evidenceIds []string) ([]TipTotalsRow, error) {
+	rows, err := q.db.Query(ctx, tipTotals, evidenceIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TipTotalsRow
+	for rows.Next() {
+		var i TipTotalsRow
+		if err := rows.Scan(&i.EvidenceID, &i.Total); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const txnEntries = `-- name: TxnEntries :many
 SELECT a.owner_id, a.kind, e.direction, e.amount
 FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id
@@ -505,6 +590,18 @@ func (q *Queries) TxnEntries(ctx context.Context, txnID string) ([]TxnEntriesRow
 		return nil, err
 	}
 	return items, nil
+}
+
+const userAvailable = `-- name: UserAvailable :one
+SELECT COALESCE((SELECT balance FROM ledger_accounts
+                 WHERE owner_type = 'user' AND owner_id = $1 AND kind = 'available'), 0)::bigint AS balance
+`
+
+func (q *Queries) UserAvailable(ctx context.Context, ownerID *string) (int64, error) {
+	row := q.db.QueryRow(ctx, userAvailable, ownerID)
+	var balance int64
+	err := row.Scan(&balance)
+	return balance, err
 }
 
 const userBalances = `-- name: UserBalances :many

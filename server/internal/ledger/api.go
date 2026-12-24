@@ -5,9 +5,13 @@ package ledger
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/AryaII/yourtrust/server/internal/ledger/ledgerdb"
 
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
@@ -108,9 +112,60 @@ const (
 const (
 	BizTopup  = "topup"
 	BizBounty = "bounty"
+	BizTip    = "tip"
 	RefTopup  = "topup_order"
 	RefBounty = "bounty"
+	RefTip    = "tip"
 )
+
+// TipPosting is P-TIP (FR-CL-6): tipper.available → author.available (amount). No reputation effect. Key
+// tip:{idem}:pay, where idem is the tips.idem_key of the tip (TipIdem); the ref is the tips row.
+func TipPosting(tipID, idem, tipperID, authorID string, amount int64) Posting {
+	return Posting{
+		Key: BizTip + ":" + idem + ":pay", BizType: BizTip, RefType: RefTip, RefID: tipID,
+		Legs: []Leg{{From: UserAvailable(tipperID), To: UserAvailable(authorID), Amount: amount}},
+	}
+}
+
+// TipIdem is the {idem} of a tip: the tipper's id and the request's Idempotency-Key, joined by '.'. An
+// Idempotency-Key is scoped to its user (docs/conventions.md §6) but tips.idem_key is unique over all users, so two
+// users who send the same key never collide (CI-A-016). Neither part contains ':' or '.' (a ULID; [A-Za-z0-9_-]),
+// so the posting key keeps its three ':'-separated parts.
+func TipIdem(tipperID, idempotencyKey string) string { return tipperID + "." + idempotencyKey }
+
+// ErrEvidenceNotFound is returned by Evidences when the id names no evidence.
+var ErrEvidenceNotFound = errors.New("evidence not found")
+
+// Evidences reads the evidence a tip is for. The evidences table belongs to module claim (B); cmd/api passes the
+// implementation in. It runs on the caller's transaction, so it never takes a second pool connection (AGENTS.md §8).
+type Evidences interface {
+	// Author returns the author id of the evidence; an unknown id → ErrEvidenceNotFound.
+	Author(ctx context.Context, tx pgx.Tx, evidenceID string) (string, error)
+}
+
+// DBTX is what TipTotals reads with: a pool, a connection or the caller's transaction.
+type DBTX interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+// TipTotals returns Σ tip amounts per evidence id (Evidence.tips_total) in one query on q; an evidence without a tip
+// is absent from the map (its total is 0). Read-only, for module claim's evidence list (through cmd/api, CI-A-016).
+func TipTotals(ctx context.Context, q DBTX, evidenceIDs []string) (map[string]int64, error) {
+	out := make(map[string]int64, len(evidenceIDs))
+	if len(evidenceIDs) == 0 {
+		return out, nil
+	}
+	rows, err := ledgerdb.New(q).TipTotals(ctx, evidenceIDs)
+	if err != nil {
+		return nil, fmt.Errorf("tip totals: %w", err)
+	}
+	for _, r := range rows {
+		out[r.EvidenceID] = r.Total
+	}
+	return out, nil
+}
 
 // TopupPosting is P-TOPUP: source → user.available (points). Key topup:{order}:credit.
 func TopupPosting(orderID, userID string, points int64) Posting {
