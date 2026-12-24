@@ -56,7 +56,7 @@ Generated from `db/migrations/0001_init.up.sql` + `0002_seed_config.up.sql` afte
 | `telemetry_events` | P1 | B 内容与社区 | 11 | 埋点明细，按日分区，保留 90 天 |
 | `ticket_logs` | P1 | B 内容与社区 | 8 | 工单操作日志，只追加 |
 | `tickets` | P1 | B 内容与社区 | 18 | 后台工单（举报、申诉、咨询、认证、仲裁申请）；领取用 version 乐观锁 |
-| `tips` | P1 | B 内容与社区 | 7 | 打赏证据，idem_key 唯一 |
+| `tips` | P1 | A 账本与悬赏 | 7 | 打赏证据，idem_key 唯一 |
 | `topup_orders` | P0 | A 账本与悬赏 | 11 | 模拟充值订单，30 分钟未回调关闭 |
 | `user_domain_reputation` | P0 | B 内容与社区 | 7 | 用户按领域的信誉分（由 reputation_events 累加得到） |
 | `user_settings` | P2 | B 内容与社区 | 7 | 插件隐私设置（FR-PL-4） |
