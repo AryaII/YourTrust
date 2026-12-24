@@ -184,7 +184,7 @@ const web: ScreenCase[] = [
       'GET /api/v1/claims': { body: page([]) },
       'POST /api/v1/claims/lookup': { body: noneLookup() },
     },
-    ready: '发起核实',
+    ready: '网址（可选）',
   },
   {
     file: 'web-bounties',
@@ -220,7 +220,7 @@ const web: ScreenCase[] = [
       [`GET /api/v1/claims/${CLAIM_ID}`]: { body: detail({ allowed_actions: ALL_CLAIM_ACTIONS }) },
       'GET /api/v1/claims': { body: page(HOT.slice(0, 3)) },
     },
-    ready: '发布悬赏',
+    ready: '验收标准',
   },
   {
     file: 'web-bounty-visitor-open',
@@ -312,9 +312,9 @@ const web: ScreenCase[] = [
     path: '/wallet/topup',
     signedIn: true,
     routes: { 'GET /api/v1/wallet': { body: WALLET } },
-    ready: '充值',
+    ready: '其他金额',
   },
-  { file: 'web-login', app: 'web', path: '/login', routes: {}, ready: '登录' },
+  { file: 'web-login', app: 'web', path: '/login', routes: {}, ready: '邮箱或手机号' },
   { file: 'web-register', app: 'web', path: '/register', routes: {}, ready: '注册' },
   { file: 'web-login-prompt', app: 'web', path: '/wallet', routes: {}, ready: '完整功能请登录' },
   { file: 'web-not-found', app: 'web', path: '/no-such-page', routes: {}, ready: '页面不存在' },
@@ -377,6 +377,13 @@ const ext: ScreenCase[] = [
       'GET /api/v1/settings': { body: SETTINGS },
     },
     ready: '你觉得它是真的吗？',
+    // The row shows while the session restores, buttons disabled: wait for an enabled 可信, then for the evidence.
+    act: (p) =>
+      p
+        .locator('button:not([disabled])', { hasText: /^可\s?信$/ })
+        .first()
+        .waitFor(),
+    afterReady: '营养师小李',
   },
   {
     file: 'ext-related',

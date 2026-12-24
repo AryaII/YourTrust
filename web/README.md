@@ -203,7 +203,10 @@ serves it (Prism answers 404).
 `web-*` at 1280 px wide, `ext-*` (side panel) at 400 px, full page, clock fixed at 2026-12-24 10:00 Beijing time,
 guest id 「fedcba」. The API is answered in the browser by `page.route` from the case's routes (`screens/router.ts`);
 the side panel gets a `chrome.*` stub (`screens/chromeStub.ts`: storage in memory, one fixed tab and page). A call
-without a fixture fails the case and is named. Needs `npx playwright install chromium` once; not in CI yet.
+without a fixture fails the case (before its picture is written) and is named. Needs
+`npx playwright install --with-deps chromium` once (on Linux `--with-deps` also installs the CJK fonts; without them
+Chinese shows as boxes); not in CI yet. Fonts render differently per OS: take the committed pictures on one kind of
+host, so a diff shows a page change and not a font change.
 
 Checked without a browser (`npm test`): the router and the stub (`screens/screens.test.ts`), every website case drawn
 in jsdom from its own routes with its ready text and no missing fixture (`screens/cases.test.tsx`), and the stub

@@ -35,7 +35,7 @@ async function mockApi(page: Page, c: ScreenCase, missing: string[]) {
       const req = route.request();
       const url = new URL(req.url());
       const origin = (await req.headerValue('origin')) ?? '*';
-      // The side panel calls the gateway origin (cross-origin), so the answers carry CORS headers.
+      // The side panel calls its API origin (VITE_API_BASE_URL, cross-origin), so the answers carry CORS headers.
       const cors = {
         'Access-Control-Allow-Origin': origin,
         'Access-Control-Allow-Credentials': 'true',
@@ -43,6 +43,7 @@ async function mockApi(page: Page, c: ScreenCase, missing: string[]) {
         'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
         'Access-Control-Expose-Headers': 'Retry-After',
       };
+      // Playwright answers the CORS preflight of a routed page itself; this is only a fallback.
       if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
       let body: unknown;
       try {
@@ -108,13 +109,13 @@ for (const c of CASES) {
     if (c.afterReady) await expect(page.getByText(c.afterReady).first()).toBeVisible();
     await page.waitForLoadState('networkidle');
     await page.evaluate(() => document.fonts.ready);
+    // A call without a fixture is drawn as 「内容不存在」: name it, and keep the last good picture.
+    expect(missing, `API calls without a fixture in ${c.file}`).toEqual([]);
     await page.screenshot({
       path: resolve(OUT, `${c.file}.png`),
       fullPage: true,
       animations: 'disabled',
       caret: 'hide',
     });
-    // A call without a fixture is drawn as 「内容不存在」: name it, so the case can be completed.
-    expect(missing, `API calls without a fixture in ${c.file}`).toEqual([]);
   });
 }

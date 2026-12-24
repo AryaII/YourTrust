@@ -18,6 +18,8 @@ node_modules/
 dist/
 build/
 coverage/
+test-results/
+playwright-report/
 bin/
 __pycache__/
 *.pyc

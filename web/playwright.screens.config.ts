@@ -4,7 +4,7 @@ import { defineConfig, devices } from '@playwright/test';
  * Screenshots for the owner's comparison with the design prototype (docs/prototype): `npm run screens` here, or
  * `make screens` at the root. Builds the website and the side panel, serves both with `vite preview`, answers the API
  * from screens/cases.ts and writes docs/screens/<case>.png. Needs a Playwright Chromium
- * (`npx playwright install chromium`); not part of CI yet.
+ * (`npx playwright install --with-deps chromium`); not part of CI yet.
  *
  * Viewports: the website at 1280 px (the prototype's page width), the side panel at 400 px (`Main.dc.html`).
  * Pictures are full-page, so the height grows with the content.
