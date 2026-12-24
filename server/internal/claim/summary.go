@@ -20,10 +20,13 @@ package claim
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"net/http"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -67,6 +70,8 @@ const (
 	SummaryMaxChars = 2000
 	// SummaryModelMaxChars is maxLength of model in ai.summary_completed (characters).
 	SummaryModelMaxChars = 64
+	// SummaryMaxReferences is maxItems of references in ai.summary_completed, and the largest n (CI-C-008 (9)).
+	SummaryMaxReferences = 20
 )
 
 // error_code values this server writes itself on a failed row. ai-service's codes are upper case too (CI-D-001 (3));
@@ -133,15 +138,17 @@ type summaryRow struct {
 	ErrorCode     *string
 	RequestedAt   time.Time
 	FinishedAt    *time.Time
+	Refs          []byte // ai_summary_tasks.refs: jsonb array of SummaryReference, '[]' when none
 }
 
 // latestSummaryTask returns the row that decides a read of (claimID, hash): the one that has not failed if there is
 // one (at most one, uq_ai_summary_tasks_live), else the latest failed one. ok is false when no task was ever sent.
 func latestSummaryTask(ctx context.Context, q claimdb.DBTX, claimID, hash string) (r summaryRow, ok bool, err error) {
-	err = q.QueryRow(ctx, `SELECT task_id, status, summary, model, evidence_count, error_code, requested_at, finished_at
-		FROM ai_summary_tasks WHERE claim_id = $1 AND evidence_hash = $2
+	err = q.QueryRow(ctx, `SELECT task_id, status, summary, model, evidence_count, error_code, requested_at, finished_at,
+		refs FROM ai_summary_tasks WHERE claim_id = $1 AND evidence_hash = $2
 		ORDER BY (status <> 'failed') DESC, requested_at DESC, task_id DESC LIMIT 1`, claimID, hash).
-		Scan(&r.TaskID, &r.Status, &r.Summary, &r.Model, &r.EvidenceCount, &r.ErrorCode, &r.RequestedAt, &r.FinishedAt)
+		Scan(&r.TaskID, &r.Status, &r.Summary, &r.Model, &r.EvidenceCount, &r.ErrorCode, &r.RequestedAt, &r.FinishedAt,
+			&r.Refs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return r, false, nil
 	}
@@ -197,8 +204,12 @@ func (s *Service) AiSummary(ctx context.Context, v Viewer, claimID string) (oapi
 		return out, err
 	}
 	if ok && row.Status == taskDone {
+		refs, err := apiReferences(row.Refs)
+		if err != nil {
+			return out, err
+		}
 		return oapi.AiSummary{ClaimId: claimID, Summary: deref(row.Summary), Model: deref(row.Model),
-			EvidenceCount: int(deref(row.EvidenceCount)), GeneratedAt: deref(row.FinishedAt).UTC()}, nil
+			EvidenceCount: int(deref(row.EvidenceCount)), GeneratedAt: deref(row.FinishedAt).UTC(), References: refs}, nil
 	}
 	if wait := waitFor(row, ok, s.Clock.Now()); wait > 0 {
 		return out, summaryUnavailable(wait)
@@ -208,6 +219,31 @@ func (s *Service) AiSummary(ctx context.Context, v Viewer, claimID string) (oapi
 		return out, err
 	}
 	return out, summaryUnavailable(wait)
+}
+
+// apiReference is the item type of oapi.AiSummary.References (an anonymous struct in the generated code).
+type apiReference = struct {
+	EvidenceId oapi.Ulid `json:"evidence_id"` //nolint:revive // the generated type's field name, so the types are identical
+	N          int       `json:"n"`
+}
+
+// apiReferences turns the stored refs into AiSummary.references: nil, so the field is omitted, when there are none
+// (every summary stored before migration 0010 has refs = '[]').
+func apiReferences(raw []byte) (*[]apiReference, error) {
+	var stored []SummaryReference
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			return nil, fmt.Errorf("ai_summary_tasks refs: %w", err)
+		}
+	}
+	if len(stored) == 0 {
+		return nil, nil
+	}
+	out := make([]apiReference, 0, len(stored))
+	for _, r := range stored {
+		out = append(out, apiReference{EvidenceId: r.EvidenceID, N: r.N})
+	}
+	return &out, nil
 }
 
 // waitFor decides a read whose row (ok: one exists) is not done: > 0 is the Retry-After of a 503 without a new
@@ -303,6 +339,16 @@ type SummaryCompleted struct {
 	Model        string `json:"model"`
 	TokensIn     int64  `json:"tokens_in"`
 	TokensOut    int64  `json:"tokens_out"`
+	// References is optional (CI-C-008 (9)): absent means the summary has no markers. Not trusted: Completed keeps only
+	// the entries that point to an active evidence item of the claim (CheckReferences).
+	References []SummaryReference `json:"references,omitempty"`
+}
+
+// SummaryReference is one entry of references: the marker [N] in the summary points to evidence EvidenceID. The same
+// shape is stored in ai_summary_tasks.refs.
+type SummaryReference struct {
+	N          int    `json:"n"`
+	EvidenceID string `json:"evidence_id"`
 }
 
 // ErrInvalidResult is returned for a result payload that fails its schema; it can never be applied.
@@ -319,8 +365,60 @@ func (p SummaryCompleted) Validate() error {
 		return fmt.Errorf("%w: not UTF-8", ErrInvalidResult)
 	case p.TokensIn < 0, p.TokensOut < 0, p.TokensIn > math.MaxInt32, p.TokensOut > math.MaxInt32:
 		return fmt.Errorf("%w: tokens out of range", ErrInvalidResult)
+	case len(p.References) > SummaryMaxReferences:
+		return fmt.Errorf("%w: too many references", ErrInvalidResult)
+	}
+	for _, r := range p.References {
+		if r.N < 1 || r.N > SummaryMaxReferences || !ids.ValidULID(r.EvidenceID) {
+			return fmt.Errorf("%w: reference n or evidence_id", ErrInvalidResult)
+		}
 	}
 	return nil
+}
+
+// summaryMarker is a marker in the summary text: every [digits] counts, as in ai-service's check and on the web page.
+var summaryMarker = regexp.MustCompile(`\[(\d+)\]`)
+
+// CheckReferences returns summary and refs as they may be stored and served (CI-C-008 (9)): every marker [n] left in
+// the text has exactly one entry with the same n, and every entry points to an evidence id in active and has its
+// marker in the text. Dropped are the entries whose evidence is not in active (another claim's, folded, unknown), the
+// entries of an n that two entries give to different evidence (ambiguous), and the entries whose marker is not in the
+// text. The markers without a kept entry are removed from the text, and so is a marker not written as the plain
+// number ([01]). The numbers are not changed: a gap such as [1] [3] stays. The result is ordered by n.
+func CheckReferences(summary string, refs []SummaryReference, active map[string]bool) (string, []SummaryReference) {
+	byN := map[int]string{}
+	ambiguous := map[int]bool{}
+	for _, r := range refs {
+		if !active[r.EvidenceID] {
+			continue
+		}
+		if id, ok := byN[r.N]; ok && id != r.EvidenceID {
+			ambiguous[r.N] = true
+		}
+		byN[r.N] = r.EvidenceID
+	}
+	for n := range ambiguous {
+		delete(byN, n)
+	}
+	used := map[int]bool{}
+	text := summaryMarker.ReplaceAllStringFunc(summary, func(m string) string {
+		digits := m[1 : len(m)-1]
+		n, err := strconv.Atoi(digits)
+		if err != nil || strconv.Itoa(n) != digits {
+			return ""
+		}
+		if _, ok := byN[n]; !ok {
+			return ""
+		}
+		used[n] = true
+		return m
+	})
+	kept := make([]SummaryReference, 0, len(used))
+	for n := range used {
+		kept = append(kept, SummaryReference{N: n, EvidenceID: byN[n]})
+	}
+	slices.SortFunc(kept, func(a, b SummaryReference) int { return a.N - b.N })
+	return text, kept
 }
 
 // ValidateFailure checks the fields of an ai.task_failed payload that SummaryResults.Failed stores.
@@ -425,6 +523,25 @@ func (r *SummaryResults) Completed(ctx context.Context, tx pgx.Tx, p SummaryComp
 		}
 		return ResultStale, nil
 	}
+	// CI-C-008 (9): the references are checked against the claim's active evidence in PostgreSQL (the snapshot just read
+	// on tx, whose hash is the task's), never trusted from the event.
+	active := make(map[string]bool, len(snap.Items))
+	for _, it := range snap.Items {
+		active[it.EvidenceID] = true
+	}
+	text, refs := CheckReferences(p.Summary, p.References, active)
+	if strings.TrimSpace(text) == "" {
+		// Nothing but markers, all dropped: nothing to serve, the same end as an empty summary (CI-B-014).
+		if _, err := tx.Exec(ctx, `UPDATE ai_summary_tasks SET status = 'failed', error_code = $2, finished_at = $3,
+			tokens_in = $4, tokens_out = $5 WHERE task_id = $1`, p.TaskID, CodeEmptySummary, now, p.TokensIn, p.TokensOut); err != nil {
+			return "", fmt.Errorf("ai_summary_tasks empty: %w", err)
+		}
+		return ResultFailed, nil
+	}
+	refsJSON, err := json.Marshal(refs)
+	if err != nil {
+		return "", fmt.Errorf("ai_summary_tasks refs: %w", err)
+	}
 	if t.Status == taskFailed { // timed out: the live task of this hash, if any, is another one
 		var done bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ai_summary_tasks
@@ -441,8 +558,8 @@ func (r *SummaryResults) Completed(ctx context.Context, tx pgx.Tx, p SummaryComp
 		}
 	}
 	if _, err := tx.Exec(ctx, `UPDATE ai_summary_tasks SET status = 'done', summary = $2, model = $3, evidence_count = $4,
-		tokens_in = $5, tokens_out = $6, error_code = NULL, finished_at = $7 WHERE task_id = $1`,
-		p.TaskID, p.Summary, p.Model, len(snap.Items), p.TokensIn, p.TokensOut, now); err != nil {
+		tokens_in = $5, tokens_out = $6, error_code = NULL, finished_at = $7, refs = $8 WHERE task_id = $1`,
+		p.TaskID, text, p.Model, len(snap.Items), p.TokensIn, p.TokensOut, now, string(refsJSON)); err != nil {
 		return "", fmt.Errorf("ai_summary_tasks done: %w", err)
 	}
 	return ResultApplied, nil

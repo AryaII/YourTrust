@@ -297,6 +297,17 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
     (CI-D-001 (5)). A database error is retried by the consumer (offset not committed); a payload that fails its
     schema is Permanent (logged, committed). Results the job has no route for yet (verify, screen) are logged at
     WARN and committed, with no `processed_events` row.
+  - *References* (CI-C-008 (9), migration 0010 `ai_summary_tasks.refs`). `ai.summary_completed.references` is
+    optional and not trusted. `Completed` checks it with `CheckReferences` against the active evidence of the claim
+    read on its own transaction (the snapshot whose hash is the task's): kept are entries whose `evidence_id` is an
+    active item of this claim and whose marker `[n]` is in the text. Dropped: another claim's or a folded or unknown
+    id, an `n` that two entries give to different items (ambiguous), an entry without a marker. Every marker `[digits]`
+    without a kept entry is removed from the stored text (also `[01]`, not the plain number), so every marker served
+    has exactly one entry. Numbers are not renumbered (a gap stays; a3 already renumbers before sending). Text that is
+    blank after this ends the task as `INVALID_OUTPUT`, as an empty summary does. A payload whose `references` fails
+    the schema (null, more than 20, `n` outside 1–20, extra key, bad id) is Permanent. `getAiSummary` returns
+    `references` ordered by `n`, omitted when empty; a summary stored before this change has `refs = '[]'` and is
+    served as before.
   - *No Redis*: nothing of the summary is in Redis. A Redis read cache in front of the table was allowed (owner,
     CI-B-013) but not built: a read already computes the snapshot hash in PostgreSQL, and the extra indexed query is
     cheap. If one is added, the rule is: key by (claim, hash), cache only `done` rows (they never change), never
@@ -371,7 +382,11 @@ newer result at once on a pool of 2, 5 rounds: exactly one stored), `TaskFailed`
 seconds left, no new request during the wait, one after it, new evidence asks at once), `E57_NoRedisNeeded` (no Redis
 and a dead Redis: requested, stored and served), `ReaderAndLateResult` (12 readers and a late result at once on a
 pool of 2, 5 rounds: no 500, one live row, served), `FailureSeenAfterLock` (a failure committed before the lock keeps
-its wait), `EmptySummary` (empty and blank → `INVALID_OUTPUT`, 503). `cmd/worker`: `TestFR_PL_3_Result*` (routing, other tasks skipped and
+its wait), `EmptySummary` (empty and blank → `INVALID_OUTPUT`, 503), `References` (CI-C-008 (9): all valid; another
+claim's id; a folded item; a marker without an entry; no `references`; a summary stored before 0010; markers only →
+`INVALID_OUTPUT`), unit `TestFR_PL_3_CheckReferences`, `ReferencesSchema`, `ReferencesServed`. `cmd/worker`:
+`TestFR_PL_3_ResultReferencesDecoded`, `TestFR_PL_3_ResultHandlerReferences_Integration` (event JSON with references
+through the real job, stored and served), and: `TestFR_PL_3_Result*` (routing, other tasks skipped and
 not marked, malformed messages Permanent before any transaction including missing required keys, database errors
 retried and not marked, no summary text in logs, dedupe by `event_id`, empty `error_code`),
 `TestFR_PL_3_ResultHandlerHandledTwice_Integration` (handler called twice directly, no Kafka: one `processed_events`
