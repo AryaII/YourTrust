@@ -301,7 +301,8 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
     optional and not trusted. `Completed` checks it with `CheckReferences` against the active evidence of the claim
     read on its own transaction (the snapshot whose hash is the task's): kept are entries whose `evidence_id` is an
     active item of this claim and whose marker `[n]` is in the text. Dropped: another claim's or a folded or unknown
-    id, an `n` that two entries give to different items (ambiguous), an entry without a marker. Every marker `[digits]`
+    id, an `n` that two entries give to different items (ambiguous, decided before the active filter, so the marker is never linked to the
+    other item), an entry without a marker. Every marker `[digits]`
     without a kept entry is removed from the stored text (also `[01]`, not the plain number), so every marker served
     has exactly one entry. Numbers are not renumbered (a gap stays; a3 already renumbers before sending). Text that is
     blank after this ends the task as `INVALID_OUTPUT`, as an empty summary does. A payload whose `references` fails

@@ -127,7 +127,7 @@ func TestFR_PL_3_CheckReferences(t *testing.T) {
 		"one item twice":       {"[1][2]", "[1][2]", refs{ref(1, a), ref(2, a)}, refs{ref(1, a), ref(2, a)}},
 		"same entry twice":     {"[1]", "[1]", refs{ref(1, a), ref(1, a)}, refs{ref(1, a)}},
 		"one n, two items":     {"[1]和[2]", "和[2]", refs{ref(1, a), ref(1, b), ref(2, b)}, refs{ref(2, b)}},
-		"one n, inactive twin": {"[1]", "[1]", refs{ref(1, other), ref(1, a)}, refs{ref(1, a)}},
+		"one n, inactive twin": {"[1]和[2]", "和[2]", refs{ref(1, other), ref(1, a), ref(2, b)}, refs{ref(2, b)}},
 		"not a plain number":   {"[01] 和 [1]", " 和 [1]", refs{ref(1, a)}, refs{ref(1, a)}},
 		"huge number":          {"[99999999999999999999999]x", "x", nil, refs{}},
 		"marker used twice":    {"[1]，又见[1]", "[1]，又见[1]", refs{ref(1, a)}, refs{ref(1, a)}},

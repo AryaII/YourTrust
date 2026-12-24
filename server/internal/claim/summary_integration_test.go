@@ -629,9 +629,13 @@ func TestFR_PL_3_References_Integration(t *testing.T) {
 		var stored string
 		require.NoError(t, h.pool.QueryRow(ctx, `SELECT refs::text FROM ai_summary_tasks WHERE task_id = $1`,
 			task["task_id"]).Scan(&stored))
-		if exp.refs == nil {
-			require.Equal(t, "[]", stored, name)
+		wantStored := "[]"
+		if exp.refs != nil {
+			raw, err := json.Marshal(exp.refs)
+			require.NoError(t, err)
+			wantStored = string(raw)
 		}
+		require.JSONEq(t, wantStored, stored, name+": stored as [{n, evidence_id}] ordered by n")
 	}
 
 	t.Run("stored before migration 0010", func(t *testing.T) {

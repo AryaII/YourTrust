@@ -382,23 +382,24 @@ var summaryMarker = regexp.MustCompile(`\[(\d+)\]`)
 // CheckReferences returns summary and refs as they may be stored and served (CI-C-008 (9)): every marker [n] left in
 // the text has exactly one entry with the same n, and every entry points to an evidence id in active and has its
 // marker in the text. Dropped are the entries whose evidence is not in active (another claim's, folded, unknown), the
-// entries of an n that two entries give to different evidence (ambiguous), and the entries whose marker is not in the
+// entries of an n that two entries give to different evidence (ambiguous, even when only one is active), and the entries whose marker is not in the
 // text. The markers without a kept entry are removed from the text, and so is a marker not written as the plain
 // number ([01]). The numbers are not changed: a gap such as [1] [3] stays. The result is ordered by n.
 func CheckReferences(summary string, refs []SummaryReference, active map[string]bool) (string, []SummaryReference) {
+	// Ambiguity is decided on the entries as sent, before the active filter (review): if one n points to two items,
+	// the sentence may mean the dropped one, so the marker is not linked to the other.
 	byN := map[int]string{}
 	ambiguous := map[int]bool{}
 	for _, r := range refs {
-		if !active[r.EvidenceID] {
-			continue
-		}
 		if id, ok := byN[r.N]; ok && id != r.EvidenceID {
 			ambiguous[r.N] = true
 		}
 		byN[r.N] = r.EvidenceID
 	}
-	for n := range ambiguous {
-		delete(byN, n)
+	for n, id := range byN {
+		if ambiguous[n] || !active[id] {
+			delete(byN, n)
+		}
 	}
 	used := map[int]bool{}
 	text := summaryMarker.ReplaceAllStringFunc(summary, func(m string) string {
