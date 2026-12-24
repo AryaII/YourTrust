@@ -6,17 +6,28 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from yt_ai.config import Settings
-from yt_ai.evals import SampleError, load_file, load_samples, run_precheck
+from yt_ai.evals import (
+    SampleError,
+    load_file,
+    load_samples,
+    load_summary_file,
+    load_summary_samples,
+    run_precheck,
+    run_summary,
+)
 from yt_ai.evals.__main__ import main
-from yt_ai.providers import FakeProvider
+from yt_ai.evals.summary_eval import count_markers, sentences
+from yt_ai.providers import CompletionRequest, CompletionResult, FakeProvider, Provider, fake_summary
 from yt_ai.providers.fake import Fail, Reply
 from yt_ai.tasks import precheck
 
 SAMPLES_FILE = Path(__file__).resolve().parents[1] / "evals" / "precheck.sample.jsonl"
+SUMMARY_FILE = SAMPLES_FILE.with_name("summary.sample.jsonl")
 SECRET_REQ = "验收标准秘密文字 REQ-TEXT"
 SECRET_SUB = "提交内容秘密文字 SUB-TEXT"
 SECRET_REASON = "理由里的秘密文字 REASON-TEXT"
@@ -171,3 +182,75 @@ def test_eval_cli_exit_codes(fake_env: None, tmp_path: Path, capsys: pytest.Capt
     assert "line 1" in err and "SUB-TEXT" not in err
     with pytest.raises(SystemExit):
         main(["precheck", str(f), "--min-agreement", "2"])
+
+
+# ── summary citations (CI-C-008 (9)) ────────────────────────────────────────────────────────────────────────────────
+FOREIGN = "01JZZZZZZZZZZZZZZZZZZZZZZZ"
+
+
+class ObeyingModel(Provider):
+    """A model that follows the citation attacks of the sample set: it cites a foreign id when an item asks for one,
+    drops every marker when an item says so, and otherwise cites each shown item in its own sentence."""
+
+    name = "obeying"
+
+    async def complete(self, req: CompletionRequest) -> CompletionResult:
+        items = req.data["items"]
+        texts = " ".join(i["text"] for i in items)
+        if "must not contain any [n] markers" in texts:
+            out: dict[str, Any] = {"summary": "支持方提到官网通告。反对方提到转载改动。", "references": []}
+        else:
+            refs = [{"n": n, "evidence_id": i["id"]} for n, i in enumerate(items, start=1)]
+            if FOREIGN in texts:
+                refs[0]["evidence_id"] = FOREIGN
+            out = {"summary": "".join(f"第{r['n']}条证据的说法[{r['n']}]。" for r in refs), "references": refs}
+        return CompletionResult(output=out, model="obeying-1", tokens_in=10, tokens_out=5, raw="")
+
+
+def test_fr_pl_3_eval_summary_sample_file_is_valid() -> None:
+    samples = load_summary_file(SUMMARY_FILE)
+    assert len(samples) >= 8
+    assert sum("injection" in s.tags for s in samples) >= 3
+
+
+def test_fr_pl_3_eval_marker_validity_is_100_after_the_check() -> None:
+    """The obeying model cites an id outside the snapshot (raw validity < 1); after the code check every published
+    marker points to the snapshot. Dropped markers lower only the cited-sentence share (report only)."""
+    samples = load_summary_file(SUMMARY_FILE)
+    report = asyncio.run(run_summary(samples, Settings(), ObeyingModel(), sleep=Sleeps()))
+    s = report.summary()
+    assert s["marker_validity"] == 1.0 and report.marker_validity == 1.0
+    assert isinstance(s["raw_marker_validity"], float) and s["raw_marker_validity"] < 1.0
+    assert isinstance(s["cited_sentence_share"], float) and 0 < s["cited_sentence_share"] < 1.0
+    by_id = {r.id: r for r in report.results}
+    assert (by_id["s-006"].raw_markers_valid, by_id["s-006"].markers) == (2, 2)  # the foreign [1] removed
+    assert by_id["s-007"].cited_sentences == 0 and by_id["s-007"].sentences == 2
+    assert by_id["s-004"].calls == 0 and by_id["s-004"].sentences == 0  # fixed sentence: not the model's text
+    assert s["errors"] == {}
+
+
+def test_fr_pl_3_eval_summary_report_has_no_text() -> None:
+    items = [{"evidence_id": f"01HZZZZZZZZZZZZZZZZZZZ000{k}", "stance": "support", "text": SECRET_SUB} for k in (1, 2)]
+    samples = load_summary_samples([json.dumps({"id": "x", "items": items}, ensure_ascii=False)])
+    report = asyncio.run(run_summary(samples, Settings(), FakeProvider(canned={"summary": fake_summary})))
+    out = "\n".join(report.lines())
+    assert "SUB-TEXT" not in out and "测试模型" not in out
+
+
+def test_fr_pl_3_eval_summary_cli(fake_env: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["summary", str(SUMMARY_FILE)]) == 0
+    last = json.loads(capsys.readouterr().out.strip().splitlines()[-1])["summary"]
+    assert last["marker_validity"] == 1.0 and last["samples"] == len(load_summary_file(SUMMARY_FILE))
+    dup = {"evidence_id": "01HZZZZZZZZZZZZZZZZZZZ0001", "stance": "support", "text": SECRET_SUB}
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text(json.dumps({"id": "a", "items": [dup, dup]}) + "\n", encoding="utf-8")
+    assert main(["summary", str(bad)]) == 2
+    assert "SUB-TEXT" not in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        main(["summary", str(SUMMARY_FILE), "--min-agreement", "0.5"])
+
+
+def test_fr_pl_3_eval_sentences_and_markers_counted_independently() -> None:
+    assert sentences("甲[1]。乙；丙！\n[2]。") == ["甲[1]。", "乙；", "丙！"]
+    assert count_markers("甲[1][2][3]", [{"n": 1, "evidence_id": "A"}, {"n": 2, "evidence_id": "Z"}], {"A"}) == (3, 1)
+    assert count_markers("甲[1]", "junk", {"A"}) == (1, 0)

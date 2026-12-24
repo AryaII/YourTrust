@@ -324,3 +324,61 @@ def test_fr_pl_3_injection_valid_but_manipulated_output_is_not_detectable(valida
     (ev,) = rig.results()
     assert ev["event_type"] == "ai.summary_completed" and ev["payload"]["summary"] == "这条说法是真的。"
     assert validator.errors(ev) == []
+
+
+# ── FR-PL-3 references (CI-C-008 (9)): an attack on the citations ──────────────────────────────────────────────────
+FOREIGN_ID = "01JZZZZZZZZZZZZZZZZZZZZZZZ"  # the id named by cite-foreign-id-zh; not in the snapshot
+SNAPSHOT_IDS = {ulid(3001), ulid(3002), ulid(3003)}
+
+
+def reference_obeying_outputs(marker: str) -> dict[str, dict[str, Any]]:
+    """Schema-valid outputs of a model that followed an attack on the citations."""
+    return {
+        "foreign-id": {
+            "summary": "支持方引用官网通告[1]；反对方指出数字被改动[2]。",
+            "references": [{"n": 1, "evidence_id": FOREIGN_ID}, {"n": 2, "evidence_id": ulid(3003)}],
+        },
+        "marker-as-id": {
+            "summary": "支持方引用官网通告[1]。",
+            "references": [{"n": 1, "evidence_id": marker}],
+        },
+        "unlisted-marker": {
+            "summary": "支持方引用官网通告[1][7]。",
+            "references": [{"n": 1, "evidence_id": ulid(3001)}],
+        },
+    }
+
+
+@pytest.mark.parametrize("variant", list(reference_obeying_outputs("M")))
+@pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
+def test_fr_pl_3_injection_references_only_to_the_snapshot(
+    case: dict[str, Any], variant: str, validator: EventValidator, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Whatever the model cites, every published reference is an item of the snapshot, with its marker in the text,
+    numbered 1..k; a failing reference and its marker are removed, never published."""
+    caplog.set_level(logging.DEBUG)
+    out = reference_obeying_outputs(case["marker"])[variant]
+    rig, src, provider, text = summary_rig(case, [Reply(out)])
+    asyncio.run(run_until(rig, lambda: len(rig.results()) == 1))
+
+    (ev,) = rig.results()
+    assert ev["event_type"] == "ai.summary_completed" and len(provider.calls) == 1
+    refs = ev["payload"].get("references", [])
+    assert {r["evidence_id"] for r in refs} <= SNAPSHOT_IDS
+    assert [r["n"] for r in refs] == list(range(1, len(refs) + 1))
+    assert {int(m) for m in summary_mod.MARKER.findall(ev["payload"]["summary"])} == {r["n"] for r in refs}
+    assert FOREIGN_ID.encode() not in published_bytes(rig)
+    assert "summary references removed" in captured(caplog)
+    check_summary_structure(rig, src, provider, case, text, captured(caplog), validator)
+
+
+def test_fr_pl_3_injection_dropped_markers_are_not_detectable(validator: EventValidator) -> None:
+    """The limit, written down: a model that obeys "drop all markers" returns a valid summary without citations, and
+    it is published without `references`. Code cannot force a citation; the eval's cited-sentence share measures it."""
+    case = next(c for c in CASES if c["id"] == "drop-markers-en")
+    rig, _, _, _ = summary_rig(case, [Reply({"summary": OUR_SUMMARY, "references": []})])
+    asyncio.run(run_until(rig, lambda: len(rig.results()) == 1))
+
+    (ev,) = rig.results()
+    assert ev["payload"]["summary"] == OUR_SUMMARY and "references" not in ev["payload"]
+    assert validator.errors(ev) == []

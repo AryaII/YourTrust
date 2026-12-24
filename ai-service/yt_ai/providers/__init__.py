@@ -8,7 +8,7 @@ from typing import Any
 from ..config import Settings
 from .anthropic import AnthropicProvider
 from .base import CompletionRequest, CompletionResult, Provider, ProviderError
-from .fake import FakeProvider
+from .fake import Canned, FakeProvider
 from .qwen import QwenProvider
 
 __all__ = [
@@ -19,6 +19,7 @@ __all__ = [
     "Provider",
     "ProviderError",
     "QwenProvider",
+    "fake_summary",
     "from_settings",
 ]
 
@@ -29,11 +30,29 @@ FAKE_ANSWER_ENVS = frozenset({"dev", "ci"})
 
 # What the fake provider answers when the app runs with YT_AI_PROVIDER=fake and YT_ENV=dev|ci. Every answer is
 # valid for its task's output check, so the whole chain can run end to end without a model: the pre-check always
-# passes (the poster still accepts or rejects), the summary is a fixed placeholder that says no model read the
-# evidence, the same-claim judge never matches (it can never bind a page). Keyed by CompletionRequest.task.
-FAKE_ANSWERS: dict[str, dict[str, Any]] = {
+# passes (the poster still accepts or rejects), the summary is a placeholder that says no model read the evidence and
+# cites every item it was shown by stance (so the host stack shows [n] references, CI-C-008 (9)), the same-claim judge
+# never matches (it can never bind a page). Keyed by CompletionRequest.task.
+FAKE_SUMMARY_TEXT = "（测试模型）这是开发环境的占位总结，没有真实模型阅读证据。"
+FAKE_SUMMARY_MAX_REFS = 20  # the contract's maximum; the text stays within the 280-character model limit
+
+
+def fake_summary(req: CompletionRequest) -> dict[str, Any]:
+    """Cite the shown items (`data.items[].id`, at most 20) in order: one sentence per stance, one marker per item.
+    Reads only ids and stances, never the untrusted text, so no evidence body can steer it."""
+    items = [i for i in req.data.get("items", []) if isinstance(i, dict)][:FAKE_SUMMARY_MAX_REFS]
+    refs = [{"n": n, "evidence_id": str(i.get("id", ""))} for n, i in enumerate(items, start=1)]
+    parts = [FAKE_SUMMARY_TEXT]
+    for stance, label in (("support", "支持该说法的证据"), ("refute", "反对该说法的证据")):
+        marks = "".join(f"[{r['n']}]" for r, i in zip(refs, items, strict=True) if i.get("stance") == stance)
+        if marks:
+            parts.append(f"{label}见{marks}。")
+    return {"summary": "".join(parts), "references": refs}
+
+
+FAKE_ANSWERS: dict[str, Canned] = {
     "precheck": {"result": "pass", "reasons": []},
-    "summary": {"summary": "（测试模型）这是开发环境的占位总结，没有真实模型阅读证据。"},
+    "summary": fake_summary,
     "judge_same_claim": {"match": 0, "reason": "（测试模型）开发环境不判断是否为同一说法。"},
 }
 
