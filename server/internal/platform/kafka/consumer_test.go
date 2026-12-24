@@ -87,7 +87,7 @@ func TestNfrMq_ConsumerRetriesTransientErrorsUntilSuccess(t *testing.T) {
 }
 
 // A message that can never be applied is logged (position only, never the value) and committed without retry, so
-// it does not block its partition. Keeping it in a dead-letter queue is M5.
+// it does not block its partition (a consumer without DLQ; with one it is dead-lettered, dlq_test.go).
 func TestNfrMq_ConsumerPermanentErrorIsLoggedAndSkipped(t *testing.T) {
 	f, s := &fakeFetcher{}, &sleeps{}
 	var logs bytes.Buffer

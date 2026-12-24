@@ -60,7 +60,7 @@ func runAIResultHandler(ctx context.Context, d Deps) error {
 	clk := clock.Real{}
 	h := &aiResultHandler{Pool: d.Pool, Svc: bounty.NewService(bounty.Deps{Pool: d.Pool, Clock: clk}), Clock: clk, Log: log,
 		Summaries: &aiSummaryHandler{Log: log, Summaries: &claim.SummaryResults{Clock: clk}, Tx: processedTx{Pool: d.Pool}}}
-	c := &kafka.Consumer{Group: groupAIResultHandler, Fetcher: f, Handle: h.Handle, Log: log}
+	c := &kafka.Consumer{Group: groupAIResultHandler, Fetcher: f, Handle: h.Handle, Log: log, DLQ: d.DLQ}
 	return c.Run(ctx)
 }
 
