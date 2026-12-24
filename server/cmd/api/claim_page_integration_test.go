@@ -94,6 +94,10 @@ func wantStats(s oapi.ClaimStats) *oapi.ClaimStats {
 		z := 0
 		s.DislikeCount = &z
 	}
+	if s.PartlyCredibleCount == nil { // always sent too (CI-O-003)
+		z := 0
+		s.PartlyCredibleCount = &z
+	}
 	return &s
 }
 

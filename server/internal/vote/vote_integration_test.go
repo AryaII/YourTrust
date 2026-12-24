@@ -134,6 +134,7 @@ const (
 	dislike     = `{"kind":"like","value":"dislike"}`
 	credible    = `{"kind":"credibility","value":"credible"}`
 	notCredible = `{"kind":"credibility","value":"not_credible"}`
+	partly      = `{"kind":"credibility","value":"partly_credible"}` // CI-O-003
 )
 
 func (h *harness) count(sql string, args ...any) int {
@@ -195,6 +196,9 @@ func wantVotes(m oapi.MyVotes) oapi.MyVotes {
 func wantStats(s oapi.ClaimStats) oapi.ClaimStats {
 	if s.DislikeCount == nil {
 		s.DislikeCount = intp(0)
+	}
+	if s.PartlyCredibleCount == nil { // always sent too (CI-O-003)
+		s.PartlyCredibleCount = intp(0)
 	}
 	return s
 }
@@ -451,6 +455,11 @@ func TestFR_CL_4_Refusals_Integration(t *testing.T) {
 		{"banned dislike", banned, c, "", dislike, 403, "ACCOUNT_BANNED"},
 		{"ai account", "ai:" + ai, c, "", credible, 403, "FORBIDDEN"},
 		{"ai account dislike", "ai:" + ai, c, "", dislike, 403, "FORBIDDEN"},
+		{"ai account partly_credible", "ai:" + ai, c, "", partly, 403, "FORBIDDEN"},
+		{"banned partly_credible", banned, c, "", partly, 403, "ACCOUNT_BANNED"},
+		{"partly_credible no token (E14)", "", c, "", partly, 401, "LOGIN_REQUIRED"},
+		{"partly_credible without key", u, c, "-", partly, 400, "IDEMPOTENCY_KEY_REQUIRED"},
+		{"partly_credible is not a like value", u, c, "", `{"kind":"like","value":"partly_credible"}`, 400, "VALIDATION_FAILED"},
 		{"no idempotency key", u, c, "-", like, 400, "IDEMPOTENCY_KEY_REQUIRED"},
 		{"dislike without key", u, c, "-", dislike, 400, "IDEMPOTENCY_KEY_REQUIRED"},
 		{"kind/value mismatch", u, c, "", `{"kind":"like","value":"credible"}`, 400, "VALIDATION_FAILED"},
@@ -487,14 +496,14 @@ func TestNfrSec_VoteForbidden_Integration(t *testing.T) {
 	c := testenv.NewClaim(t, h.pool, creator, false).ID
 	ai := testenv.NewUser(t, h.pool, "ai")
 
-	for _, body := range []string{credible, `{"kind":"credibility","value":"not_credible"}`} {
+	for _, body := range []string{credible, partly, `{"kind":"credibility","value":"not_credible"}`} {
 		w := h.cast(creator, c, "", body)
 		require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 		e := errOf(t, w)
 		require.Equal(t, "FORBIDDEN", e.Code)
 		require.Equal(t, "不能给自己发起的说法投可信度票", e.Message)
 	}
-	for _, body := range []string{like, dislike, credible} {
+	for _, body := range []string{like, dislike, credible, partly} {
 		w := h.cast("ai:"+ai, c, "", body)
 		require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 		require.Equal(t, "FORBIDDEN", errOf(t, w).Code)

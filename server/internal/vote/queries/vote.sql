@@ -23,12 +23,14 @@ SELECT kind, value FROM votes WHERE claim_id = @claim_id AND user_id = @user_id;
 -- ClaimStats from the rows (PostgreSQL is the truth; a Redis counter may cache it later, NFR-CACHE). Uses the
 -- claim_id prefix of uq_votes. A vote of kind like has the value like or dislike (CI-O-002, migration 0008), so the
 -- two counts filter on the value. participant_count: distinct users with any vote (a like, a dislike or a credibility
--- vote), unchanged by CI-O-002 (CI-C-002 (1)); the like bar is like_count ÷ (like_count + dislike_count).
-SELECT count(*) FILTER (WHERE kind = 'like' AND value = 'like')::bigint             AS like_count,
-       count(*) FILTER (WHERE kind = 'like' AND value = 'dislike')::bigint          AS dislike_count,
-       count(*) FILTER (WHERE kind = 'credibility' AND value = 'credible')::bigint     AS credible_count,
-       count(*) FILTER (WHERE kind = 'credibility' AND value = 'not_credible')::bigint AS not_credible_count,
-       count(DISTINCT user_id)::bigint                                                 AS participant_count
+-- vote), unchanged by CI-O-002 (CI-C-002 (1)); the like bar is like_count ÷ (like_count + dislike_count). A vote of
+-- kind credibility has one of three values (CI-O-003, migration 0009); the credibility bar is each count ÷ their sum.
+SELECT count(*) FILTER (WHERE kind = 'like' AND value = 'like')::bigint                   AS like_count,
+       count(*) FILTER (WHERE kind = 'like' AND value = 'dislike')::bigint                AS dislike_count,
+       count(*) FILTER (WHERE kind = 'credibility' AND value = 'credible')::bigint        AS credible_count,
+       count(*) FILTER (WHERE kind = 'credibility' AND value = 'partly_credible')::bigint AS partly_credible_count,
+       count(*) FILTER (WHERE kind = 'credibility' AND value = 'not_credible')::bigint    AS not_credible_count,
+       count(DISTINCT user_id)::bigint                                                    AS participant_count
 FROM votes
 WHERE claim_id = @claim_id;
 

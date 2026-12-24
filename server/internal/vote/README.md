@@ -9,7 +9,7 @@ Open questions: `docs/contract-issues.md` CI-B-003. Dislike: CI-O-002 (migration
 
 | Operation | Route | Notes |
 |---|---|---|
-| `castVote` | `POST /api/v1/claims/{claim_id}/votes` | `gates.Active()`, `Idempotency-Key`. Body `{kind, value}`: `like` → `like` or `dislike` (each replaces the other, CI-O-002), `credibility` → `credible` or `not_credible`. AI account → 403 `FORBIDDEN` "AI 账号不能投票"; the claim's creator casting a credibility vote → 403 `FORBIDDEN` "不能给自己发起的说法投可信度票" (a like or a dislike is allowed, CI-B-003 (1), CI-O-002); bad id or body → 400; unknown claim → 404; folded → 409 `CLAIM_FOLDED` "该说法已折叠" (E34); more than `ratelimit.vote_per_user_per_minute` (30) executed votes of one user in any 60 s → 429 `RATE_LIMITED` + `Retry-After` (NFR-SEC). 200 `MyVotes` |
+| `castVote` | `POST /api/v1/claims/{claim_id}/votes` | `gates.Active()`, `Idempotency-Key`. Body `{kind, value}`: `like` → `like` or `dislike` (each replaces the other, CI-O-002), `credibility` → `credible`, `partly_credible` or `not_credible` (each replaces the others, CI-O-003). AI account → 403 `FORBIDDEN` "AI 账号不能投票"; the claim's creator casting a credibility vote → 403 `FORBIDDEN` "不能给自己发起的说法投可信度票" (a like or a dislike is allowed, CI-B-003 (1), CI-O-002); bad id or body → 400; unknown claim → 404; folded → 409 `CLAIM_FOLDED` "该说法已折叠" (E34); more than `ratelimit.vote_per_user_per_minute` (30) executed votes of one user in any 60 s → 429 `RATE_LIMITED` + `Retry-After` (NFR-SEC). 200 `MyVotes` |
 | `removeLike` | `DELETE /api/v1/claims/{claim_id}/votes/like` | `gates.Active()`, no key (deleting twice gives the same state). Removes the row of kind like, a like or a dislike (CI-O-002). Unknown or malformed id → 404. Allowed on a folded claim (CI-B-003). 200 `MyVotes` |
 
 ## How it works
@@ -31,8 +31,14 @@ Open questions: `docs/contract-issues.md` CI-B-003. Dislike: CI-O-002 (migration
   older server". A change between like and dislike is participation for the hot score as a changed credibility vote
   is: it moves the latest `updated_at`, but it is no new row, so the vote count of the window does not grow, however
   often it flips (CI-B-009).
+- **Three credibility levels (CI-O-003, migration 0009).** `partly_credible` is a third value of kind
+  `credibility`; the one row per user and kind stays, so the three values replace each other through the same upsert,
+  and the creator refusal, the AI and ban refusals, E33, E34, the rate limit, the idempotency and the cache drop apply
+  unchanged. `ClaimStats.partly_credible_count` is always sent (0 when there are none; `NoStats`). A change between
+  the three values is participation for the hot score as before, never a new row.
 - **Stats (FR-CL-4: within 5 s).** `Reader.Stats` counts the rows: `like_count` and `dislike_count` (value `like` /
-  `dislike` of kind `like`), the two credibility counts, and `participant_count` (distinct users with any vote, a
+  `dislike` of kind `like`), the three credibility counts (`credible_count`, `partly_credible_count`,
+  `not_credible_count`; the web bar is each ÷ their sum, CI-O-003), and `participant_count` (distinct users with any vote, a
   dislike included; unchanged by CI-O-002; the web like bar is now `like_count ÷ (like_count + dislike_count)`)
   (`count(*) FILTER …` on the `claim_id` prefix of
   `uq_votes`), so a change is visible as soon as it commits. `Reader.Mine` gives a user's `MyVotes`. Both are in

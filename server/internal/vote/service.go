@@ -24,6 +24,10 @@ const (
 	KindCredibility = "credibility"
 	ValueLike       = "like"    // of kind like
 	ValueDislike    = "dislike" // of kind like (CI-O-002, migration 0008)
+
+	ValueCredible       = "credible"        // of kind credibility
+	ValuePartlyCredible = "partly_credible" // of kind credibility (CI-O-003, migration 0009)
+	ValueNotCredible    = "not_credible"    // of kind credibility
 )
 
 // TopicClaim is the topic of vote.cast (events/topics.yaml).
@@ -45,11 +49,12 @@ type Request struct {
 
 // validValues maps each kind to its values (ck_votes_value).
 var validValues = map[string]map[string]bool{
-	KindLike:        {ValueLike: true, ValueDislike: true}, // each replaces the other (CI-O-002)
-	KindCredibility: {"credible": true, "not_credible": true},
+	KindLike:        {ValueLike: true, ValueDislike: true},                                    // each replaces the other (CI-O-002)
+	KindCredibility: {ValueCredible: true, ValuePartlyCredible: true, ValueNotCredible: true}, // each replaces the others (CI-O-003)
 }
 
-// ParseRequest validates a castVote body (VoteRequest: like → like | dislike; credibility → credible | not_credible).
+// ParseRequest validates a castVote body (VoteRequest: like → like | dislike; credibility → credible |
+// partly_credible | not_credible).
 func ParseRequest(body []byte) (Request, error) {
 	obj, ok := jsonx.Object(body)
 	if !ok {
@@ -64,7 +69,7 @@ func ParseRequest(body []byte) (Request, error) {
 	if !ok || !values[value] {
 		msg := "喜爱度的取值须为 like 或 dislike"
 		if kind == KindCredibility {
-			msg = "可信度的取值须为 credible 或 not_credible"
+			msg = "可信度的取值须为 credible、partly_credible 或 not_credible"
 		}
 		return Request{}, yterr.Validation("投票内容不正确", yterr.FieldError{Field: "value", Rule: "enum", Message: msg})
 	}
