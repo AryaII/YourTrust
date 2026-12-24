@@ -118,6 +118,15 @@ const WALLET: Wallet = {
 const BOUNTY = `GET /api/v1/bounties/${BOUNTY_ID}`;
 const DEADLINE = '2026-12-27T08:00:00Z';
 
+/** A signed-in reader who voted, with one bounty on the claim (the prototype's 悬赏核实 box). */
+const VOTED_DETAIL = detail({
+  stats: STATS,
+  my_votes: { like: true, dislike: false, credibility: 'partly_credible' },
+  ai_summary_available: true,
+  allowed_actions: ALL_CLAIM_ACTIONS,
+  bounty_ids: [BOUNTY_ID],
+});
+
 const web: ScreenCase[] = [
   {
     file: 'web-home',
@@ -165,15 +174,44 @@ const web: ScreenCase[] = [
     app: 'web',
     path: `/claims/${CLAIM_ID}`,
     signedIn: true,
-    routes: claimRoutes(
-      detail({
-        stats: STATS,
-        my_votes: { like: true, dislike: false, credibility: 'partly_credible' },
-        ai_summary_available: true,
-        allowed_actions: ALL_CLAIM_ACTIONS,
-      }),
-    ),
+    routes: {
+      ...claimRoutes(VOTED_DETAIL),
+      [BOUNTY]: { body: viewOf('open', 'other', ['take'], {}, { deadline: DEADLINE }) },
+    },
     ready: '营养师小李',
+    afterReady: '悬赏核实 · 100 积分',
+  },
+  {
+    file: 'web-claim-tip',
+    app: 'web',
+    path: `/claims/${CLAIM_ID}`,
+    signedIn: true,
+    routes: {
+      ...claimRoutes(VOTED_DETAIL),
+      [BOUNTY]: { body: viewOf('open', 'other', ['take'], {}, { deadline: DEADLINE }) },
+      'GET /api/v1/wallet': { body: WALLET },
+    },
+    ready: '营养师小李',
+    // Open the tip row of the first evidence item (读者老王's), as the prototype's open row.
+    act: (p) =>
+      p
+        .getByRole('button', { name: /^打\s?赏$/ })
+        .first()
+        .click(),
+    afterReady: '可用积分 1234。',
+  },
+  {
+    file: 'web-claim-opinions',
+    app: 'web',
+    path: `/claims/${CLAIM_ID}`,
+    signedIn: true,
+    routes: {
+      ...claimRoutes(VOTED_DETAIL),
+      [BOUNTY]: { body: viewOf('open', 'other', ['take'], {}, { deadline: DEADLINE }) },
+    },
+    ready: '营养师小李',
+    act: (p) => p.getByRole('tab', { name: /^观点/ }).click(),
+    afterReady: '想看看原始研究的样本量。',
   },
   {
     file: 'web-claim-new',
