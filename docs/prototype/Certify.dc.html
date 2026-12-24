@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>认证申请</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&amp;display=swap">
+<style>body{margin:0}button,input,textarea{font-family:inherit}button{cursor:pointer}a{color:#17557f}label{font-weight:700;display:flex;flex-direction:column;gap:6px}input,textarea{box-sizing:border-box;border:1px solid #9aa8b4;border-radius:8px;padding:8px 12px;font-weight:400}</style>
+</helmet>
+<div style="width:1280px;height:980px;background:#fff;color:#17232e;font:14px/1.6 'Noto Sans SC',sans-serif;overflow:hidden">
+  <header style="height:56px;display:flex;align-items:center;justify-content:space-between;padding:0 56px;background:#17324d;color:#fff"><b style="font-size:18px">有据 YourTrust</b><a href="Profile.dc.html" style="color:#fff">返回个人主页</a></header>
+  <div style="padding:24px 56px;display:flex;flex-direction:column;gap:16px">
+    <h1 style="margin:0;font-size:28px">认证申请</h1>
+    <div style="display:flex;gap:48px">
+      <main style="flex:1;display:flex;flex-direction:column;gap:14px">
+        <b>认证类型</b>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><sc-for list="{{types}}" as="t"><button onClick="{{t.pick}}" style="{{t.style}}">{{t.label}}</button></sc-for></div>
+        <div style="background:#eef4f8;border-radius:10px;padding:12px">{{typeHint}}</div>
+        <sc-if value="{{needDomain}}"><b>领域</b><div style="display:flex;gap:8px"><sc-for list="{{domains}}" as="d"><button onClick="{{d.pick}}" style="{{d.style}}">{{d.label}}</button></sc-for></div></sc-if>
+        <label>{{nameLabel}}<input aria-label="{{nameLabel}}" value="{{name}}" onChange="{{setName}}" style="height:44px"></label>
+        <label>证明材料说明或链接<textarea aria-label="证明材料说明或链接" placeholder="例如：工作证明、执业证书编号、可公开的作品链接" onChange="{{setProof}}" style="height:90px">{{proof}}</textarea></label>
+        <button onClick="{{submit}}" style="height:48px;border:0;border-radius:8px;background:#17324d;color:#fff;font-weight:700">提交申请</button>
+        <div role="status" style="{{msgStyle}}">{{msg}}</div>
+      </main>
+      <aside style="width:420px;flex:none;display:flex;flex-direction:column;gap:14px">
+        <div style="border:1px solid #cfd8df;border-radius:10px;padding:14px"><b>已有认证</b><div>实名认证：已通过</div><div>民生领域贡献者：已通过</div></div>
+        <div style="border:1px solid #cfd8df;border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:8px"><b>我的申请</b>
+          <sc-for list="{{apps}}" as="a"><div><b>{{a.title}}</b>　<span style="{{a.badge}}">{{a.status}}</span><div style="color:#5b6873">{{a.step}}</div></div></sc-for></div>
+        <div style="background:#fdf0d5;border-radius:10px;padding:14px"><b>认证的作用</b><div>认证用来证明你是谁，不会直接增加信誉分，信誉分只来自核实结果。</div><div>认证通过后可以申请成为评审员，也可以接有认证门槛的悬赏。</div><div>材料只给审核员看，不公开。</div></div>
+      </aside>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":980}}'>
+class Component extends DCLogic {
+  constructor(props){ super(props); this.state={type:'domain',domain:'健康',name:'',proof:'',msg:'',ok:true,
+    apps:[{title:'民生领域认证',status:'已通过',step:'12 月 3 日通过人工审核'},{title:'媒体从业认证（周记者案例）',status:'补充材料',step:'审核员要求补充在职证明'}]}; }
+  renderVals(){
+    const s=this.state;
+    const T={real:['实名认证','提交真实姓名和证件信息，由审核员核对，证件号不公开。'],domain:['领域专业认证','证明你在某个领域有专业背景，例如医生、律师、工程师。'],media:['媒体从业认证','证明你在新闻机构从业，需要机构名称和在职证明。']};
+    const chip=(on)=>'min-height:44px;padding:0 16px;border-radius:8px;border:1px solid #17324d;'+(on?'background:#17324d;color:#fff':'background:#fff;color:#17324d');
+    return {
+      types:Object.keys(T).map(k=>({label:T[k][0],pick:()=>this.setState({type:k,msg:''}),style:chip(s.type===k)})),
+      typeHint:T[s.type][1],needDomain:s.type==='domain',
+      domains:['民生','健康','科技','财经'].map(d=>({label:d,pick:()=>this.setState({domain:d}),style:chip(s.domain===d)})),
+      nameLabel:s.type==='media'?'机构名称':s.type==='real'?'真实姓名':'职业或资质名称',
+      name:s.name,proof:s.proof,setName:e=>this.setState({name:e.target.value,msg:''}),setProof:e=>this.setState({proof:e.target.value,msg:''}),
+      msg:s.msg,msgStyle:s.msg?'font-weight:700;color:'+(s.ok?'#1e6b45':'#a3342a'):'display:none',
+      apps:s.apps.map(a=>({...a,badge:'border-radius:6px;padding:0 8px;font-weight:700;'+(a.status==='已通过'?'background:#dff0e6;color:#1e5c3a':'background:#fdf0d5;color:#7a4d00')})),
+      submit:()=>{
+        if(s.name.trim().length<2) return this.setState({msg:'请填写'+(s.type==='media'?'机构名称':s.type==='real'?'真实姓名':'职业或资质名称'),ok:false});
+        if(s.proof.trim().length<6) return this.setState({msg:'请说明证明材料，至少 6 个字',ok:false});
+        if(s.type==='real') return this.setState({msg:'你已通过实名认证，无需重复申请',ok:false});
+        const title=T[s.type][0]+(s.type==='domain'?'（'+s.domain+'）':'');
+        this.setState({apps:[{title,status:'审核中',step:'已提交 → AI 形式检查完成 → 等待人工审核（预计 3 个工作日，示例）'},...s.apps],name:'',proof:'',msg:'已提交，审核结果会发到通知中心',ok:true});
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

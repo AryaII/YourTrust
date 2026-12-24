@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>个人主页</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&amp;display=swap">
+<style>body{margin:0}button{font-family:inherit;cursor:pointer}a{color:#17557f}a:hover{color:#0d3450}</style>
+</helmet>
+<div style="width:1280px;height:1280px;background:#fff;color:#17232e;font:14px/1.6 'Noto Sans SC',sans-serif;overflow:hidden">
+  <header style="height:56px;display:flex;align-items:center;padding:0 56px;justify-content:space-between;background:#17324d;color:#fff"><b style="font-size:18px">有据 YourTrust</b><a href="Login.dc.html" style="color:#fff">登录 / 注册</a></header>
+  <div style="padding:28px 56px;display:flex;flex-direction:column;gap:22px">
+    <div style="display:flex;align-items:center;gap:12px;color:#5b6873;border-bottom:1px dashed #9aa8b4;padding-bottom:8px"><span>演示用：</span><button onClick="{{toggleArb}}" aria-pressed="{{arbPressed}}" style="min-height:44px;padding:0 14px;border:1px dashed #5b6873;border-radius:8px;background:#fff;color:#4a5864">模拟被指派为仲裁员：{{arbLabel}}</button><span>被指派为仲裁员时，头部「仲裁」入口才可点击并显示红点。你作为当事人的案件在「我的记录」里。</span></div>
+    <div style="display:flex;align-items:center;gap:10px">
+      <div style="flex:1">
+        <h1 style="margin:0;font-size:28px">林同学</h1>
+        <div style="color:#5b6873">认证：实名已认证 · 民生领域贡献者（示例数据）</div>
+      </div>
+      <a href="Settings.dc.html" style="display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border:1px solid #17324d;border-radius:8px;color:#17324d;text-decoration:none;font-weight:700">设置</a><a href="Certify.dc.html" style="display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border:1px solid #17324d;border-radius:8px;color:#17324d;text-decoration:none;font-weight:700">认证申请</a><sc-if value="{{arbOn}}"><a href="ArbitrationPanel.dc.html" style="display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border:1px solid #17324d;border-radius:8px;color:#17324d;text-decoration:none;font-weight:700">仲裁<span style="{{arbDot}}"></span><span style="position:absolute;left:-9999px">有待处理的仲裁</span></a></sc-if><sc-if value="{{arbOff}}"><span aria-disabled="true" title="没有被指派给你的仲裁案件" style="display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border:1px solid #cfd8df;border-radius:8px;color:#9aa8b4;background:#f4f6f8;font-weight:700;cursor:not-allowed">仲裁</span></sc-if><a href="Moderation.dc.html" style="display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border:1px solid #17324d;border-radius:8px;color:#17324d;text-decoration:none;font-weight:700">联系审核团队</a>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><sc-for list="{{tabs}}" as="t"><button onClick="{{t.pick}}" style="{{t.style}}">{{t.label}}<span style="{{t.dot}}"></span></button></sc-for></div>
+    <sc-if value="{{pub}}">
+      <div style="display:flex;gap:48px">
+        <section style="width:420px;display:flex;flex-direction:column;gap:12px"><b>分领域核实信誉</b>
+          <sc-for list="{{domains}}" as="d"><div><div style="display:flex;justify-content:space-between"><span>{{d.name}}</span><b>{{d.score}}</b></div><div aria-hidden="true" style="height:10px;border-radius:5px;background:#e3e9ee"><div style="{{d.bar}}"></div></div></div></sc-for>
+          <div style="margin-top:8px"><b>服务评价</b>　4.6 / 5（12 单）</div>
+          <div style="color:#5b6873">服务评价与核实信誉分开计算。</div>
+        </section>
+        <section style="flex:1;display:flex;flex-direction:column;gap:10px"><b>历史贡献</b>
+          <div>停水传言：提交小区通知照片，已被采用（暂定阶段，信誉未结算）</div>
+          <div>某路段封闭传言：投“不可信”，定论一致，民生 +3</div>
+          <div>某食品召回传言：证据被推翻，健康 −2</div>
+        </section>
+      </div>
+    </sc-if>
+    <sc-if value="{{created}}">
+      <div style="display:flex;gap:48px;align-items:flex-start">
+        <div style="flex:1;display:flex;flex-direction:column;gap:22px"><section style="display:flex;flex-direction:column;gap:10px"><b style="font-size:16px">我发起的说法</b>
+          <sc-for list="{{myClaims}}" as="c"><div style="border:1px solid #cfd8df;border-radius:10px;padding:14px"><a href="Claim.dc.html" style="font-weight:700">{{c.title}}</a><div><span style="{{c.chip}}">{{c.status}}</span>　{{c.meta}}</div></div></sc-for>
+        </section>
+        </div>
+        <div style="flex:1.3;display:flex;flex-direction:column;gap:22px"><section style="display:flex;flex-direction:column;gap:10px"><b style="font-size:16px">我发起的悬赏</b>
+          <sc-for list="{{myBounties}}" as="b"><div style="border:1px solid #cfd8df;border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:6px"><a href="Detail.dc.html" style="font-weight:700">{{b.title}}</a><div aria-hidden="true" style="display:flex;gap:4px"><div style="{{b.s1}}"></div><div style="{{b.s2}}"></div><div style="{{b.s3}}"></div><div style="{{b.s4}}"></div><div style="{{b.s5}}"></div></div><div style="color:#5b6873">待接单 → 进行中 → AI 初审 → 待验收 → 已结算</div><div>当前：<b>{{b.now}}</b>　{{b.points}} 积分</div></div></sc-for>
+        </section>
+      <section style="border:1px solid #cfd8df;border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:10px"><b style="font-size:16px">验收后评价回访</b>
+        <div>悬赏「路段封闭通知是否属实？」已结算，接单人：周记者。评价计入对方的服务评分，不影响核实信誉分。</div>
+        <sc-if value="{{rateDone}}"><div role="status" style="background:#dff0e6;border-radius:8px;padding:12px;font-weight:700">已评价 {{starN}} 星，谢谢反馈。</div></sc-if>
+        <sc-if value="{{rateOpen}}">
+          <div style="display:flex;gap:6px;align-items:center"><span>服务评分</span><sc-for list="{{stars}}" as="st"><button onClick="{{st.pick}}" aria-label="{{st.label}}" aria-pressed="{{st.pressed}}" style="{{st.style}}">★</button></sc-for></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap"><sc-for list="{{rateTags}}" as="t"><button onClick="{{t.pick}}" aria-pressed="{{t.pressed}}" style="{{t.style}}">{{t.label}}</button></sc-for></div>
+          <div style="display:flex;gap:8px;align-items:center"><span>回访：证据解决了你的问题吗？</span><sc-for list="{{solves}}" as="t"><button onClick="{{t.pick}}" aria-pressed="{{t.pressed}}" style="{{t.style}}">{{t.label}}</button></sc-for></div>
+          <textarea aria-label="补充评价" placeholder="补充评价（选填）" onChange="{{setRateText}}" style="height:60px;border:1px solid #9aa8b4;border-radius:8px;padding:8px 12px;font:inherit">{{rateText}}</textarea>
+          <div style="display:flex;gap:12px;align-items:center"><button onClick="{{submitRate}}" style="height:44px;padding:0 20px;border:0;border-radius:8px;background:#17324d;color:#fff;font-weight:700">提交评价</button><span role="status" style="color:#a3342a;font-weight:700">{{rateErr}}</span></div>
+            </sc-if></section></div>
+      </div>
+    </sc-if>
+      
+    
+    <sc-if value="{{notice}}">
+      <section style="display:flex;flex-direction:column;gap:10px;max-width:760px"><div style="display:flex;align-items:center;gap:12px"><b style="font-size:16px;flex:1">最新通知</b><a href="Notice.dc.html" style="{{noticeLinkStyle}}">打开通知中心</a></div>
+        <sc-for list="{{notes}}" as="n"><div style="display:flex;gap:10px;border-bottom:1px solid #dfe5ea;padding:8px 0"><span style="{{n.dot}}"></span><div><b>{{n.title}}</b><div style="color:#5b6873">{{n.body}}</div></div></div></sc-for>
+      </section>
+    </sc-if>
+    <sc-if value="{{records}}">
+      <div style="display:flex;gap:48px;align-items:flex-start">
+        <div style="flex:1;display:flex;flex-direction:column;gap:22px"><section style="display:flex;flex-direction:column;gap:10px"><b style="font-size:16px">我的评论</b>
+          <sc-for list="{{myComments}}" as="c"><div style="border:1px solid #cfd8df;border-radius:10px;padding:14px"><div style="color:#5b6873">评论于：<a href="Claim.dc.html">{{c.claim}}</a></div><div>{{c.text}}</div><div><span style="{{c.chip}}">{{c.status}}</span>　{{c.meta}}</div></div></sc-for>
+        </section>
+        <section style="display:flex;flex-direction:column;gap:10px"><b style="font-size:16px">我参与的仲裁（当事人）</b>
+          <sc-for list="{{myArbs}}" as="a"><div style="border:1px solid #cfd8df;border-radius:10px;padding:14px"><a href="Arbitration.dc.html" style="font-weight:700">{{a.title}}</a><div><span style="{{a.chip}}">{{a.status}}</span>　{{a.meta}}</div></div></sc-for>
+        </section></div>
+        <section style="flex:1.3;display:flex;flex-direction:column;gap:10px"><b style="font-size:16px">我的悬赏接单</b>
+          <sc-for list="{{myTakes}}" as="b"><div style="border:1px solid #cfd8df;border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:6px"><a href="DetailTaker.dc.html" style="font-weight:700">{{b.title}}</a><div aria-hidden="true" style="display:flex;gap:4px"><div style="{{b.s1}}"></div><div style="{{b.s2}}"></div><div style="{{b.s3}}"></div><div style="{{b.s4}}"></div><div style="{{b.s5}}"></div></div><div>当前：<b>{{b.now}}</b>　{{b.points}} 积分 · {{b.note}}</div></div></sc-for>
+        </section>
+      </div>
+    </sc-if>
+    <sc-if value="{{favs}}">
+      <div style="display:flex;gap:48px">
+        <section style="flex:1;display:flex;flex-direction:column;gap:10px"><b style="font-size:16px">收藏的说法</b>
+          <sc-for list="{{favClaims}}" as="c"><div style="border:1px solid #cfd8df;border-radius:10px;padding:14px"><a href="Claim.dc.html" style="font-weight:700">{{c.title}}</a><div><span style="{{c.chip}}">{{c.status}}</span>　{{c.meta}}</div><button onClick="{{c.remove}}" style="margin-top:6px;height:44px;padding:0 16px;border:1px solid #9aa8b4;border-radius:8px;background:#fff;color:#17324d">取消收藏</button></div></sc-for>
+          <div style="color:#5b6873">{{claimEmpty}}</div>
+        </section>
+        <section style="flex:1.3;display:flex;flex-direction:column;gap:10px"><b style="font-size:16px">收藏的悬赏</b>
+          <sc-for list="{{favBounties}}" as="b"><div style="border:1px solid #cfd8df;border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:6px"><a href="DetailTaker.dc.html" style="font-weight:700">{{b.title}}</a><div aria-hidden="true" style="display:flex;gap:4px"><div style="{{b.s1}}"></div><div style="{{b.s2}}"></div><div style="{{b.s3}}"></div><div style="{{b.s4}}"></div><div style="{{b.s5}}"></div></div><div>当前：<b>{{b.now}}</b>　{{b.points}} 积分</div><button onClick="{{b.remove}}" style="height:44px;padding:0 16px;border:1px solid #9aa8b4;border-radius:8px;background:#fff;color:#17324d;align-self:flex-start">取消收藏</button></div></sc-for>
+          <div style="color:#5b6873">{{bountyEmpty}}</div>
+        </section>
+      </div>
+    </sc-if>
+    <sc-if value="{{mine}}">
+      <div style="display:flex;gap:48px">
+        <section style="width:420px;background:#eef4f8;border-radius:10px;padding:20px;display:flex;flex-direction:column;gap:8px">
+          <div>可用积分 <b style="font-size:26px">{{balance}}</b></div>
+          <div>冻结中 260（悬赏 200 + 60）</div>
+          <a href="TopUp.dc.html" style="display:flex;align-items:center;justify-content:center;height:44px;border-radius:8px;background:#17324d;color:#fff;text-decoration:none;font-weight:700">去充值</a>
+          <div style="color:#5b6873">积分不可提现，信誉分不能购买。</div>
+        </section>
+        <section style="flex:1;display:flex;flex-direction:column;gap:10px"><b>积分流水</b>
+          <sc-for list="{{spent}}" as="l"><div>{{l.t}}</div></sc-for>
+          <div>12 月 12 日　充值　+500</div>
+          <div>12 月 12 日　发布悬赏（冻结）　−200</div>
+          <div>12 月 12 日　发布费　−1（不退）</div>
+          <div>12 月 11 日　发布悬赏（冻结）　−60</div>
+          <div>12 月 11 日　发布费　−1（不退）</div>
+          <div>12 月 10 日　接单结算　+120</div>
+          <b style="margin-top:12px">我接的悬赏</b>
+          <div>景区滞留人数有多少？　已仲裁结算 +80</div>
+          <div style="color:#5b6873">我发起的悬赏在「我发起的」标签页查看。</div>
+        </section>
+      </div>
+    </sc-if>
+    <sc-if value="{{shop}}">
+      <div style="display:flex;gap:48px">
+        <section style="width:300px;flex:none;background:#eef4f8;border-radius:10px;padding:20px;display:flex;flex-direction:column;gap:8px;align-self:flex-start">
+          <div>可用积分 <b style="font-size:26px">{{balance}}</b></div>
+          <div style="color:#5b6873">兑换只花积分。核实信誉分不能兑换，也不能购买。</div>
+          <div role="status" style="{{msgStyle}}">{{msg}}</div>
+        </section>
+        <section style="flex:1;display:grid;grid-template-columns:1fr 1fr;gap:16px">
+          <sc-for list="{{goods}}" as="g">
+            <div style="border:1px solid #cfd8df;border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:6px">
+              <b style="font-size:16px">{{g.name}}</b>
+              <div>{{g.desc}}</div>
+              <div style="color:#5b6873">{{g.stock}}</div>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px"><b>{{g.price}} 积分</b><button onClick="{{g.buy}}" style="{{g.btn}}">{{g.label}}</button></div>
+            </div>
+          </sc-for>
+        </section>
+      </div>
+    </sc-if>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1280}}'>
+class Component extends DCLogic {
+  constructor(props){ super(props); this.state={tab:'pub',hasArb:true,star:0,rtags:[],solve:'',rtext:'',rerr:'',rated:false,favC:['c1','c2'],favB:['b1','b2'],balance:520,stock:{top:20,badge:5},spent:[],msg:'',ok:true}; }
+  renderVals(){
+    const s=this.state;
+    // [名称, 说明, 价格, 库存键（null 为不限量）]
+    const items=[
+      ['AI 分析次数 +10','今日 AI 分析额度增加 10 次，当天有效',50,null],
+      ['提前解锁完整报告','解锁一份仍在 30 天保护期内的悬赏报告',80,null],
+      ['悬赏置顶 24 小时','你发布的悬赏在悬赏广场置顶 24 小时',40,null],
+      ['领域徽章边框','主页头像加上所在领域的徽章边框',60,null]
+    ];
+    const buy=it=>()=>{
+      const [name,,price,key]=it;
+      if(key&&s.stock[key]<=0) return this.setState({msg:'「'+name+'」已兑完',ok:false});
+      if(s.balance<price) return this.setState({msg:'积分不足，还差 '+(price-s.balance)+' 积分',ok:false});
+      this.setState({balance:s.balance-price,stock:key?{...s.stock,[key]:s.stock[key]-1}:s.stock,
+        spent:[...s.spent,{t:'12 月 13 日　兑换「'+name+'」　−'+price}],msg:'已兑换「'+name+'」，扣除 '+price+' 积分',ok:true});
+    };
+    const chipOf=st=>'border-radius:6px;padding:0 8px;font-weight:700;background:'+(st==='定论'?'#dff0e6;color:#1e5c3a':st==='暂定'?'#fdf0d5;color:#7a4d00':'#eef0f2;color:#4a5864');
+    const stages=['待接单','进行中','AI 初审','待验收','已结算'];
+    const bounty=(id,title,points,stage,extra)=>({id,title,points,now:stages[stage-1],...[1,2,3,4,5].reduce((o,i)=>{o['s'+i]='flex:1;height:8px;border-radius:4px;background:'+(i<=stage?'#17324d':'#e3e9ee');return o;},{}),...extra});
+    const claimsAll={
+      c1:{title:'本市本周末全城停水 48 小时',status:'暂定',meta:'观察期剩 31 小时 · 新增 3 条证据'},
+      c2:{title:'某品牌奶粉出现质量问题被召回',status:'尚无定论',meta:'新增 2 条证据'}};
+    const bountiesAll={
+      b1:bounty('b1','奶粉批次是否在召回名单内？',150,1),
+      b2:bounty('b2','景区滞留人数有多少？',80,2)};
+    const favClaims=s.favC.map(id=>({...claimsAll[id],chip:chipOf(claimsAll[id].status),remove:()=>this.setState({favC:s.favC.filter(x=>x!==id)})}));
+    const favBounties=s.favB.map(id=>({...bountiesAll[id],remove:()=>this.setState({favB:s.favB.filter(x=>x!==id)})}));
+    const myArbs=[{title:'停水的具体范围和时间是什么？（A1）',status:'待你陈述',meta:'发起人 · 200 积分冻结中 · 剩 36 小时',chip:'border-radius:6px;padding:0 8px;font-weight:700;background:#fdf0d5;color:#7a4d00'},{title:'景区滞留人数有多少？（A2）',status:'已裁决',meta:'接单人 · 支持你 · 80 积分已结算',chip:'border-radius:6px;padding:0 8px;font-weight:700;background:#dff0e6;color:#1e5c3a'}];
+    const myClaims=[['小区电梯更换','尚无定论','证据 1 条 · 评审未开始'],['某路段将封闭一周','定论','结果：不实 · 民生信誉 +3 已结算']].map(([title,status,meta])=>({title,status,meta,chip:chipOf(status)}));
+    const myBounties=[bounty('m1','停水的具体范围和时间是什么？',200,4,{now:'仲裁中（待你陈述）'}),bounty('m2','小区电梯更换文件是否真实？',60,4),bounty('m3','路段封闭通知是否属实？',100,5)];
+    const chip=on=>'min-height:44px;padding:0 14px;border-radius:8px;border:1px solid #17324d;'+(on?'background:#17324d;color:#fff':'background:#fff;color:#17324d');
+    const tagNames=['证据充分','来源可靠','准时','沟通顺畅'];
+    const dotOn='display:inline-block;margin-left:6px;width:8px;height:8px;border-radius:50%;background:#d93025';
+    return {
+      arbDot:dotOn,noticeLinkStyle:'display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border:1px solid #17324d;border-radius:8px;color:#17324d;text-decoration:none;font-weight:700',
+      notes:[['仲裁请你陈述','「停水的具体范围和时间是什么？」请在 36 小时内提交陈述。'],['你的悬赏进入待验收','48 小时内未验收将自动通过。'],['举报已完成 AI 初筛','已转人工审核。']].map(([title,body])=>({title,body,dot:'flex:none;margin-top:8px;width:10px;height:10px;border-radius:50%;background:#d93025'})),
+      rateDone:s.rated,rateOpen:!s.rated,starN:s.star,rateText:s.rtext,rateErr:s.rerr,
+      stars:[1,2,3,4,5].map(n=>({label:n+' 星',pressed:s.star===n?'true':'false',pick:()=>this.setState({star:n,rerr:''}),style:'width:44px;height:44px;border:0;background:none;font-size:28px;color:'+(n<=s.star?'#e0a526':'#c3ccd4')})),
+      rateTags:tagNames.map(t=>({label:t,pressed:s.rtags.includes(t)?'true':'false',pick:()=>this.setState({rtags:s.rtags.includes(t)?s.rtags.filter(x=>x!==t):[...s.rtags,t]}),style:chip(s.rtags.includes(t))})),
+      solves:['已解决','部分解决','没解决'].map(t=>({label:t,pressed:s.solve===t?'true':'false',pick:()=>this.setState({solve:t,rerr:''}),style:chip(s.solve===t)})),
+      setRateText:e=>this.setState({rtext:e.target.value}),
+      submitRate:()=>{ if(!s.star) return this.setState({rerr:'请先打分'}); if(!s.solve) return this.setState({rerr:'请选择证据是否解决了问题'}); this.setState({rated:true,rerr:''}); },
+      arbOn:s.hasArb,arbOff:!s.hasArb,toggleArb:()=>this.setState({hasArb:!s.hasArb}),arbPressed:String(s.hasArb),arbLabel:s.hasArb?'开':'关',
+      myComments:[['本市本周末全城停水 48 小时','小区门口的通知写的是周六早上 8 点开始，和公告一致。','已被引用为证据 [2]','采用',' · 5 人觉得有用'],['某路段将封闭一周','听说要封一个月，大家注意绕行。','已折叠，处理见审核中心工单 T2','折叠','']].map(([claim,text,meta,status,ex])=>({claim,text,meta:meta+ex,status,chip:'border-radius:6px;padding:0 8px;font-weight:700;background:'+(status==='采用'?'#dff0e6;color:#1e5c3a':'#fdf0d5;color:#7a4d00')})),
+      myTakes:[bounty('t1','景区滞留人数有多少？',80,5,{note:'仲裁支持我，已结算'}),bounty('t2','本市地铁停运通知是否属实？',90,2,{note:'截止前提交证据'})],
+      myArbs,favClaims,favBounties,myClaims,myBounties,
+      claimEmpty:favClaims.length?'':'还没有收藏的说法',bountyEmpty:favBounties.length?'':'还没有收藏的悬赏',
+      pub:s.tab==='pub', records:s.tab==='records', notice:s.tab==='notice', created:s.tab==='created', favs:s.tab==='favs', mine:s.tab==='mine', shop:s.tab==='shop',
+      balance:s.balance, msg:s.msg, msgStyle:s.msg?'font-weight:700;color:'+(s.ok?'#1e6b45':'#a3342a'):'display:none',
+      spent:[...s.spent].reverse(),
+      tabs:[['pub','公开主页'],['created','我发起的（仅自己可见）'],['records','我的记录（仅自己可见）'],['favs','我的收藏（仅自己可见）'],['notice','通知（仅自己可见）'],['mine','我的账户（仅自己可见）'],['shop','积分商城（仅自己可见）']].map(([id,label])=>({label,pick:()=>this.setState({tab:id}),dot:id==='notice'?'display:inline-block;margin-left:6px;width:8px;height:8px;border-radius:50%;background:#d93025':'display:none',style:'height:44px;padding:0 14px;border:1px solid #17324d;border-radius:8px;'+(s.tab===id?'background:#17324d;color:#fff':'background:#fff;color:#17324d')})),
+      domains:[['民生',82],['健康',56],['科技',40]].map(([name,score])=>({name,score,bar:'height:10px;border-radius:5px;background:#2b6f9e;width:'+score+'%'})),
+      goods:items.map(it=>{
+        const [name,desc,price,key]=it;
+        const out=key&&s.stock[key]<=0;
+        return {name,desc,price,buy:buy(it),
+          stock:key?'库存 '+s.stock[key]+' 件':'不限量',
+          label:out?'已兑完':'兑换',
+          btn:'height:44px;padding:0 20px;border-radius:8px;font-weight:700;'+(out?'border:1px solid #9aa8b4;background:#eef0f2;color:#4a5864':'border:0;background:#17324d;color:#fff')};
+      })
+    };
+  }
+}
+</script>
+</body>
+</html>

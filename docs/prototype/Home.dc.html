@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>热点首页</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&amp;display=swap">
+<style>body{margin:0}button,input{font:inherit}button{cursor:pointer}a{color:#17557f}a:hover{color:#0d3450}label{font-weight:700;display:flex;flex-direction:column;gap:6px;flex:1}input{height:44px;box-sizing:border-box;border:1px solid #9aa8b4;border-radius:8px;padding:0 14px;font-weight:400}</style>
+</helmet>
+<div style="width:1280px;height:960px;background:#fff;color:#17232e;font:14px/1.6 'Noto Sans SC',sans-serif;overflow:hidden">
+  <header style="height:56px;display:flex;align-items:center;justify-content:space-between;padding:0 56px;background:#17324d;color:#fff"><b style="font-size:18px">有据 YourTrust</b><span><a href="Home.dc.html" style="color:#fff;margin-left:20px">热点</a><a href="Rules.dc.html" style="color:#fff;margin-left:20px">社区规则</a><a href="Plaza.dc.html" style="color:#fff;margin-left:20px">悬赏</a><a href="Review.dc.html" style="color:#fff;margin-left:20px">评审</a><a href="Notice.dc.html" style="color:#fff;margin-left:20px">通知</a><a href="Profile.dc.html" style="color:#fff;margin-left:20px">我的主页</a></span></header>
+  <div style="padding:28px 56px 0;display:flex;flex-direction:column;gap:14px">
+    <h1 style="margin:0;font-size:28px">查一查，这件事核实了吗</h1>
+    <div style="display:flex;gap:20px">
+      <label>按说法关键词搜索<div style="display:flex;gap:8px"><input aria-label="说法关键词" placeholder="例如：停水、召回" value="{{kw}}" onChange="{{setKw}}" style="flex:1"><button onClick="{{goKw}}" style="height:44px;padding:0 18px;border:0;border-radius:8px;background:#17324d;color:#fff">搜索</button></div></label>
+      <label>按网页地址查找<div style="display:flex;gap:8px"><input aria-label="网页地址" placeholder="粘贴一个网页地址" value="{{url}}" onChange="{{setUrl}}" style="flex:1"><button onClick="{{goUrl}}" style="height:44px;padding:0 18px;border:0;border-radius:8px;background:#17324d;color:#fff">查找</button></div></label>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center"><sc-for list="{{filters}}" as="f"><button onClick="{{f.pick}}" style="{{f.style}}">{{f.label}}</button></sc-for><span style="flex:1"></span><button onClick="{{toggleSort}}" style="height:44px;padding:0 18px;border:1px solid #17324d;border-radius:8px;background:#fff;color:#17324d">排序：{{sortLabel}}</button></div>
+  </div>
+  <div style="display:flex;gap:48px;padding:16px 56px">
+    <main style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <div style="font-size:16px;font-weight:700;padding-bottom:6px;border-bottom:1px solid #dfe5ea">{{resultTitle}}</div>
+      <sc-if value="{{empty}}"><div style="padding:20px 0;color:#5b6873">{{emptyText}}</div></sc-if>
+      <sc-for list="{{items}}" as="c">
+        <article style="padding:12px 0;border-bottom:1px solid #dfe5ea;display:flex;flex-direction:column;gap:4px">
+          <a href="Claim.dc.html" style="font-size:18px;font-weight:700;color:#17232e;text-decoration:none">{{c.title}}</a>
+          <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap"><span style="{{c.badge}}">{{c.status}}</span><span style="color:#5b6873">{{c.meta}}</span></div>
+        </article>
+      </sc-for>
+    </main>
+    <aside style="width:340px;flex:none;display:flex;flex-direction:column;gap:20px">
+      <section style="{{guideStyle}}"><b>{{guideTitle}}</b><div>{{guideText}}</div><button style="height:44px;border:0;border-radius:8px;background:#17324d;color:#fff">发起核实</button></section>
+      <section style="background:#eef4f8;border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:8px"><b>悬赏广场</b>
+        <div>停水的具体范围和时间是什么？<br><span style="color:#5b6873">200 积分 · 待验收</span></div>
+        <div>奶粉批次是否在召回名单内？<br><span style="color:#5b6873">150 积分 · 待接单</span></div>
+        <div>景区滞留人数有多少？<br><span style="color:#5b6873">80 积分 · 进行中</span></div>
+        <a href="Plaza.dc.html">查看全部悬赏</a>
+      </section>
+    </aside>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":960}}'>
+class Component extends DCLogic {
+  constructor(props){ super(props); this.state={kw:'',url:'',active:'',f:'all',sort:'hot'}; }
+  renderVals(){
+    const s=this.state;
+    // [标题, 状态, 领域, 关联网页数, 今日新增参与, 今日新证据, 关联网址]
+    const data=[
+      ['本市本周末全城停水 48 小时','tent','民生',14,52,3,['news.example.com/city/water-notice','local.example.org/water-east']],
+      ['某品牌奶粉出现质量问题被召回','none','健康',9,31,2,['health.example.com/milk-recall']],
+      ['某路段将封闭一周','done:不实','民生',6,3,0,['news.example.com/road/closure']],
+      ['某地将向全体居民发放补贴','done:不实','政策',22,9,1,['gov-watch.example.net/subsidy']],
+      ['某景区发生大面积游客滞留','done:属实','社会',11,24,2,['travel.example.com/scenic-delay']],
+      ['视频称某手机电池自燃','done:断章取义','科技',8,17,1,['tech.example.org/battery-video']]
+    ];
+    const kind=k=>k==='none'?'none':k==='tent'?'tent':'done';
+    const label=k=>k==='none'?'尚无定论':k==='tent'?'暂定：部分属实':'定论：'+k.split(':')[1];
+    const colors={none:'#eef0f2;color:#4a5864',tent:'#fdf0d5;color:#7a4d00',done:'#dff0e6;color:#1e5c3a'};
+    const rows=data.map((d,i)=>({i,title:d[0],k:kind(d[1]),status:label(d[1]),dom:d[2],pages:d[3],grow:d[4],ev:d[5],urls:d[6]}));
+    const norm=u=>u.trim().toLowerCase().replace(/^https?:\/\//,'').replace(/^www\./,'').split(/[?#]/)[0].replace(/\/+$/,'');
+    let list=rows, mode='browse', input='';
+    if(s.active==='kw'&&s.kw.trim()){
+      input=s.kw.trim();
+      const hit=rows.filter(r=>r.title.includes(input)||r.dom.includes(input));
+      if(hit.length){list=hit;mode='kw';}
+      else{
+        const chars=[...new Set(input.replace(/\s/g,''))];
+        list=rows.map(r=>({r,n:chars.filter(c=>(r.title+r.dom).includes(c)).length})).filter(x=>x.n>=2).sort((a,b)=>b.n-a.n).slice(0,3).map(x=>x.r);
+        mode='kwFuzzy';
+      }
+    } else if(s.active==='url'&&s.url.trim()){
+      input=norm(s.url);
+      const hit=rows.filter(r=>r.urls.includes(input));
+      if(hit.length){list=hit;mode='url';}
+      else{
+        const host=input.split('/')[0];
+        list=rows.filter(r=>r.urls.some(x=>x.split('/')[0]===host));
+        mode='urlFuzzy';
+      }
+    }
+    const noMatch=mode==='kwFuzzy'||mode==='urlFuzzy';
+    const heat=r=>r.grow+r.ev*5;
+    const shown=list.filter(r=>s.f==='all'||r.k===s.f).sort((a,b)=>s.sort==='hot'?heat(b)-heat(a):a.i-b.i);
+    const titles={
+      browse:'热点说法（按近期参与增长和新证据排序）',
+      kw:'匹配到 '+list.length+' 条说法',
+      url:'这个网页已关联 '+list.length+' 条说法',
+      kwFuzzy:list.length?'没有完全匹配“'+input+'”的说法，以下是可能相关的':'没有找到和“'+input+'”相关的说法',
+      urlFuzzy:list.length?'这个网页还没有关联说法，以下是同一网站上的相关说法':'没有找到这个网页或同站点的相关说法'
+    };
+    return {
+      kw:s.kw, url:s.url,
+      setKw:e=>this.setState({kw:e.target.value,active:'kw'}),
+      setUrl:e=>this.setState({url:e.target.value,active:'url'}),
+      goKw:()=>this.setState({active:'kw'}), goUrl:()=>this.setState({active:'url'}),
+      sortLabel:s.sort==='hot'?'热度':'最新',
+      toggleSort:()=>this.setState({sort:s.sort==='hot'?'new':'hot'}),
+      filters:[['all','全部'],['none','尚无定论'],['tent','暂定'],['done','定论']].map(([id,label])=>({label,pick:()=>this.setState({f:id}),
+        style:'height:44px;padding:0 16px;border-radius:8px;border:1px solid #17324d;'+(s.f===id?'background:#17324d;color:#fff':'background:#fff;color:#17324d')})),
+      resultTitle:titles[mode],
+      empty:shown.length===0,
+      emptyText:list.length?'当前筛选下没有说法，换一个状态试试。':'可以在右侧把它提交为新的核实。',
+      items:shown.map(r=>({title:r.title,status:r.status,meta:r.dom+' · 关联网页 '+r.pages+' 个 · 今日新增 '+r.grow+' 人参与、新证据 '+r.ev+' 条',
+        badge:'border-radius:6px;padding:2px 10px;font-weight:700;background:'+colors[r.k]})),
+      guideStyle:'border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:8px;'+(noMatch?'border:2px solid #17324d;background:#eef4f8':'border:1px solid #cfd8df'),
+      guideTitle:noMatch?'没找到？发起一次核实':'想查的说法不在这里？',
+      guideText:noMatch?'把“'+input+'”提交为新说法，相关网页之后会自动关联过来。':'粘贴说法和线索，发起核实或悬赏。'
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>举报</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&amp;display=swap">
+<style>body{margin:0}button,input,textarea{font-family:inherit}button{cursor:pointer}a{color:#17557f}a:hover{color:#0d3450}label{font-weight:700;display:flex;flex-direction:column;gap:6px}input,textarea{box-sizing:border-box;border:1px solid #9aa8b4;border-radius:8px;padding:8px 12px;font-weight:400}</style>
+</helmet>
+<div style="width:1280px;height:960px;background:#fff;color:#17232e;font:14px/1.6 'Noto Sans SC',sans-serif;overflow:hidden">
+  <header style="height:56px;display:flex;align-items:center;justify-content:space-between;padding:0 56px;background:#17324d;color:#fff"><b style="font-size:18px">有据 YourTrust</b><a href="Claim.dc.html" style="color:#fff">返回说法页</a></header>
+  <div style="display:flex;gap:48px;padding:32px 56px">
+    <main style="flex:1;display:flex;flex-direction:column;gap:18px">
+      <h1 style="margin:0;font-size:28px">举报</h1>
+
+      <sc-if value="{{formOpen}}">
+        <div style="font-weight:700">举报什么</div>
+        <div style="display:flex;gap:8px"><sc-for list="{{targets}}" as="t"><button onClick="{{t.pick}}" style="{{t.style}}">{{t.label}}</button></sc-for></div>
+        <div style="background:#eef4f8;border-radius:10px;padding:12px">{{targetText}}</div>
+        <div style="font-weight:700">违反了什么规章</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><sc-for list="{{reasons}}" as="r"><button onClick="{{r.pick}}" style="{{r.style}}">{{r.label}}</button></sc-for></div>
+        <label>具体说明<textarea aria-label="具体说明" placeholder="指出违规的地方，至少 10 个字" onChange="{{setDetail}}" style="height:96px">{{detail}}</textarea></label>
+        <label>相关链接或截图地址（选填）<input aria-label="相关链接" placeholder="粘贴链接" value="{{link}}" onChange="{{setLink}}" style="height:44px"></label>
+        <button onClick="{{submit}}" style="height:48px;border:0;border-radius:8px;background:#a3342a;color:#fff;font-weight:700">提交举报</button>
+        <div role="status" style="color:#a3342a;font-weight:700">{{err}}</div>
+      </sc-if>
+
+      <sc-if value="{{done}}">
+        <div style="background:#dff0e6;border-radius:10px;padding:16px"><b>举报已提交，编号 R-20261213-001</b><br>你可以随时在审核中心查看进度。</div>
+        <section style="border:1px solid #cfd8df;border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:8px">
+          <b>AI 初筛判定</b>
+          <div style="font-size:16px;font-weight:700">{{verdict}}</div>
+          <div>{{basis}}</div>
+          <div style="color:#5b6873">AI 只给出初筛意见，是否处理由审核员决定。</div>
+        </section>
+        <section style="display:flex;flex-direction:column;gap:6px"><b>审核进度</b>
+          <div>✔ 已提交</div>
+          <div>✔ AI 初筛已完成</div>
+          <div><b>▶ 人工审核：排队中</b></div>
+          <div style="color:#5b6873">○ 处理结果</div>
+          <div style="color:#5b6873">○ 结案</div>
+        </section>
+        <div style="display:flex;gap:12px"><a href="Moderation.dc.html" style="display:inline-flex;align-items:center;min-height:44px;padding:0 20px;border-radius:8px;background:#17324d;color:#fff;text-decoration:none;font-weight:700">去审核中心查看进度</a><button onClick="{{again}}" style="height:44px;padding:0 20px;border:1px solid #17324d;border-radius:8px;background:#fff;color:#17324d">再举报一条</button></div>
+      </sc-if>
+    </main>
+    <aside style="width:340px;flex:none;display:flex;flex-direction:column;gap:20px;align-self:flex-start">
+      <section style="background:#eef4f8;border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:6px"><b>举报须知</b>
+        <div>只举报违反社区规章的内容，不同意某个结论请直接提交证据或投票。</div>
+        <div>被举报方看不到举报人是谁。</div>
+        <div>同一内容的重复举报会合并处理。</div>
+        <div>内容经审核认定违规后，会被折叠并扣核实信誉；情节严重（泄露隐私、违法）的才会删除。</div>
+      </section>
+      <section style="border:1px solid #cfd8df;border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:6px"><b>举报之后</b>
+        <div>1. AI 初筛：判断可能违反哪条规章</div>
+        <div>2. 审核员复核：由人决定怎么处理</div>
+        <div>3. 通知你结果；被处理的一方可以申诉</div>
+      </section>
+    </aside>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":960}}'>
+class Component extends DCLogic {
+  constructor(props){ super(props); this.state={target:'comment',reason:'',detail:'',link:'',err:'',done:false}; }
+  chips(key, names){
+    return names.map(([id,label]) => ({label, pick:()=>this.setState({[key]:id,err:''}),
+      style:'min-height:44px;padding:0 16px;border-radius:8px;border:1px solid #17324d;'+(this.state[key]===id?'background:#17324d;color:#fff':'background:#fff;color:#17324d')}));
+  }
+  renderVals(){
+    const s=this.state;
+    const T={
+      claim:'说法：本市本周末全城停水 48 小时',
+      comment:'评论：林同学 · “小区门口通知照片，时间与公告一致。[2]”',
+      bounty:'悬赏：停水的具体范围和时间是什么？（200 积分）',
+      user:'用户：周记者'
+    };
+    const R={
+      fake:['疑似虚假或伪造证据','检测到：链接内容与评论所述不一致，需要审核员核对原文。'],
+      violence:['疑似暴力或煽动','检测到：包含号召聚集或攻击性措辞，需要审核员判断语境。'],
+      privacy:['疑似泄露隐私或人肉搜索','检测到：包含类似门牌号、手机号的文本，需要审核员确认是否指向具体个人。'],
+      ad:['疑似广告或灰产引流','检测到：含站外导流链接，需要审核员核对。'],
+      abuse:['疑似刷分或刷票','检测到：同一网络在短时间内集中投票，需要审核员结合账号记录判断。'],
+      other:['未识别到明确违规','AI 没有命中具体规章，已转给审核员处理。']
+    };
+    const v=R[s.reason]||R.other;
+    return {
+      formOpen:!s.done, done:s.done, err:s.err, detail:s.detail, link:s.link,
+      targets:this.chips('target',[['claim','这条说法'],['comment','一条评论'],['bounty','一个悬赏'],['user','一个用户']]),
+      targetText:T[s.target],
+      reasons:this.chips('reason',[['fake','虚假或伪造证据'],['violence','暴力或煽动'],['privacy','泄露隐私或人肉搜索'],['ad','广告或灰产'],['abuse','刷分或刷票'],['other','其他']]),
+      setDetail:e=>this.setState({detail:e.target.value,err:''}), setLink:e=>this.setState({link:e.target.value}),
+      submit:()=>{
+        if(!s.reason) return this.setState({err:'请选择违反了什么规章'});
+        if(s.detail.trim().length<10) return this.setState({err:'请写至少 10 个字，说明违规的地方'});
+        this.setState({done:true,err:''});
+      },
+      verdict:v[0], basis:v[1],
+      again:()=>this.setState({done:false,reason:'',detail:'',link:'',err:''})
+    };
+  }
+}
+</script>
+</body>
+</html>
