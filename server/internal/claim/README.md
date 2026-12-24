@@ -84,7 +84,10 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   never inside a transaction); then the part every viewer sees alike (claim, vote stats, comment, evidence and source
   counts, creator's nickname) comes from the claim-page cache (below), which on a miss reads it in one read-only
   REPEATABLE READ transaction, so it agrees with itself; then a logged-in caller's own votes (`Votes.Mine`, one short
-  pool read, no transaction open). The two bars are independent counts (`like`; `credible` / `not_credible`): changing one never moves the other.
+  pool read, no transaction open). The two bars are independent counts (`like` / `dislike`; `credible` / `partly_credible` / `not_credible`, three
+  levels since CI-O-003): changing one never moves the other. Any of the three credibility values opens the stats and
+  the AI summary (`CanSeeSummary` checks that a credibility vote exists, not its value); `vote_count` counts every
+  row, a `partly_credible` one too.
   `stats` only for a caller with a credibility vote (spec 8.1) or for the claim's creator, who may not cast one
   (CI-B-003 (1)) but sees the stats of their own claim (CI-B-004 (7); `createClaim` returns zero stats); guests get
   `stats` and `my_votes` null.
@@ -216,6 +219,9 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   - *Redis down or slow*: every call is bounded to 200 ms by `boundedRedis` (500 ms for Forget); the page is then read
     from PostgreSQL (E35), still through the single flight.
   - *Vote counts*: no separate `HINCRBY` counter (CI-B-010 (1)); the stats are part of the entry and every vote drops it.
+  - *Old entries after a deploy*: an entry without `stats.dislike_count` (written before CI-O-002) or without
+    `stats.partly_credible_count` (before CI-O-003) is treated as unreadable (`decodePage`) and rebuilt from
+    PostgreSQL, so getClaim never serves stats without a field or with a guessed 0.
   - *Hit rate*: `Service.PageStats()` counts hits, misses and PostgreSQL loads per process (Prometheus export comes
     with observability, P1). 97% on the test mix (20 claims, long-tail reads, one write per 50 reads).
 - **Evidence snapshot for the AI summary** (`snapshot.go`, FR-PL-3 server side, CI-D-001, contract

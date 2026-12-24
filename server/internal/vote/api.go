@@ -59,7 +59,8 @@ func (Reader) Stats(ctx context.Context, q votedb.DBTX, claimID string) (oapi.Cl
 	}
 	s := NoStats()
 	s.LikeCount, *s.DislikeCount = int(r.LikeCount), int(r.DislikeCount)
-	s.CredibleCount, s.NotCredibleCount, s.ParticipantCount = int(r.CredibleCount), int(r.NotCredibleCount), int(r.ParticipantCount)
+	s.CredibleCount, *s.PartlyCredibleCount, s.NotCredibleCount = int(r.CredibleCount), int(r.PartlyCredibleCount), int(r.NotCredibleCount)
+	s.ParticipantCount = int(r.ParticipantCount)
 	return s, nil
 }
 
@@ -91,10 +92,12 @@ func NoVotes() oapi.MyVotes {
 	return oapi.MyVotes{Dislike: &f}
 }
 
-// NoStats is the ClaimStats of a claim without votes: every count 0, dislike_count included (CI-O-002).
+// NoStats is the ClaimStats of a claim without votes: every count 0, dislike_count (CI-O-002) and
+// partly_credible_count (CI-O-003) included. Both optional fields are always sent, so a client never has to tell
+// "none" from "older server".
 func NoStats() oapi.ClaimStats {
-	z := 0
-	return oapi.ClaimStats{DislikeCount: &z}
+	z, p := 0, 0
+	return oapi.ClaimStats{DislikeCount: &z, PartlyCredibleCount: &p}
 }
 
 // ClaimActivity is the vote activity of one claim for the hot-list job (FR-CL-1). A change between like and dislike

@@ -53,15 +53,15 @@ type pageEntry struct {
 	SourcesCount    int               `json:"sources_count"`
 }
 
-// decodePage reads a cached claim page. An entry written before CI-O-002 has no stats.dislike_count: it counts as
-// unreadable, so the page is rebuilt from PostgreSQL (with the real count, not a guessed 0) instead of being served
-// without the field for up to pageTTL after a deploy.
+// decodePage reads a cached claim page. An entry written before CI-O-002 has no stats.dislike_count, one written
+// before CI-O-003 no stats.partly_credible_count: it counts as unreadable, so the page is rebuilt from PostgreSQL
+// (with the real counts, not a guessed 0) instead of being served without the field for up to pageTTL after a deploy.
 func decodePage(raw string) (pageEntry, bool) {
 	var e pageEntry
 	if json.Unmarshal([]byte(raw), &e) != nil {
 		return pageEntry{}, false
 	}
-	if !e.Missing && e.Stats.DislikeCount == nil {
+	if !e.Missing && (e.Stats.DislikeCount == nil || e.Stats.PartlyCredibleCount == nil) {
 		return pageEntry{}, false
 	}
 	return e, true
@@ -190,9 +190,14 @@ func (s *Service) loadPage(ctx context.Context, claimID string) (pageEntry, erro
 			Verdict: row.Verdict, VoteCount: row.VoteCount, EvidenceCount: row.EvidenceCount, CommentCount: row.CommentCount,
 			HotScore: row.HotScore, LastActivityAt: row.LastActivityAt, CreatedAt: row.CreatedAt,
 		})
+		// every vote row counts, a dislike (CI-O-002) and a partly_credible vote (CI-O-003) too, as claims.vote_count
+		// of the hot job does
 		e.Claim.VoteCount = stats.LikeCount + stats.CredibleCount + stats.NotCredibleCount
-		if stats.DislikeCount != nil { // every vote row counts, a dislike too (CI-O-002), as claims.vote_count of the hot job
+		if stats.DislikeCount != nil {
 			e.Claim.VoteCount += *stats.DislikeCount
+		}
+		if stats.PartlyCredibleCount != nil {
+			e.Claim.VoteCount += *stats.PartlyCredibleCount
 		}
 		e.Claim.CommentCount = int(comments)
 		e.Claim.EvidenceCount = int(evidences)

@@ -9,14 +9,15 @@ import (
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 )
 
-// TestFR_CL_4_ParseRequest: VoteRequest — like takes like or dislike (CI-O-002), credibility only credible |
-// not_credible.
+// TestFR_CL_4_ParseRequest: VoteRequest — like takes like or dislike (CI-O-002), credibility only credible,
+// partly_credible (CI-O-003) or not_credible.
 func TestFR_CL_4_ParseRequest(t *testing.T) {
 	ok := map[string]Request{
-		`{"kind":"like","value":"like"}`:                {Kind: "like", Value: "like"},
-		`{"kind":"like","value":"dislike"}`:             {Kind: "like", Value: "dislike"},
-		`{"kind":"credibility","value":"credible"}`:     {Kind: "credibility", Value: "credible"},
-		`{"value":"not_credible","kind":"credibility"}`: {Kind: "credibility", Value: "not_credible"},
+		`{"kind":"like","value":"like"}`:                   {Kind: "like", Value: "like"},
+		`{"kind":"like","value":"dislike"}`:                {Kind: "like", Value: "dislike"},
+		`{"kind":"credibility","value":"credible"}`:        {Kind: "credibility", Value: "credible"},
+		`{"kind":"credibility","value":"partly_credible"}`: {Kind: "credibility", Value: "partly_credible"},
+		`{"value":"not_credible","kind":"credibility"}`:    {Kind: "credibility", Value: "not_credible"},
 	}
 	for body, want := range ok {
 		got, err := ParseRequest([]byte(body))
@@ -24,19 +25,22 @@ func TestFR_CL_4_ParseRequest(t *testing.T) {
 		require.Equal(t, want, got, body)
 	}
 	bad := map[string]string{
-		`{"kind":"like","value":"credible"}`:       "value",
-		`{"kind":"credibility","value":"like"}`:    "value",
-		`{"kind":"credibility","value":"dislike"}`: "value",
-		`{"kind":"like","value":"not_credible"}`:   "value",
-		`{"kind":"like","value":"Dislike"}`:        "value",
-		`{"kind":"credibility"}`:                   "value",
-		`{"kind":"credibility","value":1}`:         "value",
-		`{"kind":"dislike","value":"like"}`:        "kind",
-		`{"value":"like"}`:                         "kind",
-		`{"kind":null,"value":"like"}`:             "kind",
-		`[]`:                                       "body",
-		`not json`:                                 "body",
-		`{"kind":"like","value":"like"} trailer`:   "body",
+		`{"kind":"like","value":"credible"}`:               "value",
+		`{"kind":"credibility","value":"like"}`:            "value",
+		`{"kind":"credibility","value":"dislike"}`:         "value",
+		`{"kind":"like","value":"not_credible"}`:           "value",
+		`{"kind":"like","value":"partly_credible"}`:        "value",
+		`{"kind":"credibility","value":"partly"}`:          "value",
+		`{"kind":"credibility","value":"Partly_Credible"}`: "value",
+		`{"kind":"like","value":"Dislike"}`:                "value",
+		`{"kind":"credibility"}`:                           "value",
+		`{"kind":"credibility","value":1}`:                 "value",
+		`{"kind":"dislike","value":"like"}`:                "kind",
+		`{"value":"like"}`:                                 "kind",
+		`{"kind":null,"value":"like"}`:                     "kind",
+		`[]`:                                               "body",
+		`not json`:                                         "body",
+		`{"kind":"like","value":"like"} trailer`:           "body",
 	}
 	for body, field := range bad {
 		_, err := ParseRequest([]byte(body))

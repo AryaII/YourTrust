@@ -237,11 +237,12 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, userID, kind string, in
 	if err != nil {
 		return oapi.ClaimDetail{}, fmt.Errorf("creator nickname: %w", err)
 	}
-	noDislikes, notDisliked := 0, false // dislike_count and dislike are always sent (CI-O-002), as vote.Reader does
+	// dislike_count, dislike (CI-O-002) and partly_credible_count (CI-O-003) are always sent, as vote.Reader does
+	noDislikes, noPartly, notDisliked := 0, 0, false
 	d := oapi.ClaimDetail{
 		Claim: summary(row), SourcesCount: &sources,
-		Stats:   &oapi.ClaimStats{DislikeCount: &noDislikes},       // the creator sees their own claim's stats (CI-B-004 (7)); none yet
-		MyVotes: &oapi.MyVotes{Like: false, Dislike: &notDisliked}, // logged in, nothing cast yet
+		Stats:   &oapi.ClaimStats{DislikeCount: &noDislikes, PartlyCredibleCount: &noPartly}, // the creator sees their own claim's stats (CI-B-004 (7)); none yet
+		MyVotes: &oapi.MyVotes{Like: false, Dislike: &notDisliked},                           // logged in, nothing cast yet
 	}
 	actions := AllowedActions(Viewer{LoggedIn: true, UserID: userID, Kind: kind}, false) // passed RequireActive: not banned
 	d.AllowedActions = &actions
