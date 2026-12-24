@@ -64,7 +64,7 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 	limiter := &claim.Limiter{Redis: rdb, NS: nsp, Clock: clk, Log: log}
 	gates := newGates(cfg, pool, rdb, nsp, clk, log, limiter)
 	verifier := gates.User
-	mats, uploads := materialStore(nsp, log)
+	mats, uploads := materialStore(nsp, cfg.MinIOPublicURL, log)
 	return modules(account.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Gates: gates, Log: log, JWTSecret: []byte(cfg.JWTSecret),
 		IPLimit: limiter,

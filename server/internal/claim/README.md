@@ -125,8 +125,12 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   `image/png` is refused); a missing object is `ErrMaterialInvalid`, a store that does not answer is
   `ErrMaterialsUnavailable` (its cause is logged at warn; the client sees 400). At startup `cmd/api` checks that the
   bucket exists and logs an error if not (not fatal). Links are signed by a second client
-  on `YT_MINIO_PUBLIC_ENDPOINT` (default `YT_MINIO_ENDPOINT`) with the region set (`YT_MINIO_REGION`, default
-  `us-east-1`) and path-style lookup, so signing never sends a request. `cmd/api/materials.go` reads the variables
+  on `YT_MINIO_PUBLIC_URL` (`config.Config.MinIOPublicURL`, passed in by `cmd/api`; empty means `YT_MINIO_ENDPOINT`)
+  with the region set (`YT_MINIO_REGION`, default `us-east-1`) and path-style lookup, so signing never sends a request
+  and a link is `<public URL>/<bucket>/<key>`. Under compose the public URL is the edge (`https://localhost`), which
+  passes `/yt-materials/` to MinIO with the browser's `Host`, the only header a download link signs (integration
+  finding 1). The edge routes only the compose bucket (CI-A-015): in a namespace leave `YT_MINIO_PUBLIC_URL` empty;
+  `cmd/api` logs a warning otherwise. Stat, read and the bucket check always use `YT_MINIO_ENDPOINT`. `cmd/api/materials.go` reads the variables
   (`platform/config` holds only the endpoint, CI-B-007); without endpoint and credentials it wires `NoMaterials` and
   no `Uploader`: materials are refused and `presignUpload` answers 503 (degrade, architecture 11.3).
 - **Rate limit on `presignUpload`** (`ratelimit.go`, owner decision on CI-B-007 (4)): 30 links per user in any 60

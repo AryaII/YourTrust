@@ -55,24 +55,28 @@ func keyOwner(key string) (string, bool) {
 
 // MinIOConfig is the object-store configuration. Secrets come from the environment only (AGENTS.md rule 8).
 type MinIOConfig struct {
-	Endpoint       string // YT_MINIO_ENDPOINT: the address the server calls (host:port, or http(s)://host:port)
-	PublicEndpoint string // YT_MINIO_PUBLIC_ENDPOINT: the address signed into browser links (default Endpoint)
-	AccessKey      string // YT_MINIO_ACCESS_KEY
-	SecretKey      string // YT_MINIO_SECRET_KEY (never logged)
-	Region         string // YT_MINIO_REGION (default DefaultRegion)
-	Bucket         string // ns.Bucket(MaterialsBucket)
+	Endpoint string // YT_MINIO_ENDPOINT: the address the server calls (host:port, or http(s)://host:port)
+	// PublicURL is the origin signed into browser links: config.Config.MinIOPublicURL (YT_MINIO_PUBLIC_URL, e.g. the
+	// Nginx edge https://localhost, which passes /yt-materials/ to MinIO with the browser's Host). Empty means Endpoint.
+	PublicURL string
+	AccessKey string // YT_MINIO_ACCESS_KEY
+	SecretKey string // YT_MINIO_SECRET_KEY (never logged)
+	Region    string // YT_MINIO_REGION (default DefaultRegion)
+	Bucket    string // ns.Bucket(MaterialsBucket)
 }
 
-// MinIOConfigFromEnv reads the MinIO variables with get (os.Getenv in cmd/api). platform/config holds only
-// YT_MINIO_ENDPOINT; the other variables are read here until it holds them (CI-B-007).
-func MinIOConfigFromEnv(get func(string) string, bucket string) MinIOConfig {
+// MinIOConfigFromEnv reads the MinIO variables with get (os.Getenv in cmd/api). publicURL is
+// config.Config.MinIOPublicURL, already normalised by config.Load and checked by config.CheckMinIOPublicURL before
+// the server starts. platform/config holds only it and YT_MINIO_ENDPOINT; the other variables are read here until it
+// holds them (CI-B-007).
+func MinIOConfigFromEnv(get func(string) string, bucket, publicURL string) MinIOConfig {
 	c := MinIOConfig{
-		Endpoint: get("YT_MINIO_ENDPOINT"), PublicEndpoint: get("YT_MINIO_PUBLIC_ENDPOINT"),
+		Endpoint: get("YT_MINIO_ENDPOINT"), PublicURL: publicURL,
 		AccessKey: get("YT_MINIO_ACCESS_KEY"), SecretKey: get("YT_MINIO_SECRET_KEY"), Region: get("YT_MINIO_REGION"),
 		Bucket: bucket,
 	}
-	if c.PublicEndpoint == "" {
-		c.PublicEndpoint = c.Endpoint
+	if c.PublicURL == "" {
+		c.PublicURL = c.Endpoint
 	}
 	if c.Region == "" {
 		c.Region = DefaultRegion
@@ -97,8 +101,9 @@ func endpoint(s string) (host string, secure bool, err error) {
 	return u.Host, u.Scheme == "https", nil
 }
 
-// MinIOMaterials is the production MaterialVerifier and upload presigner. api talks to MinIO; pub only signs links
-// for browsers (it never sends a request: the region is set and lookups are path-style).
+// MinIOMaterials is the production MaterialVerifier and upload presigner. api talks to MinIO on the internal endpoint
+// (bucket check, stat, read); pub only signs links for browsers on the public URL (scheme, host and port from it) and
+// never sends a request: the region is set and lookups are path-style, so a link is <public URL>/<bucket>/<key>.
 type MinIOMaterials struct {
 	api, pub *minio.Client
 	bucket   string
@@ -124,7 +129,7 @@ func NewMinIOMaterials(c MinIOConfig) (*MinIOMaterials, error) {
 	if err != nil {
 		return nil, err
 	}
-	pub, err := client(c.PublicEndpoint)
+	pub, err := client(c.PublicURL)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +247,7 @@ func storeError(i int, err error) error {
 	return fmt.Errorf("material %d: %w: %w", i, err, ErrMaterialsUnavailable)
 }
 
-// DownloadURL implements MaterialVerifier: a GET link valid LinkTTL, signed for the public endpoint. With the region
+// DownloadURL implements MaterialVerifier: a GET link valid LinkTTL, signed for the public URL. With the region
 // set it is local signing only (no request to MinIO).
 func (m *MinIOMaterials) DownloadURL(ctx context.Context, key string) (string, error) {
 	u, err := m.pub.PresignedGetObject(ctx, m.bucket, key, LinkTTL, nil)

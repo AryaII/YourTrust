@@ -16,12 +16,22 @@ import (
 // getenv reads the MinIO variables that platform/config does not hold yet (CI-B-007). Tests replace it.
 var getenv = os.Getenv
 
+// bucketCheckTimeout bounds the startup bucket check of materialStore. Tests shorten it.
+var bucketCheckTimeout = 2 * time.Second
+
 // materialStore builds the object store of evidence materials (FR-CL-5, CI-B-006): MinIO when YT_MINIO_ENDPOINT,
 // YT_MINIO_ACCESS_KEY and YT_MINIO_SECRET_KEY are set, in the bucket <ns>-yt-materials. Otherwise, or when the
 // endpoint is malformed (logged as an error, never with the secret), materials are refused (claim.NoMaterials) and
 // presignUpload answers 503: evidence with a source link still works (architecture 11.3, degrade instead of failing).
-func materialStore(nsp ns.NS, log *slog.Logger) (claim.MaterialVerifier, claim.Uploader) {
-	cfg := claim.MinIOConfigFromEnv(getenv, nsp.Bucket(claim.MaterialsBucket))
+// Browser links are signed for publicURL (config.Config.MinIOPublicURL, integration finding 1), or for
+// YT_MINIO_ENDPOINT when it is empty; the server's own calls always use YT_MINIO_ENDPOINT.
+func materialStore(nsp ns.NS, publicURL string, log *slog.Logger) (claim.MaterialVerifier, claim.Uploader) {
+	cfg := claim.MinIOConfigFromEnv(getenv, nsp.Bucket(claim.MaterialsBucket), publicURL)
+	if publicURL != "" && cfg.Bucket != claim.MaterialsBucket {
+		// The edge forwards only /yt-materials/ (CI-A-015): links to <ns>-yt-materials on it end at the web site.
+		log.Warn("materials: YT_MINIO_PUBLIC_URL is set in a namespace; the edge does not route this bucket",
+			"bucket", cfg.Bucket)
+	}
 	if !cfg.Configured() {
 		log.Warn("materials: object store not configured, evidence materials are refused")
 		return claim.NoMaterials{}, nil
@@ -33,7 +43,7 @@ func materialStore(nsp ns.NS, log *slog.Logger) (claim.MaterialVerifier, claim.U
 	}
 	// A missing bucket would look like "no such object" on every material; say it once at startup instead. Not fatal:
 	// the bucket may be created after the API starts.
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), bucketCheckTimeout)
 	defer cancel()
 	if err := m.CheckBucket(ctx); err != nil {
 		log.Error("materials: object store bucket check failed", "err", err.Error())
