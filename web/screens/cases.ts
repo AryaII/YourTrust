@@ -100,10 +100,15 @@ const claimRoutes = (d: ReturnType<typeof detail>): Routes => ({
     body: {
       claim_id: CLAIM_ID,
       summary:
-        '支持方引用了一项队列研究，指出大量饮用与骨密度略低相关；反驳方引用荟萃分析，认为钙摄入充足时无显著关联。',
+        '支持方引用了一项队列研究，指出大量饮用与骨密度略低相关 [1]；反驳方引用荟萃分析，认为钙摄入充足时无显著关联 [2]。',
       generated_at: '2026-12-24T01:30:00Z',
       evidence_count: 2,
       model: 'fake',
+      // CI-C-008 (9): each marker points to an evidence item of EVIDENCES.
+      references: [
+        { n: 1, evidence_id: EVIDENCES.items[0]!.id },
+        { n: 2, evidence_id: EVIDENCES.items[1]!.id },
+      ],
     },
   },
 });
@@ -199,6 +204,20 @@ const web: ScreenCase[] = [
         .first()
         .click(),
     afterReady: '可用积分 1234。',
+  },
+  {
+    // A click on the summary's [2]: the page scrolls to 营养师小李's evidence and marks it for 2 seconds.
+    file: 'web-claim-reference',
+    app: 'web',
+    path: `/claims/${CLAIM_ID}`,
+    signedIn: true,
+    routes: {
+      ...claimRoutes(VOTED_DETAIL),
+      [BOUNTY]: { body: viewOf('open', 'other', ['take'], {}, { deadline: DEADLINE }) },
+    },
+    ready: '营养师小李',
+    act: (p) => p.getByRole('link', { name: '查看证据 [2]', exact: true }).click(),
+    afterReady: '营养师小李',
   },
   {
     file: 'web-claim-opinions',

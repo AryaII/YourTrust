@@ -8,6 +8,11 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-25): refused tips (CI-A-016 (4))
+In your next claim page PR: `tipEvidence` can answer 409 `CLAIM_FOLDED` and 403 `FORBIDDEN` with `details.reason` = `author_not_tippable`; show the server's message in the tip box and keep the box open. Do not hide the tip button by guessing: the page does not know whether an author is an AI account.
+## Update (owner, 2026-12-25): pages for review and arbitration come after their back ends
+Not now: after a2's review PR 2 (panels and votes) the review page (`docs/prototype/Review.dc.html`), after a1's arbitration PR 3 the arbitration page (`Arbitration.dc.html`). An Update will say so. Until then keep to the order of the section below (side panel, summary references, then `Home`, `Plaza`, `Bounty`).
+
 ## Update (owner, 2026-12-25): CI-C-008 is decided; summary references on the claim page
 - **CI-C-008**: your nine items are decided one by one (see the entry). Dropped from the prototype: "event", up and down on evidence and opinions, "add to a bounty" (the button is 「发悬赏」, as you built it). The credibility buttons stay after a vote, as you built it. `docs/prototype/Claim.dc.html` is updated to match. (2) and (8) come with review, (3) and (4) are in the contract and come with their features: do not build them now.
 - **Summary references** (one small PR, after a2's server side is merged; build against the mock first): where `AiSummary.references` is present, each marker `[n]` in the summary is a link that scrolls to that evidence item and marks it briefly; the evidence list shows the same numbers. A marker without an entry is shown as plain text. No `references`: as today.

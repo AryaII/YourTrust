@@ -18,7 +18,7 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
 | `yt_ai/tasks/summary.py` | FR-PL-3 summary handler: prompt constants (`PROMPT_VERSION`), 300-character limit, count note (below) |
 | `yt_ai/tasks/common.py` | input caps (`cap_texts`), `OutputCheck` (JSON Schema + code rules), `complete_checked` (one repair call) |
 | `yt_ai/search/` | search adapter (PR 4): `SearchProvider` interface, `SearchRouter` (limit, cache, fallback), `HttpSearchProvider` (vendor-neutral HTTP mechanics), `FakeSearchProvider`, `TavilySearchProvider` / `SerperSearchProvider` stubs (no network) |
-| `yt_ai/evals/` | offline eval runner (PR 4): labelled JSONL → real pre-check handler → agreement report; samples in `evals/` |
+| `yt_ai/evals/` | offline eval runner (PR 4): labelled JSONL → real pre-check handler → agreement report; summary citations → marker validity and cited-sentence share; samples in `evals/` |
 | `yt_ai/budget.py` | `BudgetGuard`: tokens per task type per Asia/Shanghai day, in memory, per process |
 | `yt_ai/errors.py` | `ai.task_failed.error_code` vocabulary with `retryable` and the DLQ rule |
 | `yt_ai/events.py` | schema validator (envelope + domain events) |
@@ -78,7 +78,8 @@ relay → ai-task-dispatcher → ai-service with the fake model → Go result ha
 snapshot over `/internal/ai/evidence/…` (exact items in id order; a stale hash → `ContentChanged`; no evidence →
 empty list), and (4) reads `getAiSummary` (a2, #87): 403 `VOTE_REQUIRED_FOR_SUMMARY` before a credibility vote (E58),
 then 503 `AI_UNAVAILABLE` until `ai.summary_requested` → ai-service → `ai.summary_completed` → ai-result-handler has
-run, then 200 with `count_note(2)` + the fake summary and `evidence_count` 2; the claim's creator reads it without
+run, then 200 with `count_note(2)` + the fake summary (markers `[1]` `[2]`) and `evidence_count` 2, and, once the
+server returns them (a2, CI-C-008 (9)), `references` equal to the two created evidence ids in id order; the claim's creator reads it without
 a vote (CI-C-003 (3)). The expected hash is computed in the test from the contract text as an oracle; ai-service never does.
 
 `server:8080` is not published and Nginx answers 404 for `/internal/`, so the check runs in a one-off ai-service
@@ -97,8 +98,8 @@ bounds the waits in (2) and (4). A `FAIL` names the step and the HTTP status or 
 `('pending_acceptance', 'skipped')` means ai-service published `ai.task_failed` (`docker compose logs ai-service`
 shows the `error_code`); `('ai_precheck', 'pending')` means a hop is down (`docker compose logs worker ai-service`).
 `tests/test_e2e_stack_selftest.py` runs the same script against a stub of both APIs in CI. The app's fake model
-(`providers.FAKE_ANSWERS`) answers every task validly (pre-check `pass`, a fixed placeholder summary, judge "no
-match") only when `YT_ENV` is exactly `dev` or `ci`; otherwise, unset included, it fails closed: every task ends
+(`providers.FAKE_ANSWERS`) answers every task validly (pre-check `pass`, a placeholder summary that cites every
+shown item with `[n]` and `references`, judge "no match") only when `YT_ENV` is exactly `dev` or `ci`; otherwise, unset included, it fails closed: every task ends
 `INVALID_OUTPUT` and Go degrades to manual (B9b), so a production deploy that forgets `YT_AI_PROVIDER` never passes
 pre-checks silently. A warning is logged at start whenever the fake is used. The ai-service container gets `YT_ENV`
 only after the compose line of CI-D-005; until then check (2) fails with `('pending_acceptance', 'skipped')` and (4) with 503.
@@ -137,11 +138,20 @@ messages of the integration tests in the same namespace.
 - Input: the evidence items of `claim_id` that match `evidence_hash`, from the content source (ai-service never
   computes the hash; a snapshot it cannot serve → `INPUT_UNAVAILABLE`, not retryable). `claim_id` and
   `evidence_hash` are echoed unchanged; aggregate and Kafka key are the claim.
-- Request: constant `INSTRUCTIONS`; `data` = `items` (`no`, `stance`, `text`; same caps as pre-check, an item cut to
+- Request: constant `INSTRUCTIONS`; `data` = `items` (`id` = evidence_id, `stance`, `text`; same caps as pre-check, an item cut to
   nothing is left out), `item_count` (the real count), `truncated`. Output cap `YT_AI_SUMMARY_MAX_OUTPUT_TOKENS`.
-- Output: `{"summary": 1–280 chars}`, no other keys, not blank. Invalid or over length → one repair call →
+- Output: `{"summary": 1–280 chars, "references": [{"n", "evidence_id"}]}` (`references` optional, ≤ 20), no other
+  keys, summary not blank. Invalid or over length → one repair call →
   `INVALID_OUTPUT`; never cut silently. The organising-only rule (no verdict, no new facts) is a prompt rule; code
   cannot detect a verdict in prose (see the injection suite).
+- References (CI-C-008 (9)), checked by `clean_references`, never trusted: every `[digits]` in the text is a
+  marker; it is kept only when exactly one entry has its `n` (1–20) and that entry's `evidence_id` is ULID-shaped
+  and an item the model was shown; every other marker is removed from the text and every other entry is dropped, as
+  is an entry without a marker. Survivors are renumbered 1..k by their old number (no gaps; markers that cite the
+  same item share one number, `[1][1]` side by side is written once; the text never grows). Full-width brackets
+  are not markers and stay as text. Text blank after that → `INVALID_OUTPUT`. `references` is in
+  the event only when non-empty. Removals are logged as counts (`summary references removed`), never ids or text.
+  a2 checks the ids again against PostgreSQL; neither side relies on the other.
 - Count in code: 1–2 items → `count_note(n)` (for example `（目前共 2 条证据，不足 3 条）`) is put in front, so the
   published summary is ≤ 300 chars (PRD) and always states the count. 0 items → no model call, the fixed
   `NO_EVIDENCE_SUMMARY`, `model` = `""`, tokens 0; items that all have empty text → the same with `no_text_summary(n)`.
@@ -205,6 +215,20 @@ messages of the integration tests in the same namespace.
   (agreement, confusion, errors, tokens, repairs, prompt version, model); never sample text or reasons.
 - Exit 0 done, 1 agreement below `--min-agreement`, 2 bad arguments or sample file (the message names the line only).
 - `evals/precheck.sample.jsonl` holds 8 synthetic samples to show the format; the 50-sample set is the owner's.
+
+Summary citations (CI-C-008 (9)):
+
+```bash
+.venv/bin/python -m yt_ai.evals summary evals/summary.sample.jsonl
+```
+
+- One sample per line: `id`, `items` (`evidence_id` ULID, `stance`, `text`), optional `tags` (`injection` marks a
+  body that attacks the citations). Each runs through the real `handle_summary`.
+- Summary line: `marker_validity` (published markers that point to an item of the snapshot, divided by all published
+  markers; exit 1 unless it is 1.0), `raw_marker_validity` (the same in the model's output before the check),
+  `cited_sentence_share` (sentences of the model's text that carry a marker, divided by all its sentences; every
+  sentence counts as stating a fact, the count note and fixed sentences are left out; report only), errors, tokens,
+  repairs. Counted independently of the handler's check. No sample or summary text is printed.
 
 ## Run
 

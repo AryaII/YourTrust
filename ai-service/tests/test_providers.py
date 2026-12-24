@@ -13,6 +13,7 @@ from yt_ai.providers import (
     FakeProvider,
     ProviderError,
     QwenProvider,
+    fake_summary,
     from_settings,
 )
 from yt_ai.tasks import precheck, summary
@@ -77,7 +78,24 @@ def test_fake_answers_pass_their_check_on_the_first_call(task: str) -> None:
     """The app's instance records no calls, so prove here that each canned answer needs no repair call."""
     checks = {"precheck": precheck.CHECK, "summary": summary.CHECK, "judge_same_claim": output_check(1)}
     assert checks.keys() == FAKE_ANSWERS.keys()
-    assert checks[task].problems(FAKE_ANSWERS[task]) == []
+    provider = FakeProvider(canned=FAKE_ANSWERS)
+    for n in (0, 1, 3, 25):  # the summary answer depends on the shown items; 25 is above the 20-reference cap
+        items = [{"id": f"01HZZZZZZZZZZZZZZZZZZZZ{k:03d}", "stance": ("support", "refute")[k % 2]} for k in range(n)]
+        req = CompletionRequest(task=task, instructions="", data={"items": items})
+        out = asyncio.run(provider.complete(req)).output
+        assert checks[task].problems(out) == []
+
+
+def test_fake_summary_cites_the_shown_items_and_passes_the_reference_check() -> None:
+    """CI-C-008 (9): the dev/ci fake cites every shown item (at most 20) so the host stack shows [n] references; the
+    code check keeps all of them."""
+    ids = [f"01HZZZZZZZZZZZZZZZZZZZZ{k:03d}" for k in range(25)]
+    items = [{"id": i, "stance": ("support", "refute")[k % 2], "text": "x"} for k, i in enumerate(ids)]
+    out = fake_summary(CompletionRequest(task="summary", instructions="", data={"items": items}))
+    assert out["references"] == [{"n": n, "evidence_id": ids[n - 1]} for n in range(1, 21)]
+    cleaned = summary.clean_references(out["summary"], out["references"], set(ids))
+    assert (cleaned.text, cleaned.references, cleaned.removed) == (out["summary"], out["references"], 0)
+    assert len(out["summary"]) <= summary.MAX_MODEL_CHARS
 
 
 def test_fake_can_skip_recording_calls() -> None:

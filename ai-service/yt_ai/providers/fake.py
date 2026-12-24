@@ -12,7 +12,7 @@ import asyncio
 import hashlib
 import json
 from collections import deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -39,6 +39,8 @@ class Wait:
 
 
 Step = Reply | Fail | Wait
+# A canned answer: a fixed dict, or a function of the request (so a fake can answer about the data it was given).
+Canned = dict[str, Any] | Callable[[CompletionRequest], dict[str, Any]]
 
 
 class FakeProvider(Provider):
@@ -46,12 +48,13 @@ class FakeProvider(Provider):
 
     def __init__(
         self,
-        canned: Mapping[str, dict[str, Any]] | None = None,
+        canned: Mapping[str, Canned] | None = None,
         model: str = "fake-1",
         script: Iterable[Step] | None = None,
         record_calls: bool = True,
     ) -> None:
-        """`canned` maps a task name to the output returned for it; other tasks get a digest of the input."""
+        """`canned` maps a task name to the output returned for it (a dict, or a function of the request); other tasks
+        get a digest of the input."""
         self._canned = dict(canned or {})
         self._model = model
         self._script: deque[Step] = deque(script or ())
@@ -81,7 +84,8 @@ class FakeProvider(Provider):
             )
         payload = json.dumps({"i": req.instructions, "d": req.data}, sort_keys=True, ensure_ascii=False)
         if req.task in self._canned:
-            output = dict(self._canned[req.task])
+            answer = self._canned[req.task]
+            output = answer(req) if callable(answer) else dict(answer)
         else:
             output = {"task": req.task, "digest": hashlib.sha256(payload.encode()).hexdigest()[:16]}
         raw = json.dumps(output, sort_keys=True, ensure_ascii=False)
