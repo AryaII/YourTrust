@@ -13,7 +13,7 @@ import {
   theme as antTheme,
 } from 'antd';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api/client';
 import type { components } from '../api/schema';
@@ -22,12 +22,14 @@ import { useSession } from '../auth/useSession';
 import { ExternalLink, MaterialLinks } from '../components/ExternalLink';
 import { QueryError } from '../components/QueryError';
 import { AiSummaryCard } from '../components/claim/AiSummaryCard';
+import { useAiSummary } from '../components/claim/useAiSummary';
 import { BountyCard } from '../components/claim/BountyCard';
 import { CommentForm } from '../components/claim/CommentForm';
 import { EvidenceForm } from '../components/claim/EvidenceForm';
 import { TipBox } from '../components/claim/TipBox';
 import { VotePanel } from '../components/claim/VotePanel';
 import { DOMAIN_LABEL, verdictText } from '../lib/claimLabels';
+import { evidenceAnchor, numbersByEvidence } from '../lib/summaryRefs';
 import { formatTime } from '../lib/time';
 
 type ClaimDetail = components['schemas']['ClaimDetail'];
@@ -44,18 +46,43 @@ const VERDICT_COLOR: Partial<Record<ClaimSummary['verdict_state'], string>> = {
   in_review: 'processing',
 };
 
-/** One item of the evidence or opinion list, as the prototype's `<article>`: a line under each, no card. */
-function Item({ testId, children }: { testId: string; children: ReactNode }) {
+/** How long an evidence item stays marked after a reference in the AI summary scrolled to it. */
+const MARK_MS = 2000;
+/** A reference loads further evidence pages until its item is there, up to this many pages in all (200 items). */
+const MAX_REF_PAGES = 10;
+
+/**
+ * One item of the evidence or opinion list, as the prototype's `<article>`: a line under each, no card. An
+ * evidence item has a DOM id (the target of the summary's references) and can be marked briefly.
+ */
+function Item({
+  testId,
+  anchor,
+  marked = false,
+  children,
+}: {
+  testId: string;
+  anchor?: string;
+  marked?: boolean;
+  children: ReactNode;
+}) {
   const { token } = antTheme.useToken();
   return (
     <article
+      id={anchor}
+      // Focusable by script only, so a keyboard user lands on the item a reference points to.
+      tabIndex={anchor === undefined ? undefined : -1}
       data-testid={testId}
+      data-marked={marked ? 'true' : undefined}
       style={{
+        outline: 'none',
         borderBottom: `1px solid ${token.colorBorderSecondary}`,
         paddingBottom: 14,
         display: 'flex',
         flexDirection: 'column',
         gap: 6,
+        background: marked ? token.colorWarningBg : undefined,
+        transition: 'background-color 0.6s',
       }}
     >
       {children}
@@ -63,17 +90,42 @@ function Item({ testId, children }: { testId: string; children: ReactNode }) {
   );
 }
 
-function EvidenceItem({ e, claimId }: { e: Evidence; claimId: string }) {
+/** The numbers 「[1]」「[3]」 that the AI summary uses for this evidence item (CI-C-008 (9)). */
+function RefNumbers({ numbers }: { numbers: number[] }) {
+  if (numbers.length === 0) return null;
+  return (
+    <Typography.Text strong data-testid="evidence-ref">
+      {numbers.map((n) => `[${n}]`).join('')}
+    </Typography.Text>
+  );
+}
+
+function EvidenceItem({
+  e,
+  claimId,
+  numbers,
+  marked,
+}: {
+  e: Evidence;
+  claimId: string;
+  numbers: number[];
+  marked: boolean;
+}) {
+  const anchor = evidenceAnchor(e.id);
   if (e.status === 'folded') {
     return (
-      <Item testId="evidence">
-        <Typography.Text type="secondary">该证据已折叠</Typography.Text>
+      <Item testId="evidence" anchor={anchor} marked={marked}>
+        <Space wrap size={8}>
+          <RefNumbers numbers={numbers} />
+          <Typography.Text type="secondary">该证据已折叠</Typography.Text>
+        </Space>
       </Item>
     );
   }
   return (
-    <Item testId="evidence">
+    <Item testId="evidence" anchor={anchor} marked={marked}>
       <Space wrap size={8}>
+        <RefNumbers numbers={numbers} />
         <Link to={`/users/${e.author.id}`}>
           <Typography.Text strong>{e.author.nickname}</Typography.Text>
         </Link>
@@ -216,6 +268,54 @@ export default function ClaimDetailPage() {
     ),
   );
 
+  const summary = useAiSummary(claimId, detail.data);
+  const refNumbers = numbersByEvidence(summary.voted ? summary.q.data?.references : undefined);
+
+  // A reference in the summary: open the evidence tab, load pages until the item is there (at most
+  // MAX_REF_PAGES pages in all), scroll to it, focus it and mark it for MARK_MS. A page that failed before the click
+  // is asked for again; when a page this click asked for fails (after the client's own retry), the click is given
+  // up and the list shows the error as usual. An item that is in no page (deleted since) is given up without a
+  // message. Leaving the evidence tab drops the pending click, so the page never jumps later.
+  const [target, setTarget] = useState<{ id: string } | null>(null);
+  /** The click that asked for the last page, so its own failure ends it. */
+  const fetchedFor = useRef<{ id: string } | null>(null);
+  const [marked, setMarked] = useState<string | null>(null);
+  const markTimer = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => () => clearTimeout(markTimer.current), []);
+  const { isFetching, hasNextPage, isFetchNextPageError, fetchNextPage } = evidences;
+  const pagesLoaded = evidences.data?.pages.length ?? 0;
+  useEffect(() => {
+    if (target === null || tab !== 'evidence') return;
+    const el = document.getElementById(evidenceAnchor(target.id));
+    if (el) {
+      el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      el.focus({ preventScroll: true });
+      setMarked(target.id);
+      clearTimeout(markTimer.current);
+      markTimer.current = setTimeout(() => setMarked(null), MARK_MS);
+      setTarget(null);
+    } else if (isFetching) {
+      // Wait for the page being loaded; this runs again when it is there.
+    } else if (
+      hasNextPage &&
+      pagesLoaded < MAX_REF_PAGES &&
+      (!isFetchNextPageError || fetchedFor.current !== target)
+    ) {
+      fetchedFor.current = target;
+      void fetchNextPage();
+    } else {
+      setTarget(null);
+    }
+  }, [target, tab, pagesLoaded, isFetching, hasNextPage, isFetchNextPageError, fetchNextPage]);
+  const openReference = (id: string) => {
+    setTab('evidence');
+    setTarget({ id });
+  };
+  const changeTab = (key: string) => {
+    setTab(key);
+    if (key !== 'evidence') setTarget(null);
+  };
+
   if (detail.isPending) return <Spin />;
   if (detail.isError) {
     if (asUiError(detail.error).code === 'NOT_FOUND') {
@@ -266,10 +366,10 @@ export default function ClaimDetailPage() {
                 投票后显示 AI 总结和投票统计
               </Typography.Text>
             )}
-            <AiSummaryCard claimId={claimId} detail={d} />
+            <AiSummaryCard summary={summary} onReference={openReference} />
             <Tabs
               activeKey={tab}
-              onChange={setTab}
+              onChange={changeTab}
               items={[
                 {
                   key: 'evidence',
@@ -279,7 +379,14 @@ export default function ClaimDetailPage() {
                       testId="evidence-section"
                       query={evidences}
                       empty="暂无证据"
-                      render={(e) => <EvidenceItem e={e} claimId={claimId} />}
+                      render={(e) => (
+                        <EvidenceItem
+                          e={e}
+                          claimId={claimId}
+                          numbers={refNumbers.get(e.id) ?? []}
+                          marked={marked === e.id}
+                        />
+                      )}
                       form={<EvidenceForm claimId={claimId} allowed={allowed.includes('add_evidence')} />}
                     />
                   ),
