@@ -70,8 +70,10 @@ func TestFR_CL_4_PartlyCredible_Integration(t *testing.T) {
 
 	changed := map[string]any{"claim_id": c, "user_id": u, "kind": "credibility", "removed": false}
 	evs := h.events(c)
+	require.Len(t, evs, 9, "5 credibility changes + u's like + two other users + removeLike; the repeated partly is none")
 	require.Equal(t, []map[string]any{changed, changed, changed, changed, changed}, evs[:5],
-		"partly, credible, partly, not, partly: each change is an event; the repeated partly is none")
+		"partly, credible, partly, not, partly: each change is an event")
+	require.Equal(t, "like", evs[5]["kind"], "the event after the five changes is the like: the repeat wrote nothing")
 	for _, e := range evs {
 		require.NotContains(t, e, "value", "a vote's value is never published")
 	}
