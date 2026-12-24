@@ -10,7 +10,8 @@
 | `web-search.png` | 搜索结果 | `Home.dc.html` |
 | `web-claim-guest.png` | 说法页：访客 | `Claim.dc.html` |
 | `web-claim-not-voted.png` | 说法页：已登录未投票 | `Claim.dc.html` |
-| `web-claim-voted.png` | 说法页：已投票（三段可信度条、喜爱度条、AI 总结、悬赏核实） | `Claim.dc.html` |
+| `web-claim-voted.png` | 说法页：已投票（三段可信度条、喜爱度条、带 [1] [2] 引用的 AI 总结、悬赏核实） | `Claim.dc.html` |
+| `web-claim-reference.png` | 说法页：点了 AI 总结里的 [2]，滚到第二条证据并短暂标出 | `Claim.dc.html` |
 | `web-claim-tip.png` | 说法页：打开第一条证据的打赏行 | `Claim.dc.html` |
 | `web-claim-opinions.png` | 说法页：「观点」标签 | `Claim.dc.html` |
 | `web-claim-new.png` | 发起核实 | — |

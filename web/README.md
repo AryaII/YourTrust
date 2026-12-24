@@ -129,7 +129,14 @@ the telemetry enum has no evidence trigger, CI-C-003). Every POST carries an `Id
   with 「重试」, while the rest of the page works (E57). A summary already shown stays on screen, with the state
   above it, while a newer one is being made or cannot be had. Plain text, with the evidence count and the
   note 「AI 只整理证据，不判断说法真假。」 The side panel shows no AI summary (FR-PL-2, thin client), so it has
-  no retry to add.
+  no retry to add. The query is `useAiSummary`, held by the page, because the evidence list needs it too.
+- Summary references (CI-C-008 (9), `src/lib/summaryRefs.ts`): where `AiSummary.references` is present, each marker
+  `[n]` of the summary that has an entry is a link (`href="#evidence-<id>"`, the URL is not changed). A click opens
+  the 「事实证据」 tab, loads further pages until the item is there, scrolls it into view and marks it for 2 s
+  (`data-marked`, the theme's warning background). Each evidence item shows its numbers 「[1]」 before the author;
+  an item whose page is not loaded yet shows its numbers once loaded. A marker without an entry (or `[01]`) stays
+  plain text; an id that is in no page is given up silently. No `references` (older summaries): the text as before,
+  no numbers. Before the credibility vote there is no summary, so no numbers either (E58).
 
 ## Wallet, top-up and bounties (FR-AC-3, FR-BT-1)
 
