@@ -526,7 +526,7 @@ describe('FR-BT-1 publish a bounty', { timeout: 20_000 }, () => {
     publishPage(5000, { [CLAIM]: () => json(200, detail({ allowed_actions: ['vote'] })) });
     renderApp(`/claims/${CLAIM_ID}`);
     await screen.findByTestId('user-entry');
-    await screen.findByTestId('vote-columns');
+    await screen.findByTestId('vote-panel');
     expect(screen.queryByTestId('bounty-entry')).toBeNull();
   });
 });

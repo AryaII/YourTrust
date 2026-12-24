@@ -11,7 +11,7 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
 | `src/lib/urlInput.ts`                              | URL query box check (「请输入完整网址」), `domain_hash`, `safeHref` (only http(s) becomes a link)                                      |
 | `src/lib/claimLabels.ts`, `src/lib/claimRules.ts`  | domain and verdict labels; paging, credibility percentages, create-claim field rules                                                   |
 | `src/components/ClaimCard.tsx`                     | one claim in a list: evidence and comment counts, never vote numbers                                                                   |
-| `src/components/claim/`                            | claim page writes: `VotePanel`, `EvidenceForm`, `CommentForm`, `AiSummaryCard` (see below)                                             |
+| `src/components/claim/`                            | claim page parts: `VotePanel`, `EvidenceForm`, `CommentForm`, `AiSummaryCard`, `TipBox`, `BountyCard` (see below)                      |
 | `src/components/bounty/`, `src/lib/bountyRules.ts` | bounty page actions: `useBountyAction`, `BountyActions`, `BountySubmitForm`; reject reason, submissions left, field paths (see below)  |
 | `src/lib/evidenceRules.ts`, `src/lib/upload.ts`    | evidence and comment field rules (E31); material upload (presign, then PUT to the object store)                                        |
 | `src/lib/intentKey.ts`                             | `useIntentKey()`: one `Idempotency-Key` per request body until it succeeds                                                             |
@@ -60,13 +60,19 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
   (「已有相似说法，先看看」, E30); the button then reads 「仍然发起」. A submit before the title lookup answered
   waits for it and stops if it found anything. A failed lookup never blocks creating; the server rule is
   unchanged. One `Idempotency-Key` per content; a retry of the same content reuses it.
-- `/claims/:id`: the claim, then the votes as two columns, 喜爱度 and 可信度, each with its own buttons and its own
-  bar. The bars appear only when the server sends `stats` (after a credibility vote, or for
-  the creator). Credibility bar (CI-O-003) = three parts 可信 / 部分可信 / 不可信 in the theme's success, warning and
+- `/claims/:id`, laid out as the owner's prototype `docs/prototype/Claim.dc.html`: a title band (domain · 关联网页 N
+  个 · creator · time, the title as the `h1`, the verdict tag), then two columns. Main column: 「投票后显示 AI 总结和投票
+  统计」 for a reader who could vote credibility and has not, the AI summary after the vote, then the tabs 「事实证据
+  N」 and 「观点 N」 (evidence and comments), each list with its write form below it. Side column: 「你觉得它是真的吗？」
+  (three buttons; they stay after a vote so it can be changed, unlike the prototype), 「你喜欢这条说法吗？」,
+  「投票统计」 with both bars, and the 悬赏核实 box (`BountyCard`). What the prototype shows and the contract lacks is not
+  built (CI-C-008). The bars appear only when the server sends `stats` (after a credibility vote, or for
+  the creator); the credibility heading says 「可信度 · N 人」. Credibility bar (CI-O-003) = three parts 可信 / 部分可信 / 不可信 in the theme's success, warning and
   error colours, each count ÷ the sum of the three, whole percentages that add up to 100 (largest remainder; a part
   with votes never shows 0 %), each with its count; 0 % each and 「还没有可信度投票」 when the sum is 0; a missing
   `partly_credible_count` (older server) counts as 0. Like bar = `like_count` ÷ (`like_count` + `dislike_count`)
-  (CI-O-002), 0 % when both are 0, kept in 1–99 when both are positive, with both numbers beside it. When the server
+  (CI-O-002), 0 % when both are 0, kept in 1–99 when both are positive, drawn as two parts 喜欢 / 不喜欢 under
+  「喜爱度 · N 人 · 喜欢 ÷（喜欢 + 不喜欢）」, each part with its count. When the server
   sends no `dislike_count` (older server) the like bar is `like_count` ÷ `participant_count` as before (CI-C-002 (1)):
   rounded and kept in 1–99, with the like count; 「还没有人投票」 and no number when `participant_count` is 0. Before that: the vote buttons and no number anywhere. Evidence and comments are separate lists with
   separate counts and 「加载更多」. All text is plain text; an evidence source or material is a link only when it is
@@ -81,11 +87,11 @@ Components in `src/components/claim/`. Each write is shown only when `allowed_ac
 the telemetry enum has no evidence trigger, CI-C-003). Every POST carries an `Idempotency-Key` from
 `src/lib/intentKey.ts`: the same body keeps its key until it succeeds, so a retry never acts twice.
 
-- `VotePanel` (`castVote`, `removeLike`): two columns, 喜欢 / 不喜欢 with the like bar and 可信 / 部分可信 / 不可信
-  (CI-O-003) with the credibility bar, completely separate. The credibility vote can be
+- `VotePanel` (`castVote`, `removeLike`): the side column, 可信 / 部分可信 / 不可信 (CI-O-003) and 喜欢 / 不喜欢,
+  then the two bars under 「投票统计」, completely separate. The credibility vote can be
   changed to any of the three values; the chosen value is marked (`aria-pressed`) and clicking it again sends nothing. In the like column
   (CI-O-002) pressing the active one sends `removeLike`, pressing the other sends `{kind: like, value}` and replaces
-  the vote; 「再点一次可取消」 shows while one is active. On a folded claim its author sees only the active one, to
+  the vote; 「喜爱度和可信度互不影响」 is always shown, with 「；再点一次取消」 while one is active. On a folded claim its author sees only the active one, to
   withdraw it. All buttons are disabled from the click to the response, and a second click while a
   request is in flight sends nothing (E33). After a vote the claim is read again at once (stats within 5 s). The
   creator gets no credibility buttons on their own claim (CI-B-003 (1)). 409 `CLAIM_FOLDED` (E34) shows the
@@ -100,7 +106,20 @@ the telemetry enum has no evidence trigger, CI-C-003). Every POST carries an `Id
   submit (「有材料上传失败，请重试或移除」) until each failed file is retried or removed. A 400 on
   `material_keys` (invalid, expired or used) shows the server's message and marks the files failed the same way.
   Server field errors go next to their fields.
-- `CommentForm` (`createComment`): 1 to 500 characters, trimmed; comments never go into the evidence list.
+- `CommentForm` (`createComment`): 1 to 500 characters, trimmed; comments never go into the evidence list. On the
+  page they are the 「观点」 tab (spec FR-PL-2's word), each marked 「观点，不计入定论」 as in the prototype.
+- `TipBox` (`tipEvidence`, FR-CL-6): under each active evidence item, 「打赏」 and 「已收到打赏 N 积分」 (`tips_total`).
+  The row opens with 10 / 20 / 50 (20 chosen), 「确认打赏 N 积分」 and 「可用积分 N。积分直接转给对方，不影响信誉分，打赏
+  后不可撤回。」; the wallet is read only when the row opens. More than the available points: 「积分不足，还差 N 积分」 and
+  nothing is sent; a server `INSUFFICIENT_BALANCE` re-reads the wallet. The same evidence and amount keep their
+  `Idempotency-Key` until success; a double click is one request. The author never sees 「打赏」 on their own evidence
+  (the server says 403); a guest gets the login prompt (trigger `other`, no `tip` value in the telemetry enum). After
+  a tip the evidence list and the wallet are read again.
+- `BountyCard` (`getBounty`): the prototype's 「悬赏核实」 box. A signed-in reader sees the first of
+  `ClaimDetail.bounty_ids`: 「悬赏核实 · N 积分」, its acceptance criteria and status, 「查看悬赏」, and 「共 N 个悬赏」
+  when there are more. A guest sees 「这条说法有 N 个悬赏」 and the link, and nothing is requested (`getBounty`
+  needs a token). No bounty: 「还没有人悬赏核实这条说法」 with 「发悬赏」 (`BountyEntry`), or no box at all without
+  `create_bounty`.
 - `AiSummaryCard` (`getAiSummary`): requested only for a signed-in user who has cast a credibility vote (or when
   the server sets `ai_summary_available`); before that nothing is requested or shown (E58), and a 403 is treated
   the same way. While the server makes the summary it answers 503 `AI_UNAVAILABLE` with `Retry-After`: the card

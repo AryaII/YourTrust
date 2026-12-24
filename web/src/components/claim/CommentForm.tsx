@@ -87,7 +87,7 @@ export function CommentForm({ claimId, allowed }: { claimId: string; allowed: bo
           autoSize={{ minRows: 2 }}
           maxLength={COMMENT_BODY_MAX}
           showCount
-          placeholder="说说你的看法（证据请用上方的「提交证据」）"
+          placeholder="说说你的看法（证据请在「事实证据」里提交）"
           aria-label="评论内容"
         />
       </Form.Item>

@@ -34,6 +34,12 @@ const VOTED = detail({
   allowed_actions: ['vote', 'comment', 'add_evidence', 'create_bounty'],
 });
 
+/** The opinions (comments) are the second tab, 「观点 N」, as in the prototype; open it and return its list. */
+async function openOpinions() {
+  fireEvent.click(await screen.findByRole('tab', { name: /^观点/ }));
+  return screen.findByTestId('comment-section');
+}
+
 function loginPrompts(calls: Call[]) {
   return calls
     .filter((c) => c.path === '/api/v1/events')
@@ -46,14 +52,15 @@ describe('FR-CL-3 claim page', () => {
     const m = mockFetch(claimPage(detail()));
     renderApp(PATH);
     expect(await screen.findByRole('heading', { name: '喝咖啡会导致骨质疏松' })).toBeInTheDocument();
-    expect(screen.getByText('健康')).toBeInTheDocument();
+    // The title band of the prototype: domain and linked pages, the title, the verdict.
+    expect(screen.getByTestId('claim-header')).toHaveTextContent('健康 · 关联网页 1 个 · 发起人 发起人甲');
     expect(screen.getByText('尚无定论')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: CREATOR.nickname })).toHaveAttribute(
       'href',
       `/users/${CREATOR.id}`,
     );
     expect(await screen.findByText('证据说明 1')).toBeInTheDocument();
-    expect(await screen.findByText('评论内容 1')).toBeInTheDocument();
+    expect(await within(await openOpinions()).findByText('评论内容 1')).toBeInTheDocument();
     expect(m.calls.filter((c) => c.path.startsWith('/api/v1/claims')).every((c) => c.auth === null)).toBe(
       true,
     );
@@ -62,13 +69,15 @@ describe('FR-CL-3 claim page', () => {
   it('before a credibility vote: the vote buttons first, and no number or percentage anywhere', async () => {
     mockFetch(claimPage(detail({ claim: claim(1, { id: CLAIM_ID, vote_count: 987654 }) })));
     renderApp(PATH);
-    const box = await screen.findByTestId('vote-columns');
+    const box = await screen.findByTestId('vote-panel');
     expect(within(box).getByRole('button', { name: /^可\s*信$/ })).toBeInTheDocument();
     expect(within(box).getByRole('button', { name: /不可信/ })).toBeInTheDocument();
     expect(within(box).getByRole('button', { name: /^喜\s*欢$/ })).toBeInTheDocument();
     expect(screen.queryByTestId('credibility-bar')).toBeNull();
-    await screen.findByText('评论内容 1');
-    expect(document.body.textContent).not.toMatch(/%|\d+\s*票|人喜欢/);
+    await screen.findByText('证据说明 1');
+    await within(await openOpinions()).findByText('评论内容 1');
+    expect(screen.getByTestId('vote-hint')).toHaveTextContent('投票后显示 AI 总结和投票统计');
+    expect(document.body.textContent).not.toMatch(/%|\d+\s*票|\d+\s*人/);
     // 987654 is in no fixture text, and the guest id in the header is fixed and has no digit (src/test/anon.ts).
     expect(document.body.textContent).not.toContain('987654');
   });
@@ -76,7 +85,7 @@ describe('FR-CL-3 claim page', () => {
   it('E14 a guest who clicks a vote button gets the login prompt (trigger vote) and nothing is sent', async () => {
     const m = mockFetch(claimPage(detail()));
     renderApp(PATH);
-    const box = await screen.findByTestId('vote-columns');
+    const box = await screen.findByTestId('vote-panel');
     fireEvent.click(within(box).getByRole('button', { name: /不可信/ }));
     expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
     await waitFor(() => expect(loginPrompts(m.calls)).toHaveLength(1));
@@ -94,26 +103,38 @@ describe('FR-CL-3 claim page', () => {
     const like = screen.getByTestId('like-bar');
     expect(like).toHaveTextContent('喜爱度 24%（12 人喜欢）');
     expect(within(like).getByLabelText('喜爱度 24%')).toBeInTheDocument();
-    expect(screen.getByText('你投了：可信；你喜欢这条说法')).toBeInTheDocument();
     // The buttons stay, so the vote can be changed (FR-CL-4); the chosen ones are marked.
-    const box = screen.getByTestId('vote-columns');
+    const box = screen.getByTestId('vote-panel');
     expect(within(box).getByRole('button', { name: /^可\s*信$/ })).toHaveAttribute('aria-pressed', 'true');
     expect(within(box).getByRole('button', { name: /^喜\s*欢$/ })).toHaveAttribute('aria-pressed', 'true');
+    // No hint once the caller voted credibility.
+    expect(screen.queryByTestId('vote-hint')).toBeNull();
   });
 
-  it('two columns, 喜爱度 and 可信度, each with its own buttons and its own bar', async () => {
+  it('the side column as in the prototype: 你觉得它是真的吗？, 你喜欢这条说法吗？, then 投票统计 with both bars', async () => {
     signedIn(claimPage(VOTED));
     renderApp(PATH);
     const likeCol = await screen.findByTestId('like-column');
     const credCol = screen.getByTestId('credibility-column');
-    expect(likeCol).toHaveTextContent('喜爱度');
-    expect(credCol).toHaveTextContent('可信度');
-    // Each bar sits in its own column, and never in the other one.
-    expect(await within(credCol).findByTestId('credibility-bar')).toHaveTextContent('可信 62%（31 票）');
-    expect(within(credCol).queryByTestId('like-bar')).toBeNull();
-    expect(within(likeCol).getByTestId('like-bar')).toHaveTextContent('喜爱度 24%（12 人喜欢）');
-    expect(within(likeCol).queryByTestId('credibility-bar')).toBeNull();
-    // The like column has only 喜欢 and 不喜欢 (CI-O-002); the credibility column the three levels (CI-O-003).
+    const stats = await screen.findByTestId('vote-stats');
+    expect(credCol).toHaveTextContent('你觉得它是真的吗？');
+    expect(likeCol).toHaveTextContent('你喜欢这条说法吗？');
+    expect(likeCol).toHaveTextContent('喜爱度和可信度互不影响；再点一次取消');
+    expect(stats).toHaveTextContent('投票统计');
+    // In this order, top to bottom.
+    const order = [credCol, likeCol, stats];
+    for (let i = 1; i < order.length; i++) {
+      expect(
+        order[i - 1]!.compareDocumentPosition(order[i]!) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+    // Both bars are in the statistics, none next to the buttons.
+    expect(within(stats).getByTestId('credibility-bar')).toHaveTextContent('可信度 · 50 人');
+    expect(within(stats).getByTestId('credibility-bar')).toHaveTextContent('可信 62%（31 票）');
+    expect(within(stats).getByTestId('like-bar')).toHaveTextContent('喜爱度 24%（12 人喜欢）');
+    expect(within(credCol).queryByTestId('credibility-bar')).toBeNull();
+    expect(within(likeCol).queryByTestId('like-bar')).toBeNull();
+    // The like section has only 喜欢 and 不喜欢 (CI-O-002); the credibility one the three levels (CI-O-003).
     expect(
       within(likeCol)
         .getAllByRole('button')
@@ -134,7 +155,10 @@ describe('FR-CL-3 claim page', () => {
     const credCol = screen.getByTestId('credibility-column');
     expect(within(likeCol).getByRole('button', { name: /^喜\s*欢$/ })).toBeInTheDocument();
     expect(within(credCol).getByRole('button', { name: /^不可信$/ })).toBeInTheDocument();
-    expect(within(credCol).getByText('投了可信度票后才能看到统计和 AI 总结')).toBeInTheDocument();
+    expect(screen.getByTestId('vote-hint')).toHaveTextContent('投票后显示 AI 总结和投票统计');
+    expect(likeCol).toHaveTextContent('喜爱度和可信度互不影响');
+    expect(likeCol).not.toHaveTextContent('再点一次取消');
+    expect(screen.queryByTestId('vote-stats')).toBeNull();
     expect(screen.queryByTestId('like-bar')).toBeNull();
     expect(screen.queryByTestId('credibility-bar')).toBeNull();
   });
@@ -241,8 +265,13 @@ describe('FR-CL-3 claim page', () => {
     );
     renderApp(PATH);
     const like = await screen.findByTestId('like-bar');
-    expect(like).toHaveTextContent('喜爱度 75%（12 人喜欢，4 人不喜欢）');
+    // The prototype's two-part bar: the heading with the people counted, then 喜欢 and 不喜欢.
+    expect(like).toHaveTextContent('喜爱度 · 16 人 · 喜欢 ÷（喜欢 + 不喜欢）');
+    expect(like).toHaveTextContent('喜欢 75%（12 人）');
+    expect(like).toHaveTextContent('不喜欢 25%（4 人）');
     expect(within(like).getByLabelText('喜爱度 75%')).toBeInTheDocument();
+    expect(within(like).getByTestId('like-part-like')).toHaveStyle({ width: '75%' });
+    expect(within(like).getByTestId('like-part-dislike')).toHaveStyle({ width: '25%' });
     // participant_count is not the base any more, and the credibility bar is unchanged.
     expect(like).not.toHaveTextContent('24%');
     expect(screen.getByTestId('credibility-bar')).toHaveTextContent('可信 62%（31 票）');
@@ -263,8 +292,11 @@ describe('FR-CL-3 claim page', () => {
     );
     renderApp(PATH);
     const like = await screen.findByTestId('like-bar');
-    expect(like).toHaveTextContent('喜爱度 0%（0 人喜欢，0 人不喜欢）');
+    expect(like).toHaveTextContent('喜爱度 · 0 人');
+    expect(like).toHaveTextContent('喜欢 0%（0 人）');
+    expect(like).toHaveTextContent('不喜欢 0%（0 人）');
     expect(within(like).getByLabelText('喜爱度 0%')).toBeInTheDocument();
+    expect(within(like).queryAllByTestId(/^like-part-/)).toHaveLength(0);
   });
 
   it('only dislikes: 0 %; without dislike_count the bar is the participant_count bar as before', () => {
@@ -290,10 +322,13 @@ describe('FR-CL-3 claim page', () => {
     expect(likeShare({ ...base, like_count: 3 })).toBeNull();
   });
 
-  it('the caller’s own dislike is named in the vote line', async () => {
+  it('the caller’s own dislike is the pressed 不喜欢 button', async () => {
     signedIn(claimPage({ ...VOTED, my_votes: { like: false, dislike: true, credibility: 'credible' } }));
     renderApp(PATH);
-    expect(await screen.findByText('你投了：可信；你不喜欢这条说法')).toBeInTheDocument();
+    await screen.findByTestId('user-entry');
+    const col = await screen.findByTestId('like-column');
+    expect(within(col).getByRole('button', { name: /^不喜欢$/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(col).getByRole('button', { name: /^喜\s*欢$/ })).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('no vote buttons when the server does not allow voting (banned user)', async () => {
@@ -301,21 +336,23 @@ describe('FR-CL-3 claim page', () => {
     renderApp(PATH);
     await screen.findByTestId('user-entry');
     await screen.findByText('证据说明 1');
-    expect(screen.queryByTestId('vote-columns')).toBeNull();
+    expect(screen.queryByTestId('vote-panel')).toBeNull();
   });
 
-  it('evidence and comments are two separate lists with separate counts', async () => {
+  it('evidence and comments are two separate lists with separate counts: the tabs 事实证据 and 观点', async () => {
     mockFetch(claimPage(detail()));
     renderApp(PATH);
     const ev = await screen.findByTestId('evidence-section');
-    const cm = screen.getByTestId('comment-section');
-    expect(ev).toHaveTextContent('证据（2）');
-    expect(cm).toHaveTextContent('评论（1）');
+    expect(screen.getByRole('tab', { name: '事实证据 2' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: '观点 1' })).toHaveAttribute('aria-selected', 'false');
     await waitFor(() => expect(within(ev).getAllByTestId('evidence')).toHaveLength(2));
     expect(within(ev).getByText('支持')).toBeInTheDocument();
     expect(within(ev).getByText('反驳')).toBeInTheDocument();
     expect(within(ev).queryByText('评论内容 1')).toBeNull();
-    expect(within(cm).getByText('评论内容 1')).toBeInTheDocument();
+    const cm = await openOpinions();
+    expect(screen.getByRole('tab', { name: '观点 1' })).toHaveAttribute('aria-selected', 'true');
+    expect(await within(cm).findByText('评论内容 1')).toBeInTheDocument();
+    expect(within(cm).getByText(/观点，不计入定论/)).toBeInTheDocument();
     expect(within(cm).queryByText('证据说明 1')).toBeNull();
   });
 
@@ -328,7 +365,7 @@ describe('FR-CL-3 claim page', () => {
     );
     renderApp(PATH);
     expect(await screen.findByText('暂无证据')).toBeInTheDocument();
-    expect(await screen.findByText('还没有评论')).toBeInTheDocument();
+    expect(await within(await openOpinions()).findByText('还没有观点')).toBeInTheDocument();
   });
 
   it('user and evidence text is plain text; only http(s) sources become links, opened safely', async () => {
@@ -359,9 +396,7 @@ describe('FR-CL-3 claim page', () => {
     );
     renderApp(PATH);
     expect(await screen.findByRole('heading', { name: `<b>${evil}</b>` })).toBeInTheDocument();
-    await waitFor(() => expect(screen.getAllByText(evil)).toHaveLength(2));
-    expect(document.querySelector('img')).toBeNull();
-    expect((window as { __pwned?: number }).__pwned).toBeUndefined();
+    await waitFor(() => expect(screen.getAllByText(evil)).toHaveLength(1));
     // A javascript: source is shown as text, never as a link.
     expect(screen.getByText('javascript:alert(1)').closest('a')).toBeNull();
     const link = screen.getByRole('link', { name: 'https://example.com/r' });
@@ -374,6 +409,11 @@ describe('FR-CL-3 claim page', () => {
       'https://minio.test/a',
     );
     expect(screen.getByText('图片 2（1 KB）').closest('a')).toBeNull();
+    // The comment, in the 观点 tab, is plain text too.
+    await openOpinions();
+    await waitFor(() => expect(screen.getAllByText(evil)).toHaveLength(2));
+    expect(document.querySelector('img')).toBeNull();
+    expect((window as { __pwned?: number }).__pwned).toBeUndefined();
   });
 
   it('loads more comments page by page', async () => {
@@ -386,7 +426,7 @@ describe('FR-CL-3 claim page', () => {
       }),
     );
     renderApp(PATH);
-    const cm = await screen.findByTestId('comment-section');
+    const cm = await openOpinions();
     expect(await within(cm).findByText('评论内容 1')).toBeInTheDocument();
     fireEvent.click(within(cm).getByRole('button', { name: /加载更多/ }));
     expect(await within(cm).findByText('评论内容 2')).toBeInTheDocument();
@@ -492,13 +532,14 @@ describe('FR-CL-3 three credibility levels (CI-O-003)', () => {
     expect(within(bar).getByTestId('credibility-part-partly')).toHaveStyle({ width: '61%' });
     expect(within(bar).getByTestId('credibility-part-not')).toHaveStyle({ width: '27%' });
     expect(screen.queryByText('还没有可信度投票')).toBeNull();
-    // The caller's own vote is the pressed button and is named under the title.
+    expect(bar).toHaveTextContent('可信度 · 100 人');
+    // The caller's own vote is the pressed button; the others stay, so it can be changed.
     await screen.findByTestId('user-entry');
     const col = screen.getByTestId('credibility-column');
     expect(within(col).getByRole('button', { name: '部分可信' })).toHaveAttribute('aria-pressed', 'true');
     expect(within(col).getByRole('button', { name: /^可\s*信$/ })).toHaveAttribute('aria-pressed', 'false');
     expect(within(col).getByRole('button', { name: '不可信' })).toHaveAttribute('aria-pressed', 'false');
-    expect(screen.getByText('你投了：部分可信')).toBeInTheDocument();
+    expect(col).toHaveTextContent('可以改投另一项');
   });
 
   it('an older server: the 部分可信 part shows 0 % and 0 votes, the other two share the bar', async () => {

@@ -59,8 +59,14 @@ function loginPrompts(calls: Call[]) {
     .filter((e) => e.event_name === 'login_prompted');
 }
 
+/** The opinions (comments) are the second tab, 「观点 N」, as in the prototype; open it and return its list. */
+async function openOpinions() {
+  fireEvent.click(await screen.findByRole('tab', { name: /^观点/ }));
+  return screen.findByTestId('comment-section');
+}
+
 async function voteBox() {
-  const box = await screen.findByTestId('vote-columns');
+  const box = await screen.findByTestId('vote-panel');
   // Wait for the session to be restored (the user entry shows the nickname).
   await screen.findByTestId('user-entry');
   return box;
@@ -140,7 +146,7 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
     // Any of the three values counts as having voted: the bars appear.
     expect(await screen.findByTestId('credibility-bar')).toBeInTheDocument();
     await waitFor(() => expect(btn(box, PARTLY)).toHaveAttribute('aria-pressed', 'true'));
-    expect(screen.getByText('你投了：部分可信')).toBeInTheDocument();
+    expect(screen.getByTestId('credibility-column')).toHaveTextContent('可以改投另一项');
     fireEvent.click(btn(box, PARTLY)); // the value already chosen: nothing is sent
     fireEvent.click(btn(box, CREDIBLE));
     await waitFor(() => expect(btn(box, CREDIBLE)).toHaveAttribute('aria-pressed', 'true'));
@@ -196,15 +202,14 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
     const sent = m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`);
     expect(sent.map((c) => c.body)).toEqual([{ kind: 'like', value: 'dislike' }]);
     expect(sent[0]!.headers.get('Idempotency-Key')).toMatch(KEY);
-    expect(screen.getByText('你不喜欢这条说法')).toBeInTheDocument();
-    expect(screen.getByTestId('like-column')).toHaveTextContent('再点一次可取消');
+    expect(screen.getByTestId('like-column')).toHaveTextContent('再点一次取消');
     // A dislike alone shows no statistics either.
     expect(screen.queryByTestId('credibility-bar')).toBeNull();
     fireEvent.click(btn(box, DISLIKE));
     await waitFor(() => expect(btn(box, DISLIKE)).toHaveAttribute('aria-pressed', 'false'));
     expect(m.to('DELETE', `/api/v1/claims/${CLAIM_ID}/votes/like`)).toHaveLength(1);
     expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`)).toHaveLength(1);
-    expect(screen.getByTestId('like-column')).not.toHaveTextContent('再点一次可取消');
+    expect(screen.getByTestId('like-column')).not.toHaveTextContent('再点一次取消');
   });
 
   it('dislike (CI-O-002): pressing the other one replaces the vote, like → dislike → like, no removeLike', async () => {
@@ -222,7 +227,6 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
     renderApp(PATH);
     const box = await voteBox();
     expect(btn(box, LIKE)).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByText('你喜欢这条说法')).toBeInTheDocument();
     fireEvent.click(btn(box, DISLIKE));
     await waitFor(() => expect(btn(box, DISLIKE)).toHaveAttribute('aria-pressed', 'true'));
     expect(btn(box, LIKE)).toHaveAttribute('aria-pressed', 'false');
@@ -288,7 +292,7 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
     ).toEqual(['不喜欢']);
     fireEvent.click(btn(box, DISLIKE));
     await waitFor(() => expect(m.to('DELETE', `/api/v1/claims/${CLAIM_ID}/votes/like`)).toHaveLength(1));
-    await waitFor(() => expect(screen.queryByTestId('vote-columns')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('vote-panel')).toBeNull());
     expect(m.to('POST', `/api/v1/claims/${CLAIM_ID}/votes`)).toHaveLength(0);
   });
 
@@ -475,7 +479,7 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
     fireEvent.click(btn(box, LIKE));
     await waitFor(() => expect(m.to('DELETE', `/api/v1/claims/${CLAIM_ID}/votes/like`)).toHaveLength(1));
     // Once the like is gone there is nothing left to do on a folded claim.
-    await waitFor(() => expect(screen.queryByTestId('vote-columns')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('vote-panel')).toBeNull());
   });
 
   it('while the session is restoring there is no vote button to click and no login prompt', async () => {
@@ -486,7 +490,7 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
     await waitFor(() => expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(1));
     await new Promise((r) => setTimeout(r, 300));
     // The claim is read once the user is known, so nothing can be clicked as a "guest" meanwhile.
-    expect(screen.queryByTestId('vote-columns')).toBeNull();
+    expect(screen.queryByTestId('vote-panel')).toBeNull();
     refresh.resolve(json(200, tokenPair(2)));
     const box = await voteBox();
     expect(btn(box, CREDIBLE)).toBeEnabled();
@@ -520,7 +524,7 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
   it('E14 a guest clicking 不喜欢 gets the login prompt (trigger vote, as like); no vote is sent', async () => {
     const m = mockFetch(claimPage(detail()));
     renderApp(PATH);
-    const box = await screen.findByTestId('vote-columns');
+    const box = await screen.findByTestId('vote-panel');
     fireEvent.click(btn(box, DISLIKE));
     expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
     await waitFor(() => expect(loginPrompts(m.calls)).toHaveLength(1));
@@ -531,7 +535,7 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
   it('E14 a guest clicking like gets the login prompt (trigger vote); no vote is sent', async () => {
     const m = mockFetch(claimPage(detail()));
     renderApp(PATH);
-    const box = await screen.findByTestId('vote-columns');
+    const box = await screen.findByTestId('vote-panel');
     fireEvent.click(btn(box, LIKE));
     expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
     await waitFor(() => expect(loginPrompts(m.calls)).toHaveLength(1));
@@ -934,6 +938,7 @@ describe('FR-CL-5 evidence and comments on the claim page', { timeout: 20_000 },
     );
     renderApp(PATH);
     await screen.findByTestId('user-entry');
+    await openOpinions();
     const form = await screen.findByTestId('comment-form');
     fireEvent.change(within(form).getByLabelText('评论内容'), { target: { value: '  我也看到过 ' } });
     fireEvent.click(within(form).getByRole('button', { name: '发表评论' }));
@@ -961,6 +966,7 @@ describe('FR-CL-5 evidence and comments on the claim page', { timeout: 20_000 },
     );
     renderApp(PATH);
     await screen.findByTestId('user-entry');
+    await openOpinions();
     const form = await screen.findByTestId('comment-form');
     fireEvent.change(within(form).getByLabelText('评论内容'), { target: { value: '再试一次' } });
     fireEvent.click(within(form).getByRole('button', { name: '发表评论' }));
@@ -978,6 +984,7 @@ describe('FR-CL-5 evidence and comments on the claim page', { timeout: 20_000 },
     const m = signedIn(claimPage(NOT_VOTED));
     renderApp(PATH);
     await screen.findByTestId('user-entry');
+    await openOpinions();
     const form = await screen.findByTestId('comment-form');
     fireEvent.change(within(form).getByLabelText('评论内容'), { target: { value: '   ' } });
     fireEvent.click(within(form).getByRole('button', { name: '发表评论' }));
@@ -989,6 +996,7 @@ describe('FR-CL-5 evidence and comments on the claim page', { timeout: 20_000 },
     signedIn(claimPage(NOT_VOTED, { [ADD_COMMENT]: () => apiError(409, 'CLAIM_FOLDED', '该说法已折叠') }));
     renderApp(PATH);
     await screen.findByTestId('user-entry');
+    await openOpinions();
     const form = await screen.findByTestId('comment-form');
     fireEvent.change(within(form).getByLabelText('评论内容'), { target: { value: '评论' } });
     fireEvent.click(within(form).getByRole('button', { name: '发表评论' }));
@@ -999,7 +1007,7 @@ describe('FR-CL-5 evidence and comments on the claim page', { timeout: 20_000 },
     signedIn(claimPage(detail({ my_votes: { like: false, credibility: null }, allowed_actions: [] })));
     renderApp(PATH);
     await screen.findByTestId('user-entry');
-    await screen.findByText('评论内容 1');
+    await within(await openOpinions()).findByText('评论内容 1');
     expect(screen.queryByRole('button', { name: '提交证据' })).toBeNull();
     expect(screen.queryByTestId('comment-form')).toBeNull();
   });
@@ -1019,7 +1027,7 @@ describe('FR-CL-5 evidence and comments on the claim page', { timeout: 20_000 },
   it('E14 a guest clicking 发表评论 gets the login prompt (trigger comment); nothing is sent', async () => {
     const m = mockFetch(claimPage(detail()));
     renderApp(PATH);
-    const cm = await screen.findByTestId('comment-section');
+    const cm = await openOpinions();
     expect(within(cm).queryByTestId('comment-form')).toBeNull();
     fireEvent.click(within(cm).getByRole('button', { name: '发表评论' }));
     expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
@@ -1034,7 +1042,7 @@ describe('FR-PL-3 AI summary only after a credibility vote', { timeout: 20_000 }
     const m = signedIn(claimPage({ ...NOT_VOTED, my_votes: { like: true, credibility: null } }));
     renderApp(PATH);
     await voteBox();
-    await screen.findByText('评论内容 1');
+    await screen.findByText('证据说明 1');
     expect(screen.queryByTestId('ai-summary')).toBeNull();
     expect(m.to('GET', `/api/v1/claims/${CLAIM_ID}/ai-summary`)).toHaveLength(0);
   });
@@ -1042,7 +1050,7 @@ describe('FR-PL-3 AI summary only after a credibility vote', { timeout: 20_000 }
   it('E58 a guest never requests the summary', async () => {
     const m = mockFetch(claimPage(detail({ ai_summary_available: true })));
     renderApp(PATH);
-    await screen.findByText('评论内容 1');
+    await screen.findByText('证据说明 1');
     expect(screen.queryByTestId('ai-summary')).toBeNull();
     expect(m.to('GET', `/api/v1/claims/${CLAIM_ID}/ai-summary`)).toHaveLength(0);
   });
@@ -1112,7 +1120,7 @@ describe('FR-PL-3 AI summary only after a credibility vote', { timeout: 20_000 }
     expect(await screen.findByTestId('ai-unavailable')).toHaveTextContent('AI 暂不可用');
     expect(screen.getByTestId('credibility-bar')).toBeInTheDocument();
     expect(await screen.findByText('证据说明 1')).toBeInTheDocument();
-    expect(btn(screen.getByTestId('vote-columns'), NOT_CREDIBLE)).toBeEnabled();
+    expect(btn(screen.getByTestId('vote-panel'), NOT_CREDIBLE)).toBeEnabled();
   });
 });
 
@@ -1181,7 +1189,7 @@ describe('FR-PL-3 AI summary retries while it is being made', { timeout: 20_000 
     // 1 request + 5 retries, then nothing on its own.
     expect(sentAt).toHaveLength(6);
     // The rest of the page works as usual.
-    expect(btn(screen.getByTestId('vote-columns'), NOT_CREDIBLE)).toBeEnabled();
+    expect(btn(screen.getByTestId('vote-panel'), NOT_CREDIBLE)).toBeEnabled();
     fireEvent.click(within(card).getByRole('button', { name: /重\s*试/ }));
     await waitFor(() => expect(sentAt).toHaveLength(7));
     expect(await screen.findByTestId('ai-generating')).toBeInTheDocument();
