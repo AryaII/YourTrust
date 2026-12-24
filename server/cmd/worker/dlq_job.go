@@ -7,13 +7,17 @@ package main
 // <topic>.dlq with x-error and x-attempts instead of blocking its partition (events/README.md rule 3).
 //
 // `worker dlq-replay <topic>.dlq` (make dlq-replay TOPIC=...) copies those messages back to <topic> with their key,
-// value and original headers, then exits when the dead-letter topic has been idle for kafka.DefaultReplayIdle.
+// value and original headers, then exits once it reached the end offsets the topic had at the start (or after
+// kafka.DefaultReplayIdle without a message). It needs PostgreSQL only because every worker command opens the pool.
+// After a database outage longer than the retries (about 36 s), run it for every topic whose consumers failed.
 
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/AryaII/yourtrust/server/internal/platform/kafka"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
@@ -23,8 +27,10 @@ import (
 var knownTopics = []string{"claim.events", "bounty.events", "ledger.events", "ai.tasks", "ai.results", "notify.events",
 	"telemetry.events"}
 
-// replayGroupPrefix names the consumer group that reads a dead-letter topic for the replay: dlq-replay.<topic>, the
-// same group the interim console script used, so offsets it committed are kept.
+// replayGroupPrefix names the consumer group that reads a dead-letter topic for the replay: <ns>.dlq-replay.<topic>
+// (n.Group). Without a namespace (compose) that is the group the removed console script used, so its offsets are
+// kept; in a namespace the script's group was dlq-replay.<ns>.<topic>, so the first run there may copy again what the
+// script copied (harmless: consumers are idempotent).
 const replayGroupPrefix = "dlq-replay."
 
 func init() {
@@ -58,14 +64,24 @@ func runDLQReplay(ctx context.Context, d Deps) error {
 	if len(d.Cfg.KafkaBrokers) == 0 {
 		return fmt.Errorf("dlq-replay: YT_KAFKA_BROKERS is empty")
 	}
-	dlq := n.Topic(src) + kafka.DLQSuffix
-	f := kafka.NewReader(d.Cfg.KafkaBrokers, dlq, n.Group(replayGroupPrefix+src))
-	defer func() { _ = f.Close() }()
-	w := kafka.NewWriter(d.Cfg.KafkaBrokers)
-	defer func() { _ = w.Close() }()
-	log := d.Log.With("command", "dlq-replay")
-	log.InfoContext(ctx, "dlq-replay started", "from", dlq, "to", n.Topic(src))
-	copied, err := (&kafka.Replayer{Fetcher: f, Producer: w, Log: log}).Run(ctx)
-	log.InfoContext(ctx, "dlq-replay finished", "from", dlq, "copied", copied)
+	_, err = replayDLQ(ctx, d.Cfg.KafkaBrokers, n, src, 0, d.Log.With("command", "dlq-replay"))
 	return err
+}
+
+// replayDLQ copies the messages that <ns>.<src>.dlq holds now back to <ns>.<src> (group <ns>.dlq-replay.<src>) and
+// returns how many it copied. Messages dead-lettered while it runs are left for the next run (Replayer.End).
+func replayDLQ(ctx context.Context, brokers []string, n ns.NS, src string, idle time.Duration, log *slog.Logger) (int, error) {
+	dlq := n.Topic(src) + kafka.DLQSuffix
+	end, err := kafka.EndOffsets(ctx, brokers, dlq)
+	if err != nil {
+		return 0, fmt.Errorf("dlq-replay: end offsets of %s: %w", dlq, err)
+	}
+	f := kafka.NewReader(brokers, dlq, n.Group(replayGroupPrefix+src))
+	defer func() { _ = f.Close() }()
+	w := kafka.NewWriter(brokers)
+	defer func() { _ = w.Close() }()
+	log.InfoContext(ctx, "dlq-replay started", "from", dlq, "to", n.Topic(src))
+	copied, err := (&kafka.Replayer{Fetcher: f, Producer: w, Log: log, Idle: idle, End: end}).Run(ctx)
+	log.InfoContext(ctx, "dlq-replay finished", "from", dlq, "copied", copied)
+	return copied, err
 }

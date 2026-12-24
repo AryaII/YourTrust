@@ -120,6 +120,35 @@ func (f *Reader) Commit(ctx context.Context, r Record) error {
 // Close leaves the group.
 func (f *Reader) Close() error { return f.r.Close() }
 
+// EndOffsets returns, per partition of topic, the offset the next message will get (the high watermark).
+func EndOffsets(ctx context.Context, brokers []string, topic string) (map[int]int64, error) {
+	if len(brokers) == 0 {
+		return nil, errors.New("kafka: no brokers")
+	}
+	conn, err := kgo.DialContext(ctx, "tcp", brokers[0])
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	parts, err := conn.ReadPartitions(topic)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int]int64, len(parts))
+	for _, p := range parts {
+		lc, err := kgo.DialLeader(ctx, "tcp", brokers[0], topic, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		out[p.ID], err = lc.ReadLastOffset()
+		_ = lc.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 // Brokers splits a comma-separated broker list, dropping blanks.
 func Brokers(s string) []string {
 	var out []string

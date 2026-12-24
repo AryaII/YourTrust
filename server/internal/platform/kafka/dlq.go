@@ -94,22 +94,37 @@ const DefaultReplayIdle = 15 * time.Second
 // produce to the source (acks=all), then commit the dead-letter offset. A crash between the two replays that message
 // again next time; consumers are idempotent (processed_events, or idempotent writes), so that is safe. Every consumer
 // group of the source topic sees the replayed message; the groups that had already applied it skip it.
+//
+// End bounds one run to the messages that were in the dead-letter topic when it started (partition → end offset,
+// EndOffsets): a replayed message that fails again at once (a Permanent one) is dead-lettered again behind End and
+// is left for a later run, so a run always ends instead of copying the same message round and round.
 type Replayer struct {
 	Fetcher  Fetcher  // a group reader of the dead-letter topic
 	Producer Producer // writes to the source topic
 	Log      *slog.Logger
 	Idle     time.Duration // stop after this long without a message (DefaultReplayIdle when 0)
+	End      map[int]int64 // replay only offsets below End[partition]; nil = no bound (tests)
 }
 
-// Run replays until the topic has been idle for Idle and returns how many messages it copied. A produce or commit
-// error stops it (that message is not committed, so the next run copies it again).
+// Run replays until every partition reached End, or the topic has been idle for Idle, and returns how many messages
+// it copied. A produce or commit error stops it (that message is not committed, so the next run copies it again).
+// A message at or after End is neither copied nor committed.
 func (p *Replayer) Run(ctx context.Context) (int, error) {
 	idle := p.Idle
 	if idle <= 0 {
 		idle = DefaultReplayIdle
 	}
+	open := map[int]bool{} // partitions with messages left below End
+	for part, end := range p.End {
+		if end > 0 {
+			open[part] = true
+		}
+	}
 	n := 0
 	for {
+		if p.End != nil && len(open) == 0 {
+			return n, nil
+		}
 		fctx, cancel := context.WithTimeout(ctx, idle)
 		r, err := p.Fetcher.Fetch(fctx)
 		cancel()
@@ -121,6 +136,16 @@ func (p *Replayer) Run(ctx context.Context) (int, error) {
 		}
 		if err != nil {
 			return n, fmt.Errorf("dlq-replay: fetch: %w", err)
+		}
+		if p.End != nil {
+			end := p.End[r.Partition]
+			if r.Offset >= end {
+				delete(open, r.Partition) // written after the start: a later run's
+				continue
+			}
+			if r.Offset+1 >= end {
+				delete(open, r.Partition)
+			}
 		}
 		m, err := ReplayMessage(r)
 		if err != nil {

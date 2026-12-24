@@ -13,7 +13,7 @@ import (
 )
 
 // TestNfrMq_DLQReplayKnowsEveryTopic: dlq-replay accepts exactly <topic>.dlq for the topics of events/topics.yaml,
-// and never a namespaced name (the namespace comes from YT_NS).
+// plain or with the worker's own YT_NS prefix, and never another namespace's name.
 func TestNfrMq_DLQReplayKnowsEveryTopic(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "events", "topics.yaml"))
 	require.NoError(t, err)

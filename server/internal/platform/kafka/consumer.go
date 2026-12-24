@@ -91,20 +91,31 @@ func (c *Consumer) Process(ctx context.Context, r Record) error {
 	}
 }
 
+// shutdownCommitTimeout bounds the one commit made after ctx ended (a dead letter acknowledged during shutdown).
+const shutdownCommitTimeout = 5 * time.Second
+
 // deadLetter publishes r to its dead-letter topic, then commits it. A failed publish is retried every wait without a
 // commit, until it succeeds or ctx ends.
 func (c *Consumer) deadLetter(ctx context.Context, r Record, attempts int, cause error, wait time.Duration) error {
 	m := DeadLetter(r, c.Group, attempts, cause)
 	for {
 		err := c.DLQ.Produce(ctx, []Message{m})[0]
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
 		if err == nil {
 			c.Log.ErrorContext(ctx, "kafka message dead-lettered", "group", c.Group, "topic", r.Topic,
 				"partition", r.Partition, "offset", r.Offset, "attempts", attempts, "dlq", m.Topic,
 				"permanent", IsPermanent(cause), "err", cause.Error())
+			if ctx.Err() != nil {
+				// Shutdown came while the dead letter was being acknowledged: still store the offset (briefly),
+				// or the restarted consumer dead-letters the same message a second time.
+				cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownCommitTimeout)
+				_ = c.commit(cctx, r)
+				cancel()
+				return ctx.Err()
+			}
 			return c.commit(ctx, r)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		c.Log.ErrorContext(ctx, "kafka dead-letter publish failed; not committed, will retry", "group", c.Group,
 			"topic", r.Topic, "partition", r.Partition, "offset", r.Offset, "dlq", m.Topic, "next_try", wait.String(),

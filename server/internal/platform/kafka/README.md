@@ -36,9 +36,15 @@ Jobs that use it (`cmd/worker`, registered from `init`): `outbox-relay` (`relay_
 - **Dead letters and replay.** `make dlq-replay TOPIC=<topic>.dlq` runs `worker dlq-replay` (`cmd/worker/dlq_job.go`):
   group `dlq-replay.<topic>` reads the dead-letter topic, and each message goes back to `<topic>` with its key, value
   and original headers (the dead-letter headers removed, `x-replayed-from` added); its dead-letter offset is
-  committed after the source topic acknowledged it. It stops after 15 s without a message. Every group of the source
-  topic sees the replayed message, and those that had applied it skip it (`processed_events` or version-checked
-  writes). Topic names are plain or with the worker's own `YT_NS` prefix.
+  committed after the source topic acknowledged it. One run copies only what the dead-letter topic held when it
+  started (end offsets read first), so a message that fails again at once waits for the next run instead of looping;
+  it stops at those offsets or after 15 s without a message. Every group of the source topic sees the replayed
+  message, and those that had applied it skip it (`processed_events` or version-checked writes). Topic names are
+  plain or with the worker's own `YT_NS` prefix (the compose worker has none). Like every worker command it opens
+  PostgreSQL first, so PostgreSQL must be up.
+- **After an outage.** A database outage longer than the retries (about 36 s) sends what the consumers read meanwhile
+  to the dead-letter topics, as rule 3 says; they do not catch up by themselves. Run `make dlq-replay` for each
+  topic whose consumers logged `kafka message dead-lettered` (question to the owner: CI-A-017).
 - **Order after a dead letter.** A dead-lettered message no longer blocks its partition, so later messages of its
   key can be applied before it is replayed. Handlers read state from PostgreSQL, never from event order (rule 4).
 - **Dispatcher.** `processed_events (ai-task-dispatcher, event_id)` and the task's outbox row are written in one

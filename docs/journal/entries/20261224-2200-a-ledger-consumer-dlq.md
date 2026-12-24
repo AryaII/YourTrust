@@ -1,0 +1,10 @@
+# Go 消费者的死信队列：重试 3 次后进 <topic>.dlq，可带头部重放 / Dead-letter queue for the Go consumers: after 3 retries to <topic>.dlq, replayable with headers
+- agent: a-ledger
+- feature: NFR-MQ (A part)
+- type: trade-off
+- context: 中文：Go 消费者（ai-task-dispatcher、ai-result-handler、es-indexer-claims）遇到临时错误会每 30 秒无限重试，永久错误只记日志后跳过；契约要求重试 3 次后进死信队列。English: the Go consumers retried a transient error every 30 s forever and logged-and-skipped a permanent one; the contract asks for a dead-letter queue after 3 retries.
+- problem / decision: 中文：数据库停机超过约 36 秒时，按契约消息会成批进死信，而不是一直卡住分区等待。English: when the database is down for more than about 36 s, the contract sends messages to the DLQ in bulk instead of holding the partition.
+- how found: 中文：契约 events/README.md 规则 3；旧的 `TestNfrMq_ConsumerRetriesTransientErrorsUntilSuccess` 证明了无限重试。English: contract events/README.md rule 3; the old `TestNfrMq_ConsumerRetriesTransientErrorsUntilSuccess` showed the endless retry.
+- fix / choice: 中文：照契约做：死信确认之后才提交 offset（不丢消息）；死信发布失败时不提交，每 30 秒重试。重放用 worker 命令，保留原头部，并去掉 x-error 等死信头部；之前的 console 脚本会丢掉头部。没有采用“数据库停机时无限重试”：那样会违反契约，而且一条坏消息就能卡住整个分区。English: followed the contract. The offset is committed only after the dead letter is acknowledged (nothing lost); a failed dead-letter publish is not committed and is retried every 30 s. Replay is a worker command that keeps the original headers and drops the dead-letter ones (x-error and the rest); the old console script dropped all headers. Rejected: retrying forever while the database is down, which breaks the contract and lets one bad message hold up a partition.
+- result: 中文：13 个新 `TestNfrMq_*` 测试通过，其中 2 个是集成测试（命名空间的 PostgreSQL 和真实 Kafka）；`make dlq-replay TOPIC=ai.results.dlq` 在命名空间里第一次复制 1 条，第二次复制 0 条。English: 13 new `TestNfrMq_*` tests pass, 2 of them integration tests (the namespace's PostgreSQL and real Kafka); in the namespace, `make dlq-replay TOPIC=ai.results.dlq` copied 1 message on the first run and 0 on the second.
+- follow-up: 中文：死信积压的 Prometheus 告警等可观测性做好以后再加（P1+）；在那之前，每条死信记一行 ERROR 日志。English: a Prometheus alert on the DLQ backlog waits for observability (P1+); until then every dead letter logs one ERROR line.
