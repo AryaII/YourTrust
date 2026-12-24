@@ -1,21 +1,20 @@
-import { Alert, Button, Card, Form, Input, Radio, Space, Typography, Upload, type UploadFile } from 'antd';
+import { Alert, Button, Card, Form, Input, Radio, Space, Typography, type UploadFile } from 'antd';
 import { useRef, useState } from 'react';
 import type { FormInstance } from 'antd';
-import { asUiError } from '../../api/query';
 import type { components } from '../../api/schema';
 import { SUBMIT_MAX_ITEMS, SUBMIT_NOTE_MAX, fieldPath } from '../../lib/bountyRules';
 import { charLength } from '../../lib/claimRules';
 import {
   EVIDENCE_BODY_MAX,
   MATERIAL_MAX_COUNT,
-  MATERIAL_MIMES,
   SOURCE_REQUIRED_MESSAGE,
   evidenceBodyError,
   evidenceSourceError,
   materialFileError,
   sourceUrlValue,
 } from '../../lib/evidenceRules';
-import { uploadMaterial } from '../../lib/upload';
+import { materialListError, useMaterialUploads } from '../../lib/materialUploads';
+import { MaterialPicker } from '../MaterialPicker';
 import type { ActionResult, BountyAction } from './useBountyAction';
 
 type SubmissionEvidence = components['schemas']['SubmissionEvidence'];
@@ -39,7 +38,9 @@ interface SubmitValues {
  * The deadline is checked by the server only (E53, server time): its 409 is shown and the bounty is read again.
  *
  * Materials are uploaded on submit (presign, then PUT); an uploaded file keeps its `object_key`, so a retry does
- * not upload it again, and the same content keeps the same `Idempotency-Key`.
+ * not upload it again, and the same content keeps the same `Idempotency-Key`. A file whose upload failed is never
+ * sent: the form stays blocked until it is uploaded again (重试) or removed (移除). A 400 on
+ * `evidence[i].material_keys` marks that item's files failed with the server's message.
  */
 export function BountySubmitForm({
   run,
@@ -54,8 +55,7 @@ export function BountySubmitForm({
   const [form] = Form.useForm<SubmitValues>();
   const [alert, setAlert] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
-  /** `UploadFile.uid` → `object_key` of a file already uploaded. */
-  const uploaded = useRef(new Map<string, string>());
+  const uploads = useMaterialUploads(form);
   /** Set synchronously: Enter in a field submits too, and `loading` on the button does not stop that. */
   const inFlight = useRef(false);
 
@@ -83,20 +83,8 @@ export function BountySubmitForm({
       try {
         evidence = [];
         for (const [i, it] of items.entries()) {
-          const keys: string[] = [];
-          for (const f of it.material_keys ?? []) {
-            let key = uploaded.current.get(f.uid);
-            if (!key) {
-              try {
-                key = await uploadMaterial(f.originFileObj as File);
-              } catch (e) {
-                form.setFields([{ name: ['evidence', i, 'material_keys'], errors: [asUiError(e).message] }]);
-                return;
-              }
-              uploaded.current.set(f.uid, key);
-            }
-            keys.push(key);
-          }
+          const keys = await uploads.keysFor(['evidence', i, 'material_keys'], it.material_keys ?? []);
+          if (keys === null) return;
           const url = sourceUrlValue(it.source_url);
           evidence.push({
             stance: it.stance!,
@@ -111,18 +99,25 @@ export function BountySubmitForm({
       const note = (v.note ?? '').trim();
       const r = await run({ kind: 'submit', body: { evidence, ...(note ? { note } : {}) } });
       if (r.ok) {
-        uploaded.current.clear();
+        uploads.clear();
         form.resetFields();
         return;
       }
       // Field errors go next to their fields here; any other failure is shown by the caller.
-      if (r.failure.error.fields.length) setAlert(placeFieldErrors(form, r.failure.error.fields));
+      const fields = r.failure.error.fields;
+      if (fields.length) setAlert(placeFieldErrors(form, fields));
+      for (const f of fields) {
+        const path = fieldPath(f.field);
+        if (path?.[0] === 'evidence' && typeof path[1] === 'number' && path[2] === 'material_keys')
+          uploads.refuse(['evidence', path[1], 'material_keys'], f.message);
+      }
     } finally {
       inFlight.current = false;
     }
   };
 
-  const busy = submitting || uploading;
+  // A running 重试 counts too: no item may be added or removed while it writes its result back (review, 2026-12-24).
+  const busy = submitting || uploading || uploads.retrying;
 
   return (
     <Card size="small" title="提交证据" data-testid="submit-form">
@@ -207,19 +202,15 @@ export function BountySubmitForm({
                           const bad = l.map((f) =>
                             materialFileError({ type: f.type ?? '', size: f.size ?? 0 }),
                           );
-                          return check(bad.find((m) => m !== null) ?? null);
+                          return check(bad.find((m) => m !== null) ?? materialListError(l));
                         },
                       },
                     ]}
                   >
-                    <Upload
-                      accept={MATERIAL_MIMES.join(',')}
-                      multiple
-                      maxCount={MATERIAL_MAX_COUNT}
-                      beforeUpload={() => false}
-                    >
-                      <Button>选择文件</Button>
-                    </Upload>
+                    <MaterialPicker
+                      disabled={busy}
+                      onRetry={(uid) => void uploads.retry(['evidence', field.name, 'material_keys'], uid)}
+                    />
                   </Form.Item>
                 </Card>
               ))}

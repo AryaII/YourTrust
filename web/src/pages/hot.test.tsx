@@ -1,7 +1,8 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { claim, page } from '../test/claims';
-import { apiError, json, mockFetch } from '../test/fetchMock';
+import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { apiError, json, mockFetch, tokenPair } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
 
 beforeEach(resetAll);
@@ -59,6 +60,20 @@ describe('FR-CL-1 hot list', () => {
       events: [{ event_name: 'login_prompted', props: { trigger: 'create_claim' } }],
     });
     expect(screen.getByTestId('location').textContent).toBe('/');
+  });
+
+  it('发起核实 above a full list opens the create form for a signed-in user', async () => {
+    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+    mockFetch({
+      'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
+      [HOT]: () => json(200, page([claim(1), claim(2)])),
+    });
+    renderApp('/');
+    await screen.findAllByTestId('claim-card');
+    await screen.findByTestId('user-entry');
+    fireEvent.click(screen.getByRole('button', { name: '发起核实' }));
+    expect(await screen.findByRole('textbox', { name: '说法标题' })).toBeInTheDocument();
+    expect(screen.getByTestId('location').textContent).toBe('/claims/new');
   });
 
   it('pages through the list with ?page=, at most 5 pages of 20', async () => {

@@ -106,6 +106,27 @@ describe('FR-AC-8 guest mode', () => {
     await waitFor(() => expect(loginPrompts(m.calls)[0]).toMatchObject({ props: { trigger: 'bounty' } }));
   });
 
+  it('E14 the nav item 发起核实 opens the prompt (trigger create_claim) for a guest and does not navigate', async () => {
+    const m = mockFetch({ 'POST /api/v1/events': () => json(202, { accepted: 1 }) });
+    renderApp('/');
+    fireEvent.click(await screen.findByRole('menuitem', { name: '发起核实' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByTestId('location').textContent).toBe('/');
+    await waitFor(() =>
+      expect(loginPrompts(m.calls)[0]).toMatchObject({ props: { trigger: 'create_claim' } }),
+    );
+  });
+
+  it('the nav item 发起核实 opens the create form for a signed-in user', async () => {
+    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+    mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)) });
+    renderApp('/search');
+    await screen.findByTestId('user-entry');
+    fireEvent.click(screen.getByRole('menuitem', { name: '发起核实' }));
+    expect(await screen.findByRole('textbox', { name: '说法标题' })).toBeInTheDocument();
+    expect(screen.getByTestId('location').textContent).toBe('/claims/new');
+  });
+
   it('E14 a LOGIN_REQUIRED answer from the API opens the login prompt', async () => {
     mockFetch({
       'GET /api/v1/wallet': () => apiError(401, 'LOGIN_REQUIRED', '完整功能请登录'),

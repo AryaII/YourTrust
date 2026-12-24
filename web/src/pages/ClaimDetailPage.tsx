@@ -1,4 +1,4 @@
-import { Alert, Button, Card, Empty, List, Progress, Result, Space, Spin, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Empty, List, Result, Space, Spin, Tag, Typography } from 'antd';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api/client';
@@ -12,66 +12,13 @@ import { CommentForm } from '../components/claim/CommentForm';
 import { EvidenceForm } from '../components/claim/EvidenceForm';
 import { VotePanel } from '../components/claim/VotePanel';
 import { DOMAIN_LABEL, verdictText } from '../lib/claimLabels';
-import { credibilityPercent, likePercent } from '../lib/claimRules';
 import { formatTime } from '../lib/time';
 
 type ClaimDetail = components['schemas']['ClaimDetail'];
-type ClaimStats = components['schemas']['ClaimStats'];
 type Evidence = components['schemas']['Evidence'];
 type Comment = components['schemas']['Comment'];
 
 const PAGE_SIZE = 20;
-
-/**
- * The two independent bars (FR-CL-3). Credibility is split between 可信 and 不可信; the like bar shows only
- * likes, as a share of the people who voted on the claim at all (`participant_count`, CI-C-002 (1)). Each bar
- * reads only its own counts, so a change to one never moves the other.
- */
-function StatsBars({ stats }: { stats: ClaimStats }) {
-  const c = credibilityPercent(stats);
-  const like = likePercent(stats);
-  return (
-    <Space direction="vertical" style={{ width: '100%' }} data-testid="claim-stats">
-      <div data-testid="credibility-bar">
-        <Typography.Text strong>可信度</Typography.Text>
-        {c.total === 0 ? (
-          <Typography.Paragraph type="secondary">还没有可信度投票</Typography.Paragraph>
-        ) : (
-          <>
-            <Progress
-              percent={c.credible}
-              showInfo={false}
-              strokeColor="#52c41a"
-              trailColor="#ff7875"
-              aria-label={`可信 ${c.credible}%`}
-            />
-            <Space size="large">
-              <Typography.Text>
-                可信 {c.credible}%（{stats.credible_count} 票）
-              </Typography.Text>
-              <Typography.Text>
-                不可信 {c.notCredible}%（{stats.not_credible_count} 票）
-              </Typography.Text>
-            </Space>
-          </>
-        )}
-      </div>
-      <div data-testid="like-bar">
-        <Typography.Text strong>喜爱度</Typography.Text>
-        {like === null ? (
-          <Typography.Paragraph type="secondary">还没有人投票</Typography.Paragraph>
-        ) : (
-          <>
-            <Progress percent={like} showInfo={false} strokeColor="#eb2f96" aria-label={`喜爱度 ${like}%`} />
-            <Typography.Text>
-              喜爱度 {like}%（{stats.like_count} 人喜欢）
-            </Typography.Text>
-          </>
-        )}
-      </div>
-    </Space>
-  );
-}
 
 function MyVotes({ detail }: { detail: ClaimDetail }) {
   const v = detail.my_votes;
@@ -254,7 +201,6 @@ export default function ClaimDetailPage() {
       </Card>
       <Card>
         <Space direction="vertical" style={{ width: '100%' }}>
-          {d.stats && <StatsBars stats={d.stats} />}
           <VotePanel claimId={claimId} detail={d} />
           <MyVotes detail={d} />
         </Space>

@@ -7,8 +7,11 @@ import { useLoginPrompt, useSession } from '../auth/useSession';
 import { guestShortId } from '../lib/anonId';
 import { routes } from '../routes';
 
-/** Top navigation. Login-only targets open the login prompt for a guest instead of navigating. */
-const NAV = ['/', '/search', '/bounties', '/bounties/new'] as const;
+/**
+ * Top navigation. Login-only targets open the login prompt for a guest instead of navigating (「发起核实」:
+ * trigger `create_claim`).
+ */
+const NAV = ['/', '/search', '/claims/new', '/bounties', '/bounties/new'] as const;
 
 function UserEntry() {
   const state = useSession();
