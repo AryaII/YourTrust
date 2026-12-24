@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # make smoke — health of the running compose stack (owner's host or CI; needs Docker):
-#   every service healthy, /healthz through Nginx, /yt-materials/ through Nginx answered by MinIO, 45 tables + default telemetry partition + seed rows (config, system ledger accounts),
+#   every service healthy, /healthz through Nginx (also after recreating server and web alone), /yt-materials/ through Nginx answered by MinIO, 45 tables + default telemetry partition + seed rows (config, system ledger accounts),
 #   7 Kafka topics + .dlq, Kafka produce/consume round trip, MinIO bucket, Elasticsearch green.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -66,6 +66,42 @@ if echo "$mb" | grep -q '<Error>' && echo "$mb" | grep -q '<Code>' && ! echo "$m
 else
   fail "nginx: /yt-materials/ not answered by MinIO: $(echo "$mb" | head -c 200)"
 fi
+
+# 2c. a recreated upstream is found again without a reload (integration finding 6): recreate one stateless upstream
+#     container alone (new container, usually a new address), wait until it is healthy, then the edge must reach it
+#     within Nginx's re-resolve window (`resolver ... valid=5s`). With names resolved once at start this stayed 503.
+#     Always returns 0 (set -e): a failure is recorded with fail, never by aborting the script.
+recreate_reaches() { # service, URL path through the edge
+  local svc=$1 path=$2 before after id st="" c=""
+  before=$("${C[@]}" exec -T nginx getent hosts "$svc" 2>/dev/null | awk '{print $1}' || true)
+  "${C[@]}" up -d --force-recreate --no-deps "$svc" >/dev/null 2>&1 || { fail "recreate $svc: docker compose up failed"; return 0; }
+  id=$("${C[@]}" ps -q "$svc" || true)
+  for _ in $(seq 1 60); do
+    st=$(docker inspect -f '{{.State.Health.Status}}' "$id" 2>/dev/null || true)
+    [ "$st" = healthy ] && break
+    sleep 1
+  done
+  [ "$st" = healthy ] || { fail "recreate $svc: container not healthy after 60 s ($st)"; return 0; }
+  after=$("${C[@]}" exec -T nginx getent hosts "$svc" 2>/dev/null | awk '{print $1}' || true)
+  for _ in $(seq 1 20); do
+    c=$(curl -ks -o /dev/null -w '%{http_code}' "$GW$path" || true)
+    [ "$c" = 200 ] && break
+    sleep 1
+  done
+  if [ "$c" = 200 ]; then
+    pass "nginx: $svc recreated (address ${before:-?} -> ${after:-?}), $path through the edge 200 without a reload"
+    if [ -z "$before" ] || [ -z "$after" ]; then
+      echo "WARN $svc: address not read inside nginx, so this run cannot show whether re-resolution was exercised"
+    elif [ "$before" = "$after" ]; then
+      echo "WARN $svc kept its address, so this run did not exercise re-resolution"
+    fi
+  else
+    fail "nginx: $svc recreated (address ${before:-?} -> ${after:-?}), $path through the edge -> $c after 20 s (stale upstream address?)"
+  fi
+  return 0
+}
+recreate_reaches server /healthz
+recreate_reaches web /
 
 # 3. PostgreSQL: schema and seed (counts from db/schema-overview.md)
 q() { "${C[@]}" exec -T postgres sh -c 'psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' sh "$1"; }

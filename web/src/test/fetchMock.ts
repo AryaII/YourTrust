@@ -63,24 +63,5 @@ export function mockFetch(handlers: Record<string, Handler | Handler[]>) {
   };
 }
 
-export const USER = {
-  id: '01HZ8K3M5Q7R9T1V3X5Z7B9D2F',
-  nickname: '小明',
-  email_masked: 'x***@example.com',
-  phone_masked: null,
-  kind: 'human' as const,
-  is_reviewer: false,
-  is_arbitrator: false,
-  reputation: [],
-  certifications: [],
-  created_at: '2026-12-17T09:30:00Z',
-};
-
-export function tokenPair(n: number, user = USER) {
-  return {
-    access_token: `access-${n}`, // gitleaks:allow
-    refresh_token: `refresh-${n}`, // gitleaks:allow
-    expires_in: 900,
-    user,
-  };
-}
+// The fixed user and token pair live in ./users (no vitest import), so the screenshot script can use them too.
+export { USER, tokenPair } from './users';

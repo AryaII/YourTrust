@@ -1,0 +1,480 @@
+import type { Page } from '@playwright/test';
+import type { components } from '../src/api/schema';
+import { CLAIM_ID, claim, comment, detail, evidence, page } from '../src/test/claims';
+import { BOUNTY_ID, bounty, ledgerEntry, submission, viewOf } from '../src/test/bounties';
+import { tokenPair } from '../src/test/users';
+import type { ChromeStubInit } from './chromeStub';
+import type { Routes } from './router';
+
+/**
+ * Every page and state the screenshot script draws (`npm run screens`, `make screens`). One case = one PNG,
+ * `docs/screens/<file>.png`, overwritten on every run. The data reuses the Vitest fixtures (`src/test/*`), so it has
+ * the contract's shape; the pages are the production build, and only the API is answered from here.
+ */
+export interface ScreenCase {
+  /** File name without `.png`: `web-…` for the website, `ext-…` for the side panel. */
+  file: string;
+  app: 'web' | 'ext';
+  /** Website route, with query string. The side panel always opens `sidepanel.html`. */
+  path: string;
+  /** A refresh token is stored, so the page restores the session of `USER` (小明). */
+  signedIn?: boolean;
+  routes: Routes;
+  /** Side panel only: the active tab and the stored values. */
+  chrome?: Partial<ChromeStubInit>;
+  /** Text that is visible once the state is drawn; the screenshot waits for it. */
+  ready: string | RegExp;
+  /** A click after `ready` (open a drawer or a dialog), then wait for `afterReady`. */
+  act?: (page: Page) => Promise<void>;
+  afterReady?: string | RegExp;
+}
+
+type Wallet = components['schemas']['Wallet'];
+type Settings = components['schemas']['Settings'];
+
+/** The fixed "now" of every screenshot (Beijing 2026-12-24 10:00), so relative dates and deadlines do not move. */
+export const NOW = new Date('2026-12-24T02:00:00Z');
+
+const REFRESH = { 'POST /api/v1/auth/refresh': { body: tokenPair(2) } };
+const ALL_CLAIM_ACTIONS = ['vote', 'comment', 'add_evidence', 'create_bounty'];
+
+const HOT = [
+  claim(1, { title: '喝咖啡会导致骨质疏松', vote_count: 128, evidence_count: 6, comment_count: 14 }),
+  claim(2, {
+    title: '隔夜菜致癌，一口都不能吃',
+    domain: 'health',
+    verdict_state: 'final',
+    verdict: 'refuted',
+  }),
+  claim(3, { title: '某市明年起全面取消限行', domain: 'livelihood' }),
+  claim(4, { title: '手机充电到 100% 会伤电池', domain: 'technology' }),
+  claim(5, { title: '多喝热水能预防感冒', domain: 'health' }),
+];
+
+const EVIDENCES = page(
+  [
+    evidence(1, {
+      stance: 'support',
+      author: { id: '01HZ8K3M5Q7R9T1V3X5Z7B9U03', nickname: '读者老王' },
+      body: '一项针对绝经后女性的队列研究发现，每天 4 杯以上咖啡与骨密度略低相关。',
+      source_url: 'https://example.com/cohort-study',
+      tips_total: 30,
+    }),
+    evidence(2, {
+      stance: 'refute',
+      author: { id: '01HZ8K3M5Q7R9T1V3X5Z7B9U02', nickname: '营养师小李' },
+      body: '多项荟萃分析认为，钙摄入充足时，适量饮用咖啡与骨折风险无显著关联。',
+      source_url: 'https://example.org/meta-analysis',
+    }),
+  ],
+  1,
+  false,
+  2,
+);
+const COMMENTS = page(
+  [
+    comment(1, {
+      body: '想看看原始研究的样本量。',
+      user: { id: '01HZ8K3M5Q7R9T1V3X5Z7B9U04', nickname: '路人甲' },
+    }),
+  ],
+  1,
+  false,
+  1,
+);
+
+const STATS = {
+  credible_count: 31,
+  partly_credible_count: 12,
+  not_credible_count: 19,
+  like_count: 40,
+  dislike_count: 8,
+  participant_count: 62,
+};
+
+const claimRoutes = (d: ReturnType<typeof detail>): Routes => ({
+  [`GET /api/v1/claims/${CLAIM_ID}`]: { body: d },
+  [`GET /api/v1/claims/${CLAIM_ID}/evidences`]: { body: EVIDENCES },
+  [`GET /api/v1/claims/${CLAIM_ID}/comments`]: { body: COMMENTS },
+  [`GET /api/v1/claims/${CLAIM_ID}/ai-summary`]: {
+    body: {
+      claim_id: CLAIM_ID,
+      summary:
+        '支持方引用了一项队列研究，指出大量饮用与骨密度略低相关；反驳方引用荟萃分析，认为钙摄入充足时无显著关联。',
+      generated_at: '2026-12-24T01:30:00Z',
+      evidence_count: 2,
+      model: 'fake',
+    },
+  },
+});
+
+const WALLET: Wallet = {
+  available: 1234,
+  frozen: 241,
+  updated_at: '2026-12-24T01:00:00Z',
+  bounty_fees: { publish_fee: 1, compensation_percent: 20 },
+};
+
+const BOUNTY = `GET /api/v1/bounties/${BOUNTY_ID}`;
+const DEADLINE = '2026-12-27T08:00:00Z';
+
+const web: ScreenCase[] = [
+  {
+    file: 'web-home',
+    app: 'web',
+    path: '/',
+    routes: { 'GET /api/v1/claims/hot': { body: page(HOT, 1, false, HOT.length) } },
+    ready: '某市明年起全面取消限行',
+  },
+  {
+    file: 'web-home-empty',
+    app: 'web',
+    path: '/',
+    routes: { 'GET /api/v1/claims/hot': { body: page([]) } },
+    ready: '暂时没有热点',
+  },
+  {
+    file: 'web-search',
+    app: 'web',
+    path: '/search?q=%E5%92%96%E5%95%A1',
+    routes: { 'GET /api/v1/claims': { body: page(HOT.slice(0, 2), 1, false, 2) } },
+    ready: '隔夜菜致癌，一口都不能吃',
+  },
+  {
+    file: 'web-claim-guest',
+    app: 'web',
+    path: `/claims/${CLAIM_ID}`,
+    routes: claimRoutes(detail()),
+    ready: '营养师小李',
+  },
+  {
+    file: 'web-claim-not-voted',
+    app: 'web',
+    path: `/claims/${CLAIM_ID}`,
+    signedIn: true,
+    routes: claimRoutes(
+      detail({
+        my_votes: { like: false, dislike: false, credibility: null },
+        allowed_actions: ALL_CLAIM_ACTIONS,
+      }),
+    ),
+    ready: '营养师小李',
+  },
+  {
+    file: 'web-claim-voted',
+    app: 'web',
+    path: `/claims/${CLAIM_ID}`,
+    signedIn: true,
+    routes: claimRoutes(
+      detail({
+        stats: STATS,
+        my_votes: { like: true, dislike: false, credibility: 'partly_credible' },
+        ai_summary_available: true,
+        allowed_actions: ALL_CLAIM_ACTIONS,
+      }),
+    ),
+    ready: '营养师小李',
+  },
+  {
+    file: 'web-claim-new',
+    app: 'web',
+    path: '/claims/new',
+    signedIn: true,
+    routes: {
+      'GET /api/v1/claims': { body: page([]) },
+      'POST /api/v1/claims/lookup': { body: noneLookup() },
+    },
+    ready: '网址（可选）',
+  },
+  {
+    file: 'web-bounties',
+    app: 'web',
+    path: '/bounties',
+    routes: {
+      'GET /api/v1/bounties': {
+        body: page(
+          [
+            bounty(1, {
+              claim: { id: CLAIM_ID, title: '喝咖啡会导致骨质疏松', domain: 'health' },
+              deadline: DEADLINE,
+            }),
+            bounty(2, { status: 'in_progress', deadline: DEADLINE }),
+            bounty(3, { mode: 'ai', status: 'pending_acceptance', deadline: DEADLINE }),
+            bounty(4, { status: 'completed', deadline: '2026-12-22T08:00:00Z' }),
+          ],
+          1,
+          false,
+          4,
+        ),
+      },
+    },
+    ready: '喝咖啡会导致骨质疏松',
+  },
+  {
+    file: 'web-bounty-new',
+    app: 'web',
+    path: `/bounties/new?claim_id=${CLAIM_ID}`,
+    signedIn: true,
+    routes: {
+      'GET /api/v1/wallet': { body: WALLET },
+      [`GET /api/v1/claims/${CLAIM_ID}`]: { body: detail({ allowed_actions: ALL_CLAIM_ACTIONS }) },
+      'GET /api/v1/claims': { body: page(HOT.slice(0, 3)) },
+    },
+    ready: '验收标准',
+  },
+  {
+    file: 'web-bounty-visitor-open',
+    app: 'web',
+    path: `/bounties/${BOUNTY_ID}`,
+    signedIn: true,
+    routes: { [BOUNTY]: { body: viewOf('open', 'other', ['take'], {}, { deadline: DEADLINE }) } },
+    ready: '验收标准',
+  },
+  {
+    file: 'web-bounty-poster-open',
+    app: 'web',
+    path: `/bounties/${BOUNTY_ID}`,
+    signedIn: true,
+    routes: { [BOUNTY]: { body: viewOf('open', 'poster', ['cancel'], {}, { deadline: DEADLINE }) } },
+    ready: '验收标准',
+  },
+  {
+    file: 'web-bounty-taker-in-progress',
+    app: 'web',
+    path: `/bounties/${BOUNTY_ID}`,
+    signedIn: true,
+    routes: {
+      [BOUNTY]: {
+        body: viewOf(
+          'in_progress',
+          'taker',
+          ['submit'],
+          { due_at: '2026-12-25T02:00:00Z' },
+          { deadline: DEADLINE },
+        ),
+      },
+    },
+    ready: '验收标准',
+  },
+  {
+    file: 'web-bounty-poster-pending-acceptance',
+    app: 'web',
+    path: `/bounties/${BOUNTY_ID}`,
+    signedIn: true,
+    routes: {
+      [BOUNTY]: {
+        body: viewOf(
+          'pending_acceptance',
+          'poster',
+          ['accept', 'reject'],
+          { submissions: [submission(1, { precheck_status: 'pass' })], submission_count: 1 },
+          { deadline: DEADLINE },
+        ),
+      },
+    },
+    ready: '验收标准',
+  },
+  {
+    file: 'web-wallet',
+    app: 'web',
+    path: '/wallet',
+    signedIn: true,
+    routes: {
+      'GET /api/v1/wallet': { body: WALLET },
+      'GET /api/v1/wallet/ledger': {
+        body: page(
+          [
+            ledgerEntry(1, { description: '充值', amount: 1000 }),
+            ledgerEntry(2, {
+              biz_type: 'bounty_publish',
+              description: '发布悬赏：扣发布费',
+              direction: 'debit',
+              amount: 1,
+            }),
+            ledgerEntry(3, {
+              biz_type: 'bounty_publish',
+              description: '发布悬赏：冻结赏金',
+              direction: 'debit',
+              amount: 200,
+            }),
+          ],
+          1,
+          false,
+          3,
+        ),
+      },
+    },
+    ready: '发布悬赏：冻结赏金',
+  },
+  {
+    file: 'web-topup',
+    app: 'web',
+    path: '/wallet/topup',
+    signedIn: true,
+    routes: { 'GET /api/v1/wallet': { body: WALLET } },
+    ready: '其他金额',
+  },
+  { file: 'web-login', app: 'web', path: '/login', routes: {}, ready: '邮箱或手机号' },
+  { file: 'web-register', app: 'web', path: '/register', routes: {}, ready: '注册' },
+  { file: 'web-login-prompt', app: 'web', path: '/wallet', routes: {}, ready: '完整功能请登录' },
+  { file: 'web-not-found', app: 'web', path: '/no-such-page', routes: {}, ready: '页面不存在' },
+];
+
+function noneLookup(over: Partial<components['schemas']['LookupResponse']> = {}) {
+  return { result_type: 'none', exact: [], candidates: [], can_create: true, url_hash: null, ...over };
+}
+
+const LOOKUP = 'POST /api/v1/claims/lookup';
+const EXT_EXACT = [HOT[0]!, { ...HOT[2]!, id: '01HZ8K3M5Q7R9T1V3X5Z7B9C33' }];
+const extEvidences: Routes = {
+  'GET /api/v1/claims/{id}/evidences': {
+    body: page(
+      [
+        ...EVIDENCES.items,
+        evidence(3, {
+          stance: 'support',
+          body: '国家卫健委发布的膳食指南建议成年人每日咖啡因摄入不超过 400 毫克。',
+          source_url: 'https://example.gov/guide',
+        }),
+      ],
+      1,
+      false,
+      3,
+    ),
+  },
+};
+const SETTINGS: Settings = {
+  full_url_lookup: true,
+  auto_hint: true,
+  skip_domains: [],
+  is_reviewer: false,
+  is_arbitrator: false,
+};
+
+const ext: ScreenCase[] = [
+  {
+    file: 'ext-exact-guest',
+    app: 'ext',
+    path: '/sidepanel.html',
+    routes: { [LOOKUP]: { body: noneLookup({ result_type: 'exact', exact: EXT_EXACT }) }, ...extEvidences },
+    ready: '当前网址已关联的说法',
+    afterReady: '营养师小李',
+  },
+  {
+    file: 'ext-exact-signed-in',
+    app: 'ext',
+    path: '/sidepanel.html',
+    signedIn: true,
+    routes: {
+      [LOOKUP]: { body: noneLookup({ result_type: 'exact', exact: EXT_EXACT }) },
+      ...extEvidences,
+      [`GET /api/v1/claims/${CLAIM_ID}`]: {
+        body: detail({
+          my_votes: { like: false, dislike: false, credibility: null },
+          allowed_actions: ['vote'],
+        }),
+      },
+      'GET /api/v1/settings': { body: SETTINGS },
+    },
+    ready: '你觉得它是真的吗？',
+    // The row shows while the session restores, buttons disabled: wait for an enabled 可信, then for the evidence.
+    act: (p) =>
+      p
+        .locator('button:not([disabled])', { hasText: /^可\s?信$/ })
+        .first()
+        .waitFor(),
+    afterReady: '营养师小李',
+  },
+  {
+    file: 'ext-related',
+    app: 'ext',
+    path: '/sidepanel.html',
+    routes: {
+      [LOOKUP]: {
+        body: noneLookup({
+          result_type: 'related',
+          candidates: [
+            { claim: HOT[0]!, similarity: 0.91, rank: 1, basis: 'title' },
+            { claim: HOT[4]!, similarity: 0.83, rank: 2, basis: 'snippet' },
+          ],
+        }),
+      },
+    },
+    ready: /可能相关的说法/,
+  },
+  {
+    file: 'ext-none',
+    app: 'ext',
+    path: '/sidepanel.html',
+    routes: { [LOOKUP]: { body: noneLookup() } },
+    ready: '暂无说法',
+  },
+  {
+    file: 'ext-unverifiable',
+    app: 'ext',
+    path: '/sidepanel.html',
+    routes: { [LOOKUP]: { body: noneLookup({ result_type: 'unverifiable', can_create: false }) } },
+    ready: '暂不核实',
+  },
+  {
+    file: 'ext-unsupported',
+    app: 'ext',
+    path: '/sidepanel.html',
+    chrome: { tab: { id: 7, url: 'chrome://newtab/', title: '新标签页' } },
+    routes: {},
+    ready: '当前页面不支持查询',
+  },
+  {
+    file: 'ext-skipped',
+    app: 'ext',
+    path: '/sidepanel.html',
+    chrome: {
+      local: {
+        'yt.settings': JSON.stringify({
+          full_url_lookup: true,
+          auto_hint: true,
+          skip_domains: ['example.com'],
+        }),
+      },
+    },
+    routes: {},
+    ready: '当前网站在不查询名单中，未读取页面，也未发起查询',
+  },
+  {
+    file: 'ext-error',
+    app: 'ext',
+    path: '/sidepanel.html',
+    routes: {
+      [LOOKUP]: {
+        status: 500,
+        body: { code: 'INTERNAL', message: '服务器开小差了', request_id: 'req-screens' },
+      },
+    },
+    ready: '暂时无法查询，请稍后重试',
+  },
+  {
+    file: 'ext-settings',
+    app: 'ext',
+    path: '/sidepanel.html',
+    routes: { [LOOKUP]: { body: noneLookup() } },
+    ready: '暂无说法',
+    act: (p) => p.getByRole('button', { name: '设置', exact: true }).click(),
+    afterReady: '隐私设置',
+  },
+  {
+    file: 'ext-login',
+    app: 'ext',
+    path: '/sidepanel.html',
+    routes: { [LOOKUP]: { body: noneLookup() } },
+    ready: '暂无说法',
+    act: (p) => p.getByRole('button', { name: /^登\s?录$/ }).click(),
+    afterReady: '邮箱或手机号',
+  },
+];
+
+export const CASES: ScreenCase[] = [...web, ...ext];
+
+/** The session a signed-in case restores: the refresh answer, merged under the case's own routes. */
+export function routesOf(c: ScreenCase): Routes {
+  return c.signedIn ? { ...REFRESH, ...c.routes } : c.routes;
+}

@@ -20,7 +20,7 @@ SQLC         := github.com/sqlc-dev/sqlc/cmd/sqlc@v1.27.0
 GOLANGCI     ?= golangci-lint
 
 .PHONY: help up down migrate migrate-down gen lint lint-deps test test-int test-fr smoke mock contract-check db-test \
-        dlq-replay es-reindex perf infra-up infra-down infra-reset ns-create ns-drop certs deps
+        dlq-replay es-reindex perf screens infra-up infra-down infra-reset ns-create ns-drop certs deps
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -146,6 +146,9 @@ test: ## unit tests, all languages
 test-int: ## integration tests (YT_TEST_* when set, Testcontainers otherwise)
 	cd server && $(GOENV) $(GO) test -tags integration -p 1 -run 'Integration|FR_' ./...
 	cd ai-service && .venv/bin/pytest -m integration || test $$? = 5   # 5 = no tests collected yet
+
+screens: ## PNG of every website page and side-panel state against a fetch mock into docs/screens (needs Playwright Chromium)
+	cd web && npm run screens
 
 test-fr: ## make test-fr FR=FR-BT-1 — tests named after one feature (AGENTS.md §6)
 	@test -n "$(FR)" || { echo "usage: make test-fr FR=FR-BT-1"; exit 1; }

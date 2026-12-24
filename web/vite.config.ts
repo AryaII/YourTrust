@@ -25,7 +25,7 @@ export default defineConfig(({ mode }) => {
       testTimeout: 20000,
       hookTimeout: 20000,
       setupFiles: ['src/test/setup.ts'],
-      include: ['src/**/*.test.{ts,tsx}'],
+      include: ['src/**/*.test.{ts,tsx}', 'screens/**/*.test.{ts,tsx}'],
       // Node's Request needs an absolute URL; tests mock fetch at this origin.
       env: { VITE_API_BASE_URL: 'http://yt.test' },
     },
