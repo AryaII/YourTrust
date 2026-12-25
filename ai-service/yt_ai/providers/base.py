@@ -20,7 +20,8 @@ class ProviderError(Exception):
 
     A provider raises it `from` the transport error and sets `status` to the HTTP status of the vendor's answer, if
     any, so `yt_ai.retry.infrastructure_cause` can tell an outage (retried without limit) from, for example, a
-    rejected key (counted, then the DLQ)."""
+    rejected key (counted, then the DLQ). Keep the HTTP client's exception type: `httpx.ConnectTimeout` is an outage,
+    `httpx.ReadTimeout` (the request was sent) counts (CI-D-006 (3))."""
 
     def __init__(self, message: str = "", *, status: int | None = None) -> None:
         super().__init__(message)

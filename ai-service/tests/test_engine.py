@@ -254,12 +254,12 @@ def test_fr_bt_5_e54_replayed_dlq_message_is_processed_again() -> None:
     assert len(rig.provider.calls) == 5
 
 
-def test_nfr_mq_model_timeout_is_an_outage_not_counted() -> None:
-    """A model call that times out is on the infrastructure list (rule 3, CI-A-017): waited out, never counted, so
-    the task ends with the result, not with MODEL_UNAVAILABLE (that E54 path is left to errors that count)."""
+def test_fr_bt_5_e54_model_call_past_the_limit_counts() -> None:
+    """Our own per-call limit passing after the request was sent counts (rule 3, CI-D-006 (3)): a slow call that
+    answers in time on a retry gives the result after one counted wait; one that never does ends as E54."""
     never = asyncio.Event()
     rig = make_rig(
-        provider=FakeProvider(script=[Wait(never)] * 5 + [Reply(PASS)]),
+        provider=FakeProvider(script=[Wait(never), Reply(PASS)]),
         call_grace_s=0.0,
         call_timeout_s=0.01,
         retry_delays_s=[1.0],
@@ -267,7 +267,16 @@ def test_nfr_mq_model_timeout_is_an_outage_not_counted() -> None:
     rig.kafka.feed(Msg(raw(precheck_task(1)), 0))
     run(run_until(rig, lambda: len(rig.pub.sent) == 1))
     assert rig.results()[0]["event_type"] == "ai.precheck_completed"
-    assert len(rig.provider.calls) == 6 and rig.sleep.delays == [1.0] * 5 and rig.dlq() == []
+    assert len(rig.provider.calls) == 2 and rig.sleep.delays == [1.0] and rig.dlq() == []
+
+    never = asyncio.Event()  # an Event binds to the loop of the first asyncio.run that waits on it
+    rig = make_rig(
+        provider=FakeProvider(script=[Wait(never)] * 2), call_grace_s=0.0, call_timeout_s=0.01, retry_delays_s=[1.0]
+    )
+    rig.kafka.feed(Msg(raw(precheck_task(1)), 0))
+    run(run_until(rig, lambda: len(rig.pub.sent) == 2))
+    assert failed(rig)[0]["payload"]["error_code"] == "MODEL_UNAVAILABLE"
+    assert len(rig.provider.calls) == 2 and rig.sleep.delays == [1.0] and len(rig.dlq()) == 1
 
 
 def test_fr_bt_5_transient_failure_then_success() -> None:

@@ -18,6 +18,7 @@ import pytest
 from aiokafka import errors as kafka_errors
 
 from yt_ai.content import ContentUnavailable, FakeContentSource
+from yt_ai.content_http import CONNECT_TIMEOUT_S, TIMEOUT_S, HttpContentSource
 from yt_ai.engine import Result, Task, TaskContext
 from yt_ai.errors import invalid_output
 from yt_ai.providers import FakeProvider, ProviderError
@@ -82,18 +83,17 @@ def in_except(outer: BaseException, inner: BaseException) -> BaseException:
         (ConnectionResetError(), "connection_reset"),
         (BrokenPipeError(), "connection_reset"),
         (socket.gaierror(), "dns"),
-        (TimeoutError(), "timeout"),
         # model provider
         (ProviderError("x", status=502), "http_502"),
         (ProviderError("x", status=503), "http_503"),
         (ProviderError("x", status=504), "http_504"),
-        (chained(ProviderError("x"), httpx.ConnectTimeout("t")), "timeout"),
+        (chained(ProviderError("x"), httpx.ConnectTimeout("t")), "connect_timeout"),
         (chained(ProviderError("x"), chained(httpx.ConnectError("c"), socket.gaierror())), "dns"),
         (chained(ProviderError("x"), httpx.ConnectError("c")), "connection_refused"),
         (chained(ProviderError("x"), httpx.RemoteProtocolError("server disconnected")), "connection_reset"),
         # content API (content_http raises `from None`: the transport error stays in __context__)
         (ContentUnavailable("x", status=503), "http_503"),
-        (in_except(ContentUnavailable("x"), TimeoutError()), "timeout"),
+        (in_except(ContentUnavailable("x"), httpx.ConnectTimeout("t")), "connect_timeout"),
         (in_except(ContentUnavailable("x"), httpx.ReadError("r")), "connection_reset"),
         # Kafka
         (chained(PublishError("x"), kafka_errors.KafkaConnectionError()), "connection_refused"),
@@ -125,10 +125,137 @@ def test_nfr_mq_infrastructure_errors_are_on_the_closed_list(exc: BaseException,
         ConnectionError("generic"),  # neither a refusal nor a reset
         in_except(ValueError("bug while handling a timeout"), TimeoutError()),  # a bug is judged by its own type
         invalid_output(),  # a model answer that fails validation is not infrastructure
+        # A deadline after the request was sent counts (CI-D-006 (3)): our own per-call limit ...
+        TimeoutError(),
+        chained(ProviderError("x"), TimeoutError()),
+        in_except(ContentUnavailable("timeout"), TimeoutError()),  # content_http's 5 s total
+        # ... and httpx's timeouts other than the connect phase, told apart by type
+        chained(ProviderError("x"), httpx.ReadTimeout("t")),
+        chained(ProviderError("x"), httpx.WriteTimeout("t")),
+        chained(ProviderError("x"), httpx.PoolTimeout("t")),
+        in_except(ContentUnavailable("x"), httpx.ReadTimeout("t")),
+        chained(ProviderError("connect timeout"), httpx.ReadTimeout("connect timeout")),  # the message is not read
     ],
 )
 def test_nfr_mq_everything_else_counts(exc: BaseException) -> None:
     assert infrastructure_cause(exc) is None
+
+
+# ── timeouts: connecting (outage) against a deadline after the request was sent (counts), CI-D-006 (3) ─────────────
+class _ConnectTimeout(httpx.ConnectTimeout):
+    def __init__(self) -> None:
+        super().__init__("connect timed out")
+
+
+class _ReadTimeout(httpx.ReadTimeout):
+    def __init__(self) -> None:
+        super().__init__("read timed out")
+
+
+def test_nfr_mq_model_connect_timeout_is_an_outage_waited_out() -> None:
+    """The provider could not open a connection: not counted, waited out past the 36 s of counted retries."""
+    script: list[Step] = [Fail("connect", cause=_ConnectTimeout)] * 6
+    script.append(Reply(PASS))
+    rig = make_rig(provider=FakeProvider(script=script), sleep_advances_clock=True)
+    rig.kafka.feed(Msg(raw(precheck_task(1)), 0))
+    run(run_until(rig, lambda: rig.kafka.committed() == 1))
+    assert rig.sleep.delays == LONG_OUTAGE
+    assert [e["event_type"] for e in rig.results()] == ["ai.precheck_completed"] and rig.dlq() == []
+
+
+def test_nfr_mq_model_read_timeout_counts_then_dead_letter() -> None:
+    """The request reached the provider and the answer did not come in time: counts, 3 retries, MODEL_UNAVAILABLE."""
+    rig = make_rig(provider=FakeProvider(script=[Fail("read", cause=_ReadTimeout)] * 4 + [Reply(PASS)]))
+    rig.kafka.feed(Msg(raw(precheck_task(1)), 0))
+    run(run_until(rig, lambda: rig.kafka.committed() == 1))
+    assert rig.sleep.delays == [1.0, 5.0, 30.0] and len(rig.provider.calls) == 4
+    [ev] = failed(rig)
+    assert ev["payload"]["error_code"] == "MODEL_UNAVAILABLE"
+    [dead] = rig.dlq()
+    assert dict(dead.headers)["x-error"] == b"model_unavailable" and dict(dead.headers)["x-attempts"] == b"4"
+
+
+def test_nfr_mq_model_call_always_past_the_limit_dead_letters_and_next_task_runs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A task whose model call never ends: our own limit (`YT_AI_CALL_TIMEOUT_S` + grace) passes on each of the 4
+    calls, the task ends with MODEL_UNAVAILABLE and a dead letter, and the partition moves on to the next task."""
+    never = asyncio.Event()
+    rig = make_rig(
+        provider=FakeProvider(canned={"precheck": PASS}, script=[Wait(never)] * 4),
+        call_grace_s=0.0,
+        call_timeout_s=0.01,
+        workers=1,
+    )
+    first, second = Msg(raw(precheck_task(1)), 0), Msg(raw(precheck_task(2)), 1)
+    rig.kafka.feed(first, second)
+    with caplog.at_level(logging.WARNING, logger="yt_ai"):
+        run(run_until(rig, lambda: rig.kafka.committed() == 2))
+    assert rig.sleep.delays == [1.0, 5.0, 30.0]  # counted, not the endless outage backoff
+    assert len(rig.provider.calls) == 5  # 4 for the hanging task, 1 for the next one
+    assert [(e["event_type"], e["payload"]["task_id"]) for e in rig.results()] == [
+        ("ai.task_failed", ulid(1)),
+        ("ai.precheck_completed", ulid(2)),
+    ]
+    assert failed(rig)[0]["payload"]["error_code"] == "MODEL_UNAVAILABLE"
+    [dead] = rig.dlq()
+    assert (dead.key, dead.value) == (first.key, first.value)
+    assert dict(dead.headers)["x-error"] == b"model_unavailable" and dict(dead.headers)["x-attempts"] == b"4"
+    assert rig.engine.fatal is None
+    assert not any(r.getMessage() == "waiting on infrastructure" for r in caplog.records)
+    assert sum(r.getMessage() == "model call failed" for r in caplog.records) == 4  # WARN on every counted try
+
+
+def _mock_client(exc: BaseException | None, seen: list[httpx.Request]) -> httpx.AsyncClient:
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        if exc is not None:
+            raise exc
+        return httpx.Response(500)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False)
+
+
+@pytest.mark.parametrize(
+    ("exc", "cause"),
+    [
+        (httpx.ConnectTimeout("t"), "connect_timeout"),
+        (httpx.ReadTimeout("t"), None),
+        (httpx.WriteTimeout("t"), None),
+        (httpx.PoolTimeout("t"), None),
+    ],
+)
+def test_nfr_mq_content_api_timeouts_told_apart_by_type(exc: BaseException, cause: str | None) -> None:
+    async def go() -> BaseException:
+        seen: list[httpx.Request] = []
+        async with _mock_client(exc, seen) as client:
+            src = HttpContentSource("http://server:8080", "stub-token-0001", client)  # gitleaks:allow
+            with pytest.raises(ContentUnavailable) as info:
+                await src.evidence(ulid(4001), "a" * 64)
+        return info.value
+
+    assert infrastructure_cause(run(go())) == cause
+
+
+def test_nfr_mq_content_api_connect_limit_is_inside_the_total() -> None:
+    """The connect phase has its own limit, well inside the 5 s total, so an unreachable server raises
+    httpx.ConnectTimeout (outage) before our total deadline (counts) can fire."""
+
+    async def go(timeout_s: float) -> dict[str, float]:
+        seen: list[httpx.Request] = []
+        async with _mock_client(None, seen) as client:
+            src = HttpContentSource(
+                "http://server:8080", "stub-token-0001", client, timeout_s=timeout_s
+            )  # gitleaks:allow
+            with pytest.raises(ContentUnavailable):
+                await src.evidence(ulid(4001), "a" * 64)
+        timeout: dict[str, float] = seen[0].extensions["timeout"]
+        return timeout
+
+    t = run(go(TIMEOUT_S))
+    assert t["connect"] == CONNECT_TIMEOUT_S and CONNECT_TIMEOUT_S <= TIMEOUT_S * 0.5
+    assert t["read"] == t["write"] == t["pool"] == TIMEOUT_S
+    assert run(go(0.2))["connect"] == 0.1  # a short total keeps the connect phase at half of it
 
 
 def test_nfr_mq_retry_backoff_and_counting() -> None:
