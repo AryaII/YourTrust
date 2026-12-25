@@ -32,19 +32,24 @@ Retry and DLQ follow rule 3 of `events/README.md` (CI-A-017, NFR-MQ). Every step
 model call, handler run, publish) is retried in place, with one `Retry` per message:
 
 - **Outage of a dependency** (`yt_ai.retry.infrastructure_cause`, a closed list: connection refused or reset, DNS
-  failure, timeout, broker shutting down or moving leadership, HTTP 502/503/504; from the model provider, the
-  content API or Kafka): not counted, retried without limit with `YT_AI_RETRY_DELAYS_S` (1 s, 5 s, 30 s, then every
+  failure, a timeout while connecting (`httpx.ConnectTimeout`), Kafka's own timeouts, broker shutting down or moving
+  leadership, HTTP 502/503/504; from the model provider, the content API or Kafka): not counted, retried without limit with `YT_AI_RETRY_DELAYS_S` (1 s, 5 s, 30 s, then every
   30 s). The message stays uncommitted, so the partition waits; after the outage it catches up by itself and nothing
   is dead-lettered. One WARN line `waiting on infrastructure` per minute per (topic, partition, dependency) with
   group, topic, partition, dependency and cause; the per-try lines are DEBUG.
-- **Any other error** of a step counts: 3 retries per message (1 s, 5 s, 30 s), then the row below.
+- **Any other error** of a step counts: 3 retries per message (1 s, 5 s, 30 s), then the row below. This includes
+  every deadline that passes after the request was sent (CI-D-006 (3)): our own per-call limit
+  (`YT_AI_CALL_TIMEOUT_S` + 2 s grace, a bare `TimeoutError`) and an HTTP read, write or pool timeout. A task whose
+  model call always runs past the limit therefore ends with `MODEL_UNAVAILABLE` and a dead letter after 4 calls, and
+  the partition moves on. The price: a dependency that accepts connections and then hangs dead-letters messages
+  after 3 retries; `make dlq-replay` repairs that.
 - **Permanent**: to the DLQ at once.
 
 | Situation | Published on `ai.results` | Original to `ai.tasks.dlq` | Offset committed |
 |---|---|---|---|
 | handler result valid | `ai.precheck_completed` or `ai.summary_completed` | no | yes, after the broker ack |
 | model provider down (on the list), any length | nothing until it is back, then the result | no | only after the result |
-| model error that counts (bad key, 4xx, 500, not configured) after 3 retries (E54, E57) | `ai.task_failed` `MODEL_UNAVAILABLE`, retryable | yes, `x-attempts: 4` | yes |
+| model error that counts (bad key, 4xx, 500, not configured, the call runs past `YT_AI_CALL_TIMEOUT_S`) after 3 retries (E54, E57) | `ai.task_failed` `MODEL_UNAVAILABLE`, retryable | yes, `x-attempts: 4` | yes |
 | daily budget used up (no model call) | `ai.task_failed` `BUDGET_EXHAUSTED`, retryable | no | yes |
 | content API down (on the list), any length | nothing until it is back, then the result | no | only after the result |
 | content error that counts (400, 401, 500, bad 200, not configured) after 3 retries | `ai.task_failed` `INPUT_UNAVAILABLE`, retryable | yes | yes |
@@ -82,11 +87,13 @@ Because an outage of the model is now waited out, the E54 skip (B9b) after a lon
   `GET /internal/ai/evidence/{claim_id}?evidence_hash=…` (the hash from the task is echoed, never computed here).
 - Header `X-Internal-Token` = `AI_SERVICE_TOKEN`; base URL `YT_AI_CONTENT_BASE_URL` (default `http://server:8080`).
   Both set → `HttpContentSource`; either empty → `UnconfiguredContentSource` (fail closed: every read fails and counts).
-- 5 s total per request (send and body). Redirects are never followed (they would resend the token); proxies from
+- 5 s total per request (send and body), of which at most 2 s to open the connection (`CONNECT_TIMEOUT_S`), so a
+  server that cannot be reached (`httpx.ConnectTimeout`) and a request that was sent but not answered in time are
+  different errors. Redirects are never followed (they would resend the token); proxies from
   the environment are ignored (`trust_env=False`). Body cap 1 MB.
-- 404, 409 → `ContentChanged` (`INPUT_UNAVAILABLE`, not retryable, no DLQ). 502, 503, 504, timeout, connection
-  refused or reset, DNS → `ContentUnavailable` that is an outage (retried without limit, rule 3). 500 and other 5xx →
-  `ContentUnavailable` that counts (3 retries, then `INPUT_UNAVAILABLE` retryable + DLQ). Not named by the contract
+- 404, 409 → `ContentChanged` (`INPUT_UNAVAILABLE`, not retryable, no DLQ). 502, 503, 504, a connect timeout,
+  connection refused or reset, DNS → `ContentUnavailable` that is an outage (retried without limit, rule 3). The 5 s
+  total or a read timeout (the request was sent), 500 and other 5xx → `ContentUnavailable` that counts (3 retries, then `INPUT_UNAVAILABLE` retryable + DLQ). Not named by the contract
   (CI-D-003): 400, 401, any other status, a redirect, and a 200 that is not JSON, too large, off-schema or about other
   ids → `ContentUnavailable` that counts too: a config or server bug, so the task can be replayed from the DLQ.
 - The response schemas in the code are copies of the contract; `tests/test_content_http.py` loads the YAML (with

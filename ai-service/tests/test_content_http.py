@@ -42,6 +42,7 @@ from yt_ai.events import EventValidator
 from yt_ai.jsonlog import JSONFormatter
 from yt_ai.providers import FakeProvider
 from yt_ai.providers.fake import Reply
+from yt_ai.retry import infrastructure_cause
 from yt_ai.tasks.precheck import handle_precheck
 from yt_ai.tasks.summary import handle_summary
 
@@ -392,9 +393,11 @@ def test_fr_bt_5_timeout_is_content_unavailable(stub: Stub) -> None:
     stub.prechecks[SUBMISSION] = precheck_body()
     stub.forced.append(Answer(200, precheck_body(), delay_s=1.0))
     started = time.monotonic()
-    with pytest.raises(ContentUnavailable, match="timeout"):
+    with pytest.raises(ContentUnavailable, match="timeout") as info:
         read_precheck(stub, timeout_s=0.2)
     assert time.monotonic() - started < 0.9  # the client gave up; it did not wait for the slow answer
+    # The request was sent and the answer was late: that counts, it is not an outage (rule 3, CI-D-006 (3)).
+    assert infrastructure_cause(info.value) is None
 
 
 def test_fr_bt_5_connection_refused_is_content_unavailable() -> None:

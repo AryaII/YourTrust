@@ -11,10 +11,16 @@ A handler error is one of three kinds:
   goes to the DLQ with `x-error` and `x-attempts` (= counted runs, 4 with the defaults).
 
 `infrastructure_cause()` is the only place that decides which errors are infrastructure. The list is closed: a
-dependency of ai-service (the model provider, the content API, Kafka; Redis once ai-service uses it) did not answer:
-connection refused or reset, DNS failure, timeout or deadline, server shutting down, HTTP 502/503/504. Everything
-else counts, so a bad message can never hold a partition for ever. A model answer that fails validation is not an
-error of a dependency at all: it takes the repair path and ends as `INVALID_OUTPUT` (tasks/common.py).
+dependency of ai-service (the model provider, the content API, Kafka; Redis once ai-service uses it) could not be
+reached: connection refused or reset, DNS failure, a timeout while connecting, server shutting down, HTTP
+502/503/504. Everything else counts, so a bad message can never hold a partition for ever. In particular a deadline
+that passes after the request was sent counts (CI-D-006 (3)): our own per-call limit (`YT_AI_CALL_TIMEOUT_S`, a bare
+`TimeoutError` from `asyncio.wait_for` or `asyncio.timeout`) and an HTTP read, write or pool timeout. The HTTP cases
+are told apart by the exception type (`httpx.ConnectTimeout` against `httpx.ReadTimeout` and the others), never by
+the message. Kafka's own timeouts stay on the list (`KafkaTimeoutError`: no partition leader, or the send buffer does
+not drain; `RequestTimedOutError`: an error code the broker returns): they do not depend on the message being sent.
+A model answer that fails validation is not an error of a dependency at all: it takes the repair path and ends as
+`INVALID_OUTPUT` (tasks/common.py).
 """
 
 from __future__ import annotations
@@ -50,8 +56,9 @@ _BY_TYPE: tuple[tuple[type[BaseException], str], ...] = (
     (ConnectionAbortedError, "connection_reset"),
     (BrokenPipeError, "connection_reset"),
     (socket.gaierror, "dns"),
-    (TimeoutError, "timeout"),  # asyncio.timeout / wait_for: our deadline for the call
-    (httpx.TimeoutException, "timeout"),
+    # Not TimeoutError: our own deadline for a call passes after the request was sent, so it counts (CI-D-006 (3)).
+    # Of httpx's timeouts only the connect phase is on the list; ReadTimeout, WriteTimeout and PoolTimeout count.
+    (httpx.ConnectTimeout, "connect_timeout"),
     (httpx.RemoteProtocolError, "connection_reset"),  # the server closed the connection without an answer
     (httpx.ReadError, "connection_reset"),
     (httpx.WriteError, "connection_reset"),

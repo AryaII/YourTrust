@@ -3,16 +3,18 @@
 Built from that file only:
 - `precheck_input` -> `GET /internal/ai/precheck-input/{submission_id}`;
 - `evidence` -> `GET /internal/ai/evidence/{claim_id}?evidence_hash=...` (the hash is echoed, never computed here);
-- header `X-Internal-Token` from `AI_SERVICE_TOKEN`; one request (send plus body) has a 5 s total timeout.
+- header `X-Internal-Token` from `AI_SERVICE_TOKEN`; one request (send plus body) has a 5 s total timeout, and
+  the connect phase has its own shorter limit (`CONNECT_TIMEOUT_S`), so the two are different errors (CI-D-006 (3)).
 
 Answer mapping (the contract's client rules; the cases it does not name are docs/contract-issues.md CI-D-003):
 
 - 200 that matches the response schema and echoes the requested ids: returned.
 - 404, 409: ContentChanged -> `INPUT_UNAVAILABLE`, not retryable, no DLQ.
-- 502, 503, 504, timeout, connection refused or reset, DNS failure: ContentUnavailable that is an outage
+- 502, 503, 504, a connect timeout, connection refused or reset, DNS failure: ContentUnavailable that is an outage
   (`yt_ai.retry.infrastructure_cause`: the transport error is kept as `__context__`, the status as `status`):
   retried without limit, the partition waits (events/README.md rule 3).
-- 500 and other 5xx, 400, 401, any other status, a redirect; a 200 that is not JSON, too large, off-schema or about
+- the 5 s total limit or an HTTP read timeout (the request was sent, so this request may be the slow one: rule 3),
+  500 and other 5xx, 400, 401, any other status, a redirect; a 200 that is not JSON, too large, off-schema or about
   other ids: ContentUnavailable that counts: 3 retries, then `INPUT_UNAVAILABLE` retryable + DLQ. It is a config or
   server bug, so the task is replayable from the DLQ after the fix.
 
@@ -40,6 +42,9 @@ from .retry import infrastructure_cause
 log = logging.getLogger(__name__)
 
 TIMEOUT_S = 5.0  # api/internal.openapi.yaml: "Client rules for ai-service: timeout 5 s"
+# Opening the connection must end well inside the total, so a server that cannot be reached raises
+# httpx.ConnectTimeout (an outage, not counted) and not our total deadline (counts). At most half the total.
+CONNECT_TIMEOUT_S = 2.0
 MAX_BODY_BYTES = 1_000_000  # largest valid PrecheckInput is about 33 kB of text; anything near 1 MB is a bug
 TOKEN_HEADER = "X-Internal-Token"  # noqa: S105 (a header name, not a secret)
 ULID_RE = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")
@@ -137,6 +142,7 @@ class HttpContentSource:
         self._token = token
         self._client = client
         self._timeout = timeout_s
+        self._http_timeout = httpx.Timeout(timeout_s, connect=min(CONNECT_TIMEOUT_S, timeout_s * 0.5))
         self._max_body = max_body_bytes
 
     async def precheck_input(self, bounty_id: str, submission_id: str) -> PrecheckInput:
@@ -178,7 +184,11 @@ class HttpContentSource:
 
     async def _get(self, route: str, path: str, params: dict[str, str]) -> Any:
         req = self._client.build_request(
-            "GET", self._base + path, params=params, headers={TOKEN_HEADER: self._token, "Accept": "application/json"}
+            "GET",
+            self._base + path,
+            params=params,
+            headers={TOKEN_HEADER: self._token, "Accept": "application/json"},
+            timeout=self._http_timeout,
         )
         try:
             async with asyncio.timeout(self._timeout):
