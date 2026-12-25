@@ -99,6 +99,19 @@ func TestFR_PL_3_ResultRoutesSummary(t *testing.T) {
 	require.Equal(t, []string{resTask + "/INVALID_OUTPUT"}, f.failed)
 }
 
+// TestFR_PL_3_ResultReferencesDecoded (CI-C-008 (9)): an ai.summary_completed with references (a3's summary-v2) is
+// accepted and its entries reach the store as sent (the store checks them against PostgreSQL); an empty array too.
+func TestFR_PL_3_ResultReferencesDecoded(t *testing.T) {
+	f := &fakeSummaries{res: claim.ResultApplied}
+	a, _, _ := newAIResults(f)
+	const ev = "01JFQ0000000000000000000E1"
+	require.NoError(t, handle(a, summaryMsg(`,"references":[{"n":2,"evidence_id":"`+ev+`"},{"evidence_id":"`+resTask+`","n":1}]`)))
+	require.NoError(t, handle(a, strings.Replace(summaryMsg(`,"references":[]`), "0b1c3c58", "2b1c3c58", 1)))
+	require.Len(t, f.completed, 2)
+	require.Equal(t, []claim.SummaryReference{{N: 2, EvidenceID: ev}, {N: 1, EvidenceID: resTask}}, f.completed[0].References)
+	require.Empty(t, f.completed[1].References)
+}
+
 // TestFR_PL_3_ResultOtherTasksSkipped: results nobody handles yet (verify, screen) are logged and committed, never
 // applied as summaries and never recorded in processed_events (the handler added later still sees a replay);
 // pre-check results stay with the pre-check handler (here its parser refuses the empty payload).
@@ -149,6 +162,16 @@ func TestFR_PL_3_ResultMalformedIsPermanent(t *testing.T) {
 		"no tokens_out":  strings.Replace(summaryMsg(""), `,"tokens_out":2`, "", 1),
 		"no retryable":   strings.Replace(failedMsg("summary"), `,"retryable":false`, "", 1),
 		"no error_code":  strings.Replace(failedMsg("summary"), `"error_code":"INVALID_OUTPUT",`, "", 1),
+		// CI-C-008 (9): references is an optional array of {n, evidence_id}, additionalProperties false.
+		"null references": summaryMsg(`,"references":null`),
+		"references obj":  summaryMsg(`,"references":{}`),
+		"null reference":  summaryMsg(`,"references":[null]`),
+		"ref extra key":   summaryMsg(`,"references":[{"n":1,"evidence_id":"` + resTask + `","x":1}]`),
+		"ref no n":        summaryMsg(`,"references":[{"evidence_id":"` + resTask + `"}]`),
+		"ref no id":       summaryMsg(`,"references":[{"n":1}]`),
+		"ref n 21":        summaryMsg(`,"references":[{"n":21,"evidence_id":"` + resTask + `"}]`),
+		"ref n string":    summaryMsg(`,"references":[{"n":"1","evidence_id":"` + resTask + `"}]`),
+		"ref bad id":      summaryMsg(`,"references":[{"n":1,"evidence_id":"x"}]`),
 	} {
 		assert.True(t, kafka.IsPermanent(handle(a, v)), name)
 	}

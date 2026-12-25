@@ -81,6 +81,18 @@ func hasKeys(raw json.RawMessage, keys []string) bool {
 	return true
 }
 
+// optionalNotNull reports whether the optional key of the object raw is absent or not null (references is an array in
+// the schema; null would decode to "no references" and hide a broken producer). Items missing n or evidence_id decode
+// to 0 and "", which claim.SummaryCompleted.Validate refuses.
+func optionalNotNull(raw json.RawMessage, key string) bool {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return false
+	}
+	v, ok := m[key]
+	return !ok || string(v) != "null"
+}
+
 // summaryFailed is the ai.task_failed payload as this handler reads it. retryable is checked against the schema but
 // not stored: the wait before the same evidence is asked for again follows error_code (claim.failureWait).
 type summaryFailed struct {
@@ -113,7 +125,8 @@ func (a *aiSummaryHandler) parse(env resultEnvelope) (apply func(context.Context
 			return nil, "", badResult("unsupported event_version")
 		}
 		var p claim.SummaryCompleted
-		if err := strictDecode(env.Payload, &p); err != nil || !hasKeys(env.Payload, summaryCompletedKeys) {
+		if err := strictDecode(env.Payload, &p); err != nil || !hasKeys(env.Payload, summaryCompletedKeys) ||
+			!optionalNotNull(env.Payload, "references") {
 			return nil, "", badResult("ai.summary_completed payload is not its schema")
 		}
 		if err := p.Validate(); err != nil {

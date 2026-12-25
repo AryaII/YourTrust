@@ -559,6 +559,117 @@ func TestFR_PL_3_FailureSeenAfterLock_Integration(t *testing.T) {
 	require.Len(t, h.summaryTasks(c.ID), 1, "the failure's wait is kept")
 }
 
+// TestFR_PL_3_References_Integration (CI-C-008 (9), migration 0010): the entries of references are checked against
+// the claim's active evidence in PostgreSQL. All valid: stored and served as sent. An id of another claim, a folded
+// evidence item of this claim, a marker without an entry: the entry is dropped and its marker removed from the text.
+// No references at all: every marker is removed and the field is omitted. A summary stored before this change
+// (refs = '[]') is served as before. Markers only, all dropped: the task ends as INVALID_OUTPUT.
+func TestFR_PL_3_References_Integration(t *testing.T) {
+	h := newHarness(t, 0, nil)
+	ctx := context.Background()
+	creator, voter := h.user(), h.user()
+	otherClaim := testenv.NewClaim(t, h.pool, creator, false)
+	foreign := h.addEvidence(otherClaim.ID, creator, "support", "别的说法的证据", "active")
+
+	type ref = SummaryReference
+	type want struct {
+		text string
+		refs []ref // nil: the field is omitted
+	}
+	for name, tc := range map[string]struct {
+		text string
+		refs func(a, b, folded string) []ref
+		want func(a, b string) want
+	}{
+		"all valid": {"支持方见[1]，反对方见[2]。",
+			func(a, b, _ string) []ref { return []ref{{N: 1, EvidenceID: a}, {N: 2, EvidenceID: b}} },
+			func(a, b string) want { return want{"支持方见[1]，反对方见[2]。", []ref{{1, a}, {2, b}}} }},
+		"another claim's id": {"支持方见[1]，反对方见[2]。",
+			func(a, _, _ string) []ref { return []ref{{N: 1, EvidenceID: a}, {N: 2, EvidenceID: foreign}} },
+			func(a, _ string) want { return want{"支持方见[1]，反对方见。", []ref{{1, a}}} }},
+		"folded evidence": {"支持方见[1]，另见[2]。",
+			func(a, _, folded string) []ref { return []ref{{N: 1, EvidenceID: a}, {N: 2, EvidenceID: folded}} },
+			func(a, _ string) want { return want{"支持方见[1]，另见。", []ref{{1, a}}} }},
+		"marker without entry": {"支持方见[1]，反对方见[2][3]。",
+			func(a, b, _ string) []ref { return []ref{{N: 1, EvidenceID: a}, {N: 2, EvidenceID: b}} },
+			func(a, b string) want { return want{"支持方见[1]，反对方见[2]。", []ref{{1, a}, {2, b}}} }},
+		"no references": {"支持方见[1]，反对方见[2]。",
+			func(_, _, _ string) []ref { return nil },
+			func(_, _ string) want { return want{"支持方见，反对方见。", nil} }},
+	} {
+		c := testenv.NewClaim(t, h.pool, creator, false)
+		a := h.addEvidence(c.ID, creator, "support", "支持", "active")
+		b := h.addEvidence(c.ID, voter, "refute", "反对", "active")
+		folded := h.addEvidence(c.ID, voter, "refute", "已折叠", "folded")
+		h.vote(c.ID, voter, "credibility", "partly_credible")
+		require503(t, h.summary(voter, c.ID))
+		task := h.summaryTasks(c.ID)[0]
+		p := completed(task, tc.text)
+		p.References = tc.refs(a, b, folded)
+		require.Equal(t, ResultApplied, h.complete(p), name)
+
+		w := h.summary(voter, c.ID)
+		require.Equal(t, http.StatusOK, w.Code, name+": "+w.Body.String())
+		schemaCheck(t, "AiSummary", w.Body.Bytes())
+		var s oapi.AiSummary
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &s))
+		exp := tc.want(a, b)
+		require.Equal(t, exp.text, s.Summary, name)
+		require.Equal(t, 2, s.EvidenceCount, name)
+		if exp.refs == nil {
+			require.Nil(t, s.References, name)
+			require.NotContains(t, w.Body.String(), `"references"`, name+": omitted when empty")
+		} else {
+			got := make([]ref, 0)
+			for _, r := range *s.References {
+				got = append(got, ref{N: r.N, EvidenceID: r.EvidenceId})
+			}
+			require.Equal(t, exp.refs, got, name)
+		}
+		var stored string
+		require.NoError(t, h.pool.QueryRow(ctx, `SELECT refs::text FROM ai_summary_tasks WHERE task_id = $1`,
+			task["task_id"]).Scan(&stored))
+		wantStored := "[]"
+		if exp.refs != nil {
+			raw, err := json.Marshal(exp.refs)
+			require.NoError(t, err)
+			wantStored = string(raw)
+		}
+		require.JSONEq(t, wantStored, stored, name+": stored as [{n, evidence_id}] ordered by n")
+	}
+
+	t.Run("stored before migration 0010", func(t *testing.T) {
+		c := testenv.NewClaim(t, h.pool, creator, false)
+		h.addEvidence(c.ID, creator, "support", "支持", "active")
+		h.vote(c.ID, voter, "credibility", "credible")
+		require503(t, h.summary(voter, c.ID))
+		task := h.summaryTasks(c.ID)[0]
+		// Written as the code before this change wrote it: no refs column in the UPDATE, so the default '[]'.
+		_, err := h.pool.Exec(ctx, `UPDATE ai_summary_tasks SET status = 'done', summary = '旧的总结', model = 'm',
+			evidence_count = 1, finished_at = $2 WHERE task_id = $1`, task["task_id"], h.clk.Now().UTC())
+		require.NoError(t, err)
+		w := h.summary(voter, c.ID)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		schemaCheck(t, "AiSummary", w.Body.Bytes())
+		require.Contains(t, w.Body.String(), "旧的总结")
+		require.NotContains(t, w.Body.String(), `"references"`)
+	})
+
+	t.Run("markers only, all dropped", func(t *testing.T) {
+		c := testenv.NewClaim(t, h.pool, creator, false)
+		h.addEvidence(c.ID, creator, "support", "支持", "active")
+		h.vote(c.ID, voter, "credibility", "credible")
+		require503(t, h.summary(voter, c.ID))
+		task := h.summaryTasks(c.ID)[0]
+		p := completed(task, " [1][2] ")
+		p.References = []SummaryReference{{N: 1, EvidenceID: foreign}}
+		require.Equal(t, ResultFailed, h.complete(p))
+		status, code := h.taskRow(task["task_id"])
+		require.Equal(t, []string{taskFailed, CodeEmptySummary}, []string{status, code})
+		require503After(t, h.summary(voter, c.ID), int(SummaryFailedWait.Seconds()))
+	})
+}
+
 // TestFR_PL_3_EmptySummary_Integration (review 5, CI-B-014): an empty or blank summary is never served as 200; the
 // task ends as INVALID_OUTPUT and the same evidence waits SummaryFailedWait.
 func TestFR_PL_3_EmptySummary_Integration(t *testing.T) {

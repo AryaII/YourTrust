@@ -80,3 +80,74 @@ func TestFR_PL_3_E57_RetryAfterSeconds(t *testing.T) {
 		require.Equal(t, want, e.Headers["Retry-After"], d.String())
 	}
 }
+
+// TestFR_PL_3_ReferencesSchema (CI-C-008 (9)): references is optional; at most 20 entries, n from 1 to 20 and a ULID
+// evidence_id, or the whole result fails its schema.
+func TestFR_PL_3_ReferencesSchema(t *testing.T) {
+	ok := SummaryCompleted{TaskID: "01JFQ0000000000000000000T1", ClaimID: "01JFQ0000000000000000000C1",
+		EvidenceHash: EvidenceHash(nil), Summary: "x", Model: "m",
+		References: []SummaryReference{{N: 1, EvidenceID: "01JFQ0000000000000000000E1"}, {N: 20, EvidenceID: "01JFQ0000000000000000000E2"}}}
+	require.NoError(t, ok.Validate())
+	twentyOne := make([]SummaryReference, 21)
+	for i := range twentyOne {
+		twentyOne[i] = SummaryReference{N: i%20 + 1, EvidenceID: "01JFQ0000000000000000000E1"}
+	}
+	for name, refs := range map[string][]SummaryReference{
+		"n 0":      {{N: 0, EvidenceID: "01JFQ0000000000000000000E1"}},
+		"n 21":     {{N: 21, EvidenceID: "01JFQ0000000000000000000E1"}},
+		"bad id":   {{N: 1, EvidenceID: "e1"}},
+		"no id":    {{N: 1}},
+		"21 items": twentyOne,
+	} {
+		p := ok
+		p.References = refs
+		require.ErrorIs(t, p.Validate(), ErrInvalidResult, name)
+	}
+}
+
+// TestFR_PL_3_CheckReferences (CI-C-008 (9)): only entries that point to an active evidence item of the claim are
+// kept; the markers of dropped entries and markers without an entry are removed from the text; an entry without a
+// marker is dropped; an n given to two items is dropped; numbers are never changed.
+func TestFR_PL_3_CheckReferences(t *testing.T) {
+	const a, b, other = "01JFQ0000000000000000000EA", "01JFQ0000000000000000000EB", "01JFQ0000000000000000000XX"
+	active := map[string]bool{a: true, b: true}
+	ref := func(n int, id string) SummaryReference { return SummaryReference{N: n, EvidenceID: id} }
+	type refs = []SummaryReference
+	for name, tc := range map[string]struct {
+		text, wantText string
+		refs, wantRefs refs
+	}{
+		"all valid":            {"支持[1]，反对[2]。", "支持[1]，反对[2]。", refs{ref(2, b), ref(1, a)}, refs{ref(1, a), ref(2, b)}},
+		"another claim's id":   {"支持[1]，反对[2]。", "支持[1]，反对。", refs{ref(1, a), ref(2, other)}, refs{ref(1, a)}},
+		"marker without entry": {"支持[1][3]。", "支持[1]。", refs{ref(1, a)}, refs{ref(1, a)}},
+		"no references":        {"支持[1]，见[2]。", "支持，见。", nil, refs{}},
+		"no markers at all":    {"没有引用。", "没有引用。", nil, refs{}},
+		"entry without marker": {"支持[1]。", "支持[1]。", refs{ref(1, a), ref(2, b)}, refs{ref(1, a)}},
+		"gap kept":             {"[1] 与 [3]", "[1] 与 [3]", refs{ref(1, a), ref(3, b)}, refs{ref(1, a), ref(3, b)}},
+		"one item twice":       {"[1][2]", "[1][2]", refs{ref(1, a), ref(2, a)}, refs{ref(1, a), ref(2, a)}},
+		"same entry twice":     {"[1]", "[1]", refs{ref(1, a), ref(1, a)}, refs{ref(1, a)}},
+		"one n, two items":     {"[1]和[2]", "和[2]", refs{ref(1, a), ref(1, b), ref(2, b)}, refs{ref(2, b)}},
+		"one n, inactive twin": {"[1]和[2]", "和[2]", refs{ref(1, other), ref(1, a), ref(2, b)}, refs{ref(2, b)}},
+		"not a plain number":   {"[01] 和 [1]", " 和 [1]", refs{ref(1, a)}, refs{ref(1, a)}},
+		"huge number":          {"[99999999999999999999999]x", "x", nil, refs{}},
+		"marker used twice":    {"[1]，又见[1]", "[1]，又见[1]", refs{ref(1, a)}, refs{ref(1, a)}},
+		"other brackets stay":  {"【1】[a] [ 1]", "【1】[a] [ 1]", refs{ref(1, a)}, refs{}},
+	} {
+		text, got := CheckReferences(tc.text, tc.refs, active)
+		require.Equal(t, tc.wantText, text, name)
+		require.Equal(t, tc.wantRefs, got, name)
+	}
+}
+
+// TestFR_PL_3_ReferencesServed: stored refs become AiSummary.references; none (a summary stored before migration
+// 0010 has '[]') omits the field.
+func TestFR_PL_3_ReferencesServed(t *testing.T) {
+	for _, raw := range [][]byte{nil, []byte(`[]`)} {
+		got, err := apiReferences(raw)
+		require.NoError(t, err)
+		require.Nil(t, got)
+	}
+	got, err := apiReferences([]byte(`[{"n":1,"evidence_id":"01JFQ0000000000000000000EA"}]`))
+	require.NoError(t, err)
+	require.Equal(t, &[]apiReference{{EvidenceId: "01JFQ0000000000000000000EA", N: 1}}, got)
+}

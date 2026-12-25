@@ -36,6 +36,56 @@ func (claimVotes) Mine(ctx context.Context, q claimdb.DBTX, claimID, userID stri
 	return vote.Reader{}.Mine(ctx, q, claimID, userID)
 }
 
+// TestFR_PL_3_ResultHandlerReferences_Integration (CI-C-008 (9)): an ai.summary_completed with references, as a3's
+// summary-v2 sends it, goes through the real job (decode, schema, store) and is served with the entries that point to
+// an active evidence item of the claim; the entry of another claim's evidence is dropped with its marker.
+func TestFR_PL_3_ResultHandlerReferences_Integration(t *testing.T) {
+	pool := testenv.PG(t)
+	ctx := context.Background()
+	creator, voter := testenv.NewUser(t, pool, "human"), testenv.NewUser(t, pool, "human")
+	c := testenv.NewClaim(t, pool, creator, false)
+	other := testenv.NewClaim(t, pool, creator, false)
+	own, foreign := ids.NewULID(), ids.NewULID()
+	for id, claimID := range map[string]string{own: c.ID, foreign: other.ID} {
+		_, err := pool.Exec(ctx, `INSERT INTO evidences (id, claim_id, author_id, stance, body, source_url, status)
+			VALUES ($1, $2, $3, 'support', '证据', 'https://example.com/e', 'active')`, id, claimID, creator)
+		require.NoError(t, err)
+	}
+	_, err := pool.Exec(ctx, `INSERT INTO votes (id, claim_id, user_id, kind, value) VALUES ($1, $2, $3, 'credibility', 'credible')`,
+		ids.NewULID(), c.ID, voter)
+	require.NoError(t, err)
+
+	svc := claim.NewService(claim.Deps{Pool: pool, Clock: clock.Real{}, Log: quietLog, Votes: claimVotes{},
+		Users: account.Directory{}})
+	viewer := claim.Viewer{LoggedIn: true, UserID: voter, Kind: "human"}
+	_, err = svc.AiSummary(ctx, viewer, c.ID)
+	require.ErrorContains(t, err, "AI_UNAVAILABLE")
+	var env []byte
+	require.NoError(t, pool.QueryRow(ctx, `SELECT payload FROM outbox_events WHERE aggregate_id = $1 AND event_type = $2`,
+		c.ID, claim.EventSummaryRequested).Scan(&env))
+	var req struct{ Payload map[string]any }
+	require.NoError(t, json.Unmarshal(env, &req))
+	task := req.Payload
+
+	h := newResultHandler(pool)
+	h.Summaries = &aiSummaryHandler{Log: quietLog, Summaries: &claim.SummaryResults{Clock: clock.Real{}},
+		Tx: processedTx{Pool: pool}}
+	done := `{"event_id":"` + uuid.New().String() + `","event_type":"ai.summary_completed","event_version":1,` +
+		`"aggregate_type":"claim","aggregate_id":"` + c.ID + `","producer":"ai-service","payload":{"task_id":"` +
+		task["task_id"].(string) + `","claim_id":"` + c.ID + `","evidence_hash":"` + task["evidence_hash"].(string) +
+		`","summary":"支持方见[1]，另见[2]。","model":"m","tokens_in":1,"tokens_out":2,` +
+		`"references":[{"n":1,"evidence_id":"` + own + `"},{"n":2,"evidence_id":"` + foreign + `"}]}}`
+	require.NoError(t, h.Handle(ctx, kafka.Record{Value: []byte(done)}))
+
+	s, err := svc.AiSummary(ctx, viewer, c.ID)
+	require.NoError(t, err)
+	require.Equal(t, "支持方见[1]，另见。", s.Summary)
+	require.NotNil(t, s.References)
+	require.Len(t, *s.References, 1)
+	require.Equal(t, 1, (*s.References)[0].N)
+	require.Equal(t, own, (*s.References)[0].EvidenceId)
+}
+
 // TestFR_PL_3_ResultHandlerHandledTwice_Integration: the shared ai-result-handler job (pre-check and summary parts) on
 // the namespace's PostgreSQL, no Redis (Handle is called directly, no Kafka). A summary request goes out through the
 // outbox; its ai.summary_completed, handled twice, is stored once, with one processed_events row in the same
