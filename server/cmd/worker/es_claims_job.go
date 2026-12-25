@@ -55,7 +55,7 @@ func runESIndexerClaims(ctx context.Context, d Deps) error {
 	defer func() { _ = f.Close() }()
 	log := d.Log.With("job", groupESIndexerClaims)
 	h := &esClaimIndexer{Index: claim.ESIndex{ES: es, Alias: claim.ClaimsAlias(n)}, DB: d.Pool, Log: log}
-	c := &kafka.Consumer{Group: groupESIndexerClaims, Fetcher: f, Handle: h.Handle, Log: log}
+	c := &kafka.Consumer{Group: groupESIndexerClaims, Fetcher: f, Handle: h.Handle, Log: log, DLQ: d.DLQ}
 	return c.Run(ctx)
 }
 

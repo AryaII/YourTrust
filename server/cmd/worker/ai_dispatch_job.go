@@ -45,7 +45,7 @@ func runAIDispatcher(ctx context.Context, d Deps) error {
 	defer func() { _ = f.Close() }()
 	log := d.Log.With("job", groupAITaskDispatcher)
 	disp := &aiDispatcher{Pool: d.Pool, Clock: clock.Real{}, NewID: ids.NewULID, Log: log}
-	c := &kafka.Consumer{Group: groupAITaskDispatcher, Fetcher: f, Handle: disp.Handle, Log: log}
+	c := &kafka.Consumer{Group: groupAITaskDispatcher, Fetcher: f, Handle: disp.Handle, Log: log, DLQ: d.DLQ}
 	return c.Run(ctx)
 }
 

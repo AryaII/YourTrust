@@ -66,9 +66,13 @@ else
 	npx --yes @stoplight/prism-cli@5.12.0 mock -h 0.0.0.0 -p 4010 api/openapi.yaml
 endif
 
-dlq-replay: ## (docker) make dlq-replay TOPIC=<topic>.dlq
+dlq-replay: ## copy a dead-letter topic back to its topic, key, value and headers kept (NFR-MQ): make dlq-replay TOPIC=<topic>.dlq
 	@test -n "$(TOPIC)" || { echo "usage: make dlq-replay TOPIC=<topic>.dlq"; exit 1; }
-	infra/kafka/dlq-replay.sh "$(TOPIC)"
+ifneq ($(strip $(YT_PG_DSN)),)
+	cd server && $(GOENV) $(GO) run ./cmd/worker dlq-replay "$(TOPIC)"
+else
+	$(COMPOSE) run --rm --no-deps worker /app/worker dlq-replay "$(TOPIC)"
+endif
 
 es-reindex: ## rebuild the Elasticsearch claims index from PostgreSQL and move the alias to it (NFR-ES)
 ifneq ($(strip $(YT_PG_DSN)),)

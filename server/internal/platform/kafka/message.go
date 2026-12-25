@@ -55,7 +55,7 @@ func RealSleep(ctx context.Context, d time.Duration) error {
 }
 
 // RetryDelays is the consumer backoff of events/topics.yaml and events/README.md rule 3: retry after 1 s, 5 s and
-// 30 s. Until the M5 dead-letter queue exists the consumer then keeps retrying every 30 s instead of dead-lettering.
+// 30 s, then dead-letter (Consumer.DLQ); a consumer without a DLQ keeps retrying every 30 s instead.
 var RetryDelays = []time.Duration{time.Second, 5 * time.Second, 30 * time.Second}
 
 // permanentError marks a handler error that retrying cannot fix (a malformed message).

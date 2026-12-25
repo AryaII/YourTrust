@@ -1,6 +1,6 @@
 // Command worker runs the background jobs: outbox relay, timeout scans, reconciliation (agent A) and the
 // cache/ES consumers (agent B). Each job lives in its own file in this directory and appends itself to `jobs`
-// from an init function via register (AGENTS.md §3). Jobs so far: topup-close-scan (ledger_jobs.go), bounty-deadline-scan (bounty_jobs.go), agent A.
+// from an init function via register (AGENTS.md §3). Jobs so far: topup-close-scan (ledger_jobs.go), bounty-deadline-scan (bounty_jobs.go), agent A. Kafka consumers dead-letter through Deps.DLQ (dlq_job.go).
 // The worker serves /healthz for the container healthcheck and shuts down cleanly on SIGTERM.
 package main
 
@@ -20,6 +20,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/config"
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
+	"github.com/AryaII/yourtrust/server/internal/platform/kafka"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
 )
 
@@ -34,6 +35,9 @@ type Deps struct {
 	Cfg  config.Config
 	Log  *slog.Logger
 	Pool *pgxpool.Pool
+	// DLQ is the dead-letter producer every Kafka consumer sets as kafka.Consumer.DLQ (NFR-MQ, dlq_job.go); nil
+	// without brokers and in one-off commands.
+	DLQ kafka.Producer
 }
 
 var jobs []Job
@@ -110,6 +114,11 @@ func run() error {
 
 	var wg sync.WaitGroup
 	d := Deps{Cfg: cfg, Log: log, Pool: pool}
+	if len(cfg.KafkaBrokers) > 0 {
+		w := kafka.NewWriter(cfg.KafkaBrokers)
+		defer func() { _ = w.Close() }()
+		d.DLQ = w
+	}
 	for _, j := range jobs {
 		wg.Add(1)
 		go func(j Job) {
