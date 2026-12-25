@@ -80,6 +80,11 @@ export function MatchedClaim({
   const guest = auth.status === 'guest';
   const allowed = (action: string) => guest || (d !== null && (d.allowed_actions ?? []).includes(action));
   const canVote = guest || (d !== null && allowed('vote') && d.creator.id !== userId);
+  // The evidence form is hidden only once the claim says no (or cannot be read). While a signed-in user's claim is
+  // read it stays mounted, unable to send: a guest who signs in from the prompt keeps what they typed.
+  const evidenceDenied =
+    auth.status === 'user' && (detail.kind === 'missing' || (d !== null && !allowed('add_evidence')));
+  const evidenceWaiting = auth.status === 'loading' || (auth.status === 'user' && d === null);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -98,12 +103,12 @@ export function MatchedClaim({
       )}
       <Typography.Text strong>事实证据</Typography.Text>
       <EvidenceList claimId={claimId} state={evidence} numbers={numbers} marked={marked} />
-      {allowed('add_evidence') && (
+      {!evidenceDenied && (
         <EvidenceForm
           api={api}
           claimId={claimId}
           userId={userId}
-          restoring={auth.status === 'loading'}
+          waiting={evidenceWaiting}
           onLoginPrompt={() => onLoginPrompt('evidence')}
           onSubmitted={() => setEvidenceGeneration((g) => g + 1)}
         />

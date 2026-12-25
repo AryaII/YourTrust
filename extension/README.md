@@ -71,13 +71,16 @@ sign-out or an account switch is dropped. The length is counted in characters (c
 4. 「提交证据」 is a small form in the card (CI-C-009 (4) option (b), `src/sidepanel/EvidenceForm.tsx`): 支持 / 反驳,
    one sentence (1 to 1000 characters), a source link (http or https, at most 2048, checked for its form only: E31,
    E32), then `createEvidence` without materials; the line under it sends the reader to the claim page for pictures
-   and files. A guest gets the login prompt first (trigger `evidence`) and nothing is sent; the typed text stays. One
-   `Idempotency-Key` per request body until it succeeds; one request at a time; an answer after a sign-out, an
-   account switch or for another claim is dropped. On success: 「已提交证据」, the form empties, and the card reads its
-   evidence again (keeping the old items on screen until the answer). Server errors (for example `CLAIM_FOLDED`,
-   E34) show the server's message and keep the text.
+   and files. A check message sits under its field, which is marked (E31). A guest gets the login prompt first
+   (trigger `evidence`) and nothing is sent; the typed text survives the sign-in, because the form stays mounted
+   (unable to send) while the user's claim is read. A signed-in user's draft is cleared when they sign out or
+   another account takes over. One `Idempotency-Key` per request body until it succeeds; one request at a time; an
+   answer after a sign-out, an account switch or for another claim is dropped. On success: 「已提交证据」, the form
+   empties, and the card reads its evidence again (the old items stay on screen until the answer, and stay if that
+   read fails). Server errors (for example `CLAIM_FOLDED`, E34) show the server's message and keep the text.
 5. 「打开说法页」 opens the claim page; 「发起悬赏核实」 opens the website's bounty form for this claim.
-   A signed-in user gets the form and 「发起悬赏核实」 only when `allowed_actions` has `add_evidence` / `create_bounty`.
+   A signed-in user loses the form once `allowed_actions` lacks `add_evidence` (or the claim cannot be read), and
+   gets 「发起悬赏核实」 only when it has `create_bounty`.
 
 No vote count, no like count and no percentage anywhere in the panel, before or after a vote (FR-PL-2).
 

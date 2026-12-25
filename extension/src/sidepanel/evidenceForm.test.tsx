@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
+import { MatchedClaim } from './MatchedClaim';
 import {
   EVIDENCE_BODY_MAX,
   MSG_BODY_EMPTY,
@@ -16,6 +17,7 @@ import {
   sourceUrlValue,
 } from './EvidenceForm';
 import {
+  USER,
   claim,
   err,
   events,
@@ -150,33 +152,45 @@ describe('FR-CL-5 evidence form in the side panel (CI-C-009 (4))', () => {
     expect(posts(t.calls)).toHaveLength(0);
   });
 
-  it('each missing part is named in the order of the form, and nothing is sent', async () => {
+  it('each missing part is named next to its field, in the order of the form, and nothing is sent', async () => {
     const t = matched({}, true);
     const f = await readyForm();
     send(f);
-    expect(await f.findByRole('alert')).toHaveTextContent(MSG_STANCE);
+    expect(await f.findByTestId('evidence-error-stance')).toHaveTextContent(MSG_STANCE);
     fill(f, { stance: SUPPORT });
     expect(f.queryByRole('alert')).toBeNull(); // a change clears the message
     send(f);
-    expect(await f.findByRole('alert')).toHaveTextContent(MSG_BODY_EMPTY);
+    expect(await f.findByTestId('evidence-error-body')).toHaveTextContent(MSG_BODY_EMPTY);
+    expect(f.getByLabelText('证据说明')).toHaveAttribute('aria-invalid', 'true');
     fill(f, { body: '   ' });
     send(f);
-    expect(await f.findByRole('alert')).toHaveTextContent(MSG_BODY_EMPTY);
+    expect(await f.findByTestId('evidence-error-body')).toHaveTextContent(MSG_BODY_EMPTY);
     fill(f, { body: '公告原文' });
+    expect(f.getByLabelText('证据说明')).toHaveAttribute('aria-invalid', 'false');
     send(f);
-    expect(await f.findByRole('alert')).toHaveTextContent(MSG_LINK_EMPTY);
+    expect(await f.findByTestId('evidence-error-link')).toHaveTextContent(MSG_LINK_EMPTY);
+    expect(f.getAllByRole('alert')).toHaveLength(1);
     expect(posts(t.calls)).toHaveLength(0);
   });
 
-  it('E31 a link that is not http or https is refused next to the form and nothing is sent', async () => {
+  it('E31 a link that is not http or https is refused next to the link field and nothing is sent', async () => {
     const t = matched({}, true);
     const f = await readyForm();
     fill(f, { stance: REFUTE, body: '公告原文', link: 'ftp://water.example/notice' });
     send(f);
-    expect(await f.findByRole('alert')).toHaveTextContent(MSG_LINK_SCHEME);
+    const msg = await f.findByTestId('evidence-error-link');
+    expect(msg).toHaveTextContent(MSG_LINK_SCHEME);
+    const input = f.getByLabelText('证据链接');
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    // The message sits right after the link field, before the button.
+    expect(input.compareDocumentPosition(msg) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      msg.compareDocumentPosition(f.getByRole('button', { name: /提交证据$/ })) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     fill(f, { link: 'javascript:alert(1)' });
     send(f);
-    expect(await f.findByRole('alert')).toHaveTextContent(MSG_LINK_SCHEME);
+    expect(await f.findByTestId('evidence-error-link')).toHaveTextContent(MSG_LINK_SCHEME);
     expect(posts(t.calls)).toHaveLength(0);
   });
 
@@ -322,6 +336,105 @@ describe('FR-CL-5 evidence form in the side panel (CI-C-009 (4))', () => {
     send(g);
     expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
     expect(posts(t.calls)).toHaveLength(1);
+  });
+
+  it('review: a signed-in user’s draft goes when they sign out; the guest does not see it', async () => {
+    const t = matched({ 'POST /api/v1/auth/logout': () => json(204, undefined) }, true);
+    const f = await readyForm();
+    fill(f, { stance: SUPPORT, body: '我的草稿', link: 'https://water.example/notice' });
+    fireEvent.click(screen.getByRole('button', { name: /^退\s?出$/ }));
+    await screen.findByText(/^访客 /);
+    const g = await form();
+    await waitFor(() => expect(g.getByLabelText('证据说明')).toHaveValue(''));
+    expect(g.getByLabelText('证据链接')).toHaveValue('');
+    for (const b of within(g.getByRole('group', { name: '立场' })).getAllByRole('button'))
+      expect(b).toHaveAttribute('aria-pressed', 'false');
+    expect(posts(t.calls)).toHaveLength(0);
+  });
+
+  it('review: a guest’s draft stays when they sign in, and is sent then', async () => {
+    const c = claim();
+    const t = setup({
+      routes: {
+        [DETAIL]: (call) => json(200, detailOf(claim({ id: idOf(call) }))),
+        [EVIDENCES]: (call) => json(200, evidencePage([evidence(idOf(call), 1)])),
+        [CREATE]: created,
+      },
+    });
+    const prompt = vi.fn();
+    const view = render(
+      <MatchedClaim
+        api={t.deps.api}
+        claimId={c.id}
+        auth={{ status: 'guest', user: null }}
+        onLoginPrompt={prompt}
+      />,
+    );
+    const f = await form();
+    fill(f, { stance: REFUTE, body: '访客写的', link: 'https://water.example/notice' });
+    send(f);
+    expect(prompt).toHaveBeenCalledWith('evidence');
+    view.rerender(
+      <MatchedClaim
+        api={t.deps.api}
+        claimId={c.id}
+        auth={{ status: 'user', user: USER }}
+        onLoginPrompt={prompt}
+      />,
+    );
+    const g = await form();
+    expect(g.getByLabelText('证据说明')).toHaveValue('访客写的');
+    expect(g.getByRole('button', { name: REFUTE })).toHaveAttribute('aria-pressed', 'true');
+    await waitFor(() => expect(g.getByRole('button', { name: /提交证据$/ })).toBeEnabled());
+    send(g);
+    expect(await g.findByRole('status')).toHaveTextContent(MSG_SENT);
+    // This bare card's session holds no token; the Bearer header is checked in the panel test of a success.
+    expect(posts(t.calls).map((c) => c.body)).toEqual([
+      { stance: 'refute', body: '访客写的', source_url: 'https://water.example/notice' },
+    ]);
+  });
+
+  it('while a signed-in user’s claim is read the form is shown and cannot send', async () => {
+    let answer!: (r: Response) => void;
+    let detailCall: Call | null = null;
+    const t = matched(
+      { [DETAIL]: (c) => ((detailCall = c), new Promise<Response>((r) => (answer = r))) },
+      true,
+    );
+    const f = await form();
+    await waitFor(() => expect(detailCall).not.toBeNull());
+    expect(f.getByRole('button', { name: /提交证据$/ })).toBeDisabled();
+    answer(json(200, detailOf(claim({ id: idOf(detailCall!) }))));
+    await waitFor(() => expect(f.getByRole('button', { name: /提交证据$/ })).toBeEnabled());
+    expect(posts(t.calls)).toHaveLength(0);
+  });
+
+  it('review: a failed re-read after a submit keeps the items on screen; a failed first read says why', async () => {
+    let n = 0;
+    const t = matched(
+      {
+        [CREATE]: created,
+        [EVIDENCES]: (call) => {
+          n += 1;
+          if (n === 1) return json(200, evidencePage([evidence(idOf(call), 1, { body: '已有的证据' })]));
+          throw new TypeError('network');
+        },
+      },
+      true,
+    );
+    const f = await readyForm();
+    fill(f, { stance: SUPPORT, body: '公告原文', link: 'https://water.example/notice' });
+    send(f);
+    expect(await f.findByRole('status')).toHaveTextContent(MSG_SENT);
+    await waitFor(() => expect(reads(t.calls)).toHaveLength(2));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText('已有的证据')).toBeInTheDocument();
+    expect(screen.queryByText('网络连接失败，请检查网络后重试')).toBeNull();
+  });
+
+  it('a first read of the evidence that fails on the network shows the network message', async () => {
+    matched({ [EVIDENCES]: () => Promise.reject(new TypeError('network')) }, false);
+    expect(await screen.findByText('网络连接失败，请检查网络后重试')).toBeInTheDocument();
   });
 
   it('CI-A-012 (2) a signed-in user without add_evidence in allowed_actions gets no form', async () => {

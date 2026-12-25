@@ -55,6 +55,30 @@ export function evidenceProblem(stance: Stance | null, body: string, link: strin
   return null;
 }
 
+export type EvidenceField = 'stance' | 'body' | 'link';
+
+/** The field a check message belongs to, so the message is shown next to it (E31: 「在字段旁提示」). */
+export function fieldOf(message: string): EvidenceField {
+  if (message === MSG_STANCE) return 'stance';
+  if (message === MSG_BODY_EMPTY || message === MSG_BODY_LONG) return 'body';
+  return 'link';
+}
+
+function FieldError({
+  field,
+  problem,
+}: {
+  field: EvidenceField;
+  problem: { field: EvidenceField; text: string } | null;
+}) {
+  if (problem?.field !== field) return null;
+  return (
+    <Typography.Text role="alert" type="danger" data-testid={`evidence-error-${field}`}>
+      {problem.text}
+    </Typography.Text>
+  );
+}
+
 /**
  * 「提交证据」 inside an opened claim card (CI-C-009 (4) option (b), prototype `Main.dc.html`, 已匹配): stance
  * (支持 / 反驳), one sentence, a source link, and 「提交证据」, through the existing `createEvidence` with no materials;
@@ -70,7 +94,7 @@ export function EvidenceForm({
   api,
   claimId,
   userId,
-  restoring,
+  waiting,
   onLoginPrompt,
   onSubmitted,
 }: {
@@ -78,8 +102,8 @@ export function EvidenceForm({
   claimId: string;
   /** The signed-in user, or null for a guest. */
   userId: string | null;
-  /** The session is being restored: nobody knows yet whether this is a guest. */
-  restoring: boolean;
+  /** The session is restored or the user's claim is read: whether they may add evidence is not known yet. */
+  waiting: boolean;
   onLoginPrompt: () => void;
   onSubmitted: () => void;
 }) {
@@ -87,26 +111,40 @@ export function EvidenceForm({
   const [stance, setStance] = useState<Stance | null>(null);
   const [body, setBody] = useState('');
   const [link, setLink] = useState('');
+  /** A check of the form, shown next to its field. */
+  const [problem, setProblem] = useState<{ field: EvidenceField; text: string } | null>(null);
+  /** The server's answer (or the network failure), shown under the button. */
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const slot = useRef<{ body: string; key: string } | null>(null);
   // Bumped when the user or the claim changes: a late answer from before is dropped and the key slot starts empty.
   const epoch = useRef(0);
+  const lastUser = useRef(userId);
   useEffect(() => {
     epoch.current += 1;
     inFlight.current = false;
     slot.current = null;
     setBusy(false);
     setStatus(null);
+    setProblem(null);
+    // A signed-in user's draft is theirs: it goes when they sign out or another account takes over. A guest's draft
+    // stays, so they can send it after signing in from the prompt.
+    if (lastUser.current !== null && lastUser.current !== userId) {
+      setStance(null);
+      setBody('');
+      setLink('');
+    }
+    lastUser.current = userId;
   }, [claimId, userId]);
 
   function edited() {
     setStatus(null);
+    setProblem(null);
   }
 
   async function submit() {
-    if (inFlight.current) return;
+    if (inFlight.current || waiting) return;
     // FR-AC-8: a guest gets the login prompt first (before any check of the text), and nothing is sent.
     if (userId === null) {
       onLoginPrompt();
@@ -114,7 +152,7 @@ export function EvidenceForm({
     }
     const p = evidenceProblem(stance, body, link);
     if (p) {
-      setStatus({ ok: false, text: p });
+      setProblem({ field: fieldOf(p), text: p });
       return;
     }
     const req = { stance: stance!, body: body.trim(), source_url: sourceUrlValue(link)! };
@@ -184,30 +222,37 @@ export function EvidenceForm({
           </Button>
         ))}
       </div>
+      <FieldError field="stance" problem={problem} />
       <Input.TextArea
         aria-label="证据说明"
         placeholder="用一句话说明这条证据能证明什么"
         value={body}
         autoSize={{ minRows: 2 }}
         disabled={busy}
+        status={problem?.field === 'body' ? 'error' : undefined}
+        aria-invalid={problem?.field === 'body'}
         onChange={(e) => {
           setBody(e.target.value);
           edited();
         }}
       />
+      <FieldError field="body" problem={problem} />
       <Input
         aria-label="证据链接"
         placeholder="粘贴来源链接"
         size="large"
         value={link}
         disabled={busy}
+        status={problem?.field === 'link' ? 'error' : undefined}
+        aria-invalid={problem?.field === 'link'}
         onChange={(e) => {
           setLink(e.target.value);
           edited();
         }}
         onPressEnter={() => void submit()}
       />
-      <Button type="primary" size="large" loading={busy} disabled={restoring} onClick={() => void submit()}>
+      <FieldError field="link" problem={problem} />
+      <Button type="primary" size="large" loading={busy} disabled={waiting} onClick={() => void submit()}>
         提交证据
       </Button>
       {status && (
