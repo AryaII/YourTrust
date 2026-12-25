@@ -26,10 +26,10 @@ function signedIn(handlers: Record<string, Handler | Handler[]>) {
 }
 
 function keywordBox() {
-  return screen.findByRole('textbox', { name: '说法关键词' });
+  return screen.findByRole('textbox', { name: '按说法关键词搜索' });
 }
 function urlBox() {
-  return screen.findByRole('textbox', { name: '网页地址' });
+  return screen.findByRole('textbox', { name: '按网页地址查找' });
 }
 
 describe('FR-CL-2 search on the home page', () => {
@@ -94,6 +94,51 @@ describe('FR-CL-2 search on the home page', () => {
     expect(screen.getByTestId('result-title')).toHaveTextContent(/^这个网页还没有关联说法$/);
     expect(screen.getByTestId('start-claim')).toHaveTextContent('没找到？发起一次核实');
     expect(screen.getByTestId('start-claim')).toHaveTextContent('为这个网页发起一次核实');
+  });
+
+  it('Back to an earlier search does not record search_submitted again (the user did not submit)', async () => {
+    const m = mockFetch({
+      [SEARCH]: () => json(200, page([claim(1)], 1, false, 1)),
+      'GET /api/v1/claims/hot': () => json(200, page([claim(2)])),
+      [EVENTS]: accepted,
+    });
+    renderApp('/');
+    fireEvent.change(await keywordBox(), { target: { value: '疫苗' } });
+    fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
+    await waitFor(() => expect(events(m.calls, 'search_submitted')).toHaveLength(1));
+    fireEvent.click(screen.getByRole('menuitem', { name: '热点' }));
+    expect(await screen.findByText('说法标题第 2 条')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('history-back'));
+    expect(await screen.findByText('说法标题第 1 条')).toBeInTheDocument();
+    expect(screen.getByTestId('location').textContent).toBe('/?q=%E7%96%AB%E8%8B%97');
+    // Give a second event the chance to be sent before checking it was not.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(events(m.calls, 'search_submitted')).toHaveLength(1);
+  });
+
+  it('the side column stays mounted from loading to no result, so a click on 发起核实 is not lost', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    mockFetch({
+      [SEARCH]: async () => {
+        await held;
+        return json(200, page([], 1, false, 0));
+      },
+      [EVENTS]: accepted,
+    });
+    renderApp('/?q=abc');
+    const guide = await screen.findByTestId('start-claim');
+    release();
+    await waitFor(() => expect(guide).toHaveAttribute('data-highlight', 'true'));
+    expect(guide.isConnected).toBe(true);
+  });
+
+  it('a hand-edited ?q= over 100 characters sends nothing and keeps the side column', async () => {
+    const m = mockFetch({});
+    renderApp(`/?q=${encodeURIComponent('字'.repeat(101))}`);
+    expect(await screen.findByText('关键词最多 100 个字')).toBeInTheDocument();
+    expect(screen.getByTestId('start-claim')).toBeInTheDocument();
+    expect(m.to('GET', '/api/v1/claims')).toHaveLength(0);
   });
 
   it('none with can_create false: no guide box and no hint to use it (E56)', async () => {

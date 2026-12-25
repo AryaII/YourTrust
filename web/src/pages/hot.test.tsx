@@ -25,8 +25,11 @@ describe('FR-CL-1 hot list', () => {
     expect(within(cards[0]!).getByRole('link')).toHaveAttribute('href', `/claims/${items[0]!.id}`);
     // Laid out as the prototype Home.dc.html: heading, the two boxes, the sort switch, the list heading.
     expect(screen.getByRole('heading', { name: '查一查，这件事核实了吗' })).toBeInTheDocument();
-    expect(screen.getByRole('textbox', { name: '说法关键词' })).toBeInTheDocument();
-    expect(screen.getByRole('textbox', { name: '网页地址' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: '按说法关键词搜索' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: '按网页地址查找' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: '热点说法（按近期参与增长和新证据排序）' }),
+    ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /排序：热度/ })).toBeInTheDocument();
     expect(screen.getByTestId('result-title')).toHaveTextContent('热点说法（按近期参与增长和新证据排序）');
     const call = m.to('GET', '/api/v1/claims/hot')[0]!;
@@ -96,6 +99,15 @@ describe('FR-CL-1 hot list', () => {
     fireEvent.click(screen.getByRole('button', { name: /上一页/ }));
     expect(await screen.findByText('说法标题第 4 条')).toBeInTheDocument();
     expect(m.to('GET', '/api/v1/claims/hot').map((c) => c.query.get('page'))).toEqual(['4', '5']);
+  });
+
+  it('E35 a snapshot answer (Redis down, served from PostgreSQL) is shown the same way', async () => {
+    // The server answers the same ClaimPage shape from its snapshot; the client cannot tell and must not need to.
+    mockFetch({ [HOT]: () => json(200, page([claim(1), claim(2)], 1, false, null)) });
+    renderApp('/');
+    expect(await screen.findAllByTestId('claim-card')).toHaveLength(2);
+    expect(screen.getByTestId('result-title')).toHaveTextContent('热点说法');
+    expect(screen.queryByTestId('query-error')).toBeNull();
   });
 
   it('a page number out of range is clamped', async () => {

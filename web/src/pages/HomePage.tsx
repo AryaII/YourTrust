@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { Button, Col, Form, Input, Row, Space, Spin, Tag, Typography, theme } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -38,6 +38,8 @@ function ResultTitle({ children }: { children: ReactNode }) {
   return (
     <div
       data-testid="result-title"
+      role="heading"
+      aria-level={2}
       style={{
         fontSize: 16,
         fontWeight: 700,
@@ -241,15 +243,19 @@ function KeywordResults({
   q,
   page,
   submit,
+  tracked,
   onPage,
 }: {
   q: string;
   page: number;
   submit: Submit | null;
+  /** The last submit already reported; owned by the page, so it survives this list unmounting (Back). */
+  tracked: MutableRefObject<number | null>;
   onPage: (p: number) => void;
 }) {
   const query = useQuery({
-    queryKey: ['claims', 'search', q, page],
+    // page_size is part of the key: other pages search with smaller pages (the bounty publish picker uses 10).
+    queryKey: ['claims', 'search', q, page, PAGE_SIZE],
     queryFn: () =>
       unwrap(api.GET('/api/v1/claims', { params: { query: { q, page, page_size: PAGE_SIZE } } })),
   });
@@ -257,7 +263,6 @@ function KeywordResults({
   // search_submitted (spec 12.2): once per submit from the box (not for paging, a reload or an opened link),
   // with keyword length and result count only, never the keyword itself (12.4). `total` is null when the
   // source cannot count cheaply; then the count is that of the first page (at most 20).
-  const tracked = useRef<number | null>(null);
   useEffect(() => {
     if (!submit || submit.q !== q || page !== 1 || !query.data || tracked.current === submit.seq) return;
     tracked.current = submit.seq;
@@ -265,7 +270,7 @@ function KeywordResults({
       keyword_length: charLength(q),
       result_count: query.data.total ?? query.data.items.length,
     });
-  }, [query.data, q, page, submit]);
+  }, [query.data, q, page, submit, tracked]);
 
   if (query.isPending) return loading(<StartClaimEntry title={q} />);
   if (query.isError) {
@@ -302,7 +307,8 @@ function KeywordResults({
 /**
  * URL query (FR-CL-2): the server normalises the URL and matches it exactly; if nothing is bound to it, it
  * returns similar claims as candidates (`lookupClaims`, the same call the extension makes, FR-PL-1). An
- * unverifiable page, or any answer with `can_create: false`, gets no 「发起核实」 (E56).
+ * unverifiable page, or any answer with `can_create: false`, gets no 「发起核实」 (E56); no guide box at all while
+ * the answer is not known.
  */
 function UrlResults({ url, host }: { url: string; host: string }) {
   const query = useQuery({
@@ -345,7 +351,10 @@ function UrlResults({ url, host }: { url: string; host: string }) {
   }
   if (r.result_type === 'exact' && r.exact.length > 0) {
     return (
-      <Columns heading={`这个网页已关联 ${r.exact.length} 条说法`} guide={<StartClaimEntry />}>
+      <Columns
+        heading={`这个网页已关联 ${r.exact.length} 条说法`}
+        guide={r.can_create ? <StartClaimEntry /> : null}
+      >
         <div data-testid="lookup-exact">
           {r.exact.map((c) => (
             <ClaimCard key={c.id} claim={c} />
@@ -402,6 +411,7 @@ export default function HomePage() {
   const [keywordError, setKeywordError] = useState<string | null>(null);
   const [urlError, setUrlError] = useState<string | null>(null);
   const [submit, setSubmit] = useState<Submit | null>(null);
+  const trackedSubmit = useRef<number | null>(null);
 
   // The boxes follow the address (browser Back and Forward, a link to another search, the 热点 nav item).
   useEffect(() => setKeyword(q), [q]);
@@ -445,9 +455,19 @@ export default function HomePage() {
   if (q) {
     results =
       charLength(q) > MAX_KEYWORD_LENGTH ? (
-        <Typography.Text type="danger">{`关键词最多 ${MAX_KEYWORD_LENGTH} 个字`}</Typography.Text>
+        <Columns heading="搜索结果" guide={<StartClaimEntry />}>
+          <Typography.Paragraph type="danger" style={{ padding: '20px 0' }}>
+            {`关键词最多 ${MAX_KEYWORD_LENGTH} 个字`}
+          </Typography.Paragraph>
+        </Columns>
       ) : (
-        <KeywordResults q={q} page={page} submit={submit} onPage={(p) => setParams({ q, page: String(p) })} />
+        <KeywordResults
+          q={q}
+          page={page}
+          submit={submit}
+          tracked={trackedSubmit}
+          onPage={(p) => setParams({ q, page: String(p) })}
+        />
       );
   } else if (url) {
     // The form checks first; only a hand-edited ?url= can fail here, and then nothing is sent.
@@ -475,7 +495,7 @@ export default function HomePage() {
               style={{ marginBottom: 0 }}
             >
               <Input.Search
-                aria-label="说法关键词"
+                aria-label="按说法关键词搜索"
                 placeholder="例如：停水、召回"
                 size="large"
                 value={keyword}
@@ -495,7 +515,7 @@ export default function HomePage() {
               style={{ marginBottom: 0 }}
             >
               <Input.Search
-                aria-label="网页地址"
+                aria-label="按网页地址查找"
                 placeholder="粘贴一个网页地址（以 http:// 或 https:// 开头）"
                 size="large"
                 value={urlText}
