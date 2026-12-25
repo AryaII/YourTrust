@@ -502,6 +502,36 @@ const ext: ScreenCase[] = [
     ready: 'AI 总结（只整理证据，不下结论）',
     afterReady: '营养师小李',
   },
+  // The evidence form in the card (CI-C-009 (4)): empty, then filled before 「提交证据」.
+  ...(['empty', 'filled'] as const).map(
+    (state): ScreenCase => ({
+      file: `ext-evidence-form-${state}`,
+      app: 'ext',
+      path: '/sidepanel.html',
+      signedIn: true,
+      routes: {
+        [LOOKUP]: { body: noneLookup({ result_type: 'exact', exact: EXT_EXACT }) },
+        ...extEvidences,
+        [`GET /api/v1/claims/${CLAIM_ID}`]: {
+          body: detail({
+            my_votes: { like: false, dislike: false, credibility: null },
+            allowed_actions: ALL_CLAIM_ACTIONS,
+          }),
+        },
+        'GET /api/v1/settings': { body: SETTINGS },
+      },
+      ready: '要上传图片或文件，请到',
+      act: async (p) => {
+        const form = p.getByTestId('evidence-form');
+        await form.locator('button:not([disabled])', { hasText: /提交证据$/ }).waitFor();
+        if (state === 'empty') return;
+        await form.getByRole('button', { name: /^反\s?驳$/ }).click();
+        await form.getByLabel('证据说明').fill('疾控中心的科普文章说明，适量喝咖啡与骨质疏松没有直接关系。');
+        await form.getByLabel('证据链接').fill('https://www.example.org/coffee-bone');
+      },
+      afterReady: '营养师小李',
+    }),
+  ),
   {
     file: 'ext-exact-signed-in',
     app: 'ext',

@@ -4,7 +4,7 @@ import type { ClaimSummary, LookupCandidate } from '../api/types';
 import { webUrl } from '../shared/config';
 import type { SessionState } from '../auth/session';
 import { BASIS_LABEL, DOMAIN_LABEL, cardTitle, verdictText } from './labels';
-import { MatchedClaim } from './MatchedClaim';
+import { MatchedClaim, type CardLoginTrigger } from './MatchedClaim';
 
 export type BindState =
   | { kind: 'idle' }
@@ -26,7 +26,7 @@ export function MatchedList({
   api: Api;
   claims: ClaimSummary[];
   auth: SessionState;
-  onLoginPrompt: () => void;
+  onLoginPrompt: (trigger: CardLoginTrigger) => void;
 }) {
   return (
     <Collapse

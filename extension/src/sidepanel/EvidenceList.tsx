@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Empty, Spin, Tag, Typography, theme } from 'antd';
-import { errorText, type Api, type UiError } from '../api/http';
+import { NETWORK_MESSAGE, errorText, type Api, type UiError } from '../api/http';
 import type { Evidence } from '../api/types';
 import { webUrl } from '../shared/config';
 import { STANCE_LABEL, isHttpUrl } from './labels';
@@ -14,20 +14,31 @@ export type EvidenceState =
   | { kind: 'error'; error: UiError }
   | { kind: 'ok'; items: Evidence[] };
 
-/** The 3 newest active evidence items of a claim (FR-PL-2). */
-export function useEvidence(api: Api, claimId: string): EvidenceState {
+/**
+ * The 3 newest active evidence items of a claim (FR-PL-2). A new `generation` reads them again (after the panel's
+ * evidence form sent one) and keeps the items on screen until the answer arrives; a new claim starts from loading.
+ */
+export function useEvidence(api: Api, claimId: string, generation = 0): EvidenceState {
   const [state, setState] = useState<EvidenceState>({ kind: 'loading' });
+  const shownFor = useRef<string | null>(null);
   useEffect(() => {
     let live = true;
-    setState({ kind: 'loading' });
+    const again = shownFor.current === claimId;
+    if (!again) setState({ kind: 'loading' });
+    shownFor.current = claimId;
+    // A failed re-read keeps the items on screen (they were right a moment ago); a failed first read says why.
+    const failed = (error: UiError) =>
+      setState((s) => (again && s.kind === 'ok' ? s : { kind: 'error', error }));
     void api
       .GET('/api/v1/claims/{claim_id}/evidences', {
         path: { claim_id: claimId },
         query: { page: 1, page_size: EVIDENCE_SHOWN },
       })
+      .catch(() => null)
       .then((r) => {
         if (!live) return;
-        if (r.error) setState({ kind: 'error', error: r.error });
+        if (!r) failed({ code: 'NETWORK', message: NETWORK_MESSAGE });
+        else if (r.error) failed(r.error);
         else
           setState({
             kind: 'ok',
@@ -37,7 +48,7 @@ export function useEvidence(api: Api, claimId: string): EvidenceState {
     return () => {
       live = false;
     };
-  }, [api, claimId]);
+  }, [api, claimId, generation]);
   return state;
 }
 

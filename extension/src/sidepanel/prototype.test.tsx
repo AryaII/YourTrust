@@ -653,13 +653,11 @@ describe('FR-PL-3 the AI summary in the side panel', () => {
 });
 
 describe('FR-PL-2 links of a matched claim', () => {
-  it('「提交证据」 and 「打开说法页」 open the claim page; 「发起悬赏核实」 opens the bounty form for this claim', async () => {
+  it('「提交证据」 is a form in the card (CI-C-009 (4)); 「打开说法页」 opens the claim page; 「发起悬赏核实」 opens the bounty form for this claim', async () => {
     const t = matched({}, false);
     await screen.findAllByTestId('evidence-item');
-    expect(screen.getByRole('link', { name: '提交证据' })).toHaveAttribute(
-      'href',
-      expect.stringContaining(`/claims/${t.claim.id}`),
-    );
+    expect(screen.getByTestId('evidence-form')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '提交证据' })).toBeNull();
     expect(screen.getByRole('link', { name: '打开说法页' })).toHaveAttribute(
       'href',
       expect.stringContaining(`/claims/${t.claim.id}`),
@@ -675,7 +673,7 @@ describe('FR-PL-2 links of a matched claim', () => {
     await screen.findByText('小明');
     await waitFor(() => expect(screen.getByRole('button', { name: /^可\s?信$/ })).toBeEnabled());
     expect(screen.getByRole('link', { name: '打开说法页' })).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: '提交证据' })).toBeNull();
+    expect(screen.queryByTestId('evidence-form')).toBeNull();
     expect(screen.queryByRole('link', { name: '发起悬赏核实' })).toBeNull();
   });
 });

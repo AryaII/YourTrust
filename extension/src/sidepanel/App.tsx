@@ -20,6 +20,7 @@ import {
 import { isSkipped, type PrivacySettings } from '../settings/privacy';
 import { theme } from '../shared/theme';
 import { CandidateList, MatchedList, type BindState } from './ClaimList';
+import type { CardLoginTrigger } from './MatchedClaim';
 import { CreateClaimForm } from './CreateClaimForm';
 import { SkippedPageError, UnsupportedPageError, type PanelDeps } from './deps';
 import { LoginDialog } from './LoginDialog';
@@ -336,7 +337,7 @@ export default function App({ deps }: { deps: PanelDeps }) {
             binds={binds}
             bindBlocked={blocked ? BIND_BLOCKED[blocked] : null}
             onBind={(c) => void bind(c)}
-            onVoteLogin={() => prompt('vote')}
+            onCardLogin={prompt}
             createForm={createForm}
           />
         )}
@@ -425,7 +426,7 @@ function Result({
   binds,
   bindBlocked,
   onBind,
-  onVoteLogin,
+  onCardLogin,
   createForm,
 }: {
   phase: Extract<Phase, { kind: 'done' }>;
@@ -434,7 +435,7 @@ function Result({
   binds: Record<string, BindState>;
   bindBlocked: string | null;
   onBind: (c: LookupCandidate) => void;
-  onVoteLogin: () => void;
+  onCardLogin: (trigger: CardLoginTrigger) => void;
   createForm: (heading: string) => React.ReactNode;
 }) {
   const { data } = phase;
@@ -465,7 +466,7 @@ function Result({
             api={deps.api}
             claims={data.exact.slice(0, EXACT_SHOWN)}
             auth={auth}
-            onLoginPrompt={onVoteLogin}
+            onLoginPrompt={onCardLogin}
           />
         </div>
       );
