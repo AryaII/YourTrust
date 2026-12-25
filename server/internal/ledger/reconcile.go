@@ -47,6 +47,7 @@ const (
 	DiffTopupOrder    = "topup_order"           // ref order: expected 1 credit txn when paid, else 0
 	DiffTopupOrderTxn = "topup_order_txn"       // ref order: paid with one credit txn, but txn_id names another
 	DiffTip           = "tip"                   // ref tip: expected 1 P-TIP txn
+	DiffTipReceiver   = "tip_receiver"          // ref tip: expected its P-TIP credits the evidence author once (1), actual 0
 	DiffInvariant     = "consumption_invariant" // ref "all": §7, expected top-ups + adjustments − consumption
 )
 
@@ -98,11 +99,15 @@ type userTerms struct {
 // Reconcile runs every check of docs/state-machines.md §7 on tx and returns the report; it writes nothing. users nil
 // reconciles every user and adds the global §7 line (Σ user balances = top-ups + adjustments − consumption); a list
 // rebuilds only those users (a shared test database holds other tests' rows). ext carries the other modules' view
-// per user. Σ over all accounts and balanced txns are always checked over the whole ledger.
+// per user; ev gives the author of each tipped evidence (module B's data), so the receiver of every P-TIP is checked
+// (CI-A-019 (2)). Σ over all accounts and balanced txns are always checked over the whole ledger.
 //
 // tx should be a REPEATABLE READ transaction that also read ext, so that both sides see one snapshot: under READ
 // COMMITTED a settle committed between the two reads would show as a difference that does not exist.
-func Reconcile(ctx context.Context, tx pgx.Tx, users []string, ext map[string]External, now time.Time) (Report, error) {
+func Reconcile(ctx context.Context, tx pgx.Tx, users []string, ext map[string]External, ev Evidences, now time.Time) (Report, error) {
+	if ev == nil {
+		return Report{}, errNoEvidences
+	}
 	q := ledgerdb.New(tx)
 	rep := Report{RanAt: now, Diffs: []Diff{}}
 	var err error
@@ -184,12 +189,12 @@ func Reconcile(ctx context.Context, tx pgx.Tx, users []string, ext map[string]Ex
 		if r.Credited == 0 {
 			continue
 		}
-		if r.UserID == nil || r.DebitUsers != 1 || r.OtherDebits != 0 {
+		if r.UserID == "" || r.DebitUsers != 1 || r.OtherDebits != 0 { // "": the txn debits no user
 			rep.Add(Diff{Kind: DiffIncomeSource, Ref: r.TxnID, Expected: 0, Actual: r.Credited})
 			continue
 		}
-		if _, inScope := terms[*r.UserID]; inScope || users == nil {
-			term(*r.UserID).ledgerConsumption += r.Credited
+		if _, inScope := terms[r.UserID]; inScope || users == nil {
+			term(r.UserID).ledgerConsumption += r.Credited
 		}
 	}
 
@@ -215,10 +220,67 @@ func Reconcile(ctx context.Context, tx pgx.Tx, users []string, ext map[string]Ex
 	for _, r := range tips {
 		rep.Add(Diff{Kind: DiffTip, Ref: r.ID, Expected: 1, Actual: r.N})
 	}
+	receivers, err := q.ReconcileTipReceivers(ctx, users)
+	if err != nil {
+		return Report{}, fmt.Errorf("reconcile tip receivers: %w", err)
+	}
+	rd, err := tipReceiverDiffs(ctx, tx, ev, receivers)
+	if err != nil {
+		return Report{}, err
+	}
+	rep.Add(rd...)
 
 	rep.CheckedCount = len(terms)
 	rep.Add(compareUsers(terms, users == nil)...)
 	return rep, nil
+}
+
+// authorsChunk bounds the evidence ids of one Evidences.Authors call (one query each).
+const authorsChunk = 1000
+
+// tipReceiverDiffs is the receiver side of the tip check (CI-A-019 (2)): each P-TIP must credit exactly one account,
+// the available account of the evidence's author (read through ev on the same transaction). Anything else, including
+// an evidence ev does not know, is one tip_receiver diff with the tip id as ref (ids and counts only, no user data).
+func tipReceiverDiffs(ctx context.Context, tx pgx.Tx, ev Evidences, rows []ledgerdb.ReconcileTipReceiversRow) ([]Diff, error) {
+	authors := make(map[string]string, len(rows))
+	seen := make(map[string]bool, len(rows))
+	var batch []string
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		m, err := ev.Authors(ctx, tx, batch)
+		if err != nil {
+			return fmt.Errorf("reconcile tip authors: %w", err)
+		}
+		for k, v := range m {
+			authors[k] = v
+		}
+		batch = batch[:0]
+		return nil
+	}
+	for _, r := range rows {
+		if seen[r.EvidenceID] {
+			continue
+		}
+		seen[r.EvidenceID] = true
+		if batch = append(batch, r.EvidenceID); len(batch) == authorsChunk {
+			if err := flush(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return nil, err
+	}
+	var out []Diff
+	for _, r := range rows {
+		author, ok := authors[r.EvidenceID]
+		if !ok || r.Credits != 1 || r.Receiver != author {
+			out = append(out, Diff{Kind: DiffTipReceiver, Ref: r.ID, Expected: 1, Actual: 0})
+		}
+	}
+	return out, nil
 }
 
 // compareUsers is the per-user rebuild and, when every user is in scope, the global §7 line. Pure, so the formulas

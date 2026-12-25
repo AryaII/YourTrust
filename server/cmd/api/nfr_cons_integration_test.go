@@ -978,6 +978,12 @@ func TestNfrCons_ReconcileCatchesDrift_Integration(t *testing.T) {
 			return post(tx, "pay", "shop", ledger.Leg{From: avail(poster), To: income, Amount: 1},
 				ledger.Leg{From: avail(taker), To: income, Amount: 1})
 		}, []string{ledger.DiffIncomeSource + " ", ledger.DiffAvailable + " " + poster, ledger.DiffAvailable + " " + taker}},
+		// A credit to platform_income that debits no user at all (ReconcileIncomeTxns answers user_id '' for it, the
+		// generated row has a plain string): an income_source diff, never a consumption line for anyone.
+		{"income credited from no user account", func(tx pgx.Tx) error {
+			return post(tx, "x", "drift", ledger.Leg{From: ledger.Source(), To: income, Amount: 1},
+				ledger.Leg{From: ledger.Source(), To: avail(poster), Amount: 1})
+		}, []string{ledger.DiffIncomeSource + " ", ledger.DiffAvailable + " " + poster}},
 		// A movement between users is not consumption, but it still needs its record: a P-TIP without a tips row.
 		{"tip without a tips row", func(tx pgx.Tx) error {
 			return post(tx, "pay", ledger.BizTip, ledger.Leg{From: avail(poster), To: avail(taker), Amount: 7})

@@ -180,7 +180,7 @@ WITH inc AS (
 SELECT inc.txn_id, inc.credited, inc.debited, d.user_id, d.debit_users, d.other_debits
 FROM inc
 CROSS JOIN LATERAL (
-  SELECT MIN(a.owner_id)::text AS user_id,
+  SELECT COALESCE(MIN(a.owner_id), '')::text AS user_id, -- '' = the txn debits no user
          COUNT(DISTINCT a.owner_id) AS debit_users,
          COUNT(*) FILTER (WHERE a.owner_type <> 'user' AND a.kind <> 'platform_income') AS other_debits
   FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id
@@ -210,4 +210,21 @@ FROM tips p
 LEFT JOIN (SELECT ref_id, count(*) AS n FROM ledger_txns WHERE biz_type = 'tip' GROUP BY ref_id) x ON x.ref_id = p.id
 WHERE (sqlc.narg('user_ids')::bpchar[] IS NULL OR p.from_user = ANY(sqlc.narg('user_ids')::bpchar[]))
   AND COALESCE(x.n, 0) <> 1
+ORDER BY p.id;
+
+-- name: ReconcileTipReceivers :many
+-- Per tip with a P-TIP txn: the evidence it was for, the user whose available account the txn credited, and how many
+-- accounts it credited. The caller compares the receiver with the evidence author (module B's data, read through
+-- ledger.Evidences, CI-A-019 (2)). A tip without a txn is ReconcileTips' diff and is not repeated here. Scoped runs
+-- keep a tip when its tipper or its receiver is in scope.
+SELECT p.id, p.evidence_id,
+       COALESCE(MIN(a.owner_id) FILTER (WHERE a.owner_type = 'user' AND a.kind = 'available'), '')::text AS receiver,
+       COUNT(*)::bigint AS credits
+FROM tips p
+JOIN ledger_txns t ON t.biz_type = 'tip' AND t.ref_id = p.id
+JOIN ledger_entries e ON e.txn_id = t.id AND e.direction = 'credit'
+JOIN ledger_accounts a ON a.id = e.account_id
+GROUP BY p.id, p.evidence_id
+HAVING sqlc.narg('user_ids')::bpchar[] IS NULL OR p.from_user = ANY(sqlc.narg('user_ids')::bpchar[])
+    OR bool_or(a.owner_type = 'user' AND a.owner_id = ANY(sqlc.narg('user_ids')::bpchar[]))
 ORDER BY p.id;

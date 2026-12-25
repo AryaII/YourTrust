@@ -71,12 +71,27 @@ transaction (the one of the Idempotency-Key flow):
 1. malformed evidence id → 404 before anything else; `tip.min_points`/`tip.max_points` are read **before** the
    transaction (`Service.TipConfig`);
 2. `amount` must be a bare JSON integer within the limits (1–1000 by the seed) → else 400 `VALIDATION_FAILED`;
-3. `Deps.Evidences.Author` (module claim's `evidences` table, adapter `cmd/api/evidences.go`, on the same `tx`):
-   unknown → 404; the tipper's own evidence → 403 `FORBIDDEN` 「不能打赏自己的证据」 (the trigger `trg_tips_not_self` is
-   the backstop and maps to the same 403);
-4. `tips` row with `idem_key` = `<tipper>.<key>` (`ON CONFLICT DO NOTHING`), then `P-TIP`;
-   `available < amount` → 409 `INSUFFICIENT_BALANCE` with `details.required/available`, nothing written;
-5. 201 `TipResult` (`tip_id`, `amount`, `available_after` read on the same `tx`).
+3. `Deps.Evidences.ForTip` (module claim's `evidences`, `claims` and `users` tables, adapter
+   `cmd/internal/adapters/evidences.go`, on the same `tx`): unknown → 404; the tipper's own evidence → 403 `FORBIDDEN`
+   「不能打赏自己的证据」 (the trigger `trg_tips_not_self` is the backstop and maps to the same 403). The evidence row,
+   its claim row and the author's user row stay locked `FOR SHARE` until commit;
+4. a tip already paid under this key (`tips.idem_key` = `<tipper>.<key>`) replays: same evidence and amount → the
+   first `tip_id`, anything else → 422 `IDEMPOTENCY_KEY_REUSED`. This comes before step 5, so a paid tip's retry gets
+   the same answer even if the evidence was folded since;
+5. refusals (CI-A-016 (4), `docs/state-machines.md` §7 `P-TIP`): the evidence is folded → 409 `CLAIM_FOLDED`
+   「该证据已折叠」; its claim is folded → 409 `CLAIM_FOLDED` 「该说法已折叠」 (E34); the author is banned
+   (`users.status = 'banned'`) or an AI account (`users.kind = 'ai'`) → 403 `FORBIDDEN` 「该证据的作者不能接受打赏」 with
+   `details.reason` = `author_not_tippable`. Nothing is written on a refusal. Because of the `FOR SHARE` locks of step 3
+   a fold or ban that commits during the tip waits for it, so it cannot slip in between the check and the posting
+   (`TestFR_CL_6_RefusedFoldWaitsForTip_Integration`); concurrent tips of one evidence do not wait for each other;
+6. `tips` row (`ON CONFLICT DO NOTHING`; a conflict here is a race on the same key and goes back to step 4), then
+   `P-TIP`; `available < amount` → 409 `INSUFFICIENT_BALANCE` with `details.required/available`, nothing written;
+7. 201 `TipResult` (`tip_id`, `amount`, `available_after` read on the same `tx`).
+
+Tests of the refusals: `TestFR_CL_6_Refused_Integration` (the four cases; no row, no posting, no stored key),
+`TestFR_CL_6_RefusedReplayAfterFold_Integration`, `TestFR_CL_6_RefusedFoldWaitsForTip_Integration`, and on the
+production wiring `TestFR_CL_6_TipProductionWiring_Integration` (bodies match `Error`) and
+`TestFR_CL_6_AdapterEvidences_Integration`. The happy path (`TestFR_CL_6_TipMovesPoints_Integration`) is unchanged.
 
 No reputation change, no state machine, no domain event (only the `ledger.posted` row every posting writes).
 
@@ -92,7 +107,7 @@ still answers 0 until it is wired through `cmd/api` (CI-A-016).
 
 ## Reconciliation (NFR-CONS, `docs/state-machines.md` §7) — `reconcile.go`
 
-`Reconcile(ctx, tx, users, ext, now)` runs every §7 invariant on the caller's transaction and returns a `Report` in the
+`Reconcile(ctx, tx, users, ext, ev, now)` runs every §7 invariant on the caller's transaction and returns a `Report` in the
 shape of `ReconcileResult` (`checked_count`, `total_balance_sum`, `diffs[]{kind, ref, expected, actual}`, `ran_at`).
 It writes nothing. `users` nil = every user (the daily job; adds the global §7 line); a list = only those users (tests
 share one database). `ext` is what other modules' records say a user must hold (`External`: consumption, frozen,
@@ -116,6 +131,7 @@ it debits; a txn that credits it from anything else is a `income_source` diff, a
 | `balance_frozen` | per user: `ext.Frozen` (Σ reward + hold of bounties that have not ended) |
 | `topup_order`, `topup_order_txn` | a `paid` order has exactly one credit txn; other orders none; the paid order's `txn_id` is that txn |
 | `tip` | every `tips` row has exactly one `P-TIP` txn |
+| `tip_receiver` | that `P-TIP` credits exactly one account, the `available` account of the evidence author (read through `Evidences.Authors` on the job's transaction, in batches of 1000 ids; CI-A-019 (2)); ref = the tip, expected 1, actual 0 |
 | `consumption_invariant` | every-user run only: Σ(available + frozen) = Σ top-ups + adjustments − Σ consumption |
 
 A shop order counts as consumption whether or not it has a txn: an order without its `P-SHOP` shows as a
@@ -124,12 +140,19 @@ A shop order counts as consumption whether or not it has a txn: an order without
 (`TestNfrCons_ReconcileCatchesDrift_Integration`, 15 cases) runs P-COMPENSATE and P-MEDIATE through this SQL: only the
 platform part of a compensation is consumption.
 
-Not covered yet, by design (CI-A-019): adjustments are read from the `P-ADJUST` entries because no adjustment records
-exist before FR-AD-7, and tips received come from the ledger because the evidence author is module B's data, so a tip
-credited to the wrong author or an adjustment without approval shows on no receiving side. Completed bounties that went
-through arbitration (B14, B16) are reported (`bounty_unjudged`) until FR-AR-3/FR-AR-5 add their amounts to
-`bounty.UserSums`. The job does not freeze accounts (the schema has no account freeze); it raises the alert (an ERROR
-log line with `alert=true`).
+`Reconcile(ctx, tx, users, ext, ev, now)` takes the `Evidences` reader (`cmd/worker/reconcile` passes
+`adapters.Evidences{}`); without one it refuses to run rather than skip the receiver check. Tips received still enter
+`balance_available` from the ledger entries, so a tip paid to the wrong user shows as one `tip_receiver` diff and not
+as a balance diff (`TestNfrCons_ReconcileTipReceiver_Integration`, scoped and every-user run).
+
+Not covered yet, by design (CI-A-019 (2)): adjustments are read from the `P-ADJUST` entries because no adjustment
+records exist before FR-AD-7, so an adjustment without approval shows on no receiving side (the global §7 line still
+catches one that created points). Completed bounties that went through arbitration (B14, B16) are reported
+(`bounty_unjudged`) until FR-AR-3/FR-AR-5 add their amounts to `bounty.UserSums`.
+
+**The reconciliation alerts and does not freeze** until FR-AD-6 (`docs/state-machines.md` §7, CI-A-019 (1)): a freeze
+needs an admin path to lift it, and a false alarm must not lock a user's points. A difference raises the alert (one
+ERROR line with `alert=true`, then one line per difference, ids and amounts only) and nothing else.
 
 Worker job `ledger-reconcile` (`cmd/worker/reconcile_job.go`): first run 5 minutes after start, then every 24 h. Clean →
 one INFO line (`checked_count`, `diff_count` 0); any diff → ERROR `alert=true` plus one line per diff (ids and amounts

@@ -48,8 +48,8 @@ func runReconcile(ctx context.Context, d Deps) error {
 }
 
 // logReport writes the summary line, and on any difference an ERROR line with alert=true (the alert rule of §7) plus
-// one line per diff. Diffs carry ids and point amounts only, never user data. Freezing the related accounts needs an
-// account freeze that the schema does not have yet; FR-AD-6 (adminReconcile) builds on this report.
+// one line per diff. Diffs carry ids and point amounts only, never user data. It alerts and freezes nothing until
+// FR-AD-6 (docs/state-machines.md §7, CI-A-019 (1)); FR-AD-6 (adminReconcile) builds on this report.
 func logReport(ctx context.Context, log *slog.Logger, rep ledger.Report) {
 	if rep.DiffCount() == 0 {
 		log.InfoContext(ctx, "ledger reconciled", "checked_count", rep.CheckedCount, "diff_count", 0,

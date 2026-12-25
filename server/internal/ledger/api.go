@@ -136,11 +136,26 @@ func TipIdem(tipperID, idempotencyKey string) string { return tipperID + "." + i
 // ErrEvidenceNotFound is returned by Evidences when the id names no evidence.
 var ErrEvidenceNotFound = errors.New("evidence not found")
 
-// Evidences reads the evidence a tip is for. The evidences table belongs to module claim (B); cmd/api passes the
-// implementation in. It runs on the caller's transaction, so it never takes a second pool connection (AGENTS.md §8).
+// EvidenceFacts is what tipEvidence checks about an evidence (CI-A-016 (4)).
+type EvidenceFacts struct {
+	AuthorID       string
+	EvidenceFolded bool // the evidence is folded → 409 CLAIM_FOLDED
+	ClaimFolded    bool // its claim is folded → 409 CLAIM_FOLDED
+	AuthorBanned   bool // users.status = 'banned' → 403 FORBIDDEN, reason author_not_tippable
+	AuthorAI       bool // users.kind = 'ai' → 403 FORBIDDEN, reason author_not_tippable
+}
+
+// Evidences reads module claim's evidences (and the claim and author behind each) for the tip and the
+// reconciliation. The tables belong to module claim (B); cmd/ passes the implementation in (cmd/internal/adapters).
+// Every method runs on the caller's transaction, so it never takes a second pool connection (AGENTS.md §8).
 type Evidences interface {
-	// Author returns the author id of the evidence; an unknown id → ErrEvidenceNotFound.
-	Author(ctx context.Context, tx pgx.Tx, evidenceID string) (string, error)
+	// ForTip returns the facts of the evidence and keeps the evidence, its claim and its author locked FOR SHARE
+	// until tx ends, so a fold or a ban cannot commit between the check and the posting. Unknown id →
+	// ErrEvidenceNotFound.
+	ForTip(ctx context.Context, tx pgx.Tx, evidenceID string) (EvidenceFacts, error)
+	// Authors returns evidence id → author id (the reconciliation's receiver check, CI-A-019 (2)); an unknown id is
+	// absent from the map. Read-only, no lock.
+	Authors(ctx context.Context, tx pgx.Tx, evidenceIDs []string) (map[string]string, error)
 }
 
 // DBTX is what TipTotals reads with: a pool, a connection or the caller's transaction.
