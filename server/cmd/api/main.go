@@ -70,7 +70,7 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 		IPLimit: limiter,
 	}, claim.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Users: account.Directory{}, Votes: claimVotes{},
-		Materials: mats, Uploads: uploads, Search: claimSearcher(cfg.ESURL, pool, nsp, log),
+		Materials: mats, Uploads: uploads, Search: claimSearcher(cfg.ESURL, pool, nsp, log), Tips: claimTips{},
 	}, vote.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Claims: voteClaims{},
 		Pages: votePages{claim.PageCache{Redis: rdb, NS: nsp, Log: log}}, Limit: limiter,
