@@ -147,3 +147,37 @@ type Directory interface {
 	// list is unbounded (docs/contract-issues.md CI-A-011).
 	DomainClaimIDs(ctx context.Context, tx pgx.Tx, domain string) ([]string, error)
 }
+
+// UserSum is what a user's bounties say the ledger must hold for that user (docs/state-machines.md §7). The
+// reconcile job in cmd/worker hands it to ledger.Reconcile (CI-A-008 (2)).
+type UserSum struct {
+	Fees          int64 // Σ fee of the bounties the user published: consumption (P-PUBLISH, credited to platform_income)
+	Frozen        int64 // Σ reward + compensation_hold of the user's bounties that have not ended
+	RewardsPaid   int64 // Σ reward of the user's completed bounties: settled to the taker (P-SETTLE)
+	RewardsEarned int64 // Σ reward of the completed bounties the user took (P-SETTLE)
+}
+
+// UserSums returns the UserSum of every user in userIDs that has a bounty (as poster or taker), and the ids of ended
+// bounties these sums cannot judge yet: they went through arbitration, so P-MEDIATE or P-COMPENSATE (M7) moved part
+// of their money. userIDs nil = every user. Read-only, on the caller's transaction (the same snapshot as the
+// ledger's reads; it never takes a second pool connection, AGENTS.md §8).
+func UserSums(ctx context.Context, tx pgx.Tx, userIDs []string) (sums map[string]UserSum, unjudged []string, err error) {
+	q := bountydb.New(tx)
+	rows, err := q.ReconcileUserSums(ctx, userIDs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("bounty user sums: %w", err)
+	}
+	sums = make(map[string]UserSum, len(rows))
+	for _, r := range rows {
+		sums[r.UserID] = UserSum{Fees: r.Fees, Frozen: r.Frozen, RewardsPaid: r.RewardsPaid, RewardsEarned: r.RewardsEarned}
+	}
+	ended, err := q.ReconcileUnjudgedBounties(ctx, userIDs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("bounty unjudged: %w", err)
+	}
+	unjudged = []string{}
+	for _, r := range ended {
+		unjudged = append(unjudged, r.ID)
+	}
+	return sums, unjudged, nil
+}

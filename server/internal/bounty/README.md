@@ -298,6 +298,14 @@ transaction (never a second pool connection); unknown or malformed ids give `[]`
 the 30-day edge, newest first, other claims, empty results, a 1-connection pool) and `TestCI_A_006_*` (every
 in-flight status listed, the id tie-break, the 50 cap after the filter).
 
+`UserSums(ctx, tx, userIDs)` for the ledger reconciliation (NFR-CONS, CI-A-008 (2)): per user, as poster Σ `fee`
+(consumption), Σ `reward + compensation_hold` of bounties that have not ended (frozen), Σ `reward` of completed bounties
+(paid out); as taker Σ `reward` of completed bounties (earned); plus the ids of ended bounties that went through
+arbitration (`hold_state='consumed'` or a `to_status='arbitrating'` event), which these sums cannot judge until M7
+models `P-MEDIATE` and `P-COMPENSATE`. `userIDs` nil = every user. Read-only, on the caller's transaction (the
+reconcile job's REPEATABLE READ snapshot); `cmd/worker/reconcile` passes it to `ledger.Reconcile`. Tests:
+`TestNfrCons_*` in `cmd/api` and `cmd/worker`.
+
 **Needed from other modules:**
 
 `api.go` declares `Directory` (claim title/domain/folded, user nickname, taker kind and domain reputation; for the

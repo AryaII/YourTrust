@@ -1021,6 +1021,102 @@ func (q *Queries) LockTakerTake(ctx context.Context, takerID string) error {
 	return err
 }
 
+const reconcileUnjudgedBounties = `-- name: ReconcileUnjudgedBounties :many
+SELECT b.id, b.hold_state FROM bounties b
+WHERE ($1::bpchar[] IS NULL
+       OR b.poster_id = ANY($1::bpchar[]) OR b.taker_id = ANY($1::bpchar[]))
+  AND b.status IN ('completed', 'refunded', 'cancelled')
+  AND (b.hold_state = 'consumed'
+       OR EXISTS (SELECT 1 FROM bounty_events e WHERE e.bounty_id = b.id AND e.to_status = 'arbitrating'))
+ORDER BY b.id
+`
+
+type ReconcileUnjudgedBountiesRow struct {
+	ID        string
+	HoldState string
+}
+
+// Ended bounties of a user (poster or taker) that went through arbitration: their money also moved by P-MEDIATE or
+// P-COMPENSATE (M7), which ReconcileUserSums does not model yet, so the reconciliation reports them instead of
+// guessing. Live arbitrating bounties are fine: reward and hold stay frozen.
+func (q *Queries) ReconcileUnjudgedBounties(ctx context.Context, userIds []string) ([]ReconcileUnjudgedBountiesRow, error) {
+	rows, err := q.db.Query(ctx, reconcileUnjudgedBounties, userIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReconcileUnjudgedBountiesRow
+	for rows.Next() {
+		var i ReconcileUnjudgedBountiesRow
+		if err := rows.Scan(&i.ID, &i.HoldState); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const reconcileUserSums = `-- name: ReconcileUserSums :many
+WITH b AS (
+  SELECT poster_id, taker_id, status, reward, fee, compensation_hold FROM bounties
+  WHERE $1::bpchar[] IS NULL
+     OR poster_id = ANY($1::bpchar[]) OR taker_id = ANY($1::bpchar[])),
+roles AS (
+  SELECT poster_id AS user_id, fee,
+         CASE WHEN status NOT IN ('completed', 'refunded', 'cancelled') THEN reward + compensation_hold ELSE 0 END AS frozen,
+         CASE WHEN status = 'completed' THEN reward ELSE 0 END AS paid,
+         0::bigint AS earned
+  FROM b
+  UNION ALL
+  SELECT taker_id, 0, 0, 0, reward FROM b WHERE status = 'completed' AND taker_id IS NOT NULL)
+SELECT user_id::text AS user_id, SUM(fee)::bigint AS fees, SUM(frozen)::bigint AS frozen,
+       SUM(paid)::bigint AS rewards_paid, SUM(earned)::bigint AS rewards_earned
+FROM roles
+WHERE $1::bpchar[] IS NULL OR user_id = ANY($1::bpchar[])
+GROUP BY user_id
+ORDER BY user_id
+`
+
+type ReconcileUserSumsRow struct {
+	UserID        string
+	Fees          int64
+	Frozen        int64
+	RewardsPaid   int64
+	RewardsEarned int64
+}
+
+// Per user, what the bounties say the ledger must hold (docs/state-machines.md §7, CI-A-008 (2)): as poster, Σ fee
+// (consumption), Σ reward + hold of bounties that have not ended (frozen), Σ reward of completed bounties (paid to
+// the taker); as taker, Σ reward of completed bounties (earned). user_ids NULL = every user.
+func (q *Queries) ReconcileUserSums(ctx context.Context, userIds []string) ([]ReconcileUserSumsRow, error) {
+	rows, err := q.db.Query(ctx, reconcileUserSums, userIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReconcileUserSumsRow
+	for rows.Next() {
+		var i ReconcileUserSumsRow
+		if err := rows.Scan(
+			&i.UserID,
+			&i.Fees,
+			&i.Frozen,
+			&i.RewardsPaid,
+			&i.RewardsEarned,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordPrecheckFailure = `-- name: RecordPrecheckFailure :execrows
 UPDATE bounties
 SET pre_check_count = CASE WHEN $1::bool THEN 0 ELSE pre_check_count + 1 END,
