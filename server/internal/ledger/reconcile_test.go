@@ -148,6 +148,71 @@ func TestNfrCons_ConsumptionRule_NotFromAUser(t *testing.T) {
 	assert.NotEqual(t, topups+adjustments-consumption, userDelta(refund), "a returned fee breaks the invariant")
 }
 
+// cleanTerms: two users whose records and ledger agree. Poster: top-up 1000, adjustment +50, publish fee 1 and shop
+// 120 (consumption 121), one live bounty 99 + 19 frozen, one settled bounty 33 paid out, tip 7 sent. Taker: top-up
+// 100, reward 33 earned, tip 7 received.
+func cleanTerms() map[string]*userTerms {
+	return map[string]*userTerms{
+		rcPoster: {available: 1000 + 50 - 121 - 118 - 33 - 7, frozen: 118, topups: 1000, adjust: 50, tipsOut: 7, shop: 120,
+			ledgerConsumption: 121, ext: External{Consumption: 1, Frozen: 118, Out: 33}},
+		rcTaker: {available: 100 + 33 + 7, topups: 100, tipsIn: 7, ext: External{In: 33}},
+	}
+}
+
+// TestNfrCons_CompareUsersClean: the formulas give no diff on consistent terms, scoped or over every user (the §7
+// line: Σ balances 771 + 118 + 140 = 1029 = top-ups 1100 + adjustments 50 − consumption 121; transfers cancel).
+func TestNfrCons_CompareUsersClean(t *testing.T) {
+	assert.Empty(t, compareUsers(cleanTerms(), false))
+	assert.Empty(t, compareUsers(cleanTerms(), true))
+}
+
+// TestNfrCons_CompareUsersEachTerm: every term of the per-user formulas moves the result in its own direction.
+func TestNfrCons_CompareUsersEachTerm(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(m map[string]*userTerms)
+		want   []Diff
+	}{
+		{"one point too many available", func(m map[string]*userTerms) { m[rcPoster].available++ },
+			[]Diff{{DiffAvailable, rcPoster, 771, 772}, {DiffInvariant, "all", 1029, 1030}}},
+		{"frozen without a live bounty", func(m map[string]*userTerms) { m[rcPoster].ext.Frozen = 0 },
+			[]Diff{{DiffAvailable, rcPoster, 889, 771}, {DiffFrozen, rcPoster, 0, 118}}},
+		{"ledger consumption without a record", func(m map[string]*userTerms) { m[rcTaker].ledgerConsumption = 5 },
+			[]Diff{{DiffConsumption, rcTaker, 0, 5}}},
+		{"adjustment counts with its sign", func(m map[string]*userTerms) { m[rcPoster].adjust = -50 },
+			[]Diff{{DiffAvailable, rcPoster, 671, 771}, {DiffInvariant, "all", 929, 1029}}},
+		{"tip received without a sender", func(m map[string]*userTerms) { m[rcPoster].tipsOut = 0 },
+			[]Diff{{DiffAvailable, rcPoster, 778, 771}}},
+		{"reward earned that nobody paid", func(m map[string]*userTerms) { m[rcPoster].ext.Out = 0 },
+			[]Diff{{DiffAvailable, rcPoster, 804, 771}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := cleanTerms()
+			tc.mutate(m)
+			assert.Equal(t, tc.want, compareUsers(m, true))
+			var scoped []Diff
+			for _, d := range tc.want {
+				if d.Kind != DiffInvariant {
+					scoped = append(scoped, d)
+				}
+			}
+			assert.Equal(t, scoped, compareUsers(m, false), "a scoped run has no global line")
+		})
+	}
+}
+
+// TestNfrCons_CompareUsersGlobalOnly: points that appear in a user's balance together with a record saying the user
+// received them from another user, while no user paid them, look consistent per user; only the global §7 line (every
+// user) catches money created this way.
+func TestNfrCons_CompareUsersGlobalOnly(t *testing.T) {
+	m := cleanTerms()
+	m[rcTaker].available += 40 // 40 points from nowhere ...
+	m[rcTaker].ext.In += 40    // ... and a record that says the taker earned them, with no payer
+	assert.Empty(t, compareUsers(m, false), "per user the taker looks consistent")
+	assert.Equal(t, []Diff{{DiffInvariant, "all", 1029, 1069}}, compareUsers(m, true))
+}
+
 func TestNfrCons_DiffString(t *testing.T) {
 	d := Diff{Kind: DiffAvailable, Ref: rcPoster, Expected: 10, Actual: 11}
 	assert.Equal(t, "balance_available "+rcPoster+": expected 10, actual 11", d.String())

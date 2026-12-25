@@ -10,10 +10,13 @@ import (
 
 	"github.com/AryaII/yourtrust/server/cmd/worker/reconcile"
 	"github.com/AryaII/yourtrust/server/internal/ledger"
+	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 )
 
 // reconcileEvery is the period of the reconciliation ("run daily by reconcile job"); reconcileFirstAfter delays the
-// first run after a start so that a restart loop does not run it again and again.
+// first run after a start so that a restart loop does not run it again and again (a worker restarting more often than
+// that never reconciles, which its own restarts already alert on). The run is read-only, so two worker replicas
+// running it each is only wasted work, never a wrong result.
 const (
 	reconcileEvery      = 24 * time.Hour
 	reconcileFirstAfter = 5 * time.Minute
@@ -34,7 +37,7 @@ func runReconcile(ctx context.Context, d Deps) error {
 			return ctx.Err()
 		case <-t.C:
 		}
-		rep, err := reconcile.Run(ctx, d.Pool, nil, time.Now().UTC())
+		rep, err := reconcile.Run(ctx, d.Pool, nil, clock.Real{}.Now())
 		if err != nil && ctx.Err() == nil {
 			d.Log.ErrorContext(ctx, "ledger reconcile failed", "err", err.Error())
 		} else if err == nil {

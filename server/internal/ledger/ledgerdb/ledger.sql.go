@@ -709,11 +709,11 @@ func (q *Queries) ReconcileIncomeTxns(ctx context.Context, userIds []string) ([]
 }
 
 const reconcileTips = `-- name: ReconcileTips :many
-SELECT p.id, x.n
+SELECT p.id, COALESCE(x.n, 0)::bigint AS n
 FROM tips p
-CROSS JOIN LATERAL (SELECT count(*) AS n FROM ledger_txns t WHERE t.biz_type = 'tip' AND t.ref_id = p.id) x
+LEFT JOIN (SELECT ref_id, count(*) AS n FROM ledger_txns WHERE biz_type = 'tip' GROUP BY ref_id) x ON x.ref_id = p.id
 WHERE ($1::bpchar[] IS NULL OR p.from_user = ANY($1::bpchar[]))
-  AND x.n <> 1
+  AND COALESCE(x.n, 0) <> 1
 ORDER BY p.id
 `
 
@@ -722,7 +722,7 @@ type ReconcileTipsRow struct {
 	N  int64
 }
 
-// A tip without exactly one P-TIP txn.
+// A tip without exactly one P-TIP txn. Aggregated once and hash-joined: ledger_txns has no ref_id index.
 func (q *Queries) ReconcileTips(ctx context.Context, userIds []string) ([]ReconcileTipsRow, error) {
 	rows, err := q.db.Query(ctx, reconcileTips, userIds)
 	if err != nil {
@@ -744,19 +744,22 @@ func (q *Queries) ReconcileTips(ctx context.Context, userIds []string) ([]Reconc
 }
 
 const reconcileTopupOrders = `-- name: ReconcileTopupOrders :many
-SELECT o.id, o.status, x.n
+SELECT o.id, o.status, COALESCE(x.n, 0)::bigint AS n, (o.txn_id IS NOT DISTINCT FROM x.tid) AS txn_matches
 FROM topup_orders o
-CROSS JOIN LATERAL (
-  SELECT count(*) AS n, MIN(t.id) AS tid FROM ledger_txns t WHERE t.biz_type = 'topup' AND t.ref_id = o.id) x
+LEFT JOIN (
+  SELECT ref_id, count(*) AS n, MIN(id) AS tid FROM ledger_txns WHERE biz_type = 'topup' GROUP BY ref_id) x
+  ON x.ref_id = o.id
 WHERE ($1::bpchar[] IS NULL OR o.user_id = ANY($1::bpchar[]))
-  AND ((o.status = 'paid') <> (x.n = 1) OR x.n > 1 OR (o.status = 'paid' AND o.txn_id IS DISTINCT FROM x.tid))
+  AND ((o.status = 'paid') <> (COALESCE(x.n, 0) = 1) OR COALESCE(x.n, 0) > 1
+       OR (o.status = 'paid' AND o.txn_id IS DISTINCT FROM x.tid))
 ORDER BY o.id
 `
 
 type ReconcileTopupOrdersRow struct {
-	ID     string
-	Status string
-	N      int64
+	ID         string
+	Status     string
+	N          int64
+	TxnMatches bool
 }
 
 // An order where "paid" and "exactly one credit txn, the one the order points to" disagree (pending and closed
@@ -770,7 +773,12 @@ func (q *Queries) ReconcileTopupOrders(ctx context.Context, userIds []string) ([
 	var items []ReconcileTopupOrdersRow
 	for rows.Next() {
 		var i ReconcileTopupOrdersRow
-		if err := rows.Scan(&i.ID, &i.Status, &i.N); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Status,
+			&i.N,
+			&i.TxnMatches,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -911,7 +919,7 @@ FROM (
   UNION ALL
   SELECT from_user, 0, amount, 0 FROM tips
   UNION ALL
-  SELECT user_id, 0, 0, price FROM shop_orders WHERE txn_id IS NOT NULL
+  SELECT user_id, 0, 0, price FROM shop_orders
 ) x
 WHERE $1::bpchar[] IS NULL OR x.user_id = ANY($1::bpchar[])
 GROUP BY x.user_id
@@ -925,7 +933,8 @@ type ReconcileUserRecordsRow struct {
 	Shop    int64
 }
 
-// Per user, from this module's business tables: paid top-ups, tips sent, shop orders paid (consumption).
+// Per user, from this module's business tables: paid top-ups, tips sent, shop orders (consumption; an order is
+// written in the P-SHOP transaction, so one without a txn shows as a consumption difference).
 func (q *Queries) ReconcileUserRecords(ctx context.Context, userIds []string) ([]ReconcileUserRecordsRow, error) {
 	rows, err := q.db.Query(ctx, reconcileUserRecords, userIds)
 	if err != nil {

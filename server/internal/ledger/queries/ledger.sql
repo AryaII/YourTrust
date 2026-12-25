@@ -135,7 +135,8 @@ GROUP BY a.id
 ORDER BY a.owner_id, a.kind;
 
 -- name: ReconcileUserRecords :many
--- Per user, from this module's business tables: paid top-ups, tips sent, shop orders paid (consumption).
+-- Per user, from this module's business tables: paid top-ups, tips sent, shop orders (consumption; an order is
+-- written in the P-SHOP transaction, so one without a txn shows as a consumption difference).
 SELECT x.user_id::text AS user_id, SUM(x.topups)::bigint AS topups, SUM(x.tips_out)::bigint AS tips_out,
        SUM(x.shop)::bigint AS shop
 FROM (
@@ -143,7 +144,7 @@ FROM (
   UNION ALL
   SELECT from_user, 0, amount, 0 FROM tips
   UNION ALL
-  SELECT user_id, 0, 0, price FROM shop_orders WHERE txn_id IS NOT NULL
+  SELECT user_id, 0, 0, price FROM shop_orders
 ) x
 WHERE sqlc.narg('user_ids')::bpchar[] IS NULL OR x.user_id = ANY(sqlc.narg('user_ids')::bpchar[])
 GROUP BY x.user_id
@@ -192,19 +193,21 @@ ORDER BY inc.txn_id;
 -- name: ReconcileTopupOrders :many
 -- An order where "paid" and "exactly one credit txn, the one the order points to" disagree (pending and closed
 -- orders have none).
-SELECT o.id, o.status, x.n
+SELECT o.id, o.status, COALESCE(x.n, 0)::bigint AS n, (o.txn_id IS NOT DISTINCT FROM x.tid) AS txn_matches
 FROM topup_orders o
-CROSS JOIN LATERAL (
-  SELECT count(*) AS n, MIN(t.id) AS tid FROM ledger_txns t WHERE t.biz_type = 'topup' AND t.ref_id = o.id) x
+LEFT JOIN (
+  SELECT ref_id, count(*) AS n, MIN(id) AS tid FROM ledger_txns WHERE biz_type = 'topup' GROUP BY ref_id) x
+  ON x.ref_id = o.id
 WHERE (sqlc.narg('user_ids')::bpchar[] IS NULL OR o.user_id = ANY(sqlc.narg('user_ids')::bpchar[]))
-  AND ((o.status = 'paid') <> (x.n = 1) OR x.n > 1 OR (o.status = 'paid' AND o.txn_id IS DISTINCT FROM x.tid))
+  AND ((o.status = 'paid') <> (COALESCE(x.n, 0) = 1) OR COALESCE(x.n, 0) > 1
+       OR (o.status = 'paid' AND o.txn_id IS DISTINCT FROM x.tid))
 ORDER BY o.id;
 
 -- name: ReconcileTips :many
--- A tip without exactly one P-TIP txn.
-SELECT p.id, x.n
+-- A tip without exactly one P-TIP txn. Aggregated once and hash-joined: ledger_txns has no ref_id index.
+SELECT p.id, COALESCE(x.n, 0)::bigint AS n
 FROM tips p
-CROSS JOIN LATERAL (SELECT count(*) AS n FROM ledger_txns t WHERE t.biz_type = 'tip' AND t.ref_id = p.id) x
+LEFT JOIN (SELECT ref_id, count(*) AS n FROM ledger_txns WHERE biz_type = 'tip' GROUP BY ref_id) x ON x.ref_id = p.id
 WHERE (sqlc.narg('user_ids')::bpchar[] IS NULL OR p.from_user = ANY(sqlc.narg('user_ids')::bpchar[]))
-  AND x.n <> 1
+  AND COALESCE(x.n, 0) <> 1
 ORDER BY p.id;

@@ -157,9 +157,10 @@ type UserSum struct {
 	RewardsEarned int64 // Σ reward of the completed bounties the user took (P-SETTLE)
 }
 
-// UserSums returns the UserSum of every user in userIDs that has a bounty (as poster or taker), and the ids of ended
-// bounties these sums cannot judge yet: they went through arbitration, so P-MEDIATE or P-COMPENSATE (M7) moved part
-// of their money. userIDs nil = every user. Read-only, on the caller's transaction (the same snapshot as the
+// UserSums returns the UserSum of every user in userIDs that has a bounty (as poster or taker), and the ids of
+// completed bounties these sums cannot judge yet: they went through arbitration (B14, B16), so P-COMPENSATE or
+// P-MEDIATE (M7) moved part of their money. FR-AR-3 and FR-AR-5 must add those amounts here; until then such a
+// bounty also shows as per-user balance diffs. userIDs nil = every user. Read-only, on the caller's transaction (the same snapshot as the
 // ledger's reads; it never takes a second pool connection, AGENTS.md §8).
 func UserSums(ctx context.Context, tx pgx.Tx, userIDs []string) (sums map[string]UserSum, unjudged []string, err error) {
 	q := bountydb.New(tx)

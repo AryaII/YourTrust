@@ -45,6 +45,7 @@ const (
 	DiffAvailable     = "balance_available"     // ref user: expected rebuilt from business records
 	DiffFrozen        = "balance_frozen"        // ref user: expected Σ (reward + hold) of live bounties
 	DiffTopupOrder    = "topup_order"           // ref order: expected 1 credit txn when paid, else 0
+	DiffTopupOrderTxn = "topup_order_txn"       // ref order: paid with one credit txn, but txn_id names another
 	DiffTip           = "tip"                   // ref tip: expected 1 P-TIP txn
 	DiffInvariant     = "consumption_invariant" // ref "all": §7, expected top-ups + adjustments − consumption
 )
@@ -201,6 +202,10 @@ func Reconcile(ctx context.Context, tx pgx.Tx, users []string, ext map[string]Ex
 		if r.Status == "paid" {
 			want = 1
 		}
+		if want == 1 && r.N == 1 && !r.TxnMatches {
+			rep.Add(Diff{Kind: DiffTopupOrderTxn, Ref: r.ID, Expected: 1, Actual: 0}) // one credit, not the one it names
+			continue
+		}
 		rep.Add(Diff{Kind: DiffTopupOrder, Ref: r.ID, Expected: want, Actual: r.N})
 	}
 	tips, err := q.ReconcileTips(ctx, users)
@@ -211,37 +216,45 @@ func Reconcile(ctx context.Context, tx pgx.Tx, users []string, ext map[string]Ex
 		rep.Add(Diff{Kind: DiffTip, Ref: r.ID, Expected: 1, Actual: r.N})
 	}
 
+	rep.CheckedCount = len(terms)
+	rep.Add(compareUsers(terms, users == nil)...)
+	return rep, nil
+}
+
+// compareUsers is the per-user rebuild and, when every user is in scope, the global §7 line. Pure, so the formulas
+// have unit tests of their own.
+func compareUsers(terms map[string]*userTerms, everyUser bool) []Diff {
 	ids := make([]string, 0, len(terms))
 	for u := range terms {
 		ids = append(ids, u)
 	}
 	sort.Strings(ids)
+	var out []Diff
 	var sumBalances, sumTopups, sumAdjust, sumConsumption int64
 	for _, u := range ids {
 		t := terms[u]
 		consumption := t.shop + t.ext.Consumption
 		if t.ledgerConsumption != consumption {
-			rep.Add(Diff{Kind: DiffConsumption, Ref: u, Expected: consumption, Actual: t.ledgerConsumption})
+			out = append(out, Diff{Kind: DiffConsumption, Ref: u, Expected: consumption, Actual: t.ledgerConsumption})
 		}
 		wantAvailable := t.topups + t.adjust - consumption + t.tipsIn - t.tipsOut + t.ext.In - t.ext.Out - t.ext.Frozen
 		if t.available != wantAvailable {
-			rep.Add(Diff{Kind: DiffAvailable, Ref: u, Expected: wantAvailable, Actual: t.available})
+			out = append(out, Diff{Kind: DiffAvailable, Ref: u, Expected: wantAvailable, Actual: t.available})
 		}
 		if t.frozen != t.ext.Frozen {
-			rep.Add(Diff{Kind: DiffFrozen, Ref: u, Expected: t.ext.Frozen, Actual: t.frozen})
+			out = append(out, Diff{Kind: DiffFrozen, Ref: u, Expected: t.ext.Frozen, Actual: t.frozen})
 		}
 		sumBalances += t.available + t.frozen
 		sumTopups += t.topups
 		sumAdjust += t.adjust
 		sumConsumption += consumption
 	}
-	rep.CheckedCount = len(ids)
-	if users == nil {
+	if everyUser {
 		// §7: Σ(user available + frozen) = Σ top-ups + adjustments − Σ consumption. Movements between users cancel
 		// over all users, so they are not in the formula; a scoped run cannot check it (they need not cancel there).
 		if want := sumTopups + sumAdjust - sumConsumption; sumBalances != want {
-			rep.Add(Diff{Kind: DiffInvariant, Ref: "all", Expected: want, Actual: sumBalances})
+			out = append(out, Diff{Kind: DiffInvariant, Ref: "all", Expected: want, Actual: sumBalances})
 		}
 	}
-	return rep, nil
+	return out
 }

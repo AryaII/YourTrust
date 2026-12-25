@@ -930,6 +930,9 @@ func TestNfrCons_ReconcileCatchesDrift_Integration(t *testing.T) {
 		return err
 	}
 	avail, income := ledger.UserAvailable, ledger.PlatformIncome()
+	arbs := []string{c.user(), c.user(), c.user()} // outside the reconciled users, like real arbitrators of this case
+	evidence := testenv.NewEvidence(t, c.pool, taker)
+	orphanTip, shopItem, shopOrder := ids.NewULID(), ids.NewULID(), ids.NewULID()
 	cases := []struct {
 		name   string
 		mutate func(tx pgx.Tx) error
@@ -979,6 +982,51 @@ func TestNfrCons_ReconcileCatchesDrift_Integration(t *testing.T) {
 		{"tip without a tips row", func(tx pgx.Tx) error {
 			return post(tx, "pay", ledger.BizTip, ledger.Leg{From: avail(poster), To: avail(taker), Amount: 7})
 		}, []string{ledger.DiffAvailable + " " + poster}},
+		{"tips row without its P-TIP", func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `INSERT INTO tips (id, evidence_id, from_user, amount, idem_key) VALUES ($1, $2, $3, 7, $4)`,
+				orphanTip, evidence, poster, ledger.TipIdem(poster, "k-"+orphanTip))
+			return err
+		}, []string{ledger.DiffTip + " " + orphanTip, ledger.DiffAvailable + " " + poster}},
+		{"shop order without its posting", func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `INSERT INTO shop_items (id, name, price) VALUES ($1, '测试商品', 5)`, shopItem); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO shop_orders (id, user_id, item_id, price, idem_key) VALUES ($1, $2, $3, 5, $4)`,
+				shopOrder, poster, shopItem, "shop-"+shopOrder)
+			return err
+		}, []string{ledger.DiffConsumption + " " + poster + ": expected 8, actual 3", ledger.DiffAvailable + " " + poster}},
+		{"paid order pointing at another txn", func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `UPDATE topup_orders SET txn_id = (SELECT id FROM ledger_txns WHERE ref_id = $2 LIMIT 1)
+				WHERE id = $1`, paid, completed)
+			return err
+		}, []string{ledger.DiffTopupOrderTxn + " " + paid}},
+		{"unbalanced txn, reconciled before the deferred trigger runs", func(tx pgx.Tx) error {
+			txn := ids.NewULID()
+			if _, err := tx.Exec(ctx, `INSERT INTO ledger_txns (id, biz_key, biz_type, ref_type, ref_id)
+				VALUES ($1, $2, 'drift', 'drift', $1)`, txn, "drift:"+txn+":x"); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO ledger_entries (id, txn_id, account_id, direction, amount, ref_type, ref_id)
+				SELECT $1, $2, id, 'credit', 1, 'drift', $2 FROM ledger_accounts
+				WHERE owner_type = 'user' AND owner_id = $3 AND kind = 'available'`, ids.NewULID(), txn, poster)
+			return err
+		}, []string{ledger.DiffTxnUnbalanced + " ", ledger.DiffEntries + " " + poster + ".available"}},
+		// The two M7 postings through the job's SQL (they have no constructor yet): P-COMPENSATE credits
+		// platform_income in a txn that debits only the poster, so exactly its platform part (1) counts as the
+		// poster's consumption (business: 3 fees, ledger: 3 + 1), not the 6 the hold paid out. P-MEDIATE moves between
+		// users and inside one: no consumption line. The open bounty's frozen 33 + 6 pays both.
+		{"P-COMPENSATE: only the platform part is consumption", func(tx pgx.Tx) error {
+			return post(tx, "compensate", ledger.BizBounty, ledger.Leg{From: ledger.UserFrozen(poster), To: avail(taker), Amount: 2},
+				ledger.Leg{From: ledger.UserFrozen(poster), To: avail(arbs[0]), Amount: 1},
+				ledger.Leg{From: ledger.UserFrozen(poster), To: avail(arbs[1]), Amount: 1},
+				ledger.Leg{From: ledger.UserFrozen(poster), To: avail(arbs[2]), Amount: 1},
+				ledger.Leg{From: ledger.UserFrozen(poster), To: income, Amount: 1})
+		}, []string{ledger.DiffConsumption + " " + poster + ": expected 3, actual 4", ledger.DiffFrozen + " " + poster,
+			ledger.DiffAvailable + " " + taker}},
+		{"P-MEDIATE: no consumption", func(tx pgx.Tx) error {
+			return post(tx, "mediate", ledger.BizBounty, ledger.Leg{From: ledger.UserFrozen(poster), To: avail(taker), Amount: 5},
+				ledger.Leg{From: ledger.UserFrozen(poster), To: avail(poster), Amount: 3})
+		}, []string{ledger.DiffFrozen + " " + poster, ledger.DiffAvailable + " " + poster, ledger.DiffAvailable + " " + taker}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -248,13 +248,13 @@ GROUP BY user_id
 ORDER BY user_id;
 
 -- name: ReconcileUnjudgedBounties :many
--- Ended bounties of a user (poster or taker) that went through arbitration: their money also moved by P-MEDIATE or
--- P-COMPENSATE (M7), which ReconcileUserSums does not model yet, so the reconciliation reports them instead of
--- guessing. Live arbitrating bounties are fine: reward and hold stay frozen.
+-- Completed bounties of a user (poster or taker) that went through arbitration (B14, B16): their money also moved by
+-- P-COMPENSATE or P-MEDIATE (M7), which ReconcileUserSums does not model yet, so the reconciliation reports them
+-- instead of guessing. B15 (refund + release) and live arbitrating bounties are modelled correctly already.
 SELECT b.id, b.hold_state FROM bounties b
 WHERE (sqlc.narg('user_ids')::bpchar[] IS NULL
        OR b.poster_id = ANY(sqlc.narg('user_ids')::bpchar[]) OR b.taker_id = ANY(sqlc.narg('user_ids')::bpchar[]))
-  AND b.status IN ('completed', 'refunded', 'cancelled')
+  AND b.status = 'completed'
   AND (b.hold_state = 'consumed'
        OR EXISTS (SELECT 1 FROM bounty_events e WHERE e.bounty_id = b.id AND e.to_status = 'arbitrating'))
 ORDER BY b.id;

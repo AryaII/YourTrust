@@ -114,14 +114,22 @@ it debits; a txn that credits it from anything else is a `income_source` diff, a
 | `consumption` | per user: ledger consumption (the rule above) = paid shop orders + `ext.Consumption` (bounty fees) |
 | `balance_available` | per user: paid top-ups + P-ADJUST net − consumption + tips received − tips sent (`tips` rows) + `ext.In` − `ext.Out` − `ext.Frozen` |
 | `balance_frozen` | per user: `ext.Frozen` (Σ reward + hold of bounties that have not ended) |
-| `topup_order` | a `paid` order has exactly one credit txn, the one it points to; other orders none |
+| `topup_order`, `topup_order_txn` | a `paid` order has exactly one credit txn; other orders none; the paid order's `txn_id` is that txn |
 | `tip` | every `tips` row has exactly one `P-TIP` txn |
 | `consumption_invariant` | every-user run only: Σ(available + frozen) = Σ top-ups + adjustments − Σ consumption |
 
-Not covered yet, by design: adjustments are read from the `P-ADJUST` entries because no adjustment records exist
-before FR-AD-7; tips received come from the ledger because the evidence author is module B's data; ended bounties that
-went through arbitration are reported (`bounty_unjudged`) until FR-AR-3/FR-AR-5 extend `bounty.UserSums`. The job does
-not freeze accounts (the schema has no account freeze); it raises the alert (an ERROR log line with `alert=true`).
+A shop order counts as consumption whether or not it has a txn: an order without its `P-SHOP` shows as a
+`consumption` diff. `ReconcileTopupOrders` and `ReconcileTips` aggregate `ledger_txns` by `ref_id` once and hash-join
+(the table has no `ref_id` index), so they stay linear. The drift test
+(`TestNfrCons_ReconcileCatchesDrift_Integration`, 15 cases) runs P-COMPENSATE and P-MEDIATE through this SQL: only the
+platform part of a compensation is consumption.
+
+Not covered yet, by design (CI-A-019): adjustments are read from the `P-ADJUST` entries because no adjustment records
+exist before FR-AD-7, and tips received come from the ledger because the evidence author is module B's data, so a tip
+credited to the wrong author or an adjustment without approval shows on no receiving side. Completed bounties that went
+through arbitration (B14, B16) are reported (`bounty_unjudged`) until FR-AR-3/FR-AR-5 add their amounts to
+`bounty.UserSums`. The job does not freeze accounts (the schema has no account freeze); it raises the alert (an ERROR
+log line with `alert=true`).
 
 Worker job `ledger-reconcile` (`cmd/worker/reconcile_job.go`): first run 5 minutes after start, then every 24 h. Clean →
 one INFO line (`checked_count`, `diff_count` 0); any diff → ERROR `alert=true` plus one line per diff (ids and amounts

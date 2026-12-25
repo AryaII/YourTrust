@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,6 +95,8 @@ func TestNfrCons_ReconcileTipShopAdjust_Integration(t *testing.T) {
 	assert.Zero(t, all.TotalBalanceSum)
 	assert.GreaterOrEqual(t, all.CheckedCount, 2)
 	for _, d := range all.Diffs {
-		assert.NotContains(t, []string{buyer, author}, d.Ref, "diff %s", d)
+		for _, u := range []string{buyer, author} {
+			assert.False(t, strings.HasPrefix(d.Ref, u), "diff about a user of this test: %s", d) // u, u.available, u.frozen
+		}
 	}
 }
