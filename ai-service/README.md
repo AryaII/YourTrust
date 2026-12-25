@@ -9,10 +9,11 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
 | `yt_ai/judge.py` | FR-PL-6 same-claim judge: prompt constants (`PROMPT_VERSION`), output check, budget, 24 h cache, single flight (below) |
 | `yt_ai/auth.py` | `X-Internal-Token` check (`AI_SERVICE_TOKEN`), constant-time compare, fails closed when unset |
 | `yt_ai/providers/` | `Provider` interface (`base.py`), `FakeProvider` (deterministic, tests), `QwenProvider` / `AnthropicProvider` stubs (no network) |
-| `yt_ai/engine.py` | task engine: dispatch, bounded pool, retry, commit watermark, DLQ, UUIDv5 event ids, duplicate cache (below) |
+| `yt_ai/engine.py` | task engine: dispatch, bounded pool, retry, commit watermark, DLQ, UUIDv5 event ids, duplicate record (below) |
+| `yt_ai/retry.py` | rule 3 of `events/README.md` (CI-A-017, NFR-MQ): `infrastructure_cause` (the closed list, the only place that decides), `Retry` (per-message state: outage waits, counted retries) |
 | `yt_ai/consumer.py` | `ai.tasks` input: `parse` (pure classifier, reasons are fixed categories) and the aiokafka consumer factory |
 | `yt_ai/publisher.py` | `Publisher` protocol, `KafkaPublisher` (acks=all, idempotent), `MemoryPublisher` (tests) |
-| `yt_ai/content.py` | `ContentSource` protocol (task text, CI-D-001), `PrecheckInput`, `PrecheckItem`, `EvidenceItem`, `UnconfiguredContentSource` (always an outage), fake |
+| `yt_ai/content.py` | `ContentSource` protocol (task text, CI-D-001), `PrecheckInput`, `PrecheckItem`, `EvidenceItem`, `UnconfiguredContentSource` (every read fails, counted: a config error), fake |
 | `yt_ai/content_http.py` | `HttpContentSource`: client of the Go server's internal API `api/internal.openapi.yaml` (below) |
 | `yt_ai/tasks/precheck.py` | FR-BT-5 pre-check handler: prompt constants (`PROMPT_VERSION`), output schema, request building (below) |
 | `yt_ai/tasks/summary.py` | FR-PL-3 summary handler: prompt constants (`PROMPT_VERSION`), 300-character limit, count note (below) |
@@ -27,26 +28,50 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
 
 ## Task engine (`ai.tasks` → `ai.results`)
 
+Retry and DLQ follow rule 3 of `events/README.md` (CI-A-017, NFR-MQ). Every step of a message (content read,
+model call, handler run, publish) is retried in place, with one `Retry` per message:
+
+- **Outage of a dependency** (`yt_ai.retry.infrastructure_cause`, a closed list: connection refused or reset, DNS
+  failure, timeout, broker shutting down or moving leadership, HTTP 502/503/504; from the model provider, the
+  content API or Kafka): not counted, retried without limit with `YT_AI_RETRY_DELAYS_S` (1 s, 5 s, 30 s, then every
+  30 s). The message stays uncommitted, so the partition waits; after the outage it catches up by itself and nothing
+  is dead-lettered. One WARN line `waiting on infrastructure` per minute per (topic, partition, dependency) with
+  group, topic, partition, dependency and cause; the per-try lines are DEBUG.
+- **Any other error** of a step counts: 3 retries per message (1 s, 5 s, 30 s), then the row below.
+- **Permanent**: to the DLQ at once.
+
 | Situation | Published on `ai.results` | Original to `ai.tasks.dlq` | Offset committed |
 |---|---|---|---|
 | handler result valid | `ai.precheck_completed` or `ai.summary_completed` | no | yes, after the broker ack |
-| model down or timed out after `YT_AI_RETRY_DELAYS_S` (E54, E57) | `ai.task_failed` `MODEL_UNAVAILABLE`, retryable | yes | yes |
+| model provider down (on the list), any length | nothing until it is back, then the result | no | only after the result |
+| model error that counts (bad key, 4xx, 500, not configured) after 3 retries (E54, E57) | `ai.task_failed` `MODEL_UNAVAILABLE`, retryable | yes, `x-attempts: 4` | yes |
 | daily budget used up (no model call) | `ai.task_failed` `BUDGET_EXHAUSTED`, retryable | no | yes |
-| content source down after the retries | `ai.task_failed` `INPUT_UNAVAILABLE`, retryable | yes | yes |
+| content API down (on the list), any length | nothing until it is back, then the result | no | only after the result |
+| content error that counts (400, 401, 500, bad 200, not configured) after 3 retries | `ai.task_failed` `INPUT_UNAVAILABLE`, retryable | yes | yes |
 | content changed (hashed snapshot gone) | `ai.task_failed` `INPUT_UNAVAILABLE`, not retryable | no | yes |
-| model output invalid after one repair call | `ai.task_failed` `INVALID_OUTPUT`, not retryable | no | yes |
+| model output invalid after one repair call (not an outage: no wait, no retry) | `ai.task_failed` `INVALID_OUTPUT`, not retryable | no | yes |
 | no handler (today: verify, screen) | `ai.task_failed` `UNSUPPORTED_TASK` | no | yes |
-| handler bug, or our own event fails the contract | `ai.task_failed` `INTERNAL` (the invalid event is never sent) | yes | yes |
-| message is not a valid task (empty, not JSON, schema, wrong type) | nothing | yes, at once, no retry | yes |
-| broker does not ack a publish, or the consumer cannot start | nothing more; the engine stops (`/readyz` 503) and `supervise` restarts it after 1, 5, then 30 s | no | no (redelivered) |
+| handler raises (a bug) 4 times | `ai.task_failed` `INTERNAL` | yes, `x-error: handler_error` | yes |
+| our own event fails the contract (permanent) | `ai.task_failed` `INTERNAL` (the invalid event is never sent) | yes, at once | yes |
+| message is not a valid task (empty, not JSON, schema, wrong type; permanent) | nothing | yes, at once, `x-attempts: 1` | yes |
+| Kafka down (on the list) when publishing | waits in place, then publishes once | no | only after the ack |
+| Kafka refuses a publish (counts, e.g. too large) after 3 retries | nothing | yes, `x-error: publish_failed` | yes, after the DLQ ack |
+| not even the dead letter is acknowledged, or the consumer cannot start | the engine stops (`/readyz` 503) and `supervise` restarts it after 1, 5, then 30 s | no | no (redelivered) |
+
+Because an outage of the model is now waited out, the E54 skip (B9b) after a long outage comes from the Go side's
+`bounty.precheck_timeout_minutes` scan, not from an `ai.task_failed` (CI-D-006).
 
 - **Watermark**: tasks run concurrently (`YT_AI_WORKERS`); per partition the commit is the lowest unfinished offset,
   so offset N+1 finishing first never commits past N-1. Shutdown stops fetching, waits up to 8 s, commits, closes.
-- **Idempotency**: `event_id` = UUIDv5(`<event_type>:<task_id>`); a duplicate delivery re-sends the cached final
-  result without a model call (cache: 10 000 tasks, in memory, lost on restart). Retryable failures are not cached,
+- **Idempotency**: `event_id` = UUIDv5(`<event_type>:<task_id>`). The broker acknowledged a final outcome before its
+  task id is recorded (10 000 tasks, in memory), so a duplicate delivery, also after `supervise` restarted the
+  consumer, makes no model call and publishes nothing again: one model call, one result. A process restart loses
+  the record; then a redelivered task calls the model once more and publishes the same `event_id`, which the Go
+  side dedupes on `processed_events` (a shared record needs Redis, CI-D-006). Retryable failures are not recorded,
   so `make dlq-replay TOPIC=<ns>.ai.tasks.dlq` gets a fresh attempt.
-- DLQ messages keep the original key and value bytes and add `x-error`, `x-attempts`, `x-original-topic`,
-  `x-original-partition`, `x-original-offset`. Logs carry ids, counts, tokens, latency and categories, never text.
+- DLQ messages keep the original key and value bytes and add `x-error`, `x-attempts` (runs that counted, including
+  the first), `x-original-topic`, `x-original-partition`, `x-original-offset`. Logs carry ids, counts, tokens,
+  latency and categories, never text.
 - Settings (placeholders, CI-D-001): `YT_AI_WORKERS`, `YT_AI_RETRY_DELAYS_S`, `YT_AI_CALL_TIMEOUT_S`,
   `YT_AI_PRECHECK_MAX_OUTPUT_TOKENS`, `YT_AI_SUMMARY_MAX_OUTPUT_TOKENS`, `YT_AI_ITEM_MAX_CHARS`,
   `YT_AI_INPUT_MAX_CHARS`, `YT_AI_DAILY_BUDGET_PRECHECK`, `YT_AI_DAILY_BUDGET_SUMMARY`, `YT_AI_CONTENT_BASE_URL`.
@@ -56,13 +81,14 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
 - `precheck_input` → `GET /internal/ai/precheck-input/{submission_id}`; `evidence` →
   `GET /internal/ai/evidence/{claim_id}?evidence_hash=…` (the hash from the task is echoed, never computed here).
 - Header `X-Internal-Token` = `AI_SERVICE_TOKEN`; base URL `YT_AI_CONTENT_BASE_URL` (default `http://server:8080`).
-  Both set → `HttpContentSource`; either empty → `UnconfiguredContentSource` (fail closed: every read is an outage).
+  Both set → `HttpContentSource`; either empty → `UnconfiguredContentSource` (fail closed: every read fails and counts).
 - 5 s total per request (send and body). Redirects are never followed (they would resend the token); proxies from
   the environment are ignored (`trust_env=False`). Body cap 1 MB.
-- 404, 409 → `ContentChanged` (`INPUT_UNAVAILABLE`, not retryable, no DLQ). 5xx, timeout, connection error →
-  `ContentUnavailable` (retried, then `INPUT_UNAVAILABLE` retryable + DLQ). Not named by the contract (CI-D-003):
-  400, 401, any other status, a redirect, and a 200 that is not JSON, too large, off-schema or about other ids →
-  `ContentUnavailable` too: a config or server bug, so the task can be replayed from the DLQ after the fix.
+- 404, 409 → `ContentChanged` (`INPUT_UNAVAILABLE`, not retryable, no DLQ). 502, 503, 504, timeout, connection
+  refused or reset, DNS → `ContentUnavailable` that is an outage (retried without limit, rule 3). 500 and other 5xx →
+  `ContentUnavailable` that counts (3 retries, then `INPUT_UNAVAILABLE` retryable + DLQ). Not named by the contract
+  (CI-D-003): 400, 401, any other status, a redirect, and a 200 that is not JSON, too large, off-schema or about other
+  ids → `ContentUnavailable` that counts too: a config or server bug, so the task can be replayed from the DLQ.
 - The response schemas in the code are copies of the contract; `tests/test_content_http.py` loads the YAML (with
   `tests/yaml_subset.py`, because PyYAML is not a dependency) and fails on drift. Its stub server follows the YAML
   and validates every answer it sends; no test needs the Go server.
@@ -157,7 +183,8 @@ messages of the integration tests in the same namespace.
   `NO_EVIDENCE_SUMMARY`, `model` = `""`, tokens 0; items that all have empty text → the same with `no_text_summary(n)`.
 - Caching "by (claim_id, evidence_hash)" (contract description of `ai.summary_requested`) is Go's: it decides
   whether to request a summary. ai-service dedupes only by `task_id` (in-process cache plus UUIDv5 `event_id`).
-- No HTTP route returns a summary (E58 is Go's 403); E57 (model down) → `MODEL_UNAVAILABLE` + DLQ like E54.
+- No HTTP route returns a summary (E58 is Go's 403); E57: a model outage is waited out (rule 3), a model error that
+  counts → `MODEL_UNAVAILABLE` + DLQ like E54.
 - Prompt change: bump `PROMPT_VERSION`, update the hashes in `tests/test_summary.py` and write a journal line.
 
 ## Same-claim judge (FR-PL-6, `POST /v1/judge-same-claim`, E15)

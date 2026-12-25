@@ -9,9 +9,12 @@ Answer mapping (the contract's client rules; the cases it does not name are docs
 
 - 200 that matches the response schema and echoes the requested ids: returned.
 - 404, 409: ContentChanged -> `INPUT_UNAVAILABLE`, not retryable, no DLQ.
-- 5xx, timeout, connection or protocol error: ContentUnavailable -> retried, then `INPUT_UNAVAILABLE` retryable + DLQ.
-- 400, 401, any other status, a redirect; a 200 that is not JSON, too large, off-schema or about other ids:
-  ContentUnavailable as above. It is a config or server bug, so the task is replayable from the DLQ after the fix.
+- 502, 503, 504, timeout, connection refused or reset, DNS failure: ContentUnavailable that is an outage
+  (`yt_ai.retry.infrastructure_cause`: the transport error is kept as `__context__`, the status as `status`):
+  retried without limit, the partition waits (events/README.md rule 3).
+- 500 and other 5xx, 400, 401, any other status, a redirect; a 200 that is not JSON, too large, off-schema or about
+  other ids: ContentUnavailable that counts: 3 retries, then `INPUT_UNAVAILABLE` retryable + DLQ. It is a config or
+  server bug, so the task is replayable from the DLQ after the fix.
 
 The response schemas below are copies of `components.schemas` of the contract (no YAML parser at run time; PyYAML
 is not a dependency). tests/test_content_http.py loads the YAML and fails if a copy drifts from the file.
@@ -32,6 +35,7 @@ import httpx
 from jsonschema import Draft202012Validator
 
 from .content import ContentChanged, ContentUnavailable, EvidenceItem, PrecheckInput, PrecheckItem
+from .retry import infrastructure_cause
 
 log = logging.getLogger(__name__)
 
@@ -108,6 +112,13 @@ def _ints(*values: Any) -> bool:
     return all(type(v) is int for v in values)
 
 
+def _log_failed(route: str, e: BaseException, **extra: Any) -> None:
+    """An outage is DEBUG here: while a task waits on it, the engine logs one WARN per minute (events/README.md
+    rule 3). Any other failure is a WARN on every try."""
+    cause = infrastructure_cause(e)
+    log.log(logging.DEBUG if cause else logging.WARNING, "content read failed", extra={"route": route, **extra})
+
+
 class HttpContentSource:
     """`ContentSource` over the internal API. The `httpx.AsyncClient` is injected and owned by the caller (the app
     closes it on shutdown); its own settings (redirects, base URL) are not trusted: every request is built here."""
@@ -173,7 +184,7 @@ class HttpContentSource:
             async with asyncio.timeout(self._timeout):
                 return await self._send(route, req)
         except TimeoutError:
-            log.warning("content read failed", extra={"route": route, "error_type": "timeout"})
+            _log_failed(route, TimeoutError(), error_type="timeout")
             raise ContentUnavailable(f"{route}: timeout") from None
 
     async def _send(self, route: str, req: httpx.Request) -> Any:
@@ -181,7 +192,7 @@ class HttpContentSource:
             # Never follow a redirect: it would resend the token to wherever the Location points.
             resp = await self._client.send(req, stream=True, follow_redirects=False)
         except httpx.HTTPError as e:
-            log.warning("content read failed", extra={"route": route, "error_type": type(e).__name__})
+            _log_failed(route, e, error_type=type(e).__name__)
             raise ContentUnavailable(f"{route}: transport error {type(e).__name__}") from None
         try:
             status = resp.status_code
@@ -189,15 +200,16 @@ class HttpContentSource:
                 log.info("content gone", extra={"route": route, "status": status})
                 raise ContentChanged(f"{route}: http {status}")
             if status != 200:
-                log.warning("content read failed", extra={"route": route, "status": status})
-                raise ContentUnavailable(f"{route}: http {status}")
+                err = ContentUnavailable(f"{route}: http {status}", status=status)
+                _log_failed(route, err, status=status)
+                raise err
             raw = bytearray()
             async for chunk in resp.aiter_bytes():
                 raw.extend(chunk)
                 if len(raw) > self._max_body:
                     raise self._bad(route, "too_large")
         except httpx.HTTPError as e:
-            log.warning("content read failed", extra={"route": route, "error_type": type(e).__name__})
+            _log_failed(route, e, error_type=type(e).__name__)
             raise ContentUnavailable(f"{route}: transport error {type(e).__name__}") from None
         finally:
             await resp.aclose()

@@ -1,8 +1,9 @@
 """Deterministic provider for tests and local development: no network, same input -> same output.
 
 Besides `canned` outputs it takes an ordered `script`, one step per call: `Reply` (any dict, including `{}`, wrong
-types and extra keys, with chosen token counts), `Fail` (raises ProviderError) and `Wait` (blocks on an event, then
-runs its next step). When the script is used up, calls fall back to the canned/digest behaviour.
+types and extra keys, with chosen token counts), `Fail` (raises ProviderError: an outage or an error that counts)
+and `Wait` (blocks on an event, then runs its next step). When the script is used up, calls fall back to the
+canned/digest behaviour.
 How a real provider maps model text that is not JSON to `output` is decided when real providers are written.
 """
 
@@ -29,7 +30,12 @@ class Reply:
 
 @dataclass(frozen=True)
 class Fail:
+    """Raises ProviderError. Plain = an error that counts (for example a rejected key); with `status` 502/503/504 or a
+    `cause` such as ConnectionRefusedError it is an outage (`yt_ai.retry.infrastructure_cause`)."""
+
     message: str = "fake provider failure"
+    status: int | None = None
+    cause: type[BaseException] | None = None
 
 
 @dataclass(frozen=True)
@@ -72,7 +78,7 @@ class FakeProvider(Provider):
             await step.gate.wait()
             step = step.then
         if isinstance(step, Fail):
-            raise ProviderError(step.message)
+            raise ProviderError(step.message, status=step.status) from (step.cause() if step.cause else None)
         if isinstance(step, Reply):
             raw = json.dumps(step.output, sort_keys=True, ensure_ascii=False)
             return CompletionResult(

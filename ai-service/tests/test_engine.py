@@ -93,9 +93,8 @@ def test_fr_bt_5_duplicate_delivery_one_model_call_same_event_id(validator: Even
     rig.kafka.feed(Msg(raw(precheck_task(1)), 0))
     run(run_until(rig, lambda: len(rig.pub.sent) == 1))
     rig.kafka.feed(Msg(raw(precheck_task(1)), 1))
-    run(run_until(rig, lambda: len(rig.pub.sent) == 2))
-    a, b = rig.pub.on(RESULTS)
-    assert a == b  # same bytes, so the same event_id: the Go side dedupes on processed_events
+    run(run_until(rig, lambda: rig.kafka.committed() == 2))
+    assert len(rig.pub.on(RESULTS)) == 1  # the duplicate publishes nothing: the result was acknowledged before
     assert len(rig.provider.calls) == 1
     assert rig.engine.counts["duplicate"] == 1
     assert rig.kafka.committed() == 2
@@ -113,11 +112,10 @@ def test_fr_bt_5_concurrent_duplicates_one_model_call() -> None:
             await asyncio.sleep(0.01)  # the duplicate is waiting on the first by now
             gate.set()
 
-        await asyncio.gather(run_until(rig, lambda: len(rig.pub.sent) == 2), release())
+        await asyncio.gather(run_until(rig, lambda: rig.kafka.committed() == 2), release())
 
     run(go())
-    a, b = rig.pub.on(RESULTS)
-    assert a == b and len(rig.provider.calls) == 1
+    assert len(rig.pub.on(RESULTS)) == 1 and len(rig.provider.calls) == 1
     assert rig.kafka.committed() == 2
 
 
@@ -256,18 +254,20 @@ def test_fr_bt_5_e54_replayed_dlq_message_is_processed_again() -> None:
     assert len(rig.provider.calls) == 5
 
 
-def test_fr_bt_5_e54_model_timeout_counts_as_unavailable() -> None:
+def test_nfr_mq_model_timeout_is_an_outage_not_counted() -> None:
+    """A model call that times out is on the infrastructure list (rule 3, CI-A-017): waited out, never counted, so
+    the task ends with the result, not with MODEL_UNAVAILABLE (that E54 path is left to errors that count)."""
     never = asyncio.Event()
     rig = make_rig(
-        provider=FakeProvider(script=[Wait(never), Wait(never)]),
+        provider=FakeProvider(script=[Wait(never)] * 5 + [Reply(PASS)]),
         call_grace_s=0.0,
         call_timeout_s=0.01,
         retry_delays_s=[1.0],
     )
     rig.kafka.feed(Msg(raw(precheck_task(1)), 0))
-    run(run_until(rig, lambda: len(rig.pub.sent) == 2))
-    assert failed(rig)[0]["payload"]["error_code"] == "MODEL_UNAVAILABLE"
-    assert len(rig.provider.calls) == 2 and rig.sleep.delays == [1.0]
+    run(run_until(rig, lambda: len(rig.pub.sent) == 1))
+    assert rig.results()[0]["event_type"] == "ai.precheck_completed"
+    assert len(rig.provider.calls) == 6 and rig.sleep.delays == [1.0] * 5 and rig.dlq() == []
 
 
 def test_fr_bt_5_transient_failure_then_success() -> None:
@@ -380,7 +380,7 @@ def test_fr_bt_5_invalid_message_goes_to_dlq_without_retry(domain_examples: dict
         b"schema",
         b"wrong_topic",
     ]
-    assert all(dict(m.headers)["x-attempts"] == b"0" for m in rig.dlq())
+    assert all(dict(m.headers)["x-attempts"] == b"1" for m in rig.dlq())  # permanent: one run, no retry
     assert rig.provider.calls == [] and rig.sleep.delays == []
     assert rig.kafka.committed() == len(garbage)
 
@@ -498,8 +498,24 @@ def test_fr_bt_5_shutdown_cancels_after_drain_timeout_without_commit() -> None:
     assert rig.kafka.stopped and rig.pub.stopped
 
 
-def test_fr_bt_5_publish_failure_stops_engine_without_commit() -> None:
+def test_nfr_mq_publish_error_that_counts_dead_letters_the_original() -> None:
+    """The broker refuses the result (not an outage, e.g. too large): 3 counted retries, then the original goes to
+    the DLQ with x-error and x-attempts, and only after that ack is the offset committed."""
     rig = make_rig(pub=MemoryPublisher(fail_on=frozenset({RESULTS})))
+    msg = Msg(raw(precheck_task(1)), 0)
+    rig.kafka.feed(msg)
+    run(run_until(rig, lambda: rig.kafka.committed() == 1))
+    assert rig.pub.on(RESULTS) == [] and rig.pub.attempts == 5  # 4 tries of the result, 1 dead letter
+    [dead] = rig.dlq()
+    assert (dead.key, dead.value) == (msg.key, msg.value)
+    h = dict(dead.headers)
+    assert (h["x-error"], h["x-attempts"]) == (b"publish_failed", b"4")
+    assert rig.sleep.delays == [1.0, 5.0, 30.0] and len(rig.provider.calls) == 1
+
+
+def test_fr_bt_5_publish_failure_stops_engine_without_commit() -> None:
+    """Neither the result nor the dead letter is acknowledged (errors that count): stop, commit nothing."""
+    rig = make_rig(pub=MemoryPublisher(fail_on=frozenset({RESULTS, DLQ})))
     rig.kafka.feed(Msg(raw(precheck_task(1)), 0), Msg(raw(precheck_task(2)), 1))
 
     async def go() -> None:
@@ -537,7 +553,7 @@ def test_fr_bt_5_task_failed_examples_shape(domain_examples: dict[str, Any], val
 
 # ── review follow-ups: supervision, budgets, shared outcome ──────────────────────────────────────────────────────
 def test_fr_bt_5_supervisor_restarts_engine_after_publish_failure() -> None:
-    pub = MemoryPublisher(fail_on=frozenset({RESULTS}))
+    pub = MemoryPublisher(fail_on=frozenset({RESULTS, DLQ}))
     rig = make_rig(pub=pub)
     rig.kafka.feed(Msg(raw(precheck_task(1)), 0))
 
@@ -582,8 +598,8 @@ def test_fr_bt_5_handler_without_budget_is_rejected_at_startup() -> None:
 
 
 def test_fr_bt_5_waiting_duplicate_reuses_retryable_failure() -> None:
-    """A duplicate that waited for a run ending in MODEL_UNAVAILABLE reuses that outcome: no second retry cycle and
-    no second DLQ message (the result event is sent again with the same event_id)."""
+    """A duplicate that waited for a run ending in MODEL_UNAVAILABLE reuses that outcome: no second retry cycle, no
+    second DLQ message and no second failure event."""
     gate = asyncio.Event()
     rig = make_rig(provider=FakeProvider(script=[Wait(gate, Fail()), Fail(), Fail(), Fail()]))
     rig.kafka.feed(Msg(raw(precheck_task(1)), 0), Msg(raw(precheck_task(1)), 1))
@@ -594,10 +610,10 @@ def test_fr_bt_5_waiting_duplicate_reuses_retryable_failure() -> None:
             await asyncio.sleep(0.01)
             gate.set()
 
-        await asyncio.gather(run_until(rig, lambda: len(rig.pub.sent) == 3), release())
+        await asyncio.gather(run_until(rig, lambda: rig.kafka.committed() == 2), release())
 
     run(go())
     assert len(rig.provider.calls) == 4 and len(rig.dlq()) == 1
-    a, b = rig.pub.on(RESULTS)
-    assert a == b and json.loads(a.value or b"")["payload"]["error_code"] == "MODEL_UNAVAILABLE"
+    [a] = rig.pub.on(RESULTS)
+    assert json.loads(a.value or b"")["payload"]["error_code"] == "MODEL_UNAVAILABLE"
     assert rig.kafka.committed() == 2

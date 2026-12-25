@@ -253,11 +253,11 @@ def test_fr_bt_5_invalid_output_is_final_duplicate_makes_no_call() -> None:
     rig.kafka.feed(Msg(raw(t), offset=0))
     run(run_until(rig, lambda: len(rig.results()) == 1))
     rig.kafka.feed(Msg(raw(t), offset=1))
-    run(run_until(rig, lambda: len(rig.results()) == 2))
+    run(run_until(rig, lambda: rig.kafka.committed() == 2))
 
-    assert len(provider.calls) == 2
-    a, b = rig.results()
-    assert a == b
+    assert len(provider.calls) == 2  # the first call and its one repair call, none for the duplicate
+    (ev,) = rig.results()  # the outcome is published once (NFR-MQ: one result per task)
+    assert ev["payload"]["error_code"] == "INVALID_OUTPUT"
 
 
 def test_fr_bt_5_repair_call_blocked_by_budget_is_budget_exhausted() -> None:
