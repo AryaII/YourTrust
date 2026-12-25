@@ -68,8 +68,16 @@ sign-out or an account switch is dropped. The length is counted in characters (c
    A 403 shows nothing (E58). A marker `[n]` whose evidence item is among the 3 shown is a link that scrolls to it,
    focuses it and marks it for 2 seconds; the item carries the same number; other markers stay plain text.
 3. 「事实证据」: 3 items, newest first, plain text, 「查看原文」 for http(s) sources only.
-4. 「提交证据」 and 「打开说法页」 open the claim page; 「发起悬赏核实」 opens the website's bounty form for this claim.
-   A signed-in user gets the first and the last only when `allowed_actions` has `add_evidence` / `create_bounty`.
+4. 「提交证据」 is a small form in the card (CI-C-009 (4) option (b), `src/sidepanel/EvidenceForm.tsx`): 支持 / 反驳,
+   one sentence (1 to 1000 characters), a source link (http or https, at most 2048, checked for its form only: E31,
+   E32), then `createEvidence` without materials; the line under it sends the reader to the claim page for pictures
+   and files. A guest gets the login prompt first (trigger `evidence`) and nothing is sent; the typed text stays. One
+   `Idempotency-Key` per request body until it succeeds; one request at a time; an answer after a sign-out, an
+   account switch or for another claim is dropped. On success: 「已提交证据」, the form empties, and the card reads its
+   evidence again (keeping the old items on screen until the answer). Server errors (for example `CLAIM_FOLDED`,
+   E34) show the server's message and keep the text.
+5. 「打开说法页」 opens the claim page; 「发起悬赏核实」 opens the website's bounty form for this claim.
+   A signed-in user gets the form and 「发起悬赏核实」 only when `allowed_actions` has `add_evidence` / `create_bounty`.
 
 No vote count, no like count and no percentage anywhere in the panel, before or after a vote (FR-PL-2).
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Empty, Spin, Tag, Typography, theme } from 'antd';
 import { errorText, type Api, type UiError } from '../api/http';
 import type { Evidence } from '../api/types';
@@ -14,12 +14,17 @@ export type EvidenceState =
   | { kind: 'error'; error: UiError }
   | { kind: 'ok'; items: Evidence[] };
 
-/** The 3 newest active evidence items of a claim (FR-PL-2). */
-export function useEvidence(api: Api, claimId: string): EvidenceState {
+/**
+ * The 3 newest active evidence items of a claim (FR-PL-2). A new `generation` reads them again (after the panel's
+ * evidence form sent one) and keeps the items on screen until the answer arrives; a new claim starts from loading.
+ */
+export function useEvidence(api: Api, claimId: string, generation = 0): EvidenceState {
   const [state, setState] = useState<EvidenceState>({ kind: 'loading' });
+  const shownFor = useRef<string | null>(null);
   useEffect(() => {
     let live = true;
-    setState({ kind: 'loading' });
+    if (shownFor.current !== claimId) setState({ kind: 'loading' });
+    shownFor.current = claimId;
     void api
       .GET('/api/v1/claims/{claim_id}/evidences', {
         path: { claim_id: claimId },
@@ -37,7 +42,7 @@ export function useEvidence(api: Api, claimId: string): EvidenceState {
     return () => {
       live = false;
     };
-  }, [api, claimId]);
+  }, [api, claimId, generation]);
   return state;
 }
 
