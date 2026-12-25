@@ -1,24 +1,25 @@
 import { useEffect, useState } from 'react';
-import { Alert, Empty, List, Spin, Tag, Typography } from 'antd';
+import { Alert, Empty, Spin, Tag, Typography, theme } from 'antd';
 import { errorText, type Api, type UiError } from '../api/http';
 import type { Evidence } from '../api/types';
 import { webUrl } from '../shared/config';
 import { STANCE_LABEL, isHttpUrl } from './labels';
+import { evidenceAnchor } from './summaryRefs';
 
 /** 13.1 事实证据: 3 items per claim, newest first; fewer shows what there is; none shows 「暂无证据」 and an entry. */
 export const EVIDENCE_SHOWN = 3;
 
-type State = { kind: 'loading' } | { kind: 'error'; error: UiError } | { kind: 'ok'; items: Evidence[] };
+export type EvidenceState =
+  | { kind: 'loading' }
+  | { kind: 'error'; error: UiError }
+  | { kind: 'ok'; items: Evidence[] };
 
-/**
- * The evidence of one claim (FR-PL-2). Only evidence: no vote count, no percentage, no AI summary. Text from users
- * is rendered as plain text.
- */
-export function EvidenceList({ api, claimId }: { api: Api; claimId: string }) {
-  const [state, setState] = useState<State>({ kind: 'loading' });
-
+/** The 3 newest active evidence items of a claim (FR-PL-2). */
+export function useEvidence(api: Api, claimId: string): EvidenceState {
+  const [state, setState] = useState<EvidenceState>({ kind: 'loading' });
   useEffect(() => {
     let live = true;
+    setState({ kind: 'loading' });
     void api
       .GET('/api/v1/claims/{claim_id}/evidences', {
         path: { claim_id: claimId },
@@ -37,7 +38,26 @@ export function EvidenceList({ api, claimId }: { api: Api; claimId: string }) {
       live = false;
     };
   }, [api, claimId]);
+  return state;
+}
 
+/**
+ * 「事实证据」 of one claim (FR-PL-2, prototype `Main.dc.html`): author, stance, the text and 「查看原文」. Only
+ * evidence: no vote count, no percentage. An item the AI summary cites carries the same numbers as its markers
+ * (`numbers`, CI-C-008 (9)); `marked` is the item a marker was just clicked for. Text from users is plain text.
+ */
+export function EvidenceList({
+  claimId,
+  state,
+  numbers,
+  marked,
+}: {
+  claimId: string;
+  state: EvidenceState;
+  numbers: Map<string, number[]>;
+  marked: string | null;
+}) {
+  const { token } = theme.useToken();
   if (state.kind === 'loading') return <Spin size="small" />;
   if (state.kind === 'error') return <Alert type="warning" showIcon message={errorText(state.error)} />;
   if (state.items.length === 0) {
@@ -50,25 +70,51 @@ export function EvidenceList({ api, claimId }: { api: Api; claimId: string }) {
     );
   }
   return (
-    <List
-      size="small"
-      dataSource={state.items}
-      renderItem={(e) => (
-        <List.Item key={e.id} data-testid="evidence-item">
-          <div style={{ width: '100%' }}>
-            <Tag color={e.stance === 'support' ? 'green' : 'red'}>{STANCE_LABEL[e.stance]}</Tag>
-            <Typography.Text type="secondary">{e.author.nickname}</Typography.Text>
-            <Typography.Paragraph style={{ margin: '4px 0 0' }} ellipsis={{ rows: 3 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {state.items.map((e) => {
+        const ns = numbers.get(e.id) ?? [];
+        return (
+          <div
+            key={e.id}
+            id={evidenceAnchor(e.id)}
+            tabIndex={-1}
+            data-testid="evidence-item"
+            data-marked={marked === e.id ? 'true' : undefined}
+            style={{
+              borderRadius: 6,
+              padding: marked === e.id ? 4 : 0,
+              outline: 'none',
+              background: marked === e.id ? token.colorPrimaryBg : undefined,
+              transition: 'background 0.3s',
+            }}
+          >
+            <div>
+              {ns.length > 0 && (
+                <Typography.Text strong data-testid="evidence-number">
+                  {ns.map((n) => `[${n}]`).join('')}{' '}
+                </Typography.Text>
+              )}
+              <Typography.Text strong>{e.author.nickname}</Typography.Text>
+              <Tag style={{ marginLeft: 8 }} color={e.stance === 'support' ? 'green' : 'red'}>
+                {STANCE_LABEL[e.stance]}
+              </Tag>
+            </div>
+            <Typography.Paragraph style={{ margin: '2px 0 0' }} ellipsis={{ rows: 3 }}>
               {e.body}
             </Typography.Paragraph>
             {isHttpUrl(e.source_url) && (
-              <Typography.Link href={e.source_url} target="_blank" rel="noreferrer nofollow" ellipsis>
-                {e.source_url}
+              <Typography.Link
+                href={e.source_url}
+                target="_blank"
+                rel="noreferrer nofollow"
+                title={e.source_url}
+              >
+                查看原文
               </Typography.Link>
             )}
           </div>
-        </List.Item>
-      )}
-    />
+        );
+      })}
+    </div>
   );
 }

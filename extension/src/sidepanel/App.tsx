@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, Button, ConfigProvider, Empty, Space, Spin, Typography } from 'antd';
+import { Alert, Button, ConfigProvider, Space, Spin, Typography } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
+import { errorText, type UiError } from '../api/http';
 import type { LookupCandidate, LookupResponse } from '../api/types';
+import type { SessionState } from '../auth/session';
 import { getAnonId, onAnonIdReplaced, resetAnonId, type LoginTrigger } from '../lib/telemetry';
 import {
   LOOKUP_TIMEOUT_MS,
@@ -17,8 +19,8 @@ import {
 } from '../lookup/lookup';
 import { isSkipped, type PrivacySettings } from '../settings/privacy';
 import { theme } from '../shared/theme';
-import { webUrl } from '../shared/config';
-import { ClaimList, type BindState } from './ClaimList';
+import { CandidateList, MatchedList, type BindState } from './ClaimList';
+import { CreateClaimForm } from './CreateClaimForm';
 import { SkippedPageError, UnsupportedPageError, type PanelDeps } from './deps';
 import { LoginDialog } from './LoginDialog';
 import { SettingsDrawer } from './SettingsDrawer';
@@ -26,12 +28,19 @@ import { SettingsDrawer } from './SettingsDrawer';
 /** 13.1: exact hits show at most 3 claims, the first one open. */
 export const EXACT_SHOWN = 3;
 
-export const MSG_SKIPPED = '当前网站在不查询名单中，未读取页面，也未发起查询'; // E11
+/** E11, the title of the prototype's 未查询 state. */
+export const MSG_SKIPPED = '这个网站在你的不查询名单里';
 const BIND_BLOCKED = {
   too_long: '网址过长，无法关联', // E24
   setting: '已关闭完整网址查询，无法关联', // E12
   skipped: '当前网站在不查询名单中，无法关联', // E11
 } as const;
+/** The same reasons, for the source line of the create form. */
+const SOURCE_WITHHELD: Record<keyof typeof BIND_BLOCKED, string> = {
+  too_long: '网址过长',
+  setting: '已关闭完整网址查询',
+  skipped: '当前网站在不查询名单中',
+};
 
 type Phase =
   | { kind: 'reading' }
@@ -60,6 +69,7 @@ export default function App({ deps }: { deps: PanelDeps }) {
   const [binds, setBinds] = useState<Record<string, BindState>>({});
   const [login, setLogin] = useState<{ open: boolean; prompted: boolean }>({ open: false, prompted: false });
   const [anonShort, setAnonShort] = useState('');
+  const [unskipError, setUnskipError] = useState<UiError | null>(null);
   const started = useRef(false);
   const opened = useRef(false);
 
@@ -83,14 +93,17 @@ export default function App({ deps }: { deps: PanelDeps }) {
       return;
     }
     let tab;
+    let skippedHost: string | null = null;
     try {
       tab = await deps.read((url) => {
         const ph = pageHost(url);
-        return ph !== null && isSkipped(ph.host, privacy.skip_domains);
+        const skip = ph !== null && isSkipped(ph.host, privacy.skip_domains);
+        if (skip) skippedHost = ph.host; // the tab's address only, to name the entry; the page is not read
+        return skip;
       });
     } catch (e) {
       if (e instanceof SkippedPageError) {
-        setPhase({ kind: 'skipped', host: null }); // E11: not read, no request, no lookup event
+        setPhase({ kind: 'skipped', host: skippedHost }); // E11: not read, no request, no lookup event
         return;
       }
       setPhase({ kind: e instanceof UnsupportedPageError ? 'unsupported' : 'readError' });
@@ -214,17 +227,18 @@ export default function App({ deps }: { deps: PanelDeps }) {
     });
   }
 
-  async function startClaim() {
-    if (phase.kind !== 'done') return;
-    // Wait only while the session is still being restored: an await before window.open can lose the click's user
-    // gesture and the new tab would be blocked.
-    if (session.getState().status === 'loading') await session.init();
-    if (session.getState().status !== 'user') {
-      prompt('create_claim');
-      return;
-    }
-    // E12: with full-URL lookup off the website form gets the title only, not the address
-    window.open(webUrl.createClaim(phase.title, bindUrl), '_blank', 'noopener');
+  /** For the create form: a signed-in user goes on; a guest gets the login prompt (E14 / FR-AC-8). */
+  async function ensureUser(): Promise<boolean> {
+    await session.init();
+    if (session.getState().status === 'user') return true;
+    prompt('create_claim');
+    return false;
+  }
+
+  /** The page address the create form may attach now (the settings are read again at the click). */
+  function sourceAtClick(): string | null {
+    if (phase.kind !== 'done' || bindBlocked(phase, deps.settings.getState())) return null;
+    return phase.bindUrl;
   }
 
   async function clearRecords() {
@@ -232,84 +246,107 @@ export default function App({ deps }: { deps: PanelDeps }) {
     if (session.getState().status === 'guest') setAnonShort((await getAnonId(deps.local)).slice(0, 6));
   }
 
-  const startEntry =
+  /** 「移出名单并查询」: removes every entry that covers this site (itself or a parent domain), then looks up. */
+  async function unskip(host: string): Promise<void> {
+    setUnskipError(null);
+    const list = deps.settings.getState().skip_domains;
+    const e = await deps.settings.update({ skip_domains: list.filter((d) => !isSkipped(host, [d])) });
+    if (e) {
+      setUnskipError(e);
+      return;
+    }
+    await run();
+  }
+
+  const createForm = (heading: string) =>
     phase.kind === 'done' && phase.data.can_create ? (
-      <Button onClick={() => void startClaim()}>发起核实</Button>
+      <CreateClaimForm
+        key={phase.key}
+        api={api}
+        heading={heading}
+        initialTitle={phase.title}
+        sourceUrl={bindUrl}
+        sourceNote={blocked ? SOURCE_WITHHELD[blocked] : null}
+        sourceAtClick={sourceAtClick}
+        ensureUser={ensureUser}
+        userId={auth.status === 'user' ? auth.user.id : null}
+        onCreated={() => {
+          // The reused result is no longer true: the page may now be bound to the new claim.
+          if (phase.kind === 'done') void forgetLookup(deps.cache, phase.tabId);
+        }}
+      />
     ) : null;
 
   return (
     <ConfigProvider theme={theme} locale={zhCN}>
-      <div style={{ padding: 16 }}>
-        <Space style={{ width: '100%', justifyContent: 'space-between' }} align="center">
-          <Typography.Title level={4} style={{ margin: 0 }}>
-            有据 YourTrust
-          </Typography.Title>
+      <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <Typography.Text strong style={{ fontSize: 16 }}>
+            有据
+          </Typography.Text>
           <Space size={4}>
-            <Button size="small" type="link" onClick={() => setSettingsOpen(true)}>
-              设置
-            </Button>
             {auth.status === 'user' ? (
-              <Space size={4}>
+              <>
                 <Typography.Text>{auth.user.nickname}</Typography.Text>
                 <Button size="small" type="link" onClick={() => void session.logout()}>
                   退出
                 </Button>
-              </Space>
+              </>
             ) : auth.status === 'guest' ? (
-              <Space size={4}>
+              <>
                 {anonShort && <Typography.Text type="secondary">访客 {anonShort}</Typography.Text>}
                 <Button size="small" type="link" onClick={() => prompt('profile')}>
                   登录
                 </Button>
-              </Space>
+              </>
             ) : null}
+            <Button onClick={() => setSettingsOpen(true)}>设置</Button>
           </Space>
-        </Space>
-
-        <div style={{ marginTop: 12 }}>
-          {(phase.kind === 'reading' || phase.kind === 'loading') && (
-            <Spin tip="正在查询…">
-              <div style={{ height: 48 }} />
-            </Spin>
-          )}
-          {phase.kind === 'unsupported' && <Alert type="info" showIcon message={MSG_UNSUPPORTED} />}
-          {phase.kind === 'skipped' && (
-            <Alert
-              type="info"
-              showIcon
-              message={MSG_SKIPPED}
-              action={
-                <Button size="small" onClick={() => setSettingsOpen(true)}>
-                  打开设置
-                </Button>
-              }
-            />
-          )}
-          {phase.kind === 'readError' && (
-            <Alert
-              type="warning"
-              showIcon
-              message="无法读取当前页面，请点击浏览器工具栏中的「有据」图标后重试"
-            />
-          )}
-          {phase.kind === 'error' && <Alert type="warning" showIcon message={MSG_UNAVAILABLE} />}
-          {phase.kind === 'done' && (
-            <Result
-              phase={phase}
-              deps={deps}
-              binds={binds}
-              bindBlocked={blocked}
-              onBind={(c) => void bind(c)}
-              startEntry={startEntry}
-              voting={{ auth, onLoginPrompt: () => prompt('vote') }}
-            />
-          )}
         </div>
 
+        {(phase.kind === 'reading' || phase.kind === 'loading') && (
+          <Spin tip="正在查询…">
+            <div style={{ height: 48 }} />
+          </Spin>
+        )}
+        {phase.kind === 'unsupported' && <Alert type="info" showIcon message={MSG_UNSUPPORTED} />}
+        {phase.kind === 'skipped' && (
+          <Skipped
+            key={phase.host ?? ''}
+            host={phase.host}
+            list={privacy.skip_domains}
+            error={unskipError}
+            onUnskip={unskip}
+            onOpenSettings={() => setSettingsOpen(true)}
+          />
+        )}
+        {phase.kind === 'readError' && (
+          <Alert
+            type="warning"
+            showIcon
+            message="无法读取当前页面，请点击浏览器工具栏中的「有据」图标后重试"
+          />
+        )}
+        {phase.kind === 'error' && <Alert type="warning" showIcon message={MSG_UNAVAILABLE} />}
+        {phase.kind === 'done' && (
+          <Result
+            phase={phase}
+            deps={deps}
+            auth={auth}
+            binds={binds}
+            bindBlocked={blocked ? BIND_BLOCKED[blocked] : null}
+            onBind={(c) => void bind(c)}
+            onVoteLogin={() => prompt('vote')}
+            createForm={createForm}
+          />
+        )}
+
         {phase.kind !== 'reading' && phase.kind !== 'loading' && phase.kind !== 'unsupported' && (
-          <Button style={{ marginTop: 12 }} size="small" onClick={() => void run()}>
-            重新查询
-          </Button>
+          <div>
+            <Button size="small" onClick={() => void run()}>
+              重新查询
+            </Button>
+          </div>
         )}
       </div>
       <LoginDialog
@@ -330,81 +367,137 @@ export default function App({ deps }: { deps: PanelDeps }) {
   );
 }
 
+const TITLE = { fontSize: 18, fontWeight: 700 } as const;
+const COLUMN = { display: 'flex', flexDirection: 'column' } as const;
+
+/**
+ * E11 (prototype 未查询): the site is on the skip list, so the page was not read and nothing was asked. Names the
+ * entry that covers the site and offers 「移出名单并查询」 and 「打开隐私设置」.
+ */
+function Skipped({
+  host,
+  list,
+  error,
+  onUnskip,
+  onOpenSettings,
+}: {
+  host: string | null;
+  list: readonly string[];
+  error: UiError | null;
+  onUnskip: (host: string) => Promise<void>;
+  onOpenSettings: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  // Every entry that covers this site: 「移出名单并查询」 removes all of them, so all are named.
+  const entries = host === null ? [] : list.filter((d) => isSkipped(host, [d]));
+  return (
+    <div data-testid="skipped" style={{ ...COLUMN, gap: 12 }}>
+      <Typography.Text style={TITLE}>{MSG_SKIPPED}</Typography.Text>
+      <Typography.Text>
+        {entries.length > 0 ? `你把 ${entries.join('、')} 加入了不查询名单，` : ''}
+        所以没有读取这个页面，也没有查询。
+      </Typography.Text>
+      {host !== null && entries.length > 0 && (
+        <Button
+          type="primary"
+          size="large"
+          loading={busy}
+          onClick={() => {
+            setBusy(true);
+            void onUnskip(host).finally(() => setBusy(false));
+          }}
+        >
+          移出名单并查询
+        </Button>
+      )}
+      <Button size="large" onClick={onOpenSettings}>
+        打开隐私设置
+      </Button>
+      {error && <Alert type="error" showIcon message={errorText(error)} />}
+    </div>
+  );
+}
+
 function Result({
   phase,
   deps,
+  auth,
   binds,
   bindBlocked,
   onBind,
-  startEntry,
-  voting,
+  onVoteLogin,
+  createForm,
 }: {
   phase: Extract<Phase, { kind: 'done' }>;
   deps: PanelDeps;
+  auth: SessionState;
   binds: Record<string, BindState>;
   bindBlocked: string | null;
   onBind: (c: LookupCandidate) => void;
-  startEntry: React.ReactNode;
-  /** Offered on the claims bound to this page (prototype: 已匹配), not on the candidates. */
-  voting: React.ComponentProps<typeof ClaimList>['voting'];
+  onVoteLogin: () => void;
+  createForm: (heading: string) => React.ReactNode;
 }) {
   const { data } = phase;
+  const invite = data.can_create ? '如果页面里的说法可以查证，可以由你发起核实。' : null;
   switch (data.result_type) {
     case 'unverifiable': // E56: no entry to start a verification
       return (
-        <Alert
-          type="info"
-          showIcon
-          message="暂不核实"
-          description="该页面属于暂不核实的内容（如商品广告）。"
-        />
+        <div data-testid="unverifiable" style={{ ...COLUMN, gap: 4 }}>
+          <Typography.Text style={TITLE}>这个页面暂不核实</Typography.Text>
+          <Typography.Text>该页面属于暂不核实的内容（如商品广告）。</Typography.Text>
+        </div>
       );
     case 'none':
-      return <Empty description="暂无说法">{startEntry}</Empty>;
+      return (
+        <>
+          <div style={{ ...COLUMN, gap: 4 }}>
+            <Typography.Text style={TITLE}>暂无说法</Typography.Text>
+            <Typography.Text type="secondary">这个网页还没有关联说法。{invite}</Typography.Text>
+          </div>
+          {createForm('发起核实')}
+        </>
+      );
     case 'exact':
       return (
-        <Space direction="vertical" style={{ width: '100%' }}>
-          <Typography.Text type="secondary">当前网址已关联的说法</Typography.Text>
-          <ClaimList
+        <div style={{ ...COLUMN, gap: 8 }}>
+          <Typography.Text type="secondary">已匹配说法</Typography.Text>
+          <MatchedList
             api={deps.api}
-            rows={data.exact.slice(0, EXACT_SHOWN).map((claim) => ({ claim }))}
-            openFirst
-            voting={voting}
+            claims={data.exact.slice(0, EXACT_SHOWN)}
+            auth={auth}
+            onLoginPrompt={onVoteLogin}
           />
-        </Space>
+        </div>
       );
     case 'related':
       return (
-        <Space direction="vertical" style={{ width: '100%' }}>
-          <Typography.Text type="secondary">
-            可能相关的说法（仅为推荐，点「就是这条」后才关联到当前网址）
-          </Typography.Text>
-          <ClaimList
-            api={deps.api}
-            rows={[...data.candidates]
-              .sort((a, b) => a.rank - b.rank)
-              .slice(0, 5)
-              .map((c) => ({ claim: c.claim, candidate: c }))}
-            openFirst={false}
-            binds={binds}
-            onBind={onBind}
-            bindDisabledReason={bindBlocked}
-          />
-          {startEntry && (
-            <Space>
-              <Typography.Text type="secondary">都不是？</Typography.Text>
-              {startEntry}
-            </Space>
-          )}
-        </Space>
+        <>
+          <div style={{ ...COLUMN, gap: 4 }}>
+            <Typography.Text style={TITLE}>这个网页还没有关联说法</Typography.Text>
+            {invite && <Typography.Text type="secondary">{invite}</Typography.Text>}
+          </div>
+          <div style={{ ...COLUMN, gap: 8 }}>
+            <Typography.Text strong>可能相关的说法</Typography.Text>
+            <Typography.Text type="secondary">仅为推荐，点「就是这条」后才关联到当前网址</Typography.Text>
+            <CandidateList
+              candidates={[...data.candidates].sort((a, b) => a.rank - b.rank).slice(0, 5)}
+              binds={binds}
+              onBind={onBind}
+              bindDisabledReason={bindBlocked}
+            />
+          </div>
+          {createForm('都不是？发起核实')}
+        </>
       );
   }
 }
 
-/** Why 「就是这条」 cannot bind the page URL now, or null (E24 too long, E12 full-URL lookup off, E11 skipped). */
-function bindBlocked(phase: Extract<Phase, { kind: 'done' }>, privacy: PrivacySettings): string | null {
-  if (phase.withheld !== null || !phase.bindUrl) return BIND_BLOCKED[phase.withheld ?? 'too_long'];
-  if (!privacy.full_url_lookup) return BIND_BLOCKED.setting;
-  if (isSkipped(phase.host, privacy.skip_domains)) return BIND_BLOCKED.skipped;
+type Blocked = keyof typeof BIND_BLOCKED;
+
+/** Why the page URL cannot be bound or attached now, or null (E24 too long, E12 full-URL lookup off, E11 skipped). */
+function bindBlocked(phase: Extract<Phase, { kind: 'done' }>, privacy: PrivacySettings): Blocked | null {
+  if (phase.withheld !== null || !phase.bindUrl) return phase.withheld ?? 'too_long';
+  if (!privacy.full_url_lookup) return 'setting';
+  if (isSkipped(phase.host, privacy.skip_domains)) return 'skipped';
   return null;
 }

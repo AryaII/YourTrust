@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
-import { CredibilityVote } from './CredibilityVote';
+import { MatchedClaim } from './MatchedClaim';
 import {
   USER,
   claim,
@@ -133,10 +133,10 @@ describe('FR-PL-2 credibility vote in the side panel (CI-O-003)', () => {
     await screen.findByText('小明');
     const row = await voteRow();
     await waitFor(() => expect(row.getByRole('button', { name: NOT_CREDIBLE })).toBeEnabled());
-    expect(document.body.textContent).not.toMatch(/%|987654|票/);
+    expect(document.body.textContent).not.toMatch(/%|987654|\d\s*票/);
     fireEvent.click(row.getByRole('button', { name: NOT_CREDIBLE }));
     expect(await row.findByText('你投了：不可信')).toBeInTheDocument();
-    expect(document.body.textContent).not.toMatch(/%|987654|票/);
+    expect(document.body.textContent).not.toMatch(/%|987654|\d\s*票/);
   });
 
   it('a double click is one request: every button is disabled until the answer', async () => {
@@ -182,13 +182,13 @@ describe('FR-PL-2 credibility vote in the side panel (CI-O-003)', () => {
     const row = await voteRow();
     await waitFor(() => expect(row.getByRole('button', { name: CREDIBLE })).toBeEnabled());
     fireEvent.click(row.getByRole('button', { name: CREDIBLE }));
-    expect(await row.findByText('服务暂时不可用，请稍后再试')).toBeInTheDocument();
+    expect(await screen.findByText('服务暂时不可用，请稍后再试')).toBeInTheDocument();
     expect(row.getByRole('button', { name: CREDIBLE })).toHaveAttribute('aria-pressed', 'false');
     fireEvent.click(row.getByRole('button', { name: CREDIBLE }));
     await waitFor(() =>
       expect(row.getByRole('button', { name: CREDIBLE })).toHaveAttribute('aria-pressed', 'true'),
     );
-    expect(row.queryByText('服务暂时不可用，请稍后再试')).toBeNull();
+    expect(screen.queryByText('服务暂时不可用，请稍后再试')).toBeNull();
     const [a, b] = votes(t.calls);
     expect(a!.idempotencyKey).toMatch(KEY);
     expect(b!.idempotencyKey).toBe(a!.idempotencyKey);
@@ -226,7 +226,7 @@ describe('FR-PL-2 credibility vote in the side panel (CI-O-003)', () => {
     expect(screen.queryByText('内容不存在')).toBeNull();
   });
 
-  it('the candidates of a related result have no vote row (only the claims bound to the page do)', async () => {
+  it('the candidates of a related result are rows without votes, likes or evidence (only bound claims have them)', async () => {
     const c = claim();
     const t = setup({
       routes: {
@@ -242,9 +242,14 @@ describe('FR-PL-2 credibility vote in the side panel (CI-O-003)', () => {
       },
     });
     render(<App deps={t.deps} />);
-    fireEvent.click(await screen.findByText(c.title));
-    await screen.findAllByTestId('evidence-item');
+    expect(await screen.findByRole('link', { name: c.title })).toHaveAttribute(
+      'href',
+      expect.stringContaining(`/claims/${c.id}`),
+    );
     expect(screen.queryByTestId('credibility-vote')).toBeNull();
+    expect(screen.queryByTestId('like-vote')).toBeNull();
+    expect(screen.queryByTestId('evidence-item')).toBeNull();
+    expect(t.calls.filter((x) => x.path.endsWith('/evidences'))).toHaveLength(0);
   });
 
   it('review 1: A lost on the network, then B, then A again: the second A gets a new Idempotency-Key', async () => {
@@ -266,7 +271,7 @@ describe('FR-PL-2 credibility vote in the side panel (CI-O-003)', () => {
     const row = await voteRow();
     await waitFor(() => expect(row.getByRole('button', { name: CREDIBLE })).toBeEnabled());
     fireEvent.click(row.getByRole('button', { name: CREDIBLE }));
-    expect(await row.findByText('网络连接失败，请检查网络后重试')).toBeInTheDocument();
+    expect(await screen.findByText('网络连接失败，请检查网络后重试')).toBeInTheDocument();
     fireEvent.click(row.getByRole('button', { name: NOT_CREDIBLE }));
     expect(await row.findByText('你投了：不可信')).toBeInTheDocument();
     fireEvent.click(row.getByRole('button', { name: CREDIBLE }));
@@ -308,7 +313,7 @@ describe('FR-PL-2 credibility vote in the side panel (CI-O-003)', () => {
     });
     const prompt = vi.fn();
     const view = render(
-      <CredibilityVote
+      <MatchedClaim
         api={t.deps.api}
         claimId={c.id}
         auth={{ status: 'loading', user: null }}
@@ -319,7 +324,7 @@ describe('FR-PL-2 credibility vote in the side panel (CI-O-003)', () => {
     for (const b of row.getAllByRole('button')) expect(b).toBeDisabled();
     expect(detailReads(t.calls)).toHaveLength(0);
     view.rerender(
-      <CredibilityVote
+      <MatchedClaim
         api={t.deps.api}
         claimId={c.id}
         auth={{ status: 'user', user: USER }}

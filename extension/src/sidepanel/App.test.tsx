@@ -68,7 +68,7 @@ describe('FR-PL-1', () => {
       routes: { [LOOKUP]: () => json(200, lookup({ result_type: 'exact', exact })), [EVIDENCES]: three },
     });
     render(<App deps={t.deps} />);
-    expect(await screen.findByText('当前网址已关联的说法')).toBeInTheDocument();
+    expect(await screen.findByText('已匹配说法')).toBeInTheDocument();
     expect(screen.getAllByTestId('claim-card')).toHaveLength(3);
     expect(screen.queryByText('第四条')).toBeNull();
     expect(await screen.findAllByTestId('evidence-item')).toHaveLength(3);
@@ -121,8 +121,9 @@ describe('FR-PL-1', () => {
       routes: { [LOOKUP]: () => json(200, lookup({ result_type: 'unverifiable', can_create: false })) },
     });
     render(<App deps={t.deps} />);
-    expect(await screen.findByText('暂不核实')).toBeInTheDocument();
+    expect(await screen.findByText('这个页面暂不核实')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '发起核实' })).toBeNull();
+    expect(screen.queryByRole('textbox', { name: '要核实的说法' })).toBeNull();
   });
 
   it('E13 server error: 「暂时无法查询，请稍后重试」 and a retry button', async () => {
@@ -206,7 +207,10 @@ describe('FR-PL-2', () => {
     const text = container.textContent ?? '';
     expect(text).not.toContain('987654');
     expect(text).not.toContain('4321'); // tips_total is not shown either
-    expect(text).not.toMatch(/%|票|喜欢|AI/);
+    // The vote and like buttons are there (prototype), but no number of votes, no percentage and no summary.
+    expect(text).not.toMatch(/%|\d\s*票|\d\s*人/);
+    expect(screen.queryByTestId('ai-summary')).toBeNull();
+    expect(screen.getByText('投票后显示 AI 总结')).toBeInTheDocument();
     expect(t.calls.some((c) => c.path.includes('ai-summary') || c.path.includes('/votes'))).toBe(false);
   });
 
@@ -256,8 +260,11 @@ describe('FR-PL-2', () => {
       },
     });
     render(<App deps={t.deps} />);
-    expect(await screen.findByRole('link', { name: 'https://ok.example/x' })).toBeInTheDocument();
-    expect(screen.queryByText('javascript:alert(1)')).toBeNull();
+    expect(await screen.findAllByTestId('evidence-item')).toHaveLength(2);
+    const links = screen.getAllByRole('link', { name: '查看原文' });
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute('href', 'https://ok.example/x');
+    expect(document.querySelector('a[href^="javascript"]')).toBeNull();
   });
 
   it('E23 a browser page (chrome://, new tab) shows 「当前页面不支持查询」 and sends nothing', async () => {
@@ -422,16 +429,32 @@ describe('FR-AC-8', () => {
     );
   });
 
-  it('a signed-in user clicking 「发起核实」 opens the website form with the page title and URL', async () => {
-    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
-    const t = setup({ signedIn: true, routes: { [LOOKUP]: () => json(200, lookup({})) } });
+  it('a signed-in user clicking 「发起核实」 creates the claim in the panel with the page title and URL', async () => {
+    const t = setup({
+      signedIn: true,
+      routes: {
+        [LOOKUP]: () => json(200, lookup({})),
+        'POST /api/v1/claims': (c) =>
+          json(201, {
+            claim: claim({ title: (c.body as { title: string }).title }),
+            creator: { id: 'u', nickname: '小明' },
+            stats: null,
+            my_votes: null,
+            ai_summary_available: false,
+          }),
+      },
+    });
     render(<App deps={t.deps} />);
     await screen.findByText('小明');
     fireEvent.click(await screen.findByRole('button', { name: '发起核实' }));
-    const url = new URL(String(open.mock.calls[0]![0]));
-    expect(url.pathname).toBe('/claims/new');
-    expect(url.searchParams.get('title')).toBe('某新闻标题');
-    expect(url.searchParams.get('source_url')).toBe(PAGE.url);
+    expect(await screen.findByText('已创建说法，状态：尚无定论')).toBeInTheDocument();
+    const create = t.calls.find((c) => c.method === 'POST' && c.path === '/api/v1/claims')!;
+    expect(create.body).toEqual({
+      title: '某新闻标题',
+      domain: 'livelihood',
+      source_url: PAGE.url,
+      via: 'plugin',
+    });
   });
 
   it('logging in from the prompt signs the panel in; the next 「就是这条」 binds', async () => {
