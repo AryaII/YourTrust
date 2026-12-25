@@ -132,27 +132,89 @@ const VOTED_DETAIL = detail({
   bounty_ids: [BOUNTY_ID],
 });
 
+/** The home page's 悬赏广场 box: the newest 3 bounties of every state. */
+const HOME_BOUNTIES = {
+  'GET /api/v1/bounties': {
+    body: page(
+      [
+        bounty(1, {
+          claim: { id: CLAIM_ID, title: '喝咖啡会导致骨质疏松', domain: 'health' },
+          status: 'pending_acceptance',
+          reward: 200,
+        }),
+        bounty(2, {
+          claim: { id: CLAIM_ID, title: '某市明年起全面取消限行', domain: 'livelihood' },
+          reward: 150,
+        }),
+        bounty(3, {
+          claim: { id: CLAIM_ID, title: '手机充电到 100% 会伤电池', domain: 'technology' },
+          status: 'in_progress',
+          reward: 80,
+        }),
+      ],
+      1,
+      true,
+      null,
+    ),
+  },
+};
+
 const web: ScreenCase[] = [
   {
     file: 'web-home',
     app: 'web',
     path: '/',
-    routes: { 'GET /api/v1/claims/hot': { body: page(HOT, 1, false, HOT.length) } },
+    routes: { 'GET /api/v1/claims/hot': { body: page(HOT, 1, false, HOT.length) }, ...HOME_BOUNTIES },
     ready: '某市明年起全面取消限行',
+  },
+  {
+    file: 'web-home-latest',
+    app: 'web',
+    path: '/?sort=new',
+    routes: { 'GET /api/v1/claims': { body: page([...HOT].reverse(), 1, true, null) }, ...HOME_BOUNTIES },
+    ready: '最新说法（按发起时间排序）',
   },
   {
     file: 'web-home-empty',
     app: 'web',
     path: '/',
-    routes: { 'GET /api/v1/claims/hot': { body: page([]) } },
+    routes: { 'GET /api/v1/claims/hot': { body: page([]) }, 'GET /api/v1/bounties': { body: page([]) } },
     ready: '暂时没有热点',
   },
   {
     file: 'web-search',
     app: 'web',
-    path: '/search?q=%E5%92%96%E5%95%A1',
-    routes: { 'GET /api/v1/claims': { body: page(HOT.slice(0, 2), 1, false, 2) } },
+    path: '/?q=%E5%92%96%E5%95%A1',
+    routes: { 'GET /api/v1/claims': { body: page(HOT.slice(0, 2), 1, false, 2) }, ...HOME_BOUNTIES },
     ready: '隔夜菜致癌，一口都不能吃',
+  },
+  {
+    file: 'web-search-none',
+    app: 'web',
+    path: '/?q=%E5%81%9C%E6%B0%B4',
+    routes: { 'GET /api/v1/claims': { body: page([], 1, false, 0) }, ...HOME_BOUNTIES },
+    ready: '没找到？发起一次核实',
+  },
+  {
+    file: 'web-search-url-related',
+    app: 'web',
+    path: `/?url=${encodeURIComponent('https://news.example.com/city/water-notice')}`,
+    routes: {
+      'POST /api/v1/claims/lookup': {
+        body: {
+          result_type: 'related',
+          exact: [],
+          candidates: [
+            { claim: HOT[2]!, similarity: 0.72, rank: 1, basis: 'title' },
+            { claim: HOT[0]!, similarity: 0.41, rank: 2, basis: 'snippet' },
+          ],
+          can_create: true,
+          url_hash: null,
+        },
+      },
+      ...HOME_BOUNTIES,
+    },
+    ready: '以下是可能相关的',
   },
   {
     file: 'web-claim-guest',

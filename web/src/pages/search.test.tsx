@@ -26,11 +26,132 @@ function signedIn(handlers: Record<string, Handler | Handler[]>) {
 }
 
 function keywordBox() {
-  return screen.findByRole('textbox', { name: '搜索说法' });
+  return screen.findByRole('textbox', { name: '按说法关键词搜索' });
 }
 function urlBox() {
-  return screen.findByRole('textbox', { name: '网址查询' });
+  return screen.findByRole('textbox', { name: '按网页地址查找' });
 }
+
+describe('FR-CL-2 search on the home page', () => {
+  it('an old /search link opens the same search on the home page', async () => {
+    const m = mockFetch({ [SEARCH]: () => json(200, page([claim(1)], 1, false, 1)), [EVENTS]: accepted });
+    renderApp('/search?q=%E7%96%AB%E8%8B%97');
+    expect(await screen.findByText('说法标题第 1 条')).toBeInTheDocument();
+    expect(screen.getByTestId('location').textContent).toBe('/?q=%E7%96%AB%E8%8B%97');
+    expect(await keywordBox()).toHaveValue('疫苗');
+    expect(m.to('GET', '/api/v1/claims')).toHaveLength(1);
+  });
+
+  it('the result heading counts the matches; without a total (E36) it claims no number', async () => {
+    mockFetch({
+      [SEARCH]: (c) =>
+        c.query.get('q') === 'abc'
+          ? json(200, page([claim(1)], 1, false, null))
+          : json(200, page([claim(1), claim(2)], 1, false, 2)),
+      [EVENTS]: accepted,
+    });
+    renderApp('/?q=%E7%96%AB%E8%8B%97');
+    await waitFor(() => expect(screen.getByTestId('result-title')).toHaveTextContent('匹配到 2 条说法'));
+    fireEvent.change(await keywordBox(), { target: { value: 'abc' } });
+    fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
+    await waitFor(() => expect(screen.getByTestId('result-title')).toHaveTextContent('和“abc”相关的说法'));
+    // A search hides the sort switch: the server orders search results by relevance.
+    expect(screen.queryByRole('button', { name: /排序/ })).toBeNull();
+  });
+
+  it('URL results: the headings of exact, related and none', async () => {
+    const answers = {
+      exact: { result_type: 'exact', exact: [claim(1), claim(2)], candidates: [], can_create: true },
+      related: {
+        result_type: 'related',
+        exact: [],
+        candidates: [{ claim: claim(3), similarity: 0.7, rank: 1, basis: 'title' }],
+        can_create: true,
+      },
+      none: { result_type: 'none', exact: [], candidates: [], can_create: true },
+    } as const;
+    mockFetch({
+      [LOOKUP]: (c) => {
+        const kind = new URL((c.body as { url: string }).url).pathname.slice(1) as keyof typeof answers;
+        return json(200, { ...answers[kind], url_hash: null });
+      },
+    });
+    renderApp(`/?url=${encodeURIComponent('https://example.com/exact')}`);
+    expect(await screen.findByTestId('lookup-exact')).toBeInTheDocument();
+    expect(screen.getByTestId('result-title')).toHaveTextContent('这个网页已关联 2 条说法');
+    // A page with claims keeps the plain guide box.
+    expect(screen.getByTestId('start-claim')).toHaveTextContent('想查的说法不在这里？');
+
+    fireEvent.change(await urlBox(), { target: { value: 'https://example.com/related' } });
+    fireEvent.click(screen.getByRole('button', { name: /查\s*找/ }));
+    expect(await screen.findByTestId('lookup-related')).toBeInTheDocument();
+    expect(screen.getByTestId('result-title')).toHaveTextContent('这个网页还没有关联说法，以下是可能相关的');
+    expect(screen.getByTestId('start-claim')).toHaveAttribute('data-highlight', 'true');
+
+    fireEvent.change(await urlBox(), { target: { value: 'https://example.com/none' } });
+    fireEvent.click(screen.getByRole('button', { name: /查\s*找/ }));
+    expect(await screen.findByTestId('lookup-none')).toHaveTextContent('可以在右侧把它提交为新的核实。');
+    expect(screen.getByTestId('result-title')).toHaveTextContent(/^这个网页还没有关联说法$/);
+    expect(screen.getByTestId('start-claim')).toHaveTextContent('没找到？发起一次核实');
+    expect(screen.getByTestId('start-claim')).toHaveTextContent('为这个网页发起一次核实');
+  });
+
+  it('Back to an earlier search does not record search_submitted again (the user did not submit)', async () => {
+    const m = mockFetch({
+      [SEARCH]: () => json(200, page([claim(1)], 1, false, 1)),
+      'GET /api/v1/claims/hot': () => json(200, page([claim(2)])),
+      [EVENTS]: accepted,
+    });
+    renderApp('/');
+    fireEvent.change(await keywordBox(), { target: { value: '疫苗' } });
+    fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
+    await waitFor(() => expect(events(m.calls, 'search_submitted')).toHaveLength(1));
+    fireEvent.click(screen.getByRole('menuitem', { name: '热点' }));
+    expect(await screen.findByText('说法标题第 2 条')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('history-back'));
+    expect(await screen.findByText('说法标题第 1 条')).toBeInTheDocument();
+    expect(screen.getByTestId('location').textContent).toBe('/?q=%E7%96%AB%E8%8B%97');
+    // Give a second event the chance to be sent before checking it was not.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(events(m.calls, 'search_submitted')).toHaveLength(1);
+  });
+
+  it('the side column stays mounted from loading to no result, so a click on 发起核实 is not lost', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    mockFetch({
+      [SEARCH]: async () => {
+        await held;
+        return json(200, page([], 1, false, 0));
+      },
+      [EVENTS]: accepted,
+    });
+    renderApp('/?q=abc');
+    const guide = await screen.findByTestId('start-claim');
+    release();
+    await waitFor(() => expect(guide).toHaveAttribute('data-highlight', 'true'));
+    expect(guide.isConnected).toBe(true);
+  });
+
+  it('a hand-edited ?q= over 100 characters sends nothing and keeps the side column', async () => {
+    const m = mockFetch({});
+    renderApp(`/?q=${encodeURIComponent('字'.repeat(101))}`);
+    expect(await screen.findByText('关键词最多 100 个字')).toBeInTheDocument();
+    expect(screen.getByTestId('start-claim')).toBeInTheDocument();
+    expect(m.to('GET', '/api/v1/claims')).toHaveLength(0);
+  });
+
+  it('none with can_create false: no guide box and no hint to use it (E56)', async () => {
+    mockFetch({
+      [LOOKUP]: () =>
+        json(200, { result_type: 'none', exact: [], candidates: [], can_create: false, url_hash: null }),
+    });
+    renderApp(`/?url=${encodeURIComponent('https://example.com/a')}`);
+    expect(await screen.findByTestId('lookup-none')).toHaveTextContent(/^暂无说法。$/);
+    expect(screen.queryByTestId('start-claim')).toBeNull();
+    expect(screen.queryByRole('button', { name: '发起核实' })).toBeNull();
+  });
+});
 
 describe('FR-CL-2 keyword search', () => {
   it('sends the trimmed keyword, lists the results and records search_submitted without the keyword', async () => {
@@ -38,7 +159,7 @@ describe('FR-CL-2 keyword search', () => {
       [SEARCH]: () => json(200, page([claim(1), claim(2)], 1, false, 2)),
       [EVENTS]: accepted,
     });
-    renderApp('/search');
+    renderApp('/');
     fireEvent.change(await keywordBox(), { target: { value: '  疫苗 副作用  ' } });
     fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
     expect(await screen.findByText('说法标题第 1 条')).toBeInTheDocument();
@@ -47,9 +168,7 @@ describe('FR-CL-2 keyword search', () => {
     expect(call.query.get('q')).toBe('疫苗 副作用');
     expect(call.query.get('page')).toBe('1');
     expect(call.auth).toBeNull();
-    expect(screen.getByTestId('location').textContent).toBe(
-      `/search?${new URLSearchParams({ q: '疫苗 副作用' })}`,
-    );
+    expect(screen.getByTestId('location').textContent).toBe(`/?${new URLSearchParams({ q: '疫苗 副作用' })}`);
     await waitFor(() => expect(events(m.calls, 'search_submitted')).toHaveLength(1));
     const ev = events(m.calls, 'search_submitted')[0]!;
     expect(ev.props).toEqual({ keyword_length: 6, result_count: 2 });
@@ -59,7 +178,7 @@ describe('FR-CL-2 keyword search', () => {
 
   it('an empty keyword sends nothing', async () => {
     const m = mockFetch({});
-    renderApp('/search');
+    renderApp('/');
     fireEvent.change(await keywordBox(), { target: { value: '    ' } });
     fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
     expect(await screen.findByText('请输入关键词')).toBeInTheDocument();
@@ -74,7 +193,7 @@ describe('FR-CL-2 keyword search', () => {
       },
       [EVENTS]: accepted,
     });
-    renderApp('/search?q=%E7%96%AB%E8%8B%97');
+    renderApp('/?q=%E7%96%AB%E8%8B%97');
     expect(await screen.findByText('说法标题第 1 条')).toBeInTheDocument();
     expect(await keywordBox()).toHaveValue('疫苗');
     fireEvent.click(screen.getByRole('button', { name: /下一页/ }));
@@ -87,7 +206,7 @@ describe('FR-CL-2 keyword search', () => {
 
   it('every submit records one search_submitted, also the same keyword again', async () => {
     const m = mockFetch({ [SEARCH]: () => json(200, page([claim(1)], 1, false, 1)), [EVENTS]: accepted });
-    renderApp('/search');
+    renderApp('/');
     fireEvent.change(await keywordBox(), { target: { value: '疫苗' } });
     fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
     await waitFor(() => expect(events(m.calls, 'search_submitted')).toHaveLength(1));
@@ -97,7 +216,7 @@ describe('FR-CL-2 keyword search', () => {
 
   it('refuses a keyword over 100 characters with a message instead of cutting it', async () => {
     const m = mockFetch({});
-    renderApp('/search');
+    renderApp('/');
     const box = await keywordBox();
     expect(box).not.toHaveAttribute('maxlength');
     fireEvent.change(box, { target: { value: '字'.repeat(101) } });
@@ -111,7 +230,7 @@ describe('FR-CL-2 keyword search', () => {
       [SEARCH]: (c) => json(200, page([claim(c.query.get('q') === 'A词' ? 1 : 2)])),
       [EVENTS]: accepted,
     });
-    renderApp('/search');
+    renderApp('/');
     fireEvent.change(await keywordBox(), { target: { value: 'A词' } });
     fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
     await screen.findByText('说法标题第 1 条');
@@ -123,12 +242,19 @@ describe('FR-CL-2 keyword search', () => {
     expect(await keywordBox()).toHaveValue('A词');
   });
 
-  it('no result: 没有找到相关说法, and the entry to start a verification; a guest gets the login prompt', async () => {
+  it('no result: 没有找到和“…”相关的说法, and the outlined entry to start a verification; a guest gets the login prompt', async () => {
     const m = mockFetch({ [SEARCH]: () => json(200, page([], 1, false, 0)), [EVENTS]: accepted });
-    renderApp('/search');
+    renderApp('/');
+    // Before a search the guide box is the plain one.
+    expect(await screen.findByTestId('start-claim')).toHaveTextContent('想查的说法不在这里？');
+    expect(screen.getByTestId('start-claim')).not.toHaveAttribute('data-highlight');
     fireEvent.change(await keywordBox(), { target: { value: '没有' } });
     fireEvent.click(screen.getByRole('button', { name: /搜\s*索/ }));
-    expect(await screen.findByText('没有找到相关说法')).toBeInTheDocument();
+    expect(await screen.findByText('没有找到和“没有”相关的说法')).toBeInTheDocument();
+    expect(screen.getByText('可以在右侧把它提交为新的核实。')).toBeInTheDocument();
+    expect(screen.getByTestId('start-claim')).toHaveAttribute('data-highlight', 'true');
+    expect(screen.getByTestId('start-claim')).toHaveTextContent('没找到？发起一次核实');
+    expect(screen.getByTestId('start-claim')).toHaveTextContent('把“没有”提交为新说法');
     fireEvent.click(within(screen.getByTestId('start-claim')).getByRole('button', { name: '发起核实' }));
     expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
     await waitFor(() => expect(events(m.calls, 'login_prompted')).toHaveLength(1));
@@ -138,7 +264,7 @@ describe('FR-CL-2 keyword search', () => {
 
   it('a signed-in user goes from no result to the create page with the keyword as the draft title', async () => {
     signedIn({ [SEARCH]: () => json(200, page([])), [EVENTS]: accepted });
-    renderApp('/search?q=%E6%96%B0%E8%AF%B4%E6%B3%95%E6%A0%87%E9%A2%98');
+    renderApp('/?q=%E6%96%B0%E8%AF%B4%E6%B3%95%E6%A0%87%E9%A2%98');
     await screen.findByTestId('user-entry');
     fireEvent.click(await screen.findByRole('button', { name: '发起核实' }));
     await waitFor(() =>
@@ -151,14 +277,14 @@ describe('FR-CL-2 keyword search', () => {
 
   it('E36 a fallback answer (pg_trgm, total unknown) is shown the same way', async () => {
     mockFetch({ [SEARCH]: () => json(200, page([claim(1)], 1, true, null)), [EVENTS]: accepted });
-    renderApp('/search?q=abc');
+    renderApp('/?q=abc');
     expect(await screen.findByText('说法标题第 1 条')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /下一页/ })).toBeEnabled();
   });
 
   it('a 429 shows the wait time', async () => {
     mockFetch({ [SEARCH]: () => apiError(429, 'RATE_LIMITED', '请求过于频繁', {}), [EVENTS]: accepted });
-    renderApp('/search?q=abc');
+    renderApp('/?q=abc');
     expect(await screen.findByText('请求过于频繁')).toBeInTheDocument();
   });
 });
@@ -166,21 +292,21 @@ describe('FR-CL-2 keyword search', () => {
 describe('FR-CL-2 URL query', () => {
   it('asks for a full URL and sends nothing when it does not start with http or https', async () => {
     const m = mockFetch({});
-    renderApp('/search');
+    renderApp('/');
     fireEvent.change(await urlBox(), { target: { value: 'example.com/news/1' } });
-    fireEvent.click(screen.getByRole('button', { name: /查\s*询/ }));
+    fireEvent.click(screen.getByRole('button', { name: /查\s*找/ }));
     expect(await screen.findByText('请输入完整网址')).toBeInTheDocument();
     expect(m.to('POST', '/api/v1/claims/lookup')).toHaveLength(0);
   });
 
   it('refuses a pasted URL over 2048 characters with a message instead of cutting it', async () => {
     const m = mockFetch({});
-    renderApp('/search');
+    renderApp('/');
     const box = await urlBox();
     // A native maxlength would cut the paste silently, and a cut URL is another URL.
     expect(box).not.toHaveAttribute('maxlength');
     fireEvent.change(box, { target: { value: `https://example.com/${'a'.repeat(2100)}` } });
-    fireEvent.click(screen.getByRole('button', { name: /查\s*询/ }));
+    fireEvent.click(screen.getByRole('button', { name: /查\s*找/ }));
     expect(await screen.findByText('网址最长 2048 个字符')).toBeInTheDocument();
     expect(m.to('POST', '/api/v1/claims/lookup')).toHaveLength(0);
   });
@@ -196,9 +322,9 @@ describe('FR-CL-2 URL query', () => {
           url_hash: 'x',
         }),
     });
-    renderApp('/search');
+    renderApp('/');
     fireEvent.change(await urlBox(), { target: { value: ' https://www.example.com/news/1?utm_source=a ' } });
-    fireEvent.click(screen.getByRole('button', { name: /查\s*询/ }));
+    fireEvent.click(screen.getByRole('button', { name: /查\s*找/ }));
     expect(await screen.findByTestId('lookup-exact')).toHaveTextContent('说法标题第 1 条');
     const call = m.to('POST', '/api/v1/claims/lookup')[0]!;
     // domain_hash of example.com, from testdata/url_normalize.json.
@@ -223,7 +349,7 @@ describe('FR-CL-2 URL query', () => {
           url_hash: 'x',
         }),
     });
-    renderApp(`/search?url=${encodeURIComponent('https://example.com/a')}`);
+    renderApp(`/?url=${encodeURIComponent('https://example.com/a')}`);
     const box = await screen.findByTestId('lookup-related');
     const cards = within(box).getAllByTestId('claim-card');
     expect(cards[0]).toHaveTextContent('说法标题第 1 条');
@@ -237,7 +363,7 @@ describe('FR-CL-2 URL query', () => {
       [LOOKUP]: () =>
         json(200, { result_type: 'none', exact: [], candidates: [], can_create: true, url_hash: null }),
     });
-    renderApp(`/search?url=${encodeURIComponent('https://example.com/a')}`);
+    renderApp(`/?url=${encodeURIComponent('https://example.com/a')}`);
     await screen.findByTestId('user-entry');
     expect(await screen.findByTestId('lookup-none')).toHaveTextContent('暂无说法');
     fireEvent.click(screen.getByRole('button', { name: '发起核实' }));
@@ -259,20 +385,20 @@ describe('FR-CL-2 URL query', () => {
           url_hash: null,
         }),
     });
-    renderApp(`/search?url=${encodeURIComponent('https://shop.example.com/item/1')}`);
+    renderApp(`/?url=${encodeURIComponent('https://shop.example.com/item/1')}`);
     expect(await screen.findByTestId('lookup-unverifiable')).toHaveTextContent('暂不核实');
     expect(screen.queryByRole('button', { name: '发起核实' })).toBeNull();
   });
 
   it('a server error shows 暂时无法查询，请稍后重试', async () => {
     mockFetch({ [LOOKUP]: () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用') });
-    renderApp(`/search?url=${encodeURIComponent('https://example.com/a')}`);
+    renderApp(`/?url=${encodeURIComponent('https://example.com/a')}`);
     expect(await screen.findByText('暂时无法查询，请稍后重试', {}, { timeout: 3000 })).toBeInTheDocument();
   });
 
   it('a hand-edited ?url= that is not a full URL sends nothing', async () => {
     const m = mockFetch({});
-    renderApp('/search?url=javascript%3Aalert(1)');
+    renderApp('/?url=javascript%3Aalert(1)');
     expect(await screen.findByText('请输入完整网址')).toBeInTheDocument();
     expect(m.to('POST', '/api/v1/claims/lookup')).toHaveLength(0);
   });
