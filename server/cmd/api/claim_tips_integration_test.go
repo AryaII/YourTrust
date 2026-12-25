@@ -52,7 +52,7 @@ func TestFR_CL_6_EvidenceTipsTotal_Integration(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT claim_id FROM evidences WHERE id = $1`, tipped).Scan(&claimID))
 	untipped := ids.NewULID()
 	_, err = pool.Exec(ctx, `INSERT INTO evidences (id, claim_id, author_id, stance, body, source_url)
-		VALUES ($1, $2, $3, 'oppose', '另一条证据', 'https://example.org/e/other')`, untipped, claimID, author)
+		VALUES ($1, $2, $3, 'refute', '另一条证据', 'https://example.org/e/other')`, untipped, claimID, author)
 	require.NoError(t, err)
 
 	tipper := testenv.NewUser(t, pool, "human")
