@@ -116,6 +116,18 @@ jobs:
           python3 server/tools/openapi30/downgrade.py api/openapi.yaml /tmp/yt-openapi30.yaml
           (cd server && go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.4.1 -config internal/platform/oapi/oapi-codegen.yaml /tmp/yt-openapi30.yaml)
           git diff --exit-code server/internal/platform/oapi
+      - name: generated sqlc code is up to date
+        # Regenerate every sqlc package and fail on any difference: a generated file is never written by hand
+        # (found 2026-12-26: ledgerdb differed from the generator since #114/#137, because sqlc never ran).
+        run: |
+          go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.27.0 generate
+          rm -rf internal/platform/db/dbq   # output of the unused first block of sqlc.yaml, never committed
+          if [ -n "$(git status --porcelain -- internal)" ]; then
+            echo "sqlc output differs from the committed files: run sqlc generate and commit the result"
+            git status --short -- internal
+            git diff --stat -- internal
+            exit 1
+          fi
 
   ai-service:
     runs-on: ubuntu-24.04
