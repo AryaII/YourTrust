@@ -28,6 +28,7 @@ Newest first. Each line names the decision it follows (`docs/contract-issues.md`
 
 | Date | Version | Files | What changed | Decision |
 |---|---|---|---|---|
+| 2026-12-26 | v1.3 | `Home.dc.html` | A keyword search has one heading (「匹配到 N 条说法」); a URL without claims reads 「这个网页还没有关联说法，以下是可能相关的」 (similar claims, not claims of the same site); the sort switch is hidden during a search. The state filter and the row counts (关联网页, 今日新增) stay and are now in the contract. | CI-C-010 |
 | 2026-12-25 | v1.2 | `Main.dc.html`, `Home.dc.html`, `Plaza.dc.html` | Side panel: evidence is a small form (stance, one sentence, source link); the candidate button reads 「就是这条」 and is disabled when full-address lookup is off; with that setting off the lookup still runs (no "query once"); nine domains; a verdict tag has two values; removed: likes on a page without a claim, overriding a shop page and the AI reason, the match state on the toolbar button, prefilling from the selected text, reputation and certification next to authors. Home and Plaza: domains and verdict wording use the contract's values. | CI-C-009 |
 | 2026-12-25 | v1.1 | `Claim.dc.html` | Removed "event", up and down on evidence and opinions, "add to a bounty" (the button reads 「发悬赏」); the three credibility buttons stay after a vote. | CI-C-008 |
 | 2026-12-24 | v1.0 | all 17 | First copy from the design tool, with 喜欢 / 不喜欢 and three credibility levels. | CI-O-002, CI-O-003 |

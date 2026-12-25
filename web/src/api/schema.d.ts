@@ -219,7 +219,7 @@ export interface paths {
         };
         /**
          * 热点榜（Redis ZSET，最多 100 条，每页 20）
-         * @description Redis down -> latest snapshot from PostgreSQL (E35).
+         * @description Redis down -> latest snapshot from PostgreSQL (E35). verdict_filter filters the hot list (at most 100 claims) before paging.
          */
         get: operations["getHotClaims"];
         put?: never;
@@ -1751,6 +1751,12 @@ export interface components {
             vote_count: number;
             evidence_count: number;
             comment_count: number;
+            /** @description Number of pages bound to the claim (the same number as ClaimDetail.sources_count). Optional: absent on a server that does not fill it yet (CI-C-010 (2)). */
+            sources_count?: number;
+            /** @description Distinct users who voted, commented or submitted evidence on the claim in the last 24 hours (a rolling window, not the calendar day; shown as 今日新增 N 人参与). Optional (CI-C-010 (3)). */
+            recent_participants?: number;
+            /** @description Evidence items submitted in the last 24 hours and still active (shown as 新证据 N 条). Optional (CI-C-010 (3)). */
+            recent_evidence?: number;
             hot_score?: number;
             /** Format: date-time */
             last_activity_at?: string;
@@ -2999,6 +3005,8 @@ export interface operations {
                 /** @description keyword; empty -> latest */
                 q?: string;
                 domain?: components["schemas"]["Domain"];
+                /** @description Optional (CI-C-010 (1)): open = verdict_state no_verdict or in_review, provisional, final. Absent = every state. total and paging count the filtered list. */
+                verdict_filter?: "open" | "provisional" | "final";
                 page?: components["parameters"]["Page"];
                 page_size?: components["parameters"]["PageSize"];
             };
@@ -3171,6 +3179,8 @@ export interface operations {
     getHotClaims: {
         parameters: {
             query?: {
+                /** @description Optional (CI-C-010 (1)): open = verdict_state no_verdict or in_review, provisional, final. Absent = every state. total and paging count the filtered list. */
+                verdict_filter?: "open" | "provisional" | "final";
                 page?: components["parameters"]["Page"];
             };
             header?: never;

@@ -307,6 +307,15 @@ paths:
         in: query
         schema:
           $ref: '#/components/schemas/Domain'
+      - name: verdict_filter
+        in: query
+        schema:
+          type: string
+          enum:
+          - open
+          - provisional
+          - final
+        description: 'Optional (CI-C-010 (1)): open = verdict_state no_verdict or in_review, provisional, final. Absent = every state. total and paging count the filtered list.'
       - $ref: '#/components/parameters/Page'
       - $ref: '#/components/parameters/PageSize'
       responses:
@@ -556,11 +565,20 @@ paths:
       tags:
       - claims
       summary: 热点榜（Redis ZSET，最多 100 条，每页 20）
-      description: Redis down -> latest snapshot from PostgreSQL (E35).
+      description: 'Redis down -> latest snapshot from PostgreSQL (E35). verdict_filter filters the hot list (at most 100 claims) before paging.'
       security:
       - {}
       - bearerAuth: []
       parameters:
+      - name: verdict_filter
+        in: query
+        schema:
+          type: string
+          enum:
+          - open
+          - provisional
+          - final
+        description: 'Optional (CI-C-010 (1)): open = verdict_state no_verdict or in_review, provisional, final. Absent = every state. total and paging count the filtered list.'
       - $ref: '#/components/parameters/Page'
       responses:
         '200':
@@ -4510,6 +4528,18 @@ components:
         comment_count:
           type: integer
           minimum: 0
+        sources_count:
+          type: integer
+          minimum: 0
+          description: 'Number of pages bound to the claim (the same number as ClaimDetail.sources_count). Optional: absent on a server that does not fill it yet (CI-C-010 (2)).'
+        recent_participants:
+          type: integer
+          minimum: 0
+          description: 'Distinct users who voted, commented or submitted evidence on the claim in the last 24 hours (a rolling window, not the calendar day; shown as 今日新增 N 人参与). Optional (CI-C-010 (3)).'
+        recent_evidence:
+          type: integer
+          minimum: 0
+          description: 'Evidence items submitted in the last 24 hours and still active (shown as 新证据 N 条). Optional (CI-C-010 (3)).'
         hot_score:
           type: number
         last_activity_at:

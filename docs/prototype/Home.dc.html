@@ -19,7 +19,7 @@
       <label>按说法关键词搜索<div style="display:flex;gap:8px"><input aria-label="说法关键词" placeholder="例如：停水、召回" value="{{kw}}" onChange="{{setKw}}" style="flex:1"><button onClick="{{goKw}}" style="height:44px;padding:0 18px;border:0;border-radius:8px;background:#17324d;color:#fff">搜索</button></div></label>
       <label>按网页地址查找<div style="display:flex;gap:8px"><input aria-label="网页地址" placeholder="粘贴一个网页地址" value="{{url}}" onChange="{{setUrl}}" style="flex:1"><button onClick="{{goUrl}}" style="height:44px;padding:0 18px;border:0;border-radius:8px;background:#17324d;color:#fff">查找</button></div></label>
     </div>
-    <div style="display:flex;gap:8px;align-items:center"><sc-for list="{{filters}}" as="f"><button onClick="{{f.pick}}" style="{{f.style}}">{{f.label}}</button></sc-for><span style="flex:1"></span><button onClick="{{toggleSort}}" style="height:44px;padding:0 18px;border:1px solid #17324d;border-radius:8px;background:#fff;color:#17324d">排序：{{sortLabel}}</button></div>
+    <div style="display:flex;gap:8px;align-items:center"><sc-for list="{{filters}}" as="f"><button onClick="{{f.pick}}" style="{{f.style}}">{{f.label}}</button></sc-for><span style="flex:1"></span><sc-if value="{{showSort}}"><button onClick="{{toggleSort}}" style="height:44px;padding:0 18px;border:1px solid #17324d;border-radius:8px;background:#fff;color:#17324d">排序：{{sortLabel}}</button></sc-if></div>
   </div>
   <div style="display:flex;gap:48px;padding:16px 56px">
     <main style="flex:1;display:flex;flex-direction:column;min-width:0">
@@ -83,22 +83,24 @@ class Component extends DCLogic {
         mode='urlFuzzy';
       }
     }
-    const noMatch=mode==='kwFuzzy'||mode==='urlFuzzy';
+    const noMatch=(mode==='kwFuzzy'&&!list.length)||mode==='urlFuzzy';
     const heat=r=>r.grow+r.ev*5;
-    const shown=list.filter(r=>s.f==='all'||r.k===s.f).sort((a,b)=>s.sort==='hot'?heat(b)-heat(a):a.i-b.i);
+    // search results keep the server's relevance order; 热度 / 最新 applies to the hot list only
+    const filtered=list.filter(r=>s.f==='all'||r.k===s.f);
+    const shown=mode==='browse'?filtered.slice().sort((a,b)=>s.sort==='hot'?heat(b)-heat(a):a.i-b.i):filtered;
     const titles={
       browse:'热点说法（按近期参与增长和新证据排序）',
       kw:'匹配到 '+list.length+' 条说法',
       url:'这个网页已关联 '+list.length+' 条说法',
-      kwFuzzy:list.length?'没有完全匹配“'+input+'”的说法，以下是可能相关的':'没有找到和“'+input+'”相关的说法',
-      urlFuzzy:list.length?'这个网页还没有关联说法，以下是同一网站上的相关说法':'没有找到这个网页或同站点的相关说法'
+      kwFuzzy:list.length?'匹配到 '+list.length+' 条说法':'没有找到和“'+input+'”相关的说法',
+      urlFuzzy:list.length?'这个网页还没有关联说法，以下是可能相关的':'这个网页还没有关联说法，也没有找到相关的说法'
     };
     return {
       kw:s.kw, url:s.url,
       setKw:e=>this.setState({kw:e.target.value,active:'kw'}),
       setUrl:e=>this.setState({url:e.target.value,active:'url'}),
       goKw:()=>this.setState({active:'kw'}), goUrl:()=>this.setState({active:'url'}),
-      sortLabel:s.sort==='hot'?'热度':'最新',
+      showSort:mode==='browse', sortLabel:s.sort==='hot'?'热度':'最新',
       toggleSort:()=>this.setState({sort:s.sort==='hot'?'new':'hot'}),
       filters:[['all','全部'],['none','尚无定论'],['tent','暂定'],['done','定论']].map(([id,label])=>({label,pick:()=>this.setState({f:id}),
         style:'height:44px;padding:0 16px;border-radius:8px;border:1px solid #17324d;'+(s.f===id?'background:#17324d;color:#fff':'background:#fff;color:#17324d')})),

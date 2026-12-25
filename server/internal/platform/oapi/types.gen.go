@@ -274,10 +274,10 @@ const (
 
 // Defines values for ClaimSummaryVerdictState.
 const (
-	Final       ClaimSummaryVerdictState = "final"
-	InReview    ClaimSummaryVerdictState = "in_review"
-	NoVerdict   ClaimSummaryVerdictState = "no_verdict"
-	Provisional ClaimSummaryVerdictState = "provisional"
+	ClaimSummaryVerdictStateFinal       ClaimSummaryVerdictState = "final"
+	ClaimSummaryVerdictStateInReview    ClaimSummaryVerdictState = "in_review"
+	ClaimSummaryVerdictStateNoVerdict   ClaimSummaryVerdictState = "no_verdict"
+	ClaimSummaryVerdictStateProvisional ClaimSummaryVerdictState = "provisional"
 )
 
 // Defines values for CreateBountyRequestMode.
@@ -648,10 +648,24 @@ const (
 	ListBountiesParamsStatusRejected          ListBountiesParamsStatus = "rejected"
 )
 
+// Defines values for SearchClaimsParamsVerdictFilter.
+const (
+	SearchClaimsParamsVerdictFilterFinal       SearchClaimsParamsVerdictFilter = "final"
+	SearchClaimsParamsVerdictFilterOpen        SearchClaimsParamsVerdictFilter = "open"
+	SearchClaimsParamsVerdictFilterProvisional SearchClaimsParamsVerdictFilter = "provisional"
+)
+
+// Defines values for GetHotClaimsParamsVerdictFilter.
+const (
+	GetHotClaimsParamsVerdictFilterFinal       GetHotClaimsParamsVerdictFilter = "final"
+	GetHotClaimsParamsVerdictFilterOpen        GetHotClaimsParamsVerdictFilter = "open"
+	GetHotClaimsParamsVerdictFilterProvisional GetHotClaimsParamsVerdictFilter = "provisional"
+)
+
 // Defines values for ListAssignedReviewsParamsStatus.
 const (
-	Closed ListAssignedReviewsParamsStatus = "closed"
-	Open   ListAssignedReviewsParamsStatus = "open"
+	ListAssignedReviewsParamsStatusClosed ListAssignedReviewsParamsStatus = "closed"
+	ListAssignedReviewsParamsStatusOpen   ListAssignedReviewsParamsStatus = "open"
 )
 
 // AdjustRequest > approval.adjust_threshold_points (500) creates an approval_request instead of posting
@@ -1307,13 +1321,22 @@ type ClaimSummary struct {
 	HotScore      *float32 `json:"hot_score,omitempty"`
 
 	// Id 26-char ULID (docs/conventions.md §1)
-	Id             Ulid                     `json:"id"`
-	LastActivityAt *time.Time               `json:"last_activity_at,omitempty"`
-	Status         ClaimSummaryStatus       `json:"status"`
-	Title          string                   `json:"title"`
-	Verdict        *ClaimSummaryVerdict     `json:"verdict"`
-	VerdictState   ClaimSummaryVerdictState `json:"verdict_state"`
-	VoteCount      int                      `json:"vote_count"`
+	Id             Ulid       `json:"id"`
+	LastActivityAt *time.Time `json:"last_activity_at,omitempty"`
+
+	// RecentEvidence Evidence items submitted in the last 24 hours and still active (shown as 新证据 N 条). Optional (CI-C-010 (3)).
+	RecentEvidence *int `json:"recent_evidence,omitempty"`
+
+	// RecentParticipants Distinct users who voted, commented or submitted evidence on the claim in the last 24 hours (a rolling window, not the calendar day; shown as 今日新增 N 人参与). Optional (CI-C-010 (3)).
+	RecentParticipants *int `json:"recent_participants,omitempty"`
+
+	// SourcesCount Number of pages bound to the claim (the same number as ClaimDetail.sources_count). Optional: absent on a server that does not fill it yet (CI-C-010 (2)).
+	SourcesCount *int                     `json:"sources_count,omitempty"`
+	Status       ClaimSummaryStatus       `json:"status"`
+	Title        string                   `json:"title"`
+	Verdict      *ClaimSummaryVerdict     `json:"verdict"`
+	VerdictState ClaimSummaryVerdictState `json:"verdict_state"`
+	VoteCount    int                      `json:"vote_count"`
 }
 
 // ClaimSummaryStatus defines model for ClaimSummary.Status.
@@ -2499,11 +2522,17 @@ type CreateCertificationParams struct {
 // SearchClaimsParams defines parameters for SearchClaims.
 type SearchClaimsParams struct {
 	// Q keyword; empty -> latest
-	Q        *string   `form:"q,omitempty" json:"q,omitempty"`
-	Domain   *Domain   `form:"domain,omitempty" json:"domain,omitempty"`
-	Page     *Page     `form:"page,omitempty" json:"page,omitempty"`
-	PageSize *PageSize `form:"page_size,omitempty" json:"page_size,omitempty"`
+	Q      *string `form:"q,omitempty" json:"q,omitempty"`
+	Domain *Domain `form:"domain,omitempty" json:"domain,omitempty"`
+
+	// VerdictFilter Optional (CI-C-010 (1)): open = verdict_state no_verdict or in_review, provisional, final. Absent = every state. total and paging count the filtered list.
+	VerdictFilter *SearchClaimsParamsVerdictFilter `form:"verdict_filter,omitempty" json:"verdict_filter,omitempty"`
+	Page          *Page                            `form:"page,omitempty" json:"page,omitempty"`
+	PageSize      *PageSize                        `form:"page_size,omitempty" json:"page_size,omitempty"`
 }
+
+// SearchClaimsParamsVerdictFilter defines parameters for SearchClaims.
+type SearchClaimsParamsVerdictFilter string
 
 // CreateClaimParams defines parameters for CreateClaim.
 type CreateClaimParams struct {
@@ -2513,8 +2542,13 @@ type CreateClaimParams struct {
 
 // GetHotClaimsParams defines parameters for GetHotClaims.
 type GetHotClaimsParams struct {
-	Page *Page `form:"page,omitempty" json:"page,omitempty"`
+	// VerdictFilter Optional (CI-C-010 (1)): open = verdict_state no_verdict or in_review, provisional, final. Absent = every state. total and paging count the filtered list.
+	VerdictFilter *GetHotClaimsParamsVerdictFilter `form:"verdict_filter,omitempty" json:"verdict_filter,omitempty"`
+	Page          *Page                            `form:"page,omitempty" json:"page,omitempty"`
 }
+
+// GetHotClaimsParamsVerdictFilter defines parameters for GetHotClaims.
+type GetHotClaimsParamsVerdictFilter string
 
 // ListCommentsParams defines parameters for ListComments.
 type ListCommentsParams struct {
