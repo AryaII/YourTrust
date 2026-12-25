@@ -1960,8 +1960,39 @@
         "python": "test_nfr_cons",
         "ts": "describe('NFR-CONS'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "5c74cae",
+        "tests": [
+          "TestNfrCons_ConsumptionRule_PTopup",
+          "TestNfrCons_ConsumptionRule_PPublish",
+          "TestNfrCons_ConsumptionRule_PSettle",
+          "TestNfrCons_ConsumptionRule_PRefund",
+          "TestNfrCons_ConsumptionRule_PRelease",
+          "TestNfrCons_ConsumptionRule_PMediate",
+          "TestNfrCons_ConsumptionRule_PCompensate",
+          "TestNfrCons_ConsumptionRule_PTip",
+          "TestNfrCons_ConsumptionRule_PShop",
+          "TestNfrCons_ConsumptionRule_PAdjust",
+          "TestNfrCons_ConsumptionRule_NotFromAUser",
+          "TestNfrCons_CompareUsersClean",
+          "TestNfrCons_CompareUsersEachTerm",
+          "TestNfrCons_CompareUsersGlobalOnly",
+          "TestNfrCons_DiffString",
+          "TestNfrCons_ReconcileJobLogs",
+          "TestNfrCons_ReconcileTipShopAdjust_Integration",
+          "TestNfrCons_MixedLoadReconciles_Integration",
+          "TestNfrCons_ReconcileCatchesDrift_Integration",
+          "TestNfrCons_HotAndStatsWithin5sAfterVotes_Integration",
+          "TestNfrCons_HotEventsMatchTopics",
+          "TestNfrCons_HotUpdaterRecomputesTouchedClaim",
+          "TestNfrCons_HotUpdaterSkipsEventsTheMinuteJobCovered",
+          "TestNfrCons_HotUpdaterBadRecordIsPermanent",
+          "TestNfrCons_HotUpdaterDatabaseErrorIsRetried"
+        ],
+        "output": "After merging origin/main (bbdf1af): go test -tags integration -p 1 -count=1 -v -run 'TestNfrCons' ./... -> 25 PASS, 0 FAIL: ok cmd/api 34.8s (MixedLoadReconciles 14.5s, ReconcileCatchesDrift 19.2s with 15 drift cases each reporting exactly its diffs, HotAndStatsWithin5sAfterVotes 1.1s), ok cmd/worker 2.9s, ok internal/claim, ok internal/ledger (11 consumption-rule tests, one per posting type of state-machines §7, plus compareUsers and the §7 global line). go test -tags integration -p 1 ./internal/ledger/ ./internal/bounty/ ./cmd/worker/ ./cmd/api/ -> all ok; golangci-lint and lint-deps clean. Every-user reconcile on the shared dev database (470k entries, 41k users): 2.07s. Note: make test-fr FR=NFR-CONS matches no Go test (CI-A-018), so the go test command above is the evidence.",
+        "journal": "docs/journal/entries/20261225-2000-a-ledger-reconcile-job.md"
+      }
     },
     {
       "id": "NFR-CACHE",
