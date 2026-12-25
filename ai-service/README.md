@@ -39,7 +39,7 @@ model call, handler run, publish) is retried in place, with one `Retry` per mess
   group, topic, partition, dependency and cause; the per-try lines are DEBUG.
 - **Any other error** of a step counts: 3 retries per message (1 s, 5 s, 30 s), then the row below. This includes
   every deadline that passes after the request was sent (CI-D-006 (3)): our own per-call limit
-  (`YT_AI_CALL_TIMEOUT_S` + 2 s grace, a bare `TimeoutError`) and an HTTP read, write or pool timeout. A task whose
+  (`YT_AI_CALL_TIMEOUT_S` + 2 s grace, a bare `TimeoutError`) and an HTTP read or write timeout (an HTTP pool timeout, a wait for our own connection pool, counts too). A task whose
   model call always runs past the limit therefore ends with `MODEL_UNAVAILABLE` and a dead letter after 4 calls, and
   the partition moves on. The price: a dependency that accepts connections and then hangs dead-letters messages
   after 3 retries; `make dlq-replay` repairs that.

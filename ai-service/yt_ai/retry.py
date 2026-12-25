@@ -15,10 +15,14 @@ dependency of ai-service (the model provider, the content API, Kafka; Redis once
 reached: connection refused or reset, DNS failure, a timeout while connecting, server shutting down, HTTP
 502/503/504. Everything else counts, so a bad message can never hold a partition for ever. In particular a deadline
 that passes after the request was sent counts (CI-D-006 (3)): our own per-call limit (`YT_AI_CALL_TIMEOUT_S`, a bare
-`TimeoutError` from `asyncio.wait_for` or `asyncio.timeout`) and an HTTP read, write or pool timeout. The HTTP cases
-are told apart by the exception type (`httpx.ConnectTimeout` against `httpx.ReadTimeout` and the others), never by
-the message. Kafka's own timeouts stay on the list (`KafkaTimeoutError`: no partition leader, or the send buffer does
-not drain; `RequestTimedOutError`: an error code the broker returns): they do not depend on the message being sent.
+`TimeoutError` from `asyncio.wait_for` or `asyncio.timeout`) and an HTTP read or write timeout (the request was
+sent). An HTTP pool timeout (waiting for a slot in our own connection pool, nothing sent yet) is not on the list
+either, so it counts. The HTTP cases are told apart by the exception type (`httpx.ConnectTimeout` against
+`httpx.ReadTimeout` and the others), never by the message. Kafka's own timeouts stay on the list, a deliberate
+reading of rule 3 that the owner is asked to confirm: `KafkaTimeoutError` (no partition leader, or the send buffer
+does not drain) and `RequestTimedOutError` (an error code from the broker, and also raised by aiokafka itself when its
+`request_timeout` passes after a request was sent). The latter is literally "a deadline after the request was sent",
+but a produce of our small result events does not depend on the message, so any message would fail the same way.
 A model answer that fails validation is not an error of a dependency at all: it takes the repair path and ends as
 `INVALID_OUTPUT` (tasks/common.py).
 """

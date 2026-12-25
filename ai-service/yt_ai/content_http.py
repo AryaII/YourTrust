@@ -191,6 +191,9 @@ class HttpContentSource:
             timeout=self._http_timeout,
         )
         try:
+            # Known edge: a request that first waits more than 3 s for a pool slot can reach this total while it is
+            # still connecting, and then counts instead of being an outage. It needs httpx's 100-connection pool to be
+            # full, which the few workers of ai-service never fill.
             async with asyncio.timeout(self._timeout):
                 return await self._send(route, req)
         except TimeoutError:
