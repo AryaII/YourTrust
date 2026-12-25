@@ -36,6 +36,10 @@ func (claimVotes) Mine(ctx context.Context, q claimdb.DBTX, claimID, userID stri
 	return vote.Reader{}.Mine(ctx, q, claimID, userID)
 }
 
+func (claimVotes) RecentVoters(ctx context.Context, tx pgx.Tx, claimIDs []string, since time.Time) (map[string][]string, error) {
+	return vote.Reader{}.RecentVoters(ctx, tx, claimIDs, since)
+}
+
 // TestFR_PL_3_ResultHandlerReferences_Integration (CI-C-008 (9)): an ai.summary_completed with references, as a3's
 // summary-v2 sends it, goes through the real job (decode, schema, store) and is served with the entries that point to
 // an active evidence item of the claim; the entry of another claim's evidence is dropped with its marker.

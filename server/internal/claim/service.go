@@ -68,6 +68,11 @@ type Service struct {
 	pageFlight flight[pageEntry] // one PostgreSQL read per missed claim page at a time (cache.go)
 }
 
+// counts fills the activity counts of ClaimSummary lists (counts.go, CI-C-010 (2)(3)).
+func (s *Service) counts() SummaryCounts {
+	return SummaryCounts{Pool: s.Pool, Redis: s.Redis, NS: s.NS, Clock: s.Clock, Votes: s.Votes, Log: s.Log}
+}
+
 // warn logs a cache problem without ids of users or bodies; err may be nil.
 func (s *Service) warn(ctx context.Context, msg string, err error) {
 	if s.Log == nil {
@@ -240,8 +245,11 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, userID, kind string, in
 	}
 	// dislike_count, dislike (CI-O-002) and partly_credible_count (CI-O-003) are always sent, as vote.Reader does
 	noDislikes, noPartly, notDisliked := 0, 0, false
+	claim := summary(row)
+	// a new claim: its own binding at most, no vote, comment or evidence yet (creating is not participation)
+	summaryCounts{Sources: sources}.apply(&claim)
 	d := oapi.ClaimDetail{
-		Claim: summary(row), SourcesCount: &sources,
+		Claim: claim, SourcesCount: &sources,
 		Stats:   &oapi.ClaimStats{DislikeCount: &noDislikes, PartlyCredibleCount: &noPartly}, // the creator sees their own claim's stats (CI-B-004 (7)); none yet
 		MyVotes: &oapi.MyVotes{Like: false, Dislike: &notDisliked},                           // logged in, nothing cast yet
 	}

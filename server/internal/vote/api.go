@@ -92,6 +92,24 @@ func NoVotes() oapi.MyVotes {
 	return oapi.MyVotes{Dislike: &f}
 }
 
+// RecentVoters returns, per claim id, the distinct users who cast or changed a vote at or after since (updated_at
+// moves on both), for all claimIDs in one query (ClaimSummary.recent_participants, CI-C-010 (3)). A claim without
+// such votes is absent. It runs on the caller's querier.
+func (Reader) RecentVoters(ctx context.Context, q votedb.DBTX, claimIDs []string, since time.Time) (map[string][]string, error) {
+	out := map[string][]string{}
+	if len(claimIDs) == 0 {
+		return out, nil
+	}
+	rows, err := votedb.New(q).RecentVoters(ctx, votedb.RecentVotersParams{ClaimIds: claimIDs, Since: since})
+	if err != nil {
+		return nil, fmt.Errorf("recent voters: %w", err)
+	}
+	for _, r := range rows {
+		out[r.ClaimID] = append(out[r.ClaimID], r.UserID)
+	}
+	return out, nil
+}
+
 // NoStats is the ClaimStats of a claim without votes: every count 0, dislike_count (CI-O-002) and
 // partly_credible_count (CI-O-003) included. Both optional fields are always sent, so a client never has to tell
 // "none" from "older server".

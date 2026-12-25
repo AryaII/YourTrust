@@ -17,7 +17,8 @@ import (
 // and claim_sources tables, so lookup never reads them itself. cmd/api passes it as lookup.Deps.Claims. Every method
 // uses one pool connection and holds no transaction while it waits for another.
 type LookupReader struct {
-	Pool *pgxpool.Pool
+	Pool   *pgxpool.Pool
+	Counts SummaryCounts // sources_count, recent_participants, recent_evidence of every summary (CI-C-010)
 }
 
 var _ lookup.Claims = LookupReader{}
@@ -43,6 +44,9 @@ func (r LookupReader) Summaries(ctx context.Context, ids []string, limit int) ([
 	out := make([]oapi.ClaimSummary, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, summary(claimdb.InsertClaimRow(row)))
+	}
+	if err := r.Counts.Fill(ctx, out); err != nil {
+		return nil, fmt.Errorf("lookup: %w", err)
 	}
 	return out, nil
 }
@@ -88,6 +92,19 @@ func (r LookupReader) Similar(ctx context.Context, q lookup.SimilarQuery) ([]loo
 			}),
 			Similarity: row.Similarity, Basis: basis,
 		})
+	}
+	if err := tx.Commit(ctx); err != nil { // end the read before Fill takes a connection (AGENTS.md §8)
+		return nil, fmt.Errorf("lookup: commit: %w", err)
+	}
+	items := make([]oapi.ClaimSummary, len(out))
+	for i := range out {
+		items[i] = out[i].Claim
+	}
+	if err := r.Counts.Fill(ctx, items); err != nil {
+		return nil, fmt.Errorf("lookup: %w", err)
+	}
+	for i := range out {
+		out[i].Claim = items[i]
 	}
 	return out, nil
 }

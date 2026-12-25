@@ -301,10 +301,14 @@ type HotPage struct {
 
 // HotPage returns page (1-based) of the hot list: from the Redis ZSET, or from claims.hot_score when Redis is
 // absent, fails or holds no list (E35). A claim folded since the last run is left out of a Redis page. cfg is read
-// by the caller before this runs.
-func (s *Service) HotPage(ctx context.Context, cfg HotConfig, page int) (HotPage, error) {
+// by the caller before this runs. states is verdict_filter (CI-C-010 (1)), nil = every state: the list (at most
+// hot.top_n claims) is filtered before paging, so total and the pages are those of the filtered list.
+func (s *Service) HotPage(ctx context.Context, cfg HotConfig, page int, states []string) (HotPage, error) {
 	start := (min(page, cfg.MaxPage()+1) - 1) * cfg.PageSize
 	n := max(min(cfg.PageSize, cfg.TopN-start), 0) // items this page may hold
+	if states != nil {
+		return s.hotFiltered(ctx, cfg, start, n, states)
+	}
 	if p, ok := s.hotFromRedis(ctx, cfg, start, n); ok {
 		return s.hotRows(ctx, p)
 	}
@@ -375,6 +379,70 @@ func (s *Service) hotRows(ctx context.Context, p redisPage) (HotPage, error) {
 		}
 	}
 	return out, nil
+}
+
+// hotFiltered is a page of the hot list filtered by verdict_state. From Redis: the whole ZSET (hot.top_n ids at
+// most), their rows in one query, the normal claims of those states kept in ZSET order, then the page cut from them.
+// From PostgreSQL (Redis absent, failing or empty, E35): the same filter on the top hot.top_n claims in SQL, page and
+// total from one snapshot. Either way a folded claim is not in the list and not in total.
+func (s *Service) hotFiltered(ctx context.Context, cfg HotConfig, start, n int, states []string) (HotPage, error) {
+	all, ok := s.hotFromRedis(ctx, cfg, 0, cfg.TopN)
+	if !ok {
+		return s.hotFilteredFromPG(ctx, cfg, start, n, states)
+	}
+	out := HotPage{Items: []oapi.ClaimSummary{}}
+	if len(all.ids) == 0 {
+		return out, nil
+	}
+	rows, err := claimdb.New(s.Pool).ClaimSummariesByIDs(ctx, claimdb.ClaimSummariesByIDsParams{Ids: all.ids, Lim: int32(len(all.ids))}) //nolint:gosec // ≤ hot.top_n
+	if err != nil {
+		return out, fmt.Errorf("hot list: claims: %w", err)
+	}
+	byID := make(map[string]claimdb.ClaimSummariesByIDsRow, len(rows))
+	for _, r := range rows {
+		byID[r.ID] = r
+	}
+	var list []oapi.ClaimSummary
+	for _, id := range all.ids {
+		if r, ok := byID[id]; ok && inStates(states, r.VerdictState) {
+			list = append(list, summary(claimdb.InsertClaimRow(r)))
+		}
+	}
+	out.Total = len(list)
+	if n > 0 && start < len(list) {
+		end := min(start+n, len(list))
+		out.Items = append(out.Items, list[start:end]...)
+		out.HasMore = end < len(list)
+	}
+	return out, nil
+}
+
+func (s *Service) hotFilteredFromPG(ctx context.Context, cfg HotConfig, start, n int, states []string) (HotPage, error) {
+	out := HotPage{Items: []oapi.ClaimSummary{}}
+	err := s.readTx(ctx, func(tx pgx.Tx) error {
+		q := claimdb.New(tx)
+		top := int32(cfg.TopN) //nolint:gosec // TopN ≤ 1000
+		total, err := q.CountHotClaimsFiltered(ctx, claimdb.CountHotClaimsFilteredParams{Top: top, States: states})
+		if err != nil {
+			return fmt.Errorf("hot list: count: %w", err)
+		}
+		out.Total = int(total)
+		if n == 0 {
+			return nil
+		}
+		rows, err := q.HotClaimsFiltered(ctx, claimdb.HotClaimsFilteredParams{
+			Top: top, States: states, Off: int32(start), Lim: int32(n), //nolint:gosec // ≤ TopN
+		})
+		if err != nil {
+			return fmt.Errorf("hot list: %w", err)
+		}
+		for _, r := range rows {
+			out.Items = append(out.Items, summary(claimdb.InsertClaimRow(r)))
+		}
+		out.HasMore = start+n < out.Total
+		return nil
+	})
+	return out, err
 }
 
 // hotFromPG reads the page and the total from one snapshot (REPEATABLE READ), as searchClaims does.

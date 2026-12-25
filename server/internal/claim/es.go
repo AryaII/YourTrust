@@ -584,6 +584,9 @@ func esQuery(q SearchQuery) map[string]any {
 	if q.Domain != nil {
 		filter = append(filter, map[string]any{"term": map[string]any{"domain": *q.Domain}})
 	}
+	if q.States != nil { // verdict_filter (CI-C-010 (1)): verdict_state is a keyword field
+		filter = append(filter, map[string]any{"terms": map[string]any{"verdict_state": q.States}})
+	}
 	return map[string]any{
 		"from": (q.Page - 1) * q.PageSize, "size": q.PageSize, "track_total_hits": true, "_source": false,
 		"query": map[string]any{"bool": map[string]any{
@@ -629,7 +632,7 @@ func (s ESSearcher) Search(ctx context.Context, q SearchQuery) (SearchResult, er
 	for _, h := range out.Hits.Hits {
 		ids = append(ids, h.ID)
 	}
-	items, err := s.hydrate(ctx, ids)
+	items, err := s.hydrate(ctx, ids, q.States)
 	if err != nil {
 		return res, err
 	}
@@ -639,8 +642,9 @@ func (s ESSearcher) Search(ctx context.Context, q SearchQuery) (SearchResult, er
 
 // hydrate reads the rows of ids from PostgreSQL and keeps the ES order. A claim folded since it was indexed is left
 // out (ClaimSummariesByIDs reads normal claims only), so the page may be shorter than page_size for up to the
-// indexing delay; total stays ES's count.
-func (s ESSearcher) hydrate(ctx context.Context, ids []string) ([]oapi.ClaimSummary, error) {
+// indexing delay; total stays ES's count. A claim whose verdict_state left states since it was indexed is left out
+// the same way, so a verdict_filter page never shows a row of another state.
+func (s ESSearcher) hydrate(ctx context.Context, ids, states []string) ([]oapi.ClaimSummary, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -654,7 +658,7 @@ func (s ESSearcher) hydrate(ctx context.Context, ids []string) ([]oapi.ClaimSumm
 	}
 	out := make([]oapi.ClaimSummary, 0, len(rows))
 	for _, id := range ids {
-		if r, ok := byID[id]; ok {
+		if r, ok := byID[id]; ok && inStates(states, r.VerdictState) {
 			out = append(out, summary(claimdb.InsertClaimRow(r)))
 		}
 	}

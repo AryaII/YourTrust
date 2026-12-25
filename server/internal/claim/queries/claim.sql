@@ -16,9 +16,6 @@ ON CONFLICT ON CONSTRAINT uq_claim_sources DO NOTHING;
 -- bindClaimSource: a confirm of an existing pair is answered without using quota (E27; uq_claim_sources index).
 SELECT EXISTS (SELECT 1 FROM claim_sources WHERE url_hash = @url_hash AND claim_id = @claim_id);
 
--- name: CountClaimSources :one
-SELECT count(*) FROM claim_sources WHERE claim_id = @claim_id;
-
 -- name: SetSimilarityThreshold :exec
 -- Transaction-local, so the `%` operator below (which can use idx_claims_title_trgm) uses config_params
 -- lookup.similarity_threshold instead of the server default.
@@ -29,11 +26,13 @@ SELECT set_config('pg_trgm.similarity_threshold', @threshold::text, true);
 -- with LIKE metacharacters escaped) or is trigram-similar to it. Chinese has no word boundaries, so a two-character
 -- keyword has no trigram in common with a title that contains it; the substring test covers that case.
 -- Order: containing titles first, then similarity, then hot_score, then newest (spec 13.2: relevance, ties by heat).
+-- @states (nil = every state) is verdict_filter (CI-C-010 (1)), the same condition as the term filter of ESSearcher.
 SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count, comment_count,
        hot_score, last_activity_at, created_at
 FROM claims
 WHERE status = 'normal'
   AND (sqlc.narg('domain')::text IS NULL OR domain::text = sqlc.narg('domain')::text)
+  AND (sqlc.narg('states')::text[] IS NULL OR verdict_state = ANY(sqlc.narg('states')::text[]))
   AND (title ILIKE '%' || @pattern::text || '%' OR title % @q::text)
 ORDER BY (title ILIKE '%' || @pattern::text || '%') DESC, similarity(title, @q::text) DESC, hot_score DESC,
          created_at DESC, id DESC
@@ -44,6 +43,7 @@ SELECT count(*)
 FROM claims
 WHERE status = 'normal'
   AND (sqlc.narg('domain')::text IS NULL OR domain::text = sqlc.narg('domain')::text)
+  AND (sqlc.narg('states')::text[] IS NULL OR verdict_state = ANY(sqlc.narg('states')::text[]))
   AND (title ILIKE '%' || @pattern::text || '%' OR title % @q::text);
 
 -- name: LatestClaims :many
@@ -53,6 +53,7 @@ SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_c
 FROM claims
 WHERE status = 'normal'
   AND (sqlc.narg('domain')::text IS NULL OR domain::text = sqlc.narg('domain')::text)
+  AND (sqlc.narg('states')::text[] IS NULL OR verdict_state = ANY(sqlc.narg('states')::text[]))
 ORDER BY created_at DESC, id DESC
 LIMIT @lim OFFSET @off;
 
@@ -60,7 +61,8 @@ LIMIT @lim OFFSET @off;
 SELECT count(*)
 FROM claims
 WHERE status = 'normal'
-  AND (sqlc.narg('domain')::text IS NULL OR domain::text = sqlc.narg('domain')::text);
+  AND (sqlc.narg('domain')::text IS NULL OR domain::text = sqlc.narg('domain')::text)
+  AND (sqlc.narg('states')::text[] IS NULL OR verdict_state = ANY(sqlc.narg('states')::text[]));
 
 -- name: GetClaimForShare :one
 -- Directory.Claim (api.go): FOR SHARE, so a fold that runs at the same time waits until the caller's write (a vote,
@@ -237,3 +239,54 @@ OFFSET @off LIMIT @lim;
 -- name: CountHotClaims :one
 -- total of getHotClaims from PostgreSQL: the normal claims, at most @top (the list holds hot.top_n claims only).
 SELECT count(*) FROM (SELECT 1 FROM claims WHERE status = 'normal' LIMIT @top) t;
+
+-- name: HotClaimsFiltered :many
+-- getHotClaims with verdict_filter (CI-C-010 (1)) from PostgreSQL (E35): the hot list is the top @top normal claims;
+-- it is filtered by verdict_state before paging, so the pages are those of the filtered list.
+SELECT t.id, t.title, t.domain, t.status, t.verdict_state, t.verdict, t.vote_count, t.evidence_count, t.comment_count,
+       t.hot_score, t.last_activity_at, t.created_at
+FROM (SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count,
+             comment_count, hot_score, last_activity_at, created_at
+      FROM claims
+      WHERE status = 'normal'
+      ORDER BY hot_score DESC, created_at DESC, id DESC
+      LIMIT @top) t
+WHERE t.verdict_state = ANY(@states::text[])
+ORDER BY t.hot_score DESC, t.created_at DESC, t.id DESC
+OFFSET @off LIMIT @lim;
+
+-- name: CountHotClaimsFiltered :one
+-- total of getHotClaims with verdict_filter from PostgreSQL: the claims of the top @top whose state is in @states.
+SELECT count(*)
+FROM (SELECT verdict_state FROM claims WHERE status = 'normal' ORDER BY hot_score DESC, created_at DESC, id DESC
+      LIMIT @top) t
+WHERE t.verdict_state = ANY(@states::text[]);
+
+-- name: SourceCounts :many
+-- ClaimSummary.sources_count (CI-C-010 (2)) of a whole page in one query: the bound pages per claim, the number
+-- getClaim shows as ClaimDetail.sources_count (idx_claim_sources_claim). A claim without a binding is absent.
+SELECT claim_id, count(*)::bigint AS n
+FROM claim_sources
+WHERE claim_id = ANY(@claim_ids::bpchar[])
+GROUP BY claim_id;
+
+-- name: RecentEvidenceCounts :many
+-- ClaimSummary.recent_evidence (CI-C-010 (3)) of a whole page in one query: active evidence created at or after
+-- @since (now − 24 h, a rolling window). A claim without such evidence is absent.
+SELECT claim_id, count(*)::bigint AS n
+FROM evidences
+WHERE claim_id = ANY(@claim_ids::bpchar[]) AND status = 'active' AND created_at >= @since
+GROUP BY claim_id;
+
+-- name: RecentClaimParticipants :many
+-- The claim module's part of ClaimSummary.recent_participants (CI-C-010 (3)): the distinct (claim, user) pairs of
+-- visible comments and active evidence created at or after @since, for a whole page in one query. Folded comments and
+-- evidence are not participation (CI-B-009). The voters come from module vote (Votes.RecentVoters); the caller merges
+-- the two sets per claim.
+SELECT k.claim_id, k.user_id
+FROM comments k
+WHERE k.claim_id = ANY(@claim_ids::bpchar[]) AND k.status = 'visible' AND k.created_at >= @since::timestamptz
+UNION
+SELECT e.claim_id, e.author_id
+FROM evidences e
+WHERE e.claim_id = ANY(@claim_ids::bpchar[]) AND e.status = 'active' AND e.created_at >= @since::timestamptz;

@@ -63,6 +63,45 @@ func (q *Queries) MyVotes(ctx context.Context, arg MyVotesParams) ([]MyVotesRow,
 	return items, nil
 }
 
+const recentVoters = `-- name: RecentVoters :many
+SELECT DISTINCT claim_id, user_id
+FROM votes
+WHERE claim_id = ANY($1::bpchar[]) AND updated_at >= $2
+`
+
+type RecentVotersParams struct {
+	ClaimIds []string
+	Since    time.Time
+}
+
+type RecentVotersRow struct {
+	ClaimID string
+	UserID  string
+}
+
+// The vote part of ClaimSummary.recent_participants (CI-C-010 (3)): the distinct (claim, user) pairs with a vote
+// cast or changed at or after @since (updated_at moves on both, CI-B-009), for a whole page of claims in one query
+// (uq_votes has the claim_id prefix). A removed like has no row any more and does not count.
+func (q *Queries) RecentVoters(ctx context.Context, arg RecentVotersParams) ([]RecentVotersRow, error) {
+	rows, err := q.db.Query(ctx, recentVoters, arg.ClaimIds, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RecentVotersRow
+	for rows.Next() {
+		var i RecentVotersRow
+		if err := rows.Scan(&i.ClaimID, &i.UserID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const upsertVote = `-- name: UpsertVote :one
 
 INSERT INTO votes AS v (id, claim_id, user_id, kind, value, created_at, updated_at)

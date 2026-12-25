@@ -155,17 +155,6 @@ func (q *Queries) CountActiveEvidences(ctx context.Context, claimID string) (int
 	return count, err
 }
 
-const countClaimSources = `-- name: CountClaimSources :one
-SELECT count(*) FROM claim_sources WHERE claim_id = $1
-`
-
-func (q *Queries) CountClaimSources(ctx context.Context, claimID string) (int64, error) {
-	row := q.db.QueryRow(ctx, countClaimSources, claimID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countHotClaims = `-- name: CountHotClaims :one
 SELECT count(*) FROM (SELECT 1 FROM claims WHERE status = 'normal' LIMIT $1) t
 `
@@ -178,15 +167,41 @@ func (q *Queries) CountHotClaims(ctx context.Context, top int32) (int64, error) 
 	return count, err
 }
 
+const countHotClaimsFiltered = `-- name: CountHotClaimsFiltered :one
+SELECT count(*)
+FROM (SELECT verdict_state FROM claims WHERE status = 'normal' ORDER BY hot_score DESC, created_at DESC, id DESC
+      LIMIT $1) t
+WHERE t.verdict_state = ANY($2::text[])
+`
+
+type CountHotClaimsFilteredParams struct {
+	Top    int32
+	States []string
+}
+
+// total of getHotClaims with verdict_filter from PostgreSQL: the claims of the top @top whose state is in @states.
+func (q *Queries) CountHotClaimsFiltered(ctx context.Context, arg CountHotClaimsFilteredParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countHotClaimsFiltered, arg.Top, arg.States)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countLatestClaims = `-- name: CountLatestClaims :one
 SELECT count(*)
 FROM claims
 WHERE status = 'normal'
   AND ($1::text IS NULL OR domain::text = $1::text)
+  AND ($2::text[] IS NULL OR verdict_state = ANY($2::text[]))
 `
 
-func (q *Queries) CountLatestClaims(ctx context.Context, domain *string) (int64, error) {
-	row := q.db.QueryRow(ctx, countLatestClaims, domain)
+type CountLatestClaimsParams struct {
+	Domain *string
+	States []string
+}
+
+func (q *Queries) CountLatestClaims(ctx context.Context, arg CountLatestClaimsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countLatestClaims, arg.Domain, arg.States)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -197,17 +212,24 @@ SELECT count(*)
 FROM claims
 WHERE status = 'normal'
   AND ($1::text IS NULL OR domain::text = $1::text)
-  AND (title ILIKE '%' || $2::text || '%' OR title % $3::text)
+  AND ($2::text[] IS NULL OR verdict_state = ANY($2::text[]))
+  AND (title ILIKE '%' || $3::text || '%' OR title % $4::text)
 `
 
 type CountSearchClaimsParams struct {
 	Domain  *string
+	States  []string
 	Pattern string
 	Q       string
 }
 
 func (q *Queries) CountSearchClaims(ctx context.Context, arg CountSearchClaimsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countSearchClaims, arg.Domain, arg.Pattern, arg.Q)
+	row := q.db.QueryRow(ctx, countSearchClaims,
+		arg.Domain,
+		arg.States,
+		arg.Pattern,
+		arg.Q,
+	)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -335,6 +357,82 @@ func (q *Queries) HotClaims(ctx context.Context, arg HotClaimsParams) ([]HotClai
 	var items []HotClaimsRow
 	for rows.Next() {
 		var i HotClaimsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Domain,
+			&i.Status,
+			&i.VerdictState,
+			&i.Verdict,
+			&i.VoteCount,
+			&i.EvidenceCount,
+			&i.CommentCount,
+			&i.HotScore,
+			&i.LastActivityAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const hotClaimsFiltered = `-- name: HotClaimsFiltered :many
+SELECT t.id, t.title, t.domain, t.status, t.verdict_state, t.verdict, t.vote_count, t.evidence_count, t.comment_count,
+       t.hot_score, t.last_activity_at, t.created_at
+FROM (SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count,
+             comment_count, hot_score, last_activity_at, created_at
+      FROM claims
+      WHERE status = 'normal'
+      ORDER BY hot_score DESC, created_at DESC, id DESC
+      LIMIT $1) t
+WHERE t.verdict_state = ANY($2::text[])
+ORDER BY t.hot_score DESC, t.created_at DESC, t.id DESC
+OFFSET $3 LIMIT $4
+`
+
+type HotClaimsFilteredParams struct {
+	Top    int32
+	States []string
+	Off    int32
+	Lim    int32
+}
+
+type HotClaimsFilteredRow struct {
+	ID             string
+	Title          string
+	Domain         string
+	Status         string
+	VerdictState   string
+	Verdict        *string
+	VoteCount      int32
+	EvidenceCount  int32
+	CommentCount   int32
+	HotScore       float64
+	LastActivityAt time.Time
+	CreatedAt      time.Time
+}
+
+// getHotClaims with verdict_filter (CI-C-010 (1)) from PostgreSQL (E35): the hot list is the top @top normal claims;
+// it is filtered by verdict_state before paging, so the pages are those of the filtered list.
+func (q *Queries) HotClaimsFiltered(ctx context.Context, arg HotClaimsFilteredParams) ([]HotClaimsFilteredRow, error) {
+	rows, err := q.db.Query(ctx, hotClaimsFiltered,
+		arg.Top,
+		arg.States,
+		arg.Off,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HotClaimsFilteredRow
+	for rows.Next() {
+		var i HotClaimsFilteredRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Title,
@@ -669,12 +767,14 @@ SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_c
 FROM claims
 WHERE status = 'normal'
   AND ($1::text IS NULL OR domain::text = $1::text)
+  AND ($2::text[] IS NULL OR verdict_state = ANY($2::text[]))
 ORDER BY created_at DESC, id DESC
-LIMIT $3 OFFSET $2
+LIMIT $4 OFFSET $3
 `
 
 type LatestClaimsParams struct {
 	Domain *string
+	States []string
 	Off    int32
 	Lim    int32
 }
@@ -696,7 +796,12 @@ type LatestClaimsRow struct {
 
 // An empty keyword lists the newest claims (api/openapi.yaml searchClaims: "empty -> latest").
 func (q *Queries) LatestClaims(ctx context.Context, arg LatestClaimsParams) ([]LatestClaimsRow, error) {
-	rows, err := q.db.Query(ctx, latestClaims, arg.Domain, arg.Off, arg.Lim)
+	rows, err := q.db.Query(ctx, latestClaims,
+		arg.Domain,
+		arg.States,
+		arg.Off,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -916,20 +1021,105 @@ func (q *Queries) ListVisibleComments(ctx context.Context, arg ListVisibleCommen
 	return items, nil
 }
 
+const recentClaimParticipants = `-- name: RecentClaimParticipants :many
+SELECT k.claim_id, k.user_id
+FROM comments k
+WHERE k.claim_id = ANY($1::bpchar[]) AND k.status = 'visible' AND k.created_at >= $2::timestamptz
+UNION
+SELECT e.claim_id, e.author_id
+FROM evidences e
+WHERE e.claim_id = ANY($1::bpchar[]) AND e.status = 'active' AND e.created_at >= $2::timestamptz
+`
+
+type RecentClaimParticipantsParams struct {
+	ClaimIds []string
+	Since    time.Time
+}
+
+type RecentClaimParticipantsRow struct {
+	ClaimID string
+	UserID  string
+}
+
+// The claim module's part of ClaimSummary.recent_participants (CI-C-010 (3)): the distinct (claim, user) pairs of
+// visible comments and active evidence created at or after @since, for a whole page in one query. Folded comments and
+// evidence are not participation (CI-B-009). The voters come from module vote (Votes.RecentVoters); the caller merges
+// the two sets per claim.
+func (q *Queries) RecentClaimParticipants(ctx context.Context, arg RecentClaimParticipantsParams) ([]RecentClaimParticipantsRow, error) {
+	rows, err := q.db.Query(ctx, recentClaimParticipants, arg.ClaimIds, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RecentClaimParticipantsRow
+	for rows.Next() {
+		var i RecentClaimParticipantsRow
+		if err := rows.Scan(&i.ClaimID, &i.UserID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const recentEvidenceCounts = `-- name: RecentEvidenceCounts :many
+SELECT claim_id, count(*)::bigint AS n
+FROM evidences
+WHERE claim_id = ANY($1::bpchar[]) AND status = 'active' AND created_at >= $2
+GROUP BY claim_id
+`
+
+type RecentEvidenceCountsParams struct {
+	ClaimIds []string
+	Since    time.Time
+}
+
+type RecentEvidenceCountsRow struct {
+	ClaimID string
+	N       int64
+}
+
+// ClaimSummary.recent_evidence (CI-C-010 (3)) of a whole page in one query: active evidence created at or after
+// @since (now − 24 h, a rolling window). A claim without such evidence is absent.
+func (q *Queries) RecentEvidenceCounts(ctx context.Context, arg RecentEvidenceCountsParams) ([]RecentEvidenceCountsRow, error) {
+	rows, err := q.db.Query(ctx, recentEvidenceCounts, arg.ClaimIds, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RecentEvidenceCountsRow
+	for rows.Next() {
+		var i RecentEvidenceCountsRow
+		if err := rows.Scan(&i.ClaimID, &i.N); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const searchClaims = `-- name: SearchClaims :many
 SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count, comment_count,
        hot_score, last_activity_at, created_at
 FROM claims
 WHERE status = 'normal'
   AND ($1::text IS NULL OR domain::text = $1::text)
-  AND (title ILIKE '%' || $2::text || '%' OR title % $3::text)
-ORDER BY (title ILIKE '%' || $2::text || '%') DESC, similarity(title, $3::text) DESC, hot_score DESC,
+  AND ($2::text[] IS NULL OR verdict_state = ANY($2::text[]))
+  AND (title ILIKE '%' || $3::text || '%' OR title % $4::text)
+ORDER BY (title ILIKE '%' || $3::text || '%') DESC, similarity(title, $4::text) DESC, hot_score DESC,
          created_at DESC, id DESC
-LIMIT $5 OFFSET $4
+LIMIT $6 OFFSET $5
 `
 
 type SearchClaimsParams struct {
 	Domain  *string
+	States  []string
 	Pattern string
 	Q       string
 	Off     int32
@@ -955,9 +1145,11 @@ type SearchClaimsRow struct {
 // with LIKE metacharacters escaped) or is trigram-similar to it. Chinese has no word boundaries, so a two-character
 // keyword has no trigram in common with a title that contains it; the substring test covers that case.
 // Order: containing titles first, then similarity, then hot_score, then newest (spec 13.2: relevance, ties by heat).
+// @states (nil = every state) is verdict_filter (CI-C-010 (1)), the same condition as the term filter of ESSearcher.
 func (q *Queries) SearchClaims(ctx context.Context, arg SearchClaimsParams) ([]SearchClaimsRow, error) {
 	rows, err := q.db.Query(ctx, searchClaims,
 		arg.Domain,
+		arg.States,
 		arg.Pattern,
 		arg.Q,
 		arg.Off,
@@ -1075,6 +1267,40 @@ func (q *Queries) SimilarClaims(ctx context.Context, arg SimilarClaimsParams) ([
 			&i.Similarity,
 			&i.ByTitle,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sourceCounts = `-- name: SourceCounts :many
+SELECT claim_id, count(*)::bigint AS n
+FROM claim_sources
+WHERE claim_id = ANY($1::bpchar[])
+GROUP BY claim_id
+`
+
+type SourceCountsRow struct {
+	ClaimID string
+	N       int64
+}
+
+// ClaimSummary.sources_count (CI-C-010 (2)) of a whole page in one query: the bound pages per claim, the number
+// getClaim shows as ClaimDetail.sources_count (idx_claim_sources_claim). A claim without a binding is absent.
+func (q *Queries) SourceCounts(ctx context.Context, claimIds []string) ([]SourceCountsRow, error) {
+	rows, err := q.db.Query(ctx, sourceCounts, claimIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SourceCountsRow
+	for rows.Next() {
+		var i SourceCountsRow
+		if err := rows.Scan(&i.ClaimID, &i.N); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

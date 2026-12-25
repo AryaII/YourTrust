@@ -75,7 +75,8 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Claims: voteClaims{},
 		Pages: votePages{claim.PageCache{Redis: rdb, NS: nsp, Log: log}}, Limit: limiter,
 	}, lookup.Deps{
-		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Claims: claim.LookupReader{Pool: pool},
+		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Claims: claim.LookupReader{Pool: pool,
+			Counts: claim.SummaryCounts{Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Votes: claimVotes{}, Log: log}},
 	}, ledger.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log,
 		GatewaySecret: []byte(cfg.GatewaySecret), PayURL: cfg.MockGatewayURL, MockGateway: cfg.MockGateway,

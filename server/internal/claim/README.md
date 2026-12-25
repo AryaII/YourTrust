@@ -9,8 +9,8 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
 
 | Operation | Route | Notes |
 |---|---|---|
-| `searchClaims` | `GET /api/v1/claims` | `gates.Optional()` (CI-A-014 (1)): guests allowed, a token that is sent but bad → 401, a logged-in caller counts against `ratelimit.user_per_minute`; the result does not depend on the caller. `q` trimmed, ≤ 100 characters; empty → newest. `domain`, `page`, `page_size` (≤ 50), depth `page × page_size` ≤ 10 000. Folded claims never appear |
-| `getHotClaims` | `GET /api/v1/claims/hot` | FR-CL-1. `gates.Optional()`: guests allowed, a token that is sent but bad → 401. `page` (default 1; not a positive integer → 400); `hot.page_size` (20) per page, `hot.top_n` (100) in all, a page past the list is empty (conventions §5). Order `hot_score DESC`, then newest. `total` = claims in the list. Redis ZSET first; Redis down, absent or the ZSET empty → `claims.hot_score` (E35). 200 `ClaimPage` |
+| `searchClaims` | `GET /api/v1/claims` | `gates.Optional()` (CI-A-014 (1)): guests allowed, a token that is sent but bad → 401, a logged-in caller counts against `ratelimit.user_per_minute`; the result does not depend on the caller. `q` trimmed, ≤ 100 characters; empty → newest. `domain`, `verdict_filter` (CI-C-010 (1): `open` = `no_verdict` or `in_review`, `provisional`, `final`; absent = every state; anything else 400; a terms filter in ES and the same condition in SQL, `total` counts the filtered list), `page`, `page_size` (≤ 50), depth `page × page_size` ≤ 10 000. Folded claims never appear. Items carry the three counts (below) |
+| `getHotClaims` | `GET /api/v1/claims/hot` | FR-CL-1. `gates.Optional()`: guests allowed, a token that is sent but bad → 401. `page` (default 1; not a positive integer → 400); `hot.page_size` (20) per page, `hot.top_n` (100) in all, a page past the list is empty (conventions §5). Order `hot_score DESC`, then newest. `total` = claims in the list. Redis ZSET first; Redis down, absent or the ZSET empty → `claims.hot_score` (E35). `verdict_filter` (CI-C-010 (1), values as `searchClaims`) filters the list of at most `hot.top_n` claims **before** paging: from Redis the whole ZSET is read and its rows loaded in one query, from PostgreSQL the filter runs on the top `hot.top_n` in SQL; `total` and the pages are those of the filtered list, a folded claim is in neither (the unfiltered Redis `total` is `min(ZCARD, hot.top_n)` and still counts a claim folded since the last run, as before). The filtered Redis path reads all `hot.top_n` rows per request, uncached: fine at 100; if `hot.top_n` is ever raised near 1000, filter on `id, verdict_state` first and load only the page. Items carry the three counts (below). 200 `ClaimPage` |
 | `createClaim` | `POST /api/v1/claims` | `gates.Active()` (banned → 403 `ACCOUNT_BANNED`), `Idempotency-Key`. Title trimmed, 5–120 characters, no control characters; `domain` from the 9 codes; `source_url` optional (normalised with `lookup.NormalizeURL`); `via` optional, default `web` (CI-B-001). 201 `ClaimDetail` |
 | `getClaim` | `GET /api/v1/claims/{claim_id}` | `gates.Optional()`: guests allowed, a token that is sent but bad → 401. Malformed or unknown id → 404. A folded claim is shown to its author only (PRD 13 "仅作者和后台"); others get 404. 200 `ClaimDetail` |
 | `getAiSummary` | `GET /api/v1/claims/{claim_id}/ai-summary` | FR-PL-3 server side (`summary.go`). `gates.Required()` (login-only read; guest → 401). Malformed or unknown id → 404; a folded claim only for its creator (as `getClaim`). Only a caller with a credibility vote, or the creator (CI-C-003 (3)), may read it; anyone else → 403 `VOTE_REQUIRED_FOR_SUMMARY` with no summary (E58). 200 `AiSummary` when a summary of the claim's **current** `evidence_hash` is stored (`ai_summary_tasks`); otherwise reading requests one (one `ai.summary_requested`; at most one live task per claim and hash) and the answer is 503 `AI_UNAVAILABLE` + `Retry-After` (10 s while it is being made; the seconds left after a failure) (E57, CI-B-013 (2)(3)). Redis is not used. `Cache-Control: private, no-store`. `ClaimDetail.ai_summary_available` is true for exactly these callers |
@@ -319,6 +319,21 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
     active evidence bodies (fine for today's claim sizes; an evidence version counter would avoid it).
     Follow-up: no retention yet. `failed` rows and rows of old hashes stay; a later cleanup job may delete them
     after some days (keep `done` rows, which an evidence change can make current again).
+- **The three counts of `ClaimSummary`** (`counts.go`, CI-C-010 (2)(3)), on every operation that returns one
+  (`getHotClaims`, `searchClaims`, `lookupClaims` through `LookupReader`, `getClaim`, `createClaim`):
+  `sources_count` (bound pages, the number `ClaimDetail.sources_count` shows), `recent_participants` (distinct users
+  who cast or changed a vote, posted a visible comment or submitted active evidence at or after now − 24 h, a rolling
+  window; folded comments and evidence do not count, CI-B-009) and `recent_evidence` (active evidence of the same
+  window). A page costs a fixed number of queries whatever its size: `SourceCounts`, `RecentEvidenceCounts`,
+  `RecentClaimParticipants` (comments ∪ evidence) and module vote's `RecentVoters` (through `Votes`), merged per claim
+  in Go, on one read-only snapshot opened after the list's own read has ended (AGENTS.md §8). Cache: one Redis entry per
+  claim, `yt:claim:cnt:<id>`, TTL 60 s ± 10%, read with one `MGET` together with the page generation and written back
+  with the same compare-and-set as the claim page, so `PageCache.Forget` (every vote, comment, evidence and binding)
+  drops it and a write is visible on the next read. **How stale a number can be**: what no write drops is the window
+  moving on (an item turning 24 hours old), so a count can lag the clock by up to the TTL, 66 s at most; Redis down or
+  slow (200 ms bound) → PostgreSQL every time. `getClaim` reads the counts inside its page load (same snapshot, same
+  60 s entry; an entry cached before this change lacks them and is rebuilt). The numbers do not depend on the viewer:
+  a guest, a logged-in user and the author of a folded claim see the same. On the ES path a claim whose `verdict_state` changed since it was indexed is dropped from a filtered page while `total` stays ES's count, so for up to the indexing delay `total` can exceed the items (and `has_more` can point at an empty page).
 - **Cross-module**: `api.go` declares `UserDirectory` (`cmd/api` passes `account.Directory{}`) and `Votes` (`cmd/api`
   passes `claimVotes`, an adapter over `vote.Reader`); `hot.go` declares `HotVotes` (`cmd/worker` passes `hotVotes`,
   an adapter over `vote.Reader.Activity`). This module never reads `users` or `votes` itself.
@@ -335,6 +350,20 @@ next run); E35 with a dead Redis, without Redis, with the key deleted and with a
 every-claim scope (read only); pool of 2 with 6 runs and 6 reads). `cmd/worker`:
 `TestFR_CL_1_WorkerVoteAdapter_Integration`. The hot tests recompute only their own claims and reset their scores
 afterwards, because other packages set `hot_score` by hand in the shared database and run in parallel.
+
+CI-C-010: `TestFR_CL_1_VerdictStates`, `TestFR_CL_2_ParseSearchVerdictFilter`, `TestNfrEs_QueryBodyVerdictFilter`,
+`TestFR_CL_3_CountsOldCacheEntry`, `TestFR_CL_1_CountsApply` (unit); `TestFR_CL_1_VerdictFilter_Integration` (each
+filter on the PostgreSQL and the Redis path, 21 provisional claims over two pages, `total` of the filtered list, a
+folded claim left out, bad values 400), `TestFR_CL_2_VerdictFilter_Integration` (keyword and newest),
+`TestNfrEs_VerdictFilter_Integration` (ES and pg_trgm answer the same; a state changed after indexing is hidden),
+`TestFR_CL_1_SummaryCounts_Integration` (activity one second inside and outside the 24 h with a fake clock, folded
+rows, one user active three ways counted once, a changed vote; the same numbers on the hot list and the filtered hot list (PostgreSQL and Redis paths),
+search, getClaim for a guest, a user and the author of a folded claim, and both lookup steps; a cached entry served
+until `Forget`), `TestFR_CL_1_SummaryCountsQueryPerCount_Integration` (6 claims = 4 queries = 1 claim; a second read
+from Redis costs 0; after `Forget` only that claim is counted again), `TestFR_CL_2_CreateClaimCounts_Integration`, `TestFR_CL_1_SummaryCountsCacheEdges_Integration` (Redis down → PostgreSQL;
+a `Forget` during a load: nothing stored), `TestFR_CL_1_SummaryCountsPoolOfTwo_Integration` (12 concurrent hot and search
+reads on 2 connections), `TestFR_CL_2_VerdictFilterHandler_Integration` (filter with `domain`; ES down → pg_trgm filtered);
+`cmd/api`: `TestFR_PL_1_SummaryCounts_Integration` (lookup on the production wiring).
 
 `make test-fr FR=FR-CL-2`: `TestFR_CL_2_*` (unit: parsing, paging, fallback, LIKE escaping; integration: create, create
 with source, invalid input, idempotent replay and 12-way race, pool of 2 with 12 creates, E30, keyword search, newest
