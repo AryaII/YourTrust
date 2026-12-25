@@ -37,6 +37,22 @@ type Votes interface {
 	Mine(ctx context.Context, q claimdb.DBTX, claimID, userID string) (oapi.MyVotes, error)
 }
 
+// Tips gives Evidence.tips_total to listEvidences (module ledger owns the tips table; cmd/api adapts
+// ledger.TipTotals, CI-A-016 (3)). One query for all ids of the page, on the caller's transaction, never on a second
+// pool connection (AGENTS.md §8).
+type Tips interface {
+	// Totals returns Σ tip points per evidence id; an id without a tip is absent from the map (its total is 0).
+	Totals(ctx context.Context, tx pgx.Tx, evidenceIDs []string) (map[string]int64, error)
+}
+
+// NoTips is Tips with no tip anywhere (every total 0): the default when Deps.Tips is nil (unit tests).
+type NoTips struct{}
+
+// Totals returns an empty map.
+func (NoTips) Totals(context.Context, pgx.Tx, []string) (map[string]int64, error) {
+	return map[string]int64{}, nil
+}
+
 // Material is one verified evidence material: an object the caller uploaded through presignUpload.
 type Material struct {
 	Key  string // the object key the client sent in material_keys

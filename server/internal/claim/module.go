@@ -30,6 +30,8 @@ type Deps struct {
 	Materials MaterialVerifier
 	// Uploads signs material uploads (presignUpload); nil = no object store configured (503).
 	Uploads Uploader
+	// Tips gives Evidence.tips_total (ledger.TipTotals through cmd/api); nil = NoTips (every total 0).
+	Tips Tips
 }
 
 // NewService builds the claim service from deps.
@@ -41,9 +43,17 @@ func NewService(d Deps) *Service {
 			Breaker: &Breaker{Clock: d.Clock}},
 		Materials: materials(d.Materials),
 		Uploads:   d.Uploads,
+		Tips:      tips(d.Tips),
 		Redis:     d.Redis,
 		NS:        d.NS,
 	}
+}
+
+func tips(t Tips) Tips {
+	if t == nil {
+		return NoTips{}
+	}
+	return t
 }
 
 func materials(m MaterialVerifier) MaterialVerifier {
