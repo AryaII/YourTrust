@@ -45,3 +45,11 @@ SELECT claim_id,
 FROM votes
 WHERE @every_claim::boolean OR claim_id = ANY(@claim_ids::bpchar[])
 GROUP BY claim_id;
+
+-- name: RecentVoters :many
+-- The vote part of ClaimSummary.recent_participants (CI-C-010 (3)): the distinct (claim, user) pairs with a vote
+-- cast or changed at or after @since (updated_at moves on both, CI-B-009), for a whole page of claims in one query
+-- (uq_votes has the claim_id prefix). A removed like has no row any more and does not count.
+SELECT DISTINCT claim_id, user_id
+FROM votes
+WHERE claim_id = ANY(@claim_ids::bpchar[]) AND updated_at >= @since;

@@ -35,6 +35,9 @@ type Votes interface {
 	// Mine returns userID's votes on claimID (like false and credibility null when there are none). getClaim calls it
 	// on the pool, with no transaction open.
 	Mine(ctx context.Context, q claimdb.DBTX, claimID, userID string) (oapi.MyVotes, error)
+	// RecentVoters returns, per claim id, the distinct users who cast or changed a vote at or after since, for all
+	// claimIDs in one query (ClaimSummary.recent_participants, CI-C-010 (3)). A claim without such votes is absent.
+	RecentVoters(ctx context.Context, tx pgx.Tx, claimIDs []string, since time.Time) (map[string][]string, error)
 }
 
 // Tips gives Evidence.tips_total to listEvidences (module ledger owns the tips table; cmd/api adapts

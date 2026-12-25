@@ -361,6 +361,9 @@ func (h *handlers) createEvidence(c *gin.Context) {
 
 const depthMsg = "最多只能翻到第 10000 条结果，请换个关键词或加筛选"
 
+// verdictFilterMsg is the 400 message of an unknown verdict_filter (CI-C-010 (1)).
+const verdictFilterMsg = "状态筛选不正确"
+
 func isDigits(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }
 
 // parseSearch validates the query string of searchClaims.
@@ -384,6 +387,13 @@ func parseSearch(c *gin.Context) (SearchQuery, error) {
 			bad("domain", "enum", "领域不正确")
 		} else {
 			q.Domain = &d
+		}
+	}
+	if f, ok := c.GetQuery("verdict_filter"); ok {
+		if st, ok := VerdictStates(f); ok {
+			q.States = st
+		} else {
+			bad("verdict_filter", "enum", verdictFilterMsg)
 		}
 	}
 	if s, ok := c.GetQuery("page"); ok {
@@ -438,6 +448,10 @@ func (h *handlers) searchClaims(c *gin.Context) {
 	if items == nil {
 		items = []oapi.ClaimSummary{}
 	}
+	if err := h.svc.counts().Fill(ctx, items); err != nil { // after the search's own read has ended (AGENTS.md §8)
+		httpx.WriteError(c, err)
+		return
+	}
 	total := int(res.Total)
 	c.JSON(http.StatusOK, oapi.ClaimPage{
 		Items: items, Page: q.Page, PageSize: q.PageSize, Total: &total,
@@ -453,14 +467,26 @@ func (h *handlers) getHotClaims(c *gin.Context) {
 		httpx.WriteError(c, err)
 		return
 	}
+	var states []string // verdict_filter (CI-C-010 (1)); nil = every state
+	if f, ok := c.GetQuery("verdict_filter"); ok {
+		if states, ok = VerdictStates(f); !ok {
+			httpx.WriteError(c, yterr.Validation("热点榜参数不正确",
+				yterr.FieldError{Field: "verdict_filter", Rule: "enum", Message: verdictFilterMsg}))
+			return
+		}
+	}
 	ctx := c.Request.Context()
 	cfg, err := LoadHotListConfig(ctx, h.svc.Params) // before the reads (AGENTS.md §8)
 	if err != nil {
 		httpx.WriteError(c, err)
 		return
 	}
-	res, err := h.svc.HotPage(ctx, cfg, page)
+	res, err := h.svc.HotPage(ctx, cfg, page, states)
 	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	if err := h.svc.counts().Fill(ctx, res.Items); err != nil {
 		httpx.WriteError(c, err)
 		return
 	}

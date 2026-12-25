@@ -48,6 +48,9 @@ Open questions: `docs/contract-issues.md` CI-B-003. Dislike: CI-O-002 (migration
   claim on each `vote.cast` within the relay's delay; use `Reader.Stats` for live counts. `Reader.Activity` gives that job, on its transaction,
   per claim: all rows, rows created since the window start, and the latest `updated_at`. The hot score counts
   PostgreSQL rows (distinct users), not `vote.cast` events, which a like/unlike toggle can repeat (CI-B-003).
+  `Reader.RecentVoters` gives module claim, for a whole page of claims in one query, the distinct users with a vote
+  cast or changed (`updated_at`) since a time: its part of `ClaimSummary.recent_participants` (CI-C-010 (3)). A
+  removed like has no row and does not count.
   There is no Redis counter (CI-B-010 (1)): the stats are cached inside the claim page (`yt:claim:<id>`, module claim),
   and `castVote` and `removeLike` drop that entry through `Deps.Pages` (`ClaimPages`, declared in `api.go`, adapted
   from `claim.PageCache` in `cmd/api`) after the commit and before they answer, a replay too. `castVote` therefore

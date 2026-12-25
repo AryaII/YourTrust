@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,6 +21,10 @@ var _ claim.Votes = claimVotes{}
 
 func (v claimVotes) Stats(ctx context.Context, tx pgx.Tx, claimID string) (oapi.ClaimStats, error) {
 	return v.r.Stats(ctx, tx, claimID)
+}
+
+func (v claimVotes) RecentVoters(ctx context.Context, tx pgx.Tx, claimIDs []string, since time.Time) (map[string][]string, error) {
+	return v.r.RecentVoters(ctx, tx, claimIDs, since)
 }
 
 func (v claimVotes) Mine(ctx context.Context, q claimdb.DBTX, claimID, userID string) (oapi.MyVotes, error) {

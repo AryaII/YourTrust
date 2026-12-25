@@ -54,14 +54,16 @@ type pageEntry struct {
 }
 
 // decodePage reads a cached claim page. An entry written before CI-O-002 has no stats.dislike_count, one written
-// before CI-O-003 no stats.partly_credible_count: it counts as unreadable, so the page is rebuilt from PostgreSQL
+// before CI-O-003 no stats.partly_credible_count, one written before CI-C-010 no claim.sources_count,
+// recent_participants or recent_evidence: it counts as unreadable, so the page is rebuilt from PostgreSQL
 // (with the real counts, not a guessed 0) instead of being served without the field for up to pageTTL after a deploy.
 func decodePage(raw string) (pageEntry, bool) {
 	var e pageEntry
 	if json.Unmarshal([]byte(raw), &e) != nil {
 		return pageEntry{}, false
 	}
-	if !e.Missing && (e.Stats.DislikeCount == nil || e.Stats.PartlyCredibleCount == nil) {
+	if !e.Missing && (e.Stats.DislikeCount == nil || e.Stats.PartlyCredibleCount == nil ||
+		e.Claim.SourcesCount == nil || e.Claim.RecentParticipants == nil || e.Claim.RecentEvidence == nil) {
 		return pageEntry{}, false
 	}
 	return e, true
@@ -177,10 +179,6 @@ func (s *Service) loadPage(ctx context.Context, claimID string) (pageEntry, erro
 		if err != nil {
 			return fmt.Errorf("count evidences: %w", err)
 		}
-		sources, err := db.CountClaimSources(ctx, claimID)
-		if err != nil {
-			return fmt.Errorf("count sources: %w", err)
-		}
 		nick, err := s.Users.Nickname(ctx, tx, row.CreatorID)
 		if err != nil {
 			return fmt.Errorf("creator nickname: %w", err)
@@ -203,7 +201,14 @@ func (s *Service) loadPage(ctx context.Context, claimID string) (pageEntry, erro
 		e.Claim.EvidenceCount = int(evidences)
 		e.CreatorID, e.CreatorNickname = row.CreatorID, nick
 		e.Stats = stats
-		e.SourcesCount = int(sources)
+		// sources_count, recent_participants, recent_evidence (CI-C-010): the same numbers a list shows, from this
+		// snapshot; the rolling window is as old as the entry (pageTTL at most)
+		cnt, err := loadCounts(ctx, tx, s.Votes, []string{claimID}, s.Clock.Now())
+		if err != nil {
+			return err
+		}
+		cnt[claimID].apply(&e.Claim)
+		e.SourcesCount = cnt[claimID].Sources
 		return nil
 	})
 	return e, err
@@ -228,7 +233,7 @@ func forgetClaim(ctx context.Context, rdb *goredis.Client, n ns.NS, claimID stri
 	return boundedRedis(ctx, forgetTimeout, func(ctx context.Context) error {
 		_, err := rdb.TxPipelined(ctx, func(p goredis.Pipeliner) error {
 			p.Set(ctx, PageGenKey(n, claimID), gen, PageGenTTL)
-			p.Del(ctx, PageCacheKey(n, claimID))
+			p.Del(ctx, PageCacheKey(n, claimID), CountsKey(n, claimID)) // the list counts too (counts.go)
 			return nil
 		})
 		return err

@@ -20,11 +20,39 @@ import (
 
 // SearchQuery is one validated keyword search (FR-CL-2).
 type SearchQuery struct {
-	Q         string  // trimmed keyword; "" lists the newest claims
-	Domain    *string // yt_domain code, nil = every domain
-	Page      int     // 1-based
-	PageSize  int     // 1–50
-	Threshold float64 // config_params lookup.similarity_threshold
+	Q         string   // trimmed keyword; "" lists the newest claims
+	Domain    *string  // yt_domain code, nil = every domain
+	Page      int      // 1-based
+	PageSize  int      // 1–50
+	Threshold float64  // config_params lookup.similarity_threshold
+	States    []string // verdict_filter as verdict_state values (VerdictStates); nil = every state
+}
+
+// VerdictStates maps a verdict_filter value (CI-C-010 (1)) to the verdict_state values it lists: open = no verdict or
+// in review, provisional, final. ok is false for any other value.
+func VerdictStates(filter string) (states []string, ok bool) {
+	switch filter {
+	case "open":
+		return []string{"no_verdict", "in_review"}, true
+	case "provisional":
+		return []string{"provisional"}, true
+	case "final":
+		return []string{"final"}, true
+	}
+	return nil, false
+}
+
+// inStates reports whether state is one of states (nil = every state).
+func inStates(states []string, state string) bool {
+	if states == nil {
+		return true
+	}
+	for _, s := range states {
+		if s == state {
+			return true
+		}
+	}
+	return false
 }
 
 // SearchResult is one page of claims and the number of matches.
@@ -128,14 +156,14 @@ func (s PGSearcher) Search(ctx context.Context, q SearchQuery) (SearchResult, er
 	db := claimdb.New(tx)
 
 	if q.Q == "" {
-		rows, err := db.LatestClaims(ctx, claimdb.LatestClaimsParams{Domain: q.Domain, Off: off, Lim: lim})
+		rows, err := db.LatestClaims(ctx, claimdb.LatestClaimsParams{Domain: q.Domain, States: q.States, Off: off, Lim: lim})
 		if err != nil {
 			return res, fmt.Errorf("search: latest: %w", err)
 		}
 		for _, r := range rows {
 			res.Items = append(res.Items, summary(claimdb.InsertClaimRow(r)))
 		}
-		if res.Total, err = db.CountLatestClaims(ctx, q.Domain); err != nil {
+		if res.Total, err = db.CountLatestClaims(ctx, claimdb.CountLatestClaimsParams{Domain: q.Domain, States: q.States}); err != nil {
 			return res, fmt.Errorf("search: count latest: %w", err)
 		}
 		return res, nil
@@ -145,14 +173,14 @@ func (s PGSearcher) Search(ctx context.Context, q SearchQuery) (SearchResult, er
 		return res, fmt.Errorf("search: threshold: %w", err)
 	}
 	pattern := likeEscaper.Replace(q.Q)
-	rows, err := db.SearchClaims(ctx, claimdb.SearchClaimsParams{Domain: q.Domain, Pattern: pattern, Q: q.Q, Off: off, Lim: lim})
+	rows, err := db.SearchClaims(ctx, claimdb.SearchClaimsParams{Domain: q.Domain, States: q.States, Pattern: pattern, Q: q.Q, Off: off, Lim: lim})
 	if err != nil {
 		return res, fmt.Errorf("search: %w", err)
 	}
 	for _, r := range rows {
 		res.Items = append(res.Items, summary(claimdb.InsertClaimRow(r)))
 	}
-	if res.Total, err = db.CountSearchClaims(ctx, claimdb.CountSearchClaimsParams{Domain: q.Domain, Pattern: pattern, Q: q.Q}); err != nil {
+	if res.Total, err = db.CountSearchClaims(ctx, claimdb.CountSearchClaimsParams{Domain: q.Domain, States: q.States, Pattern: pattern, Q: q.Q}); err != nil {
 		return res, fmt.Errorf("search: count: %w", err)
 	}
 	return res, nil

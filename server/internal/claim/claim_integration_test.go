@@ -95,6 +95,10 @@ func (votesAdapter) Mine(ctx context.Context, q claimdb.DBTX, claimID, userID st
 	return vote.Reader{}.Mine(ctx, q, claimID, userID)
 }
 
+func (votesAdapter) RecentVoters(ctx context.Context, tx pgx.Tx, claimIDs []string, since time.Time) (map[string][]string, error) {
+	return vote.Reader{}.RecentVoters(ctx, tx, claimIDs, since)
+}
+
 // wantVotes is the expected my_votes: dislike is always sent (CI-O-002), false unless the case sets it.
 func wantVotes(m oapi.MyVotes) *oapi.MyVotes {
 	if m.Dislike == nil {
