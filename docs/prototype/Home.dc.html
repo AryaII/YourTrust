@@ -54,12 +54,12 @@ class Component extends DCLogic {
       ['本市本周末全城停水 48 小时','tent','民生',14,52,3,['news.example.com/city/water-notice','local.example.org/water-east']],
       ['某品牌奶粉出现质量问题被召回','none','健康',9,31,2,['health.example.com/milk-recall']],
       ['某路段将封闭一周','done:不实','民生',6,3,0,['news.example.com/road/closure']],
-      ['某地将向全体居民发放补贴','done:不实','政策',22,9,1,['gov-watch.example.net/subsidy']],
-      ['某景区发生大面积游客滞留','done:属实','社会',11,24,2,['travel.example.com/scenic-delay']],
-      ['视频称某手机电池自燃','done:断章取义','科技',8,17,1,['tech.example.org/battery-video']]
+      ['某地将向全体居民发放补贴','done:不实','政治',22,9,1,['gov-watch.example.net/subsidy']],
+      ['某景区发生大面积游客滞留','done:属实','其他',11,24,2,['travel.example.com/scenic-delay']],
+      ['视频称某手机电池自燃','done:不实','科技',8,17,1,['tech.example.org/battery-video']]
     ];
     const kind=k=>k==='none'?'none':k==='tent'?'tent':'done';
-    const label=k=>k==='none'?'尚无定论':k==='tent'?'暂定：部分属实':'定论：'+k.split(':')[1];
+    const label=k=>k==='none'?'尚无定论':k==='tent'?'暂定：不实':'定论：'+k.split(':')[1];
     const colors={none:'#eef0f2;color:#4a5864',tent:'#fdf0d5;color:#7a4d00',done:'#dff0e6;color:#1e5c3a'};
     const rows=data.map((d,i)=>({i,title:d[0],k:kind(d[1]),status:label(d[1]),dom:d[2],pages:d[3],grow:d[4],ev:d[5],urls:d[6]}));
     const norm=u=>u.trim().toLowerCase().replace(/^https?:\/\//,'').replace(/^www\./,'').split(/[?#]/)[0].replace(/\/+$/,'');

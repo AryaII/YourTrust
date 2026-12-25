@@ -2,7 +2,7 @@
 # Source: architecture doc ch.8 (+ telemetry.events, which arch 8.4 lacked: contract-issues CI-012).
 # Rules: every domain message uses events/schemas/envelope.v1.json; producers write the outbox row in the SAME transaction as the business
 # change (the relay publishes); consumers dedupe on event_id via processed_events (same transaction as their effect); retry 3x with
-# backoff (1s, 5s, 30s) then publish to <topic>.dlq and alert; a DLQ message is replayable with `make dlq-replay TOPIC=...`.
+# backoff (1s, 5s, 30s) then publish to <topic>.dlq and alert (infrastructure errors are not counted and are retried without limit: events/README.md rule 3, CI-A-017); a DLQ message is replayable with `make dlq-replay TOPIC=...`.
 # Messages are produced with key=<partition_key> so per-aggregate order is kept; consumers must not rely on cross-aggregate order.
 version: 1
 defaults:
