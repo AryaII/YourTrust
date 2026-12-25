@@ -402,11 +402,11 @@ def test_fr_pl_3_duplicate_task_same_event_id_one_model_call(validator: EventVal
     feed(rig, t)
     run(run_until(rig, lambda: len(rig.results()) == 1))
     rig.kafka.feed(Msg(raw(t), offset=1))
-    run(run_until(rig, lambda: len(rig.results()) == 2))
+    run(run_until(rig, lambda: rig.kafka.committed() == 2))
 
     assert len(provider.calls) == 1
-    a, b = rig.results()
-    assert a == b and a["event_id"] == event_id("ai.summary_completed", ulid(1))
+    (a,) = rig.results()  # published once (NFR-MQ); a replay after a process restart reuses this event_id
+    assert a["event_id"] == event_id("ai.summary_completed", ulid(1))
     assert_valid(rig, validator)
 
 

@@ -584,13 +584,27 @@ def test_fr_bt_5_engine_precheck_over_http_publishes_the_result(stub: Stub, vali
     assert SECRET_TEXT not in rig.provider.calls[0].instructions
 
 
-def test_fr_bt_5_engine_server_down_retries_then_input_unavailable_with_dlq(stub: Stub) -> None:
-    stub.forced += [Answer(503, b"", raw=True) for _ in range(4)]
+def test_fr_bt_5_engine_server_error_retries_then_input_unavailable_with_dlq(stub: Stub) -> None:
+    """500 is not on the infrastructure list (rule 3): it counts, 3 retries, then the DLQ."""
+    stub.forced += [Answer(500, b"", raw=True) for _ in range(4)]
     rig = _engine_run(stub, distinct_precheck_task(1), handle_precheck, [Reply(PASS)])
     (ev,) = rig.results()
     assert ev["payload"]["error_code"] == "INPUT_UNAVAILABLE" and ev["payload"]["retryable"] is True
     assert len(stub.requests) == 4 and rig.sleep.delays == [1.0, 5.0, 30.0]
     assert len(rig.pub.on(DLQ)) == 1 and rig.provider.calls == []
+
+
+@pytest.mark.parametrize("status", [502, 503, 504])
+def test_nfr_mq_engine_gateway_errors_are_waited_out_not_counted(stub: Stub, status: int) -> None:
+    """502/503/504 of the content API are an outage (rule 3): 6 of them (1+5+30+30+30+30 s on the fake clock) and
+    then the answer; nothing is dead-lettered and the model is called once."""
+    stub.prechecks[SUBMISSION] = precheck_body()
+    stub.forced += [Answer(status, b"", raw=True) for _ in range(6)]
+    rig = _engine_run(stub, distinct_precheck_task(1), handle_precheck, [Reply(PASS)])
+    (ev,) = rig.results()
+    assert ev["event_type"] == "ai.precheck_completed"
+    assert len(stub.requests) == 7 and rig.sleep.delays == [1.0, 5.0, 30.0, 30.0, 30.0, 30.0]
+    assert rig.pub.on(DLQ) == [] and len(rig.provider.calls) == 1
 
 
 def test_fr_bt_5_engine_unknown_submission_is_final_without_dlq(stub: Stub) -> None:

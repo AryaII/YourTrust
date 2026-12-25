@@ -16,7 +16,15 @@ from typing import Any
 
 
 class ProviderError(Exception):
-    """The model could not be called (network, quota, not configured). Callers map it to `unavailable`."""
+    """The model could not be called (network, quota, not configured). Callers map it to `unavailable`.
+
+    A provider raises it `from` the transport error and sets `status` to the HTTP status of the vendor's answer, if
+    any, so `yt_ai.retry.infrastructure_cause` can tell an outage (retried without limit) from, for example, a
+    rejected key (counted, then the DLQ)."""
+
+    def __init__(self, message: str = "", *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass(frozen=True)

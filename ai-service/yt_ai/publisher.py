@@ -11,7 +11,8 @@ Headers = tuple[tuple[str, bytes], ...]
 
 
 class PublishError(Exception):
-    """The broker did not acknowledge a message. The engine stops without committing past that message."""
+    """The broker did not acknowledge a message. Raised `from` the aiokafka error, so `yt_ai.retry.infrastructure_cause`
+    can tell an outage (retried in place without limit) from an error that counts (3 retries, then the DLQ)."""
 
 
 @dataclass(frozen=True)
@@ -60,11 +61,14 @@ class KafkaPublisher:
 
 
 class MemoryPublisher:
-    """Test double. `fail_on` makes every send to that topic raise PublishError."""
+    """Test double. `fail_on` makes every send to that topic raise a PublishError that counts (like a message too
+    large); `down_on` makes it raise an outage (from ConnectionRefusedError). Both can be changed while it runs."""
 
-    def __init__(self, fail_on: frozenset[str] = frozenset()) -> None:
+    def __init__(self, fail_on: frozenset[str] = frozenset(), down_on: frozenset[str] = frozenset()) -> None:
         self.sent: list[OutMessage] = []
+        self.attempts = 0
         self.fail_on = fail_on
+        self.down_on = down_on
         self.started = self.stopped = False
 
     async def start(self) -> None:
@@ -74,8 +78,11 @@ class MemoryPublisher:
         self.stopped = True
 
     async def send(self, msg: OutMessage) -> None:
+        self.attempts += 1
+        if msg.topic in self.down_on:
+            raise PublishError("fake broker down") from ConnectionRefusedError()
         if msg.topic in self.fail_on:
-            raise PublishError("fake broker down")
+            raise PublishError("fake broker refused the message")
         self.sent.append(msg)
 
     def on(self, topic: str) -> list[OutMessage]:

@@ -6,11 +6,16 @@
   per partition only up to the highest offset below which everything is done (the watermark; Kafka commits
   "next offset to read", so offset + 1).
 - Bounded pool: at most `workers` tasks in flight; the loop does not fetch while the pool is full.
-- Retry only transient failures (ProviderError, timeouts, content outages) with `retry_delays_s`; then
-  `ai.task_failed` plus the original message on the DLQ (replayable with `make dlq-replay`).
+- Retry and DLQ follow events/README.md rule 3 (CI-A-017), see `yt_ai/retry.py`: an outage of a dependency (model
+  provider, content API, Kafka) is retried in place without limit and not counted, the partition waits (nothing past
+  it is committed); any other error of a step (model call, content read, handler run, publish) counts, 3 retries per
+  message with `retry_delays_s`, then `ai.task_failed` plus the original message on the DLQ with `x-error` and
+  `x-attempts` (replayable with `make dlq-replay`).
 - Idempotency: a result's `event_id` is UUIDv5("<event_type>:<task_id>"), so a duplicate or replay produces the same
-  id and the Go side dedupes on `processed_events`. A bounded in-process cache of final results also avoids paying
-  for a duplicate model call; it is lost on restart.
+  id and the Go side dedupes on `processed_events`. A bounded in-process record of finished tasks makes a duplicate
+  delivery (also after the engine restarts its consumer) cost no model call and publish nothing again: the outcome
+  was acknowledged by the broker before it was recorded. The record is lost when the process restarts; then the
+  model is called once more and the same event_id is published again.
 - Every outgoing event is validated against the contract first; an invalid one is our bug: `INTERNAL`, DLQ.
 AI output is advice, never an action (AGENTS.md §8): the only thing this module does with a result is publish it.
 """
@@ -29,13 +34,23 @@ from typing import Any, Protocol
 
 from .budget import BudgetGuard
 from .config import Settings
-from .consumer import DLQ_SUFFIX, TOPIC, Consumer, ConsumerFactory, Message, default_consumer_factory, parse
+from .consumer import (
+    DLQ_SUFFIX,
+    GROUP,
+    TOPIC,
+    Consumer,
+    ConsumerFactory,
+    Message,
+    default_consumer_factory,
+    parse,
+)
 from .content import ContentChanged, ContentSource, ContentUnavailable
 from .errors import TaskFailed, input_changed, input_unavailable, internal, model_unavailable, unsupported_task
 from .events import EventValidator
 from .ns import NS
 from .providers import CompletionRequest, CompletionResult, Provider, ProviderError
 from .publisher import OutMessage, Publisher, PublishError
+from .retry import WARN_EVERY_S, Retry, infrastructure_cause
 
 log = logging.getLogger(__name__)
 
@@ -43,7 +58,7 @@ log = logging.getLogger(__name__)
 EVENT_ID_NAMESPACE = uuid.UUID("5b0f7c8e-2a41-5d36-9e7a-41a3c6d2b9f0")
 RESULTS_TOPIC = "ai.results"
 PRODUCER = "ai-service"
-DONE_CACHE_SIZE = 10_000  # final results kept for duplicate deliveries (~1 KB each)
+DONE_CACHE_SIZE = 10_000  # task ids with a final outcome, kept for duplicate deliveries
 TASK_NAMES: Mapping[str, str] = {
     "ai.precheck_requested": "precheck",
     "ai.summary_requested": "summary",
@@ -117,8 +132,10 @@ class TaskContext:
         clock: Clock,
         sleep: Sleep,
         call_grace_s: float,
+        retry: Retry | None = None,
     ) -> None:
         self.task = task
+        self.retry = retry or Retry(settings.retry_delays_s, sleep)
         self.settings = settings
         self.content = content
         self._provider, self._budget, self._clock, self._sleep = provider, budget, clock, sleep
@@ -140,11 +157,17 @@ class TaskContext:
     def _log(self, msg: str, level: int = logging.INFO, **extra: Any) -> None:
         log.log(level, msg, extra={"task_id": self.task.task_id, "task": self.task.name, **extra})
 
+    def _failed(self, what: str, e: BaseException) -> None:
+        """Per-try log line. An outage is DEBUG here: the engine logs one WARN per minute while a message waits."""
+        cause = infrastructure_cause(e)
+        level = logging.DEBUG if cause else logging.WARNING
+        self._log(what, level, attempt=self.attempts, error_type=type(e).__name__, cause=cause)
+
     async def complete(self, req: CompletionRequest) -> CompletionResult:
-        """One model call with budget check, timeout and retries. Raises TaskFailed when it cannot succeed."""
+        """One model call with budget check, timeout and retries (`yt_ai/retry.py`): an outage is retried without
+        limit; any other provider error counts. Raises TaskFailed when the counted retries are used up."""
         req = replace(req, timeout_s=self.settings.call_timeout_s)
-        delays = self.settings.retry_delays_s
-        for attempt in range(len(delays) + 1):
+        while True:
             self._budget.check(self.task.name)  # raises BUDGET_EXHAUSTED: no call is made
             self.attempts += 1
             started = self._clock()
@@ -154,10 +177,11 @@ class TaskContext:
                 res = await asyncio.wait_for(self._provider.complete(req), timeout=req.timeout_s + self._grace)
             except (ProviderError, TimeoutError) as e:
                 self._last = self._clock()
-                self._log("model call failed", logging.WARNING, attempt=attempt + 1, error_type=type(e).__name__)
-                if attempt < len(delays):
-                    await self._sleep(delays[attempt])
-                continue
+                self._failed("model call failed", e)
+                if await self.retry.wait(e, "model"):
+                    continue
+                raise model_unavailable() from None
+            self.retry.succeeded()
             self._last = self._clock()
             self._budget.add(self.task.name, res.tokens_in + res.tokens_out)
             self.calls += 1
@@ -166,29 +190,30 @@ class TaskContext:
             self.model = res.model
             self._log(
                 "model call",
-                attempt=attempt + 1,
+                attempt=self.attempts,
                 model=res.model,
                 tokens_in=res.tokens_in,
                 tokens_out=res.tokens_out,
                 latency_ms=int((self._last - started).total_seconds() * 1000),
             )
             return res
-        raise model_unavailable()
 
     async def read[T](self, fn: Callable[[], Awaitable[T]]) -> T:
-        """One content-source read with timeout and retries. Outage -> retried, then INPUT_UNAVAILABLE (retryable,
-        DLQ); changed content -> INPUT_UNAVAILABLE at once (not retryable)."""
-        delays = self.settings.retry_delays_s
-        for attempt in range(len(delays) + 1):
+        """One content-source read with timeout and retries. Outage -> retried without limit; any other error of the
+        source counts, then INPUT_UNAVAILABLE (retryable, DLQ); changed content -> INPUT_UNAVAILABLE at once (not
+        retryable)."""
+        while True:
             try:
-                return await asyncio.wait_for(fn(), timeout=self.settings.call_timeout_s + self._grace)
+                value = await asyncio.wait_for(fn(), timeout=self.settings.call_timeout_s + self._grace)
             except ContentChanged:
                 raise input_changed() from None
             except (ContentUnavailable, TimeoutError) as e:
-                self._log("content read failed", logging.WARNING, attempt=attempt + 1, error_type=type(e).__name__)
-                if attempt < len(delays):
-                    await self._sleep(delays[attempt])
-        raise input_unavailable()
+                self._failed("content read failed", e)
+                if await self.retry.wait(e, "content"):
+                    continue
+                raise input_unavailable() from None
+            self.retry.succeeded()
+            return value
 
 
 class _Part:
@@ -280,8 +305,11 @@ class TaskEngine:
         self.results_topic = ns.topic(RESULTS_TOPIC)
         self.budget = BudgetGuard(budgets, clock)
         self._wm = Watermark()
-        self._done: OrderedDict[str, tuple[OutMessage, ...]] = OrderedDict()
-        self._busy: dict[str, asyncio.Future[tuple[OutMessage, ...] | None]] = {}
+        self._group = NS(settings.ns).group(GROUP)
+        self._done: OrderedDict[str, None] = OrderedDict()  # task ids whose final outcome the broker acknowledged
+        self._busy: dict[str, asyncio.Future[bool]] = {}  # True: the run published its outcome
+        self._warned: dict[tuple[str, int, str], datetime] = {}
+        self._commit_warned: datetime | None = None
         self._inflight: set[asyncio.Task[None]] = set()
         self._consumer: Consumer | None = None
         self.fatal: str | None = None
@@ -371,7 +399,10 @@ class TaskEngine:
         except asyncio.CancelledError:
             raise
         except Exception as e:  # e.g. CommitFailedError during a rebalance: retried on the next loop
-            log.warning("offset commit failed", extra={"error_type": type(e).__name__})
+            now = self._clock()
+            if self._commit_warned is None or (now - self._commit_warned).total_seconds() >= WARN_EVERY_S:
+                self._commit_warned = now  # one WARN per minute, as while waiting on an outage (rule 3)
+                log.warning("offset commit failed", extra={"error_type": type(e).__name__})
             return
         self._wm.committed(offsets)
 
@@ -384,7 +415,7 @@ class TaskEngine:
             await self._process(m)
         except asyncio.CancelledError:
             raise
-        except PublishError as e:
+        except PublishError as e:  # not even the dead letter was acknowledged: stop, do not commit past it
             self._stop_fatal("publish failed", e)
             return
         except Exception as e:  # an engine bug: stop rather than commit past an unprocessed message
@@ -399,69 +430,108 @@ class TaskEngine:
 
     # ── one message ──────────────────────────────────────────────────────────────────────────────────────────────
     async def _process(self, m: Message) -> None:
+        retry = Retry(self._s.retry_delays_s, self._sleep, lambda dep, cause: self._warn_infra(m, dep, cause))
         event, reason = parse(m.value, self._validator)
-        if event is None:
+        if event is None:  # permanent: to the DLQ at once
             self.counts["invalid"] += 1
             log.warning("invalid task message", extra={"reason": reason, "partition": m.partition, "offset": m.offset})
-            await self._publisher.send(self._dead_letter(m, reason, attempts=0))
+            await self._publish_or_dead_letter([self._dead_letter(m, reason, retry.attempts)], m, retry)
             return
         task = Task.from_event(event)
         while (busy := self._busy.get(task.task_id)) is not None:  # same task already running (duplicate delivery)
-            earlier = await asyncio.shield(busy)
-            if earlier is not None:  # reuse the outcome of the run we waited for: no second model call, no second DLQ
+            if await asyncio.shield(busy):  # its outcome is published: no second model call, no second message
                 self.counts["duplicate"] += 1
-                log.info("duplicate task, shared result sent", extra={"task_id": task.task_id, "task": task.name})
-                for out in earlier:
-                    await self._publisher.send(out)
+                log.info("duplicate task, outcome already published", extra={"task_id": task.task_id})
                 return
-        cached = self._done.get(task.task_id)
-        if cached is not None:
+        if task.task_id in self._done:
             self._done.move_to_end(task.task_id)
             self.counts["duplicate"] += 1
-            log.info("duplicate task, result sent again", extra={"task_id": task.task_id, "task": task.name})
-            for out in cached:
-                await self._publisher.send(out)
+            log.info("duplicate task, result already published", extra={"task_id": task.task_id, "task": task.name})
             return
-        fut: asyncio.Future[tuple[OutMessage, ...] | None] = asyncio.get_running_loop().create_future()
+        fut: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         self._busy[task.task_id] = fut
-        shared: tuple[OutMessage, ...] | None = None
+        published = False
         try:
-            outs, final = await self._execute(task, m)
-            for out in outs:
-                await self._publisher.send(out)
-            results = tuple(o for o in outs if o.topic == self.results_topic)
-            if final:  # only after the broker acknowledged it (AGENTS.md: record after publish)
-                self._remember(task.task_id, results)
-            shared = results or None
+            outs, final = await self._execute(task, m, retry)
+            if await self._publish_or_dead_letter(outs, m, retry) and final:
+                self._remember(task.task_id)  # only after the broker acknowledged it (record after publish)
+            published = True
         finally:
             del self._busy[task.task_id]
-            fut.set_result(shared)  # None when publishing failed: a waiting duplicate then runs the task itself
+            fut.set_result(published)  # False when publishing failed: a waiting duplicate then runs the task itself
 
-    def _remember(self, task_id: str, outs: tuple[OutMessage, ...]) -> None:
-        self._done[task_id] = outs
+    async def _publish(self, outs: list[OutMessage], retry: Retry) -> bool:
+        """Send each message and wait for the broker's ack. A Kafka outage is retried without limit; any other
+        publish error counts. False when the counted retries are used up."""
+        for out in outs:
+            while True:
+                try:
+                    await self._publisher.send(out)
+                except PublishError as e:
+                    cause = infrastructure_cause(e)
+                    log.log(
+                        logging.DEBUG if cause else logging.WARNING,
+                        "publish failed",
+                        extra={"topic": out.topic, "error_type": type(e.__cause__ or e).__name__, "cause": cause},
+                    )
+                    if await retry.wait(e, "kafka"):
+                        continue
+                    return False
+                retry.succeeded()
+                break
+        return True
+
+    async def _publish_or_dead_letter(self, outs: list[OutMessage], m: Message, retry: Retry) -> bool:
+        """Publish `outs`; True when they were all acknowledged. When a publish error that counts used up the
+        retries, dead-letter the original instead (one more try) and return False; when even that fails, raise
+        PublishError: the engine stops without committing past the message."""
+        if await self._publish(outs, retry):
+            return True
+        dead = self._dead_letter(m, "publish_failed", retry.attempts)
+        log.error("results not acknowledged, dead-lettering", extra={"partition": m.partition, "offset": m.offset})
+        if not await self._publish([dead], retry):
+            raise PublishError("dead letter not acknowledged")
+        return False
+
+    def _warn_infra(self, m: Message, dependency: str, cause: str) -> None:
+        """One WARN line per minute per (topic, partition, dependency) while messages wait on an outage."""
+        key = (m.topic, m.partition, dependency)
+        now = self._clock()
+        last = self._warned.get(key)
+        if last is not None and (now - last).total_seconds() < WARN_EVERY_S:
+            return
+        self._warned[key] = now
+        log.warning(
+            "waiting on infrastructure",
+            extra={
+                "group": self._group,
+                "topic": m.topic,
+                "partition": m.partition,
+                "dependency": dependency,
+                "cause": cause,
+            },
+        )
+
+    def _remember(self, task_id: str) -> None:
+        self._done[task_id] = None
         while len(self._done) > DONE_CACHE_SIZE:
             self._done.popitem(last=False)
 
-    async def _execute(self, task: Task, m: Message) -> tuple[list[OutMessage], bool]:
+    async def _execute(self, task: Task, m: Message, retry: Retry) -> tuple[list[OutMessage], bool]:
         """Run the handler and build the messages to publish. Returns (messages, final)."""
         ctx = TaskContext(
-            task, self._s, self._provider, self._content, self.budget, self._clock, self._sleep, self._grace
+            task, self._s, self._provider, self._content, self.budget, self._clock, self._sleep, self._grace, retry
         )
         handler = self._handlers.get(task.event_type)
         failure: TaskFailed
         if handler is None:
             failure = unsupported_task()
         else:
-            try:
-                result = await handler(task, ctx)
-            except TaskFailed as f:
-                failure = f
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:  # a handler bug; the message text may quote task content, so log the type only
-                log.error("handler error", extra={"task_id": task.task_id, "error_type": type(e).__name__})
-                failure = internal("handler_error")
+            outcome = await self._run_handler(handler, task, ctx)
+            if isinstance(outcome, TaskFailed):
+                failure = outcome
             else:
+                result = outcome
                 event = self._envelope(
                     result.event_type, result.aggregate_type, result.aggregate_id, result.payload, task
                 )
@@ -507,7 +577,7 @@ class TaskEngine:
         else:
             outs.append(self._message(failed))
         if failure.dlq:
-            outs.append(self._dead_letter(m, failure.reason, attempts=ctx.attempts))
+            outs.append(self._dead_letter(m, failure.reason, ctx.retry.attempts))
         log.warning(
             "task failed",
             extra={
@@ -516,10 +586,26 @@ class TaskEngine:
                 "error_code": failure.code.value,
                 "retryable": failure.retryable,
                 "dlq": failure.dlq,
-                "attempts": ctx.attempts,
+                "attempts": ctx.retry.attempts,
             },
         )
         return outs, not failure.retryable and not failure.dlq
+
+    async def _run_handler(self, handler: Handler, task: Task, ctx: TaskContext) -> Result | TaskFailed:
+        """The handler's own retries (model, content) happen inside it, through `ctx`, where outages are waited out. An
+        exception that escapes the handler is therefore our bug, whatever its type: it always counts (3 retries, then
+        INTERNAL + DLQ), so it can never hold the partition (review of NFR-MQ)."""
+        while True:
+            try:
+                return await handler(task, ctx)
+            except TaskFailed as f:
+                return f
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # the message text may quote task content, so log the type only
+                log.error("handler error", extra={"task_id": task.task_id, "error_type": type(e).__name__})
+                if not await ctx.retry.wait_counted():
+                    return internal("handler_error")
 
     # ── message building ─────────────────────────────────────────────────────────────────────────────────────────
     def _envelope(

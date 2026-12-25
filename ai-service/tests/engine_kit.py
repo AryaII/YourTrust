@@ -109,11 +109,17 @@ class FakeClock:
 
 
 class FakeSleep:
-    def __init__(self) -> None:
+    """Records the delays and returns at once. With `clock`, each sleep also moves that fake clock forward, so an
+    outage of minutes passes on the clock without real waiting (NFR-MQ tests)."""
+
+    def __init__(self, clock: FakeClock | None = None) -> None:
         self.delays: list[float] = []
+        self._clock = clock
 
     async def __call__(self, s: float) -> None:
         self.delays.append(s)
+        if self._clock is not None:
+            self._clock.now += timedelta(seconds=s)
         await asyncio.sleep(0)
 
 
@@ -240,6 +246,7 @@ def make_rig(
     clock: FakeClock | None = None,
     drain_timeout_s: float = 2.0,
     call_grace_s: float = 2.0,
+    sleep_advances_clock: bool = False,
     **settings: Any,
 ) -> Rig:
     s = Settings(schema_dir=SCHEMAS, **settings)
@@ -247,7 +254,8 @@ def make_rig(
     provider = provider or FakeProvider(canned={"precheck": PASS})
     content = content or FakeContentSource()
     pub = pub or MemoryPublisher()
-    sleep, clock = FakeSleep(), clock or FakeClock()
+    clock = clock or FakeClock()
+    sleep = FakeSleep(clock if sleep_advances_clock else None)
 
     def factory(_s: Settings, on_revoked: OnRevoked) -> FakeKafka:
         kafka.on_revoked = on_revoked

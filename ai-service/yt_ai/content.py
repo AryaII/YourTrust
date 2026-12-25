@@ -15,7 +15,13 @@ from typing import Protocol
 
 
 class ContentUnavailable(Exception):
-    """Transient: the source could not be reached. The engine retries with the configured delays."""
+    """Transient: the source could not be reached or gave an answer we cannot use. Raised `from` the transport error
+    (if any) and with the HTTP `status` (if any): `yt_ai.retry.infrastructure_cause` decides whether it is an outage
+    (retried without limit) or an error that counts (3 retries, then the DLQ)."""
+
+    def __init__(self, message: str = "", *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class ContentChanged(Exception):
@@ -58,7 +64,8 @@ class ContentSource(Protocol):
 
 
 class UnconfiguredContentSource:
-    """Production stand-in until CI-D-001 is decided: every read is an outage (retried, then `INPUT_UNAVAILABLE`)."""
+    """Used when the content API is not configured: every read fails with an error that counts (a config error, not
+    an outage), so the task ends as `INPUT_UNAVAILABLE` and lands in the DLQ for replay after the fix."""
 
     async def precheck_input(self, bounty_id: str, submission_id: str) -> PrecheckInput:
         raise ContentUnavailable("content source not configured")
@@ -68,19 +75,23 @@ class UnconfiguredContentSource:
 
 
 class FakeContentSource:
-    """Test double. `outages` makes the next N reads raise ContentUnavailable; `changed` holds hashes that are gone."""
+    """Test double. `down` makes the next N reads raise an outage (ContentUnavailable from ConnectionRefusedError:
+    infrastructure, retried without limit); then `outages` makes the next N reads raise a ContentUnavailable that
+    counts (like a 401 or a bad answer); `changed` holds hashes that are gone."""
 
     def __init__(
         self,
         prechecks: Mapping[str, PrecheckInput] | None = None,  # key: submission_id
         evidence: Mapping[str, list[EvidenceItem]] | None = None,  # key: evidence_hash
         outages: int = 0,
+        down: int = 0,
         changed: frozenset[str] = frozenset(),
         gate: asyncio.Event | None = None,
     ) -> None:
         self._prechecks = dict(prechecks or {})
         self._evidence = dict(evidence or {})
         self.outages = outages
+        self.down = down
         self._changed = changed
         self._gate = gate
         self.calls: list[tuple[str, str]] = []
@@ -89,9 +100,12 @@ class FakeContentSource:
         self.calls.append(("read", key))
         if self._gate is not None:
             await self._gate.wait()
+        if self.down > 0:
+            self.down -= 1
+            raise ContentUnavailable("fake outage") from ConnectionRefusedError()
         if self.outages > 0:
             self.outages -= 1
-            raise ContentUnavailable("fake outage")
+            raise ContentUnavailable("fake error")
 
     async def precheck_input(self, bounty_id: str, submission_id: str) -> PrecheckInput:
         await self._enter(submission_id)
