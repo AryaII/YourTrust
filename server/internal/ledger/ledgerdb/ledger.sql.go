@@ -633,3 +633,329 @@ func (q *Queries) UserBalances(ctx context.Context, ownerID *string) ([]UserBala
 	}
 	return items, nil
 }
+
+const reconcileBalanceSum = `-- name: ReconcileBalanceSum :one
+SELECT COALESCE(SUM(balance), 0)::bigint AS total FROM ledger_accounts
+`
+
+// Σ over all accounts; must be 0 (every posting is balanced).
+func (q *Queries) ReconcileBalanceSum(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, reconcileBalanceSum)
+	var total int64
+	err := row.Scan(&total)
+	return total, err
+}
+
+const reconcileIncomeTxns = `-- name: ReconcileIncomeTxns :many
+WITH inc AS (
+  SELECT e.txn_id,
+         COALESCE(SUM(e.amount) FILTER (WHERE e.direction = 'credit'), 0)::bigint AS credited,
+         COALESCE(SUM(e.amount) FILTER (WHERE e.direction = 'debit'), 0)::bigint AS debited
+  FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id
+  WHERE a.kind = 'platform_income'
+  GROUP BY e.txn_id)
+SELECT inc.txn_id, inc.credited, inc.debited, d.user_id, d.debit_users, d.other_debits
+FROM inc
+CROSS JOIN LATERAL (
+  SELECT MIN(a.owner_id)::text AS user_id,
+         COUNT(DISTINCT a.owner_id) AS debit_users,
+         COUNT(*) FILTER (WHERE a.owner_type <> 'user' AND a.kind <> 'platform_income') AS other_debits
+  FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id
+  WHERE e.txn_id = inc.txn_id AND e.direction = 'debit') d
+WHERE $1::bpchar[] IS NULL OR EXISTS (
+  SELECT 1 FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id
+  WHERE e.txn_id = inc.txn_id AND a.owner_type = 'user' AND a.owner_id = ANY($1::bpchar[]))
+ORDER BY inc.txn_id
+`
+
+type ReconcileIncomeTxnsRow struct {
+	TxnID       string
+	Credited    int64
+	Debited     int64
+	UserID      *string
+	DebitUsers  int64
+	OtherDebits int64
+}
+
+// Every txn that touches platform_income (of a user in scope): what it credited and debited there, and who it debited.
+// Consumption is a leg that credits platform_income from a user account; legs are not stored as pairs, so a txn
+// counts as consumption of its debited user when that user is the only one it debits and it debits no other
+// platform or external account (debit_users = 1, other_debits = 0); anything else is reported.
+func (q *Queries) ReconcileIncomeTxns(ctx context.Context, userIds []string) ([]ReconcileIncomeTxnsRow, error) {
+	rows, err := q.db.Query(ctx, reconcileIncomeTxns, userIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReconcileIncomeTxnsRow
+	for rows.Next() {
+		var i ReconcileIncomeTxnsRow
+		if err := rows.Scan(
+			&i.TxnID,
+			&i.Credited,
+			&i.Debited,
+			&i.UserID,
+			&i.DebitUsers,
+			&i.OtherDebits,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const reconcileTips = `-- name: ReconcileTips :many
+SELECT p.id, COALESCE(x.n, 0)::bigint AS n
+FROM tips p
+LEFT JOIN (SELECT ref_id, count(*) AS n FROM ledger_txns WHERE biz_type = 'tip' GROUP BY ref_id) x ON x.ref_id = p.id
+WHERE ($1::bpchar[] IS NULL OR p.from_user = ANY($1::bpchar[]))
+  AND COALESCE(x.n, 0) <> 1
+ORDER BY p.id
+`
+
+type ReconcileTipsRow struct {
+	ID string
+	N  int64
+}
+
+// A tip without exactly one P-TIP txn. Aggregated once and hash-joined: ledger_txns has no ref_id index.
+func (q *Queries) ReconcileTips(ctx context.Context, userIds []string) ([]ReconcileTipsRow, error) {
+	rows, err := q.db.Query(ctx, reconcileTips, userIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReconcileTipsRow
+	for rows.Next() {
+		var i ReconcileTipsRow
+		if err := rows.Scan(&i.ID, &i.N); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const reconcileTopupOrders = `-- name: ReconcileTopupOrders :many
+SELECT o.id, o.status, COALESCE(x.n, 0)::bigint AS n, (o.txn_id IS NOT DISTINCT FROM x.tid) AS txn_matches
+FROM topup_orders o
+LEFT JOIN (
+  SELECT ref_id, count(*) AS n, MIN(id) AS tid FROM ledger_txns WHERE biz_type = 'topup' GROUP BY ref_id) x
+  ON x.ref_id = o.id
+WHERE ($1::bpchar[] IS NULL OR o.user_id = ANY($1::bpchar[]))
+  AND ((o.status = 'paid') <> (COALESCE(x.n, 0) = 1) OR COALESCE(x.n, 0) > 1
+       OR (o.status = 'paid' AND o.txn_id IS DISTINCT FROM x.tid))
+ORDER BY o.id
+`
+
+type ReconcileTopupOrdersRow struct {
+	ID         string
+	Status     string
+	N          int64
+	TxnMatches bool
+}
+
+// An order where "paid" and "exactly one credit txn, the one the order points to" disagree (pending and closed
+// orders have none).
+func (q *Queries) ReconcileTopupOrders(ctx context.Context, userIds []string) ([]ReconcileTopupOrdersRow, error) {
+	rows, err := q.db.Query(ctx, reconcileTopupOrders, userIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReconcileTopupOrdersRow
+	for rows.Next() {
+		var i ReconcileTopupOrdersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Status,
+			&i.N,
+			&i.TxnMatches,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const reconcileUnbalancedTxns = `-- name: ReconcileUnbalancedTxns :many
+SELECT txn_id,
+       COALESCE(SUM(amount) FILTER (WHERE direction = 'debit'), 0)::bigint AS debits,
+       COALESCE(SUM(amount) FILTER (WHERE direction = 'credit'), 0)::bigint AS credits
+FROM ledger_entries
+GROUP BY txn_id
+HAVING COALESCE(SUM(amount) FILTER (WHERE direction = 'debit'), 0) <> COALESCE(SUM(amount) FILTER (WHERE direction = 'credit'), 0)
+ORDER BY txn_id
+`
+
+type ReconcileUnbalancedTxnsRow struct {
+	TxnID   string
+	Debits  int64
+	Credits int64
+}
+
+// Every txn_id whose debits differ from its credits (the deferred trigger refuses them at commit; this is the check).
+func (q *Queries) ReconcileUnbalancedTxns(ctx context.Context) ([]ReconcileUnbalancedTxnsRow, error) {
+	rows, err := q.db.Query(ctx, reconcileUnbalancedTxns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReconcileUnbalancedTxnsRow
+	for rows.Next() {
+		var i ReconcileUnbalancedTxnsRow
+		if err := rows.Scan(&i.TxnID, &i.Debits, &i.Credits); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const reconcileUserAccounts = `-- name: ReconcileUserAccounts :many
+SELECT a.owner_id::text AS user_id, a.kind, a.balance,
+       COALESCE(SUM(CASE e.direction WHEN 'credit' THEN e.amount ELSE -e.amount END), 0)::bigint AS entries_sum
+FROM ledger_accounts a LEFT JOIN ledger_entries e ON e.account_id = a.id
+WHERE a.owner_type = 'user'
+  AND ($1::bpchar[] IS NULL OR a.owner_id = ANY($1::bpchar[]))
+GROUP BY a.id
+ORDER BY a.owner_id, a.kind
+`
+
+type ReconcileUserAccountsRow struct {
+	UserID     string
+	Kind       string
+	Balance    int64
+	EntriesSum int64
+}
+
+// Each user account: the cached balance next to Σ credits − Σ debits of its entries.
+func (q *Queries) ReconcileUserAccounts(ctx context.Context, userIds []string) ([]ReconcileUserAccountsRow, error) {
+	rows, err := q.db.Query(ctx, reconcileUserAccounts, userIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReconcileUserAccountsRow
+	for rows.Next() {
+		var i ReconcileUserAccountsRow
+		if err := rows.Scan(
+			&i.UserID,
+			&i.Kind,
+			&i.Balance,
+			&i.EntriesSum,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const reconcileUserEntryFlows = `-- name: ReconcileUserEntryFlows :many
+SELECT a.owner_id::text AS user_id,
+       COALESCE(SUM(e.amount) FILTER (WHERE t.biz_type = 'tip' AND e.direction = 'credit'), 0)::bigint AS tips_in,
+       COALESCE(SUM(CASE e.direction WHEN 'credit' THEN e.amount ELSE -e.amount END)
+                FILTER (WHERE t.biz_type = 'adjust'), 0)::bigint AS adjust
+FROM ledger_accounts a
+JOIN ledger_entries e ON e.account_id = a.id
+JOIN ledger_txns t ON t.id = e.txn_id
+WHERE a.owner_type = 'user' AND t.biz_type IN ('tip', 'adjust')
+  AND ($1::bpchar[] IS NULL OR a.owner_id = ANY($1::bpchar[]))
+GROUP BY a.owner_id
+ORDER BY a.owner_id
+`
+
+type ReconcileUserEntryFlowsRow struct {
+	UserID string
+	TipsIn int64
+	Adjust int64
+}
+
+// Per user, from the ledger: tips received (credits of P-TIP; the author is module B's data) and the net of P-ADJUST
+// (no adjustment records exist yet, FR-AD-7).
+func (q *Queries) ReconcileUserEntryFlows(ctx context.Context, userIds []string) ([]ReconcileUserEntryFlowsRow, error) {
+	rows, err := q.db.Query(ctx, reconcileUserEntryFlows, userIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReconcileUserEntryFlowsRow
+	for rows.Next() {
+		var i ReconcileUserEntryFlowsRow
+		if err := rows.Scan(&i.UserID, &i.TipsIn, &i.Adjust); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const reconcileUserRecords = `-- name: ReconcileUserRecords :many
+SELECT x.user_id::text AS user_id, SUM(x.topups)::bigint AS topups, SUM(x.tips_out)::bigint AS tips_out,
+       SUM(x.shop)::bigint AS shop
+FROM (
+  SELECT user_id, points AS topups, 0::bigint AS tips_out, 0::bigint AS shop FROM topup_orders WHERE status = 'paid'
+  UNION ALL
+  SELECT from_user, 0, amount, 0 FROM tips
+  UNION ALL
+  SELECT user_id, 0, 0, price FROM shop_orders
+) x
+WHERE $1::bpchar[] IS NULL OR x.user_id = ANY($1::bpchar[])
+GROUP BY x.user_id
+ORDER BY x.user_id
+`
+
+type ReconcileUserRecordsRow struct {
+	UserID  string
+	Topups  int64
+	TipsOut int64
+	Shop    int64
+}
+
+// Per user, from this module's business tables: paid top-ups, tips sent, shop orders (consumption; an order is
+// written in the P-SHOP transaction, so one without a txn shows as a consumption difference).
+func (q *Queries) ReconcileUserRecords(ctx context.Context, userIds []string) ([]ReconcileUserRecordsRow, error) {
+	rows, err := q.db.Query(ctx, reconcileUserRecords, userIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReconcileUserRecordsRow
+	for rows.Next() {
+		var i ReconcileUserRecordsRow
+		if err := rows.Scan(
+			&i.UserID,
+			&i.Topups,
+			&i.TipsOut,
+			&i.Shop,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

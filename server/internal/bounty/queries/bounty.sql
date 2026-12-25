@@ -223,3 +223,38 @@ SELECT * FROM bounties WHERE id = @id AND status = 'ai_precheck' FOR UPDATE SKIP
 -- name: GetCurrentSubmission :one
 -- The submission the bounty waits on in ai_precheck: the current taker's latest (seq = submission_count).
 SELECT id FROM bounty_submissions WHERE bounty_id = @bounty_id AND taker_id = @taker_id::bpchar AND seq = @seq;
+
+-- name: ReconcileUserSums :many
+-- Per user, what the bounties say the ledger must hold (docs/state-machines.md §7, CI-A-008 (2)): as poster, Σ fee
+-- (consumption), Σ reward + hold of bounties that have not ended (frozen), Σ reward of completed bounties (paid to
+-- the taker); as taker, Σ reward of completed bounties (earned). user_ids NULL = every user.
+WITH b AS (
+  SELECT poster_id, taker_id, status, reward, fee, compensation_hold FROM bounties
+  WHERE sqlc.narg('user_ids')::bpchar[] IS NULL
+     OR poster_id = ANY(sqlc.narg('user_ids')::bpchar[]) OR taker_id = ANY(sqlc.narg('user_ids')::bpchar[])),
+roles AS (
+  SELECT poster_id AS user_id, fee,
+         CASE WHEN status NOT IN ('completed', 'refunded', 'cancelled') THEN reward + compensation_hold ELSE 0 END AS frozen,
+         CASE WHEN status = 'completed' THEN reward ELSE 0 END AS paid,
+         0::bigint AS earned
+  FROM b
+  UNION ALL
+  SELECT taker_id, 0, 0, 0, reward FROM b WHERE status = 'completed' AND taker_id IS NOT NULL)
+SELECT user_id::text AS user_id, SUM(fee)::bigint AS fees, SUM(frozen)::bigint AS frozen,
+       SUM(paid)::bigint AS rewards_paid, SUM(earned)::bigint AS rewards_earned
+FROM roles
+WHERE sqlc.narg('user_ids')::bpchar[] IS NULL OR user_id = ANY(sqlc.narg('user_ids')::bpchar[])
+GROUP BY user_id
+ORDER BY user_id;
+
+-- name: ReconcileUnjudgedBounties :many
+-- Completed bounties of a user (poster or taker) that went through arbitration (B14, B16): their money also moved by
+-- P-COMPENSATE or P-MEDIATE (M7), which ReconcileUserSums does not model yet, so the reconciliation reports them
+-- instead of guessing. B15 (refund + release) and live arbitrating bounties are modelled correctly already.
+SELECT b.id, b.hold_state FROM bounties b
+WHERE (sqlc.narg('user_ids')::bpchar[] IS NULL
+       OR b.poster_id = ANY(sqlc.narg('user_ids')::bpchar[]) OR b.taker_id = ANY(sqlc.narg('user_ids')::bpchar[]))
+  AND b.status = 'completed'
+  AND (b.hold_state = 'consumed'
+       OR EXISTS (SELECT 1 FROM bounty_events e WHERE e.bounty_id = b.id AND e.to_status = 'arbitrating'))
+ORDER BY b.id;

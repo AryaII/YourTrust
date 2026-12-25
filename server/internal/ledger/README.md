@@ -90,11 +90,59 @@ the first `tip_id` but without `Idempotent-Replayed`, and `available_after` is t
 `TipTotals(ctx, q, evidenceIDs)` (in `api.go`) is the read-only Σ per evidence for `Evidence.tips_total`; module claim
 still answers 0 until it is wired through `cmd/api` (CI-A-016).
 
+## Reconciliation (NFR-CONS, `docs/state-machines.md` §7) — `reconcile.go`
+
+`Reconcile(ctx, tx, users, ext, now)` runs every §7 invariant on the caller's transaction and returns a `Report` in the
+shape of `ReconcileResult` (`checked_count`, `total_balance_sum`, `diffs[]{kind, ref, expected, actual}`, `ran_at`).
+It writes nothing. `users` nil = every user (the daily job; adds the global §7 line); a list = only those users (tests
+share one database). `ext` is what other modules' records say a user must hold (`External`: consumption, frozen,
+received from and paid to other users); `cmd/worker/reconcile` fills it from `bounty.UserSums` on the same
+REPEATABLE READ snapshot (CI-A-008 (2)). Neither module reads the other's tables.
+
+**Consumption** (CI-A-008 (3)): `IsConsumption(leg)` is true exactly when a leg credits `platform_income` from a user
+account; `Consumption(posting)` sums those legs. The publish fee, `P-SHOP` and the platform part of `P-COMPENSATE`
+are consumption; `P-SETTLE`, `P-MEDIATE`, `P-TIP`, the taker and arbitrator parts of `P-COMPENSATE`, `P-REFUND`,
+`P-RELEASE`, `P-TOPUP` and `P-ADJUST` are not (`TestNfrCons_ConsumptionRule_<posting>`, one per posting type). Entries
+are not stored as leg pairs, so on the ledger side a txn's credit to `platform_income` is consumption of the one user
+it debits; a txn that credits it from anything else is a `income_source` diff, and any debit of `platform_income` an
+`income_debited` diff (no §7 posting does that).
+
+| Diff kind | What is compared |
+|---|---|
+| `total_balance_sum`, `txn_unbalanced` | Σ over all accounts = 0; debits = credits per txn (whole ledger, always) |
+| `negative_balance`, `entries_sum` | user account ≥ 0; cached balance = Σ its entries |
+| `consumption` | per user: ledger consumption (the rule above) = paid shop orders + `ext.Consumption` (bounty fees) |
+| `balance_available` | per user: paid top-ups + P-ADJUST net − consumption + tips received − tips sent (`tips` rows) + `ext.In` − `ext.Out` − `ext.Frozen` |
+| `balance_frozen` | per user: `ext.Frozen` (Σ reward + hold of bounties that have not ended) |
+| `topup_order`, `topup_order_txn` | a `paid` order has exactly one credit txn; other orders none; the paid order's `txn_id` is that txn |
+| `tip` | every `tips` row has exactly one `P-TIP` txn |
+| `consumption_invariant` | every-user run only: Σ(available + frozen) = Σ top-ups + adjustments − Σ consumption |
+
+A shop order counts as consumption whether or not it has a txn: an order without its `P-SHOP` shows as a
+`consumption` diff. `ReconcileTopupOrders` and `ReconcileTips` aggregate `ledger_txns` by `ref_id` once and hash-join
+(the table has no `ref_id` index), so they stay linear. The drift test
+(`TestNfrCons_ReconcileCatchesDrift_Integration`, 15 cases) runs P-COMPENSATE and P-MEDIATE through this SQL: only the
+platform part of a compensation is consumption.
+
+Not covered yet, by design (CI-A-019): adjustments are read from the `P-ADJUST` entries because no adjustment records
+exist before FR-AD-7, and tips received come from the ledger because the evidence author is module B's data, so a tip
+credited to the wrong author or an adjustment without approval shows on no receiving side. Completed bounties that went
+through arbitration (B14, B16) are reported (`bounty_unjudged`) until FR-AR-3/FR-AR-5 add their amounts to
+`bounty.UserSums`. The job does not freeze accounts (the schema has no account freeze); it raises the alert (an ERROR
+log line with `alert=true`).
+
+Worker job `ledger-reconcile` (`cmd/worker/reconcile_job.go`): first run 5 minutes after start, then every 24 h. Clean →
+one INFO line (`checked_count`, `diff_count` 0); any diff → ERROR `alert=true` plus one line per diff (ids and amounts
+only, at most 100). Measured on the shared dev database (470 000 entries, 80 000 accounts, 41 000 users): 2 users
+0.7 s, every user 2.1 s (32.5 s before the top-up and tip checks were changed from a per-row lateral count to one
+aggregate join).
+
 ## Tests
 
 ```bash
 cd server
-go test ./internal/ledger/                                          # unit: posting shapes, fixtures, parsing
+go test ./internal/ledger/                                          # unit: posting shapes, fixtures, parsing, consumption rule
+go test -tags integration -p 1 -run 'TestNfrCons' ./cmd/api/ ./cmd/worker/ ./internal/claim/   # NFR-CONS (A and B parts)
 go test -tags integration -run 'FR_AC_3' ./internal/ledger/        # needs YT_TEST_PG_DSN (+ YT_TEST_REDIS_ADDR)
 go test -tags integration -run 'FR_CL_6' ./internal/ledger/ ./cmd/api/   # tips, incl. pool of 2 × 12 requests
 ```

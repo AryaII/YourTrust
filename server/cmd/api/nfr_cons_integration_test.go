@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	wreconcile "github.com/AryaII/yourtrust/server/cmd/worker/reconcile"
 	"github.com/AryaII/yourtrust/server/internal/bounty"
 	"github.com/AryaII/yourtrust/server/internal/bounty/bountydb"
 	"github.com/AryaII/yourtrust/server/internal/ledger"
@@ -39,18 +40,19 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
 )
 
-// NFR-CONS (PRD 9 一致性), part (a) as the owner scoped it on 2026-12-22: points are strongly consistent, every call
-// can be replayed, and a reconciliation finds zero difference. Part (b), hot list and stats eventually consistent
-// within 5 s, belongs to module B (docs/contract-issues.md CI-A-008).
+// NFR-CONS (PRD 9 一致性), part (a): points are strongly consistent, every call can be replayed, and a reconciliation
+// finds zero difference. Part (b), hot list and stats eventually consistent within 5 s, is module B's
+// (TestNfrCons_HotAndStatsWithin5sAfterVotes_Integration; docs/contract-issues.md CI-A-008).
 //
 // The suite lives in cmd/api because it crosses modules: the ledger module (top-up, callback, close scan) and the
 // bounty module (with the production sqlDirectory) are mounted on one engine, one pool and one fake clock.
 //
-// The reconciliation rebuilds every user's balances from the business tables alone (paid topup_orders, bounties and
-// their statuses) and compares them with the ledger; it also checks, per bounty, which postings exist for its status,
-// that the 1-point fee is never returned, and, per top-up order, that only a paid order has exactly one credit. It
-// covers the M1 postings (P-TOPUP, P-PUBLISH, P-SETTLE, P-REFUND, P-RELEASE); a bounty whose hold went to arbitration
-// (P-MEDIATE, P-COMPENSATE, M7) is reported as out of scope rather than guessed at.
+// The reconciliation is the production one (cmd/worker/reconcile, the daily job): it rebuilds every user's balances
+// from business records (paid top-up orders, tips and shop orders of the ledger; bounty.UserSums of the bounty
+// module) and compares them with the ledger, checks consumption by the rule of docs/state-machines.md §7 (a leg into
+// platform_income from a user account), cached balance = Σ entries, top-up orders and tips against their txns, and
+// reports a bounty that went through arbitration (P-MEDIATE, P-COMPENSATE, M7) rather than guessing at it. The test
+// adds two per-bounty checks (postings by status, fee never returned).
 
 const consGatewaySecret = "nfr-cons-test-gateway-secret" // gitleaks:allow
 
@@ -559,59 +561,9 @@ func requireGlobalLedgerInvariants(t *testing.T, pool *pgxpool.Pool) {
 	require.Zero(t, n, "no negative user balance")
 }
 
-// querier is a pool or an open transaction (the drift test reconciles inside a transaction it rolls back).
-type querier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
-// reconRow: a user's balances rebuilt from business tables (exp*) next to the ledger's cached balances.
-type reconRow struct {
-	user                    string
-	expAvailable, available int64
-	expFrozen, frozen       int64
-}
-
-// reconcileBalancesSQL rebuilds available and frozen of every user in $1 from business data only:
-//
-//	available = Σ paid top-ups − Σ fees of own bounties − Σ (reward + hold) of own live bounties
-//	            − Σ reward of own completed bounties + Σ reward of completed bounties taken
-//	frozen    = Σ (reward + hold) of own live bounties (docs/state-machines.md §7, the last invariant)
-//
-// A refunded or cancelled bounty costs its poster the fee only; the hold always comes back except in B14 (M7).
-const reconcileBalancesSQL = `
-WITH u AS (SELECT DISTINCT unnest($1::text[]) AS id),
-topup AS (
-  SELECT user_id::text AS id, SUM(points)::bigint AS s FROM topup_orders
-  WHERE status = 'paid' AND user_id::text = ANY($1::text[]) GROUP BY 1),
-posted AS (
-  SELECT poster_id::text AS id, SUM(fee)::bigint AS fee,
-         COALESCE(SUM(reward + compensation_hold) FILTER (WHERE status NOT IN ('completed','refunded','cancelled')), 0)::bigint AS live,
-         COALESCE(SUM(reward) FILTER (WHERE status = 'completed'), 0)::bigint AS paid_out
-  FROM bounties WHERE poster_id::text = ANY($1::text[]) GROUP BY 1),
-earned AS (
-  SELECT taker_id::text AS id, SUM(reward)::bigint AS s FROM bounties
-  WHERE status = 'completed' AND taker_id::text = ANY($1::text[]) GROUP BY 1),
-actual AS (
-  SELECT owner_id::text AS id,
-         COALESCE(SUM(balance) FILTER (WHERE kind = 'available'), 0)::bigint AS available,
-         COALESCE(SUM(balance) FILTER (WHERE kind = 'frozen'), 0)::bigint AS frozen
-  FROM ledger_accounts WHERE owner_type = 'user' AND owner_id::text = ANY($1::text[]) GROUP BY 1)
-SELECT u.id,
-       COALESCE(t.s, 0) - COALESCE(p.fee, 0) - COALESCE(p.live, 0) - COALESCE(p.paid_out, 0) + COALESCE(e.s, 0),
-       COALESCE(a.available, 0),
-       COALESCE(p.live, 0),
-       COALESCE(a.frozen, 0)
-FROM u LEFT JOIN topup t USING (id) LEFT JOIN posted p USING (id) LEFT JOIN earned e USING (id) LEFT JOIN actual a USING (id)
-ORDER BY u.id`
-
-// reconcileEntriesSQL: a user account whose cached balance differs from Σ credits − Σ debits of its entries.
-const reconcileEntriesSQL = `
-SELECT a.owner_id::text || '.' || a.kind, a.balance,
-       COALESCE(SUM(CASE e.direction WHEN 'credit' THEN e.amount ELSE -e.amount END), 0)::bigint
-FROM ledger_accounts a LEFT JOIN ledger_entries e ON e.account_id = a.id
-WHERE a.owner_type = 'user' AND a.owner_id::text = ANY($1::text[])
-GROUP BY a.id
-HAVING a.balance <> COALESCE(SUM(CASE e.direction WHEN 'credit' THEN e.amount ELSE -e.amount END), 0)`
+// The production reconciliation (cmd/worker/reconcile: ledger.Reconcile with bounty.UserSums, docs/state-machines.md
+// §7) rebuilds every user's balances from business records and checks the ledger's own invariants. The two checks
+// below are per bounty and read both modules' tables, which only test code may do (AGENTS.md §3).
 
 // reconcilePostingsSQL: a bounty whose postings or hold_state do not match its status. Live: publish only, hold held.
 // completed: publish, settle, hold_release. refunded or cancelled: publish, refund, hold_release. Hold released.
@@ -642,55 +594,22 @@ CROSS JOIN LATERAL (
   WHERE t.biz_type = 'bounty' AND t.ref_id = b.id) x
 WHERE b.poster_id::text = ANY($1::text[]) AND (x.cr <> b.fee OR x.dr <> 0)`
 
-// reconcileTopupsSQL: an order of a user in $1 where "paid" and "exactly one credit, the one the order points to"
-// disagree (a pending or closed order has no credit).
-const reconcileTopupsSQL = `
-SELECT o.id::text, o.status, x.n
-FROM topup_orders o
-CROSS JOIN LATERAL (
-  SELECT count(*) AS n, MIN(t.id) AS tid FROM ledger_txns t WHERE t.biz_type = 'topup' AND t.ref_id = o.id) x
-WHERE o.user_id::text = ANY($1::text[])
-  AND ((o.status = 'paid') <> (x.n = 1) OR x.n > 1 OR (o.status = 'paid' AND o.txn_id IS DISTINCT FROM x.tid))`
-
-// reconcileScopeSQL: a bounty this reconciliation cannot judge: arbitration postings (M7), or mode=ai (no hold, so no
-// hold_release; publishing it answers AI_UNAVAILABLE until M3). The checks above cover mode=human bounties and the M1
-// postings only; P-TIP, P-SHOP and P-ADJUST (later milestones) would show up as balance differences, so the M5
-// reconcile job must extend them before reusing this SQL (CI-A-008).
-const reconcileScopeSQL = `
-SELECT b.id::text, CASE WHEN b.mode = 'ai' THEN 'mode=ai' ELSE 'arbitration' END FROM bounties b
-WHERE b.poster_id::text = ANY($1::text[])
-  AND (b.mode = 'ai' OR b.hold_state = 'consumed'
-       OR EXISTS (SELECT 1 FROM bounty_events e WHERE e.bounty_id = b.id AND e.to_status = 'arbitrating'))`
-
-// reconcile runs every check for users and returns the rebuilt balances and one line per difference.
-func reconcile(ctx context.Context, q querier, users []string) ([]reconRow, []string, error) {
-	var out []reconRow
-	var probs []string
+// reconcile runs the production reconciliation (the daily job's code) for users on tx, then the two per-bounty checks
+// above. One line per difference: Diff.String() for the job's diffs ("<kind> <ref>: expected …, actual …"),
+// "postings …" and "fee …" for the per-bounty ones.
+func reconcile(ctx context.Context, tx pgx.Tx, users []string) ([]string, error) {
+	rep, err := wreconcile.InTx(ctx, tx, users, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	probs := make([]string, 0, rep.DiffCount())
+	for _, d := range rep.Diffs {
+		probs = append(probs, d.String())
+	}
 	steps := []struct {
 		sql  string
 		scan func(pgx.Rows) error
 	}{
-		{reconcileBalancesSQL, func(r pgx.Rows) error {
-			var row reconRow
-			if err := r.Scan(&row.user, &row.expAvailable, &row.available, &row.expFrozen, &row.frozen); err != nil {
-				return err
-			}
-			out = append(out, row)
-			if row.available != row.expAvailable || row.frozen != row.expFrozen {
-				probs = append(probs, fmt.Sprintf("balance %s: available ledger=%d business=%d, frozen ledger=%d business=%d",
-					row.user, row.available, row.expAvailable, row.frozen, row.expFrozen))
-			}
-			return nil
-		}},
-		{reconcileEntriesSQL, func(r pgx.Rows) error {
-			var acct string
-			var cached, sum int64
-			if err := r.Scan(&acct, &cached, &sum); err != nil {
-				return err
-			}
-			probs = append(probs, fmt.Sprintf("entries %s: cached=%d Σentries=%d", acct, cached, sum))
-			return nil
-		}},
 		{reconcilePostingsSQL, func(r pgx.Rows) error {
 			var id, status, hold, keys string
 			if err := r.Scan(&id, &status, &hold, &keys); err != nil {
@@ -708,41 +627,61 @@ func reconcile(ctx context.Context, q querier, users []string) ([]reconRow, []st
 			probs = append(probs, fmt.Sprintf("fee %s: platform_income credit=%d debit=%d, fee=%d", id, cr, dr, fee))
 			return nil
 		}},
-		{reconcileTopupsSQL, func(r pgx.Rows) error {
-			var id, status string
-			var n int64
-			if err := r.Scan(&id, &status, &n); err != nil {
-				return err
-			}
-			probs = append(probs, fmt.Sprintf("topup %s: status %s, %d credit txns", id, status, n))
-			return nil
-		}},
-		{reconcileScopeSQL, func(r pgx.Rows) error {
-			var id, why string
-			if err := r.Scan(&id, &why); err != nil {
-				return err
-			}
-			probs = append(probs, fmt.Sprintf("scope %s: %s is outside this reconciliation", id, why))
-			return nil
-		}},
 	}
 	for _, s := range steps {
-		rows, err := q.Query(ctx, s.sql, users)
+		rows, err := tx.Query(ctx, s.sql, users)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		for rows.Next() {
 			if err := s.scan(rows); err != nil {
 				rows.Close()
-				return nil, nil, err
+				return nil, err
 			}
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
-	return out, probs, nil
+	return probs, nil
+}
+
+// reconcilePool runs reconcile in a REPEATABLE READ, READ ONLY transaction, as the job does (wreconcile.Run).
+func reconcilePool(ctx context.Context, pool *pgxpool.Pool, users []string) ([]string, error) {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	return reconcile(ctx, tx, users)
+}
+
+// userBalances reads the ledger's (available, frozen) of every user in users.
+func (c *consHarness) userBalances(users []string) map[string][2]int64 {
+	c.t.Helper()
+	out := map[string][2]int64{}
+	for _, u := range users {
+		out[u] = [2]int64{}
+	}
+	rows, err := c.pool.Query(context.Background(), `SELECT owner_id::text, kind, balance FROM ledger_accounts
+		WHERE owner_type = 'user' AND owner_id::text = ANY($1::text[])`, users)
+	require.NoError(c.t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var u, kind string
+		var bal int64
+		require.NoError(c.t, rows.Scan(&u, &kind, &bal))
+		b := out[u]
+		if kind == string(ledger.KindAvailable) {
+			b[0] = bal
+		} else {
+			b[1] = bal
+		}
+		out[u] = b
+	}
+	require.NoError(c.t, rows.Err())
+	return out
 }
 
 // consModel computes every user's (available, frozen) from the paths alone, without reading the database.
@@ -935,17 +874,15 @@ func TestNfrCons_MixedLoadReconciles_Integration(t *testing.T) {
 	t.Logf("%d recorded calls replayed", len(c.calls))
 
 	// 5. reconcile
-	rows, probs, err := reconcile(context.Background(), c.pool, users)
+	probs, err := reconcilePool(context.Background(), c.pool, users)
 	require.NoError(t, err)
-	assert.Empty(t, probs, "reconciliation differences")
+	assert.Empty(t, probs, "reconciliation differences (no diff: business rebuild = ledger)")
 	model := consModel(bs, ps, takers, posterCNY*10, takerCNY*10)
-	require.Len(t, rows, len(users))
+	bal := c.userBalances(users)
 	var frozen, live int64
-	for _, r := range rows {
-		m := model[r.user]
-		assert.Equal(t, m, [2]int64{r.expAvailable, r.expFrozen}, "user %s: business rebuild = Go model", r.user)
-		assert.Equal(t, m, [2]int64{r.available, r.frozen}, "user %s: ledger = Go model", r.user)
-		frozen += r.frozen
+	for _, u := range users {
+		assert.Equal(t, model[u], bal[u], "user %s: ledger = Go model", u)
+		frozen += bal[u][1]
 	}
 	for _, b := range bs {
 		if !b.path.final.Terminal() {
@@ -982,11 +919,20 @@ func TestNfrCons_ReconcileCatchesDrift_Integration(t *testing.T) {
 	}
 	completed, cancelled, open := bountyOf["B10 accept"], bountyOf["B4 cancel"], bountyOf["stays open"]
 	users := []string{poster, taker}
-	_, probs, err := reconcile(ctx, c.pool, users)
+	probs, err := reconcilePool(ctx, c.pool, users)
 	require.NoError(t, err)
 	require.Empty(t, probs, "the clean scenario reconciles to zero")
 
 	lp := ledger.NewPoster(c.clk, outbox.ProducerServer)
+	post := func(tx pgx.Tx, key, biz string, legs ...ledger.Leg) error {
+		ref := ids.NewULID()
+		_, err := lp.Post(ctx, tx, ledger.Posting{Key: biz + ":" + ref + ":" + key, BizType: biz, RefType: biz, RefID: ref, Legs: legs})
+		return err
+	}
+	avail, income := ledger.UserAvailable, ledger.PlatformIncome()
+	arbs := []string{c.user(), c.user(), c.user()} // outside the reconciled users, like real arbitrators of this case
+	evidence := testenv.NewEvidence(t, c.pool, taker)
+	orphanTip, shopItem, shopOrder := ids.NewULID(), ids.NewULID(), ids.NewULID()
 	cases := []struct {
 		name   string
 		mutate func(tx pgx.Tx) error
@@ -996,33 +942,91 @@ func TestNfrCons_ReconcileCatchesDrift_Integration(t *testing.T) {
 			_, err := tx.Exec(ctx, `UPDATE ledger_accounts SET balance = balance + 1
 				WHERE owner_type = 'user' AND owner_id = $1 AND kind = 'available'`, poster)
 			return err
-		}, []string{"balance " + poster, "entries " + poster + ".available"}},
+		}, []string{ledger.DiffAvailable + " " + poster, ledger.DiffEntries + " " + poster + ".available",
+			ledger.DiffTotalBalance + " all"}}, // no entry behind the point: Σ over all accounts is 1
 		{"fee returned", func(tx pgx.Tx) error {
 			_, err := lp.Post(ctx, tx, ledger.Posting{
 				Key: ledger.BizBounty + ":" + cancelled + ":fee_refund", BizType: ledger.BizBounty, RefType: ledger.RefBounty,
-				RefID: cancelled, Legs: []ledger.Leg{{From: ledger.PlatformIncome(), To: ledger.UserAvailable(poster), Amount: 1}},
+				RefID: cancelled, Legs: []ledger.Leg{{From: income, To: avail(poster), Amount: 1}},
 			})
 			return err
-		}, []string{"balance " + poster, "postings " + cancelled, "fee " + cancelled}},
+		}, []string{ledger.DiffAvailable + " " + poster, ledger.DiffIncomeDebited + " ", "postings " + cancelled, "fee " + cancelled}},
 		{"settle posted again under another key", func(tx pgx.Tx) error {
 			p := ledger.SettlePosting(completed, poster, taker, 33) // paid from the open bounty's frozen 33 + 6
 			p.Key += "_again"
 			_, err := lp.Post(ctx, tx, p)
 			return err
-		}, []string{"balance " + poster, "balance " + taker, "postings " + completed}},
+		}, []string{ledger.DiffFrozen + " " + poster, ledger.DiffAvailable + " " + taker, "postings " + completed}},
 		{"status completed without postings", func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `UPDATE bounties SET status = 'completed', taker_id = $2, hold_state = 'released'
 				WHERE id = $1`, open, taker)
 			return err
-		}, []string{"balance " + poster, "balance " + taker, "postings " + open}},
+		}, []string{ledger.DiffAvailable + " " + poster, ledger.DiffFrozen + " " + poster, ledger.DiffAvailable + " " + taker, "postings " + open}},
 		{"order marked paid without a credit", func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `UPDATE topup_orders SET status = 'paid', paid_at = now() WHERE id = $1`, pending)
 			return err
-		}, []string{"balance " + poster, "topup " + pending}},
+		}, []string{ledger.DiffAvailable + " " + poster, ledger.DiffTopupOrder + " " + pending}},
 		{"hold consumed by arbitration (M7)", func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `UPDATE bounties SET hold_state = 'consumed' WHERE id = $1`, completed)
 			return err
-		}, []string{"scope " + completed, "postings " + completed}},
+		}, []string{wreconcile.DiffBountyUnjudged + " " + completed, "postings " + completed}},
+		// Consumption (§7, CI-A-008 (3)): a leg into platform_income from a user with no business record behind it.
+		{"consumption without a record (P-SHOP with no shop order)", func(tx pgx.Tx) error {
+			return post(tx, "pay", "shop", ledger.Leg{From: avail(poster), To: income, Amount: 5})
+		}, []string{ledger.DiffConsumption + " " + poster, ledger.DiffAvailable + " " + poster}},
+		{"one txn consumes from two users", func(tx pgx.Tx) error {
+			return post(tx, "pay", "shop", ledger.Leg{From: avail(poster), To: income, Amount: 1},
+				ledger.Leg{From: avail(taker), To: income, Amount: 1})
+		}, []string{ledger.DiffIncomeSource + " ", ledger.DiffAvailable + " " + poster, ledger.DiffAvailable + " " + taker}},
+		// A movement between users is not consumption, but it still needs its record: a P-TIP without a tips row.
+		{"tip without a tips row", func(tx pgx.Tx) error {
+			return post(tx, "pay", ledger.BizTip, ledger.Leg{From: avail(poster), To: avail(taker), Amount: 7})
+		}, []string{ledger.DiffAvailable + " " + poster}},
+		{"tips row without its P-TIP", func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `INSERT INTO tips (id, evidence_id, from_user, amount, idem_key) VALUES ($1, $2, $3, 7, $4)`,
+				orphanTip, evidence, poster, ledger.TipIdem(poster, "k-"+orphanTip))
+			return err
+		}, []string{ledger.DiffTip + " " + orphanTip, ledger.DiffAvailable + " " + poster}},
+		{"shop order without its posting", func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `INSERT INTO shop_items (id, name, price) VALUES ($1, '测试商品', 5)`, shopItem); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO shop_orders (id, user_id, item_id, price, idem_key) VALUES ($1, $2, $3, 5, $4)`,
+				shopOrder, poster, shopItem, "shop-"+shopOrder)
+			return err
+		}, []string{ledger.DiffConsumption + " " + poster + ": expected 8, actual 3", ledger.DiffAvailable + " " + poster}},
+		{"paid order pointing at another txn", func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `UPDATE topup_orders SET txn_id = (SELECT id FROM ledger_txns WHERE ref_id = $2 LIMIT 1)
+				WHERE id = $1`, paid, completed)
+			return err
+		}, []string{ledger.DiffTopupOrderTxn + " " + paid}},
+		{"unbalanced txn, reconciled before the deferred trigger runs", func(tx pgx.Tx) error {
+			txn := ids.NewULID()
+			if _, err := tx.Exec(ctx, `INSERT INTO ledger_txns (id, biz_key, biz_type, ref_type, ref_id)
+				VALUES ($1, $2, 'drift', 'drift', $1)`, txn, "drift:"+txn+":x"); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO ledger_entries (id, txn_id, account_id, direction, amount, ref_type, ref_id)
+				SELECT $1, $2, id, 'credit', 1, 'drift', $2 FROM ledger_accounts
+				WHERE owner_type = 'user' AND owner_id = $3 AND kind = 'available'`, ids.NewULID(), txn, poster)
+			return err
+		}, []string{ledger.DiffTxnUnbalanced + " ", ledger.DiffEntries + " " + poster + ".available"}},
+		// The two M7 postings through the job's SQL (they have no constructor yet): P-COMPENSATE credits
+		// platform_income in a txn that debits only the poster, so exactly its platform part (1) counts as the
+		// poster's consumption (business: 3 fees, ledger: 3 + 1), not the 6 the hold paid out. P-MEDIATE moves between
+		// users and inside one: no consumption line. The open bounty's frozen 33 + 6 pays both.
+		{"P-COMPENSATE: only the platform part is consumption", func(tx pgx.Tx) error {
+			return post(tx, "compensate", ledger.BizBounty, ledger.Leg{From: ledger.UserFrozen(poster), To: avail(taker), Amount: 2},
+				ledger.Leg{From: ledger.UserFrozen(poster), To: avail(arbs[0]), Amount: 1},
+				ledger.Leg{From: ledger.UserFrozen(poster), To: avail(arbs[1]), Amount: 1},
+				ledger.Leg{From: ledger.UserFrozen(poster), To: avail(arbs[2]), Amount: 1},
+				ledger.Leg{From: ledger.UserFrozen(poster), To: income, Amount: 1})
+		}, []string{ledger.DiffConsumption + " " + poster + ": expected 3, actual 4", ledger.DiffFrozen + " " + poster,
+			ledger.DiffAvailable + " " + taker}},
+		{"P-MEDIATE: no consumption", func(tx pgx.Tx) error {
+			return post(tx, "mediate", ledger.BizBounty, ledger.Leg{From: ledger.UserFrozen(poster), To: avail(taker), Amount: 5},
+				ledger.Leg{From: ledger.UserFrozen(poster), To: avail(poster), Amount: 3})
+		}, []string{ledger.DiffFrozen + " " + poster, ledger.DiffAvailable + " " + poster, ledger.DiffAvailable + " " + taker}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1030,7 +1034,7 @@ func TestNfrCons_ReconcileCatchesDrift_Integration(t *testing.T) {
 			require.NoError(t, err)
 			defer func() { _ = tx.Rollback(ctx) }()
 			require.NoError(t, tc.mutate(tx))
-			_, probs, err := reconcile(ctx, tx, users)
+			probs, err := reconcile(ctx, tx, users)
 			require.NoError(t, err)
 			for _, w := range tc.want {
 				assert.True(t, hasLinePrefix(probs, w), "want a %q line, got %q", w, probs)
@@ -1038,7 +1042,7 @@ func TestNfrCons_ReconcileCatchesDrift_Integration(t *testing.T) {
 			assert.Len(t, probs, len(tc.want), "exactly the named checks fire, nothing else: %q", probs)
 		})
 	}
-	_, probs, err = reconcile(ctx, c.pool, users)
+	probs, err = reconcilePool(ctx, c.pool, users)
 	require.NoError(t, err)
 	require.Empty(t, probs, "every drift was rolled back")
 }

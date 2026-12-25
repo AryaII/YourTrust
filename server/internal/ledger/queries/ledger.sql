@@ -106,3 +106,108 @@ SELECT COALESCE((SELECT balance FROM ledger_accounts
 SELECT evidence_id, SUM(amount)::bigint AS total FROM tips
 WHERE evidence_id = ANY(@evidence_ids::bpchar[])
 GROUP BY evidence_id;
+
+-- Reconciliation (docs/state-machines.md §7, NFR-CONS, CI-A-008). Every query is read-only. user_ids NULL = every
+-- user (the daily job); a list = only those users (tests in a shared database). bpchar[] so the owner_id indexes apply.
+
+-- name: ReconcileBalanceSum :one
+-- Σ over all accounts; must be 0 (every posting is balanced).
+SELECT COALESCE(SUM(balance), 0)::bigint AS total FROM ledger_accounts;
+
+-- name: ReconcileUnbalancedTxns :many
+-- Every txn_id whose debits differ from its credits (the deferred trigger refuses them at commit; this is the check).
+SELECT txn_id,
+       COALESCE(SUM(amount) FILTER (WHERE direction = 'debit'), 0)::bigint AS debits,
+       COALESCE(SUM(amount) FILTER (WHERE direction = 'credit'), 0)::bigint AS credits
+FROM ledger_entries
+GROUP BY txn_id
+HAVING COALESCE(SUM(amount) FILTER (WHERE direction = 'debit'), 0) <> COALESCE(SUM(amount) FILTER (WHERE direction = 'credit'), 0)
+ORDER BY txn_id;
+
+-- name: ReconcileUserAccounts :many
+-- Each user account: the cached balance next to Σ credits − Σ debits of its entries.
+SELECT a.owner_id::text AS user_id, a.kind, a.balance,
+       COALESCE(SUM(CASE e.direction WHEN 'credit' THEN e.amount ELSE -e.amount END), 0)::bigint AS entries_sum
+FROM ledger_accounts a LEFT JOIN ledger_entries e ON e.account_id = a.id
+WHERE a.owner_type = 'user'
+  AND (sqlc.narg('user_ids')::bpchar[] IS NULL OR a.owner_id = ANY(sqlc.narg('user_ids')::bpchar[]))
+GROUP BY a.id
+ORDER BY a.owner_id, a.kind;
+
+-- name: ReconcileUserRecords :many
+-- Per user, from this module's business tables: paid top-ups, tips sent, shop orders (consumption; an order is
+-- written in the P-SHOP transaction, so one without a txn shows as a consumption difference).
+SELECT x.user_id::text AS user_id, SUM(x.topups)::bigint AS topups, SUM(x.tips_out)::bigint AS tips_out,
+       SUM(x.shop)::bigint AS shop
+FROM (
+  SELECT user_id, points AS topups, 0::bigint AS tips_out, 0::bigint AS shop FROM topup_orders WHERE status = 'paid'
+  UNION ALL
+  SELECT from_user, 0, amount, 0 FROM tips
+  UNION ALL
+  SELECT user_id, 0, 0, price FROM shop_orders
+) x
+WHERE sqlc.narg('user_ids')::bpchar[] IS NULL OR x.user_id = ANY(sqlc.narg('user_ids')::bpchar[])
+GROUP BY x.user_id
+ORDER BY x.user_id;
+
+-- name: ReconcileUserEntryFlows :many
+-- Per user, from the ledger: tips received (credits of P-TIP; the author is module B's data) and the net of P-ADJUST
+-- (no adjustment records exist yet, FR-AD-7).
+SELECT a.owner_id::text AS user_id,
+       COALESCE(SUM(e.amount) FILTER (WHERE t.biz_type = 'tip' AND e.direction = 'credit'), 0)::bigint AS tips_in,
+       COALESCE(SUM(CASE e.direction WHEN 'credit' THEN e.amount ELSE -e.amount END)
+                FILTER (WHERE t.biz_type = 'adjust'), 0)::bigint AS adjust
+FROM ledger_accounts a
+JOIN ledger_entries e ON e.account_id = a.id
+JOIN ledger_txns t ON t.id = e.txn_id
+WHERE a.owner_type = 'user' AND t.biz_type IN ('tip', 'adjust')
+  AND (sqlc.narg('user_ids')::bpchar[] IS NULL OR a.owner_id = ANY(sqlc.narg('user_ids')::bpchar[]))
+GROUP BY a.owner_id
+ORDER BY a.owner_id;
+
+-- name: ReconcileIncomeTxns :many
+-- Every txn that touches platform_income (of a user in scope): what it credited and debited there, and who it debited.
+-- Consumption is a leg that credits platform_income from a user account; legs are not stored as pairs, so a txn
+-- counts as consumption of its debited user when that user is the only one it debits and it debits no other
+-- platform or external account (debit_users = 1, other_debits = 0); anything else is reported.
+WITH inc AS (
+  SELECT e.txn_id,
+         COALESCE(SUM(e.amount) FILTER (WHERE e.direction = 'credit'), 0)::bigint AS credited,
+         COALESCE(SUM(e.amount) FILTER (WHERE e.direction = 'debit'), 0)::bigint AS debited
+  FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id
+  WHERE a.kind = 'platform_income'
+  GROUP BY e.txn_id)
+SELECT inc.txn_id, inc.credited, inc.debited, d.user_id, d.debit_users, d.other_debits
+FROM inc
+CROSS JOIN LATERAL (
+  SELECT MIN(a.owner_id)::text AS user_id,
+         COUNT(DISTINCT a.owner_id) AS debit_users,
+         COUNT(*) FILTER (WHERE a.owner_type <> 'user' AND a.kind <> 'platform_income') AS other_debits
+  FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id
+  WHERE e.txn_id = inc.txn_id AND e.direction = 'debit') d
+WHERE sqlc.narg('user_ids')::bpchar[] IS NULL OR EXISTS (
+  SELECT 1 FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id
+  WHERE e.txn_id = inc.txn_id AND a.owner_type = 'user' AND a.owner_id = ANY(sqlc.narg('user_ids')::bpchar[]))
+ORDER BY inc.txn_id;
+
+-- name: ReconcileTopupOrders :many
+-- An order where "paid" and "exactly one credit txn, the one the order points to" disagree (pending and closed
+-- orders have none).
+SELECT o.id, o.status, COALESCE(x.n, 0)::bigint AS n, (o.txn_id IS NOT DISTINCT FROM x.tid) AS txn_matches
+FROM topup_orders o
+LEFT JOIN (
+  SELECT ref_id, count(*) AS n, MIN(id) AS tid FROM ledger_txns WHERE biz_type = 'topup' GROUP BY ref_id) x
+  ON x.ref_id = o.id
+WHERE (sqlc.narg('user_ids')::bpchar[] IS NULL OR o.user_id = ANY(sqlc.narg('user_ids')::bpchar[]))
+  AND ((o.status = 'paid') <> (COALESCE(x.n, 0) = 1) OR COALESCE(x.n, 0) > 1
+       OR (o.status = 'paid' AND o.txn_id IS DISTINCT FROM x.tid))
+ORDER BY o.id;
+
+-- name: ReconcileTips :many
+-- A tip without exactly one P-TIP txn. Aggregated once and hash-joined: ledger_txns has no ref_id index.
+SELECT p.id, COALESCE(x.n, 0)::bigint AS n
+FROM tips p
+LEFT JOIN (SELECT ref_id, count(*) AS n FROM ledger_txns WHERE biz_type = 'tip' GROUP BY ref_id) x ON x.ref_id = p.id
+WHERE (sqlc.narg('user_ids')::bpchar[] IS NULL OR p.from_user = ANY(sqlc.narg('user_ids')::bpchar[]))
+  AND COALESCE(x.n, 0) <> 1
+ORDER BY p.id;
