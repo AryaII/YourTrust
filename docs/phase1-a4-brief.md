@@ -8,6 +8,12 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-25, later): CI-C-009 is decided; a3 takes three pages
+- **CI-C-009**: everything you did is accepted; see the entry for each item. `docs/prototype/Main.dc.html` is updated to match (also `Home.dc.html` and `Plaza.dc.html`: domains and verdict wording now use the contract's values, so those two will not send you back here for that).
+- **Now, one PR** — (4) option (b): a small evidence form in the side panel, as the updated `Main.dc.html` shows: stance (支持 / 反驳), one sentence, a source link, 「提交证据」; it calls the existing `createEvidence` (no materials; the line under the form sends the reader to the claim page for pictures and files); a guest gets the login prompt first; the answer of a request that arrives after a sign-out is dropped, as for votes and the create form; after success the evidence list of the card is read again. Tests for each sentence, and screenshot cases for the empty and the filled form.
+- **Pages, in this order, one PR each**: 热点首页 (`Home.dc.html`), 悬赏广场 (`Plaza.dc.html`), 发起悬赏 (`Bounty.dc.html`). a3 does 悬赏详情, 登录和注册, 积分充值 in parallel (its brief names the page files that are its own for that work). Everything shared stays yours: when a3 asks for a change in a shared file, do it in a small PR of its own so that a3 is not blocked.
+- The review and arbitration pages still wait for their back ends.
+
 ## Update (owner, 2026-12-25): refused tips (CI-A-016 (4))
 In your next claim page PR: `tipEvidence` can answer 409 `CLAIM_FOLDED` and 403 `FORBIDDEN` with `details.reason` = `author_not_tippable`; show the server's message in the tip box and keep the box open. Do not hide the tip button by guessing: the page does not know whether an author is an AI account.
 ## Update (owner, 2026-12-25): pages for review and arbitration come after their back ends

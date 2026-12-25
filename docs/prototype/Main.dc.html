@@ -59,12 +59,12 @@
         <div>
           <div style="color:#5b6873">已匹配说法</div>
           <div style="font-size:18px;font-weight:700">本市本周末全城停水 48 小时</div>
-          <div style="margin-top:8px;display:inline-block;background:#fdf0d5;color:#7a4d00;border-radius:6px;padding:2px 10px;font-weight:700">暂定：部分属实 · 观察期剩 31 小时</div>
+          <div style="margin-top:8px;display:inline-block;background:#fdf0d5;color:#7a4d00;border-radius:6px;padding:2px 10px;font-weight:700">暂定：不实</div>
         </div>
         <div style="display:flex;flex-direction:column;gap:8px">
           <div style="font-weight:700">你觉得它是真的吗？</div>
           <div style="display:flex;gap:8px"><sc-for list="{{truth}}" as="t"><button onClick="{{t.pick}}" style="{{t.style}}">{{t.label}}</button></sc-for></div>
-          <div style="display:flex;gap:8px;align-items:center"><span style="flex:1;font-weight:700">喜欢这篇内容吗？</span><sc-for list="{{likes}}" as="l"><button onClick="{{l.pick}}" style="{{l.style}}">{{l.label}}</button></sc-for></div>
+          <div style="display:flex;gap:8px;align-items:center"><span style="flex:1;font-weight:700">喜欢这条说法吗？</span><sc-for list="{{likes}}" as="l"><button onClick="{{l.pick}}" style="{{l.style}}">{{l.label}}</button></sc-for></div>
         </div>
         <sc-if value="{{voted}}">
         <div style="background:#eef4f8;border-radius:10px;padding:12px">
@@ -75,36 +75,39 @@
         <sc-if value="{{notVoted}}"><div style="color:#5b6873">投票后显示 AI 总结</div></sc-if>
         <div style="font-weight:700">事实证据</div>
         <div style="display:flex;flex-direction:column;gap:12px">
-          <div><b>[1] UTrust AI</b>（AI 账号）· 供水公司公告<br>仅东区两个片区停水，周六 8:00–20:00。<br><a href="#src1">查看原文</a></div>
-          <div><b>[2] 林同学</b> · 民生领域信誉 82<br>小区门口通知照片，时间与公告一致。<br><a href="#src2">查看图片</a></div>
-          <div><b>[3] 周记者</b> · 本地新闻认证<br>供水热线确认：停水不涉及西部城区。<br><a href="#src3">查看记录</a></div>
+          <div><b>[1] UTrust AI</b> · 反驳<br>供水公司公告：仅东区两个片区停水，周六 8:00–20:00。<br><a href="#src1">查看原文</a></div>
+          <div><b>[2] 林同学</b> · 反驳<br>小区门口通知照片，时间与公告一致。<br><a href="#src2">查看图片</a></div>
+          <div><b>[3] 周记者</b> · 反驳<br>供水热线确认：停水不涉及西部城区。<br><a href="#src3">查看记录</a></div>
         </div>
-        <div style="display:flex;gap:8px">
-          <input aria-label="证据链接" placeholder="粘贴证据链接" value="{{link}}" onChange="{{type}}" style="flex:1;min-width:0;height:44px;box-sizing:border-box;border:1px solid #9aa8b4;border-radius:8px;padding:0 10px">
+        <div style="border:1px solid #cfd8df;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px">
+          <b>提交证据</b>
+          <div style="display:flex;gap:8px"><sc-for list="{{stances}}" as="st"><button onClick="{{st.pick}}" aria-pressed="{{st.pressed}}" style="{{st.style}}">{{st.label}}</button></sc-for></div>
+          <textarea aria-label="证据说明" placeholder="用一句话说明这条证据能证明什么" onChange="{{setEvText}}" style="height:64px;box-sizing:border-box;border:1px solid #9aa8b4;border-radius:8px;padding:8px 10px">{{evText}}</textarea>
+          <input aria-label="证据链接" placeholder="粘贴来源链接" value="{{link}}" onChange="{{type}}" style="height:44px;box-sizing:border-box;border:1px solid #9aa8b4;border-radius:8px;padding:0 10px">
           <button onClick="{{send}}" style="height:44px;border:0;border-radius:8px;background:#17324d;color:#fff;padding:0 14px">提交证据</button>
+          <div role="status" style="{{sentStyle}}">{{sent}}</div>
+          <div style="color:#5b6873">要上传图片或文件，请到说法页提交。</div>
         </div>
-        <div style="color:#1e6b45">{{sent}}</div>
         <div style="display:flex;justify-content:space-between"><a href="Claim.dc.html">打开说法页</a><a href="Bounty.dc.html">发起悬赏核实</a></div>
       </sc-if>
 
       <sc-if value="{{isShop}}">
         <div>
           <div style="font-size:18px;font-weight:700">这个页面暂不核实</div>
-          <div>AI 判断：这是商品页，内容是价格和宣传语，没有可以查证的事实说法。</div>
+          <div>该页面属于暂不核实的内容（如商品广告）。</div>
         </div>
-        <div style="display:flex;gap:8px;align-items:center"><span style="flex:1;font-weight:700">喜欢这个页面吗？</span><sc-for list="{{likes}}" as="l"><button onClick="{{l.pick}}" style="{{l.style}}">{{l.label}}</button></sc-for></div>
-        <div style="border:1px solid #cfd8df;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px"><b>判断错了？</b><div>如果页面里有可以查证的事实，比如“全网最低价”“销量第一”，可以发起核实。</div><button onClick="{{startOverride}}" style="height:44px;border:1px solid #17324d;border-radius:8px;background:#fff;color:#17324d">页面里有可核实的说法</button></div>
       </sc-if>
 
       <sc-if value="{{isNoMatch}}">
         <div>
           <div style="font-size:18px;font-weight:700">这个网页还没有关联说法</div>
-          <div style="color:#5b6873">如果页面里的说法可以查证，可以由你发起核实。</div>
+          <div style="color:#5b6873">如果页面里的说法可以查证，可以由你发起核实。没有候选时，标题显示「暂无说法」。</div>
         </div>
-        <div style="display:flex;gap:8px;align-items:center"><span style="flex:1;font-weight:700">喜欢这篇内容吗？</span><sc-for list="{{likes}}" as="l"><button onClick="{{l.pick}}" style="{{l.style}}">{{l.label}}</button></sc-for></div>
+        <sc-if value="{{urlOff}}"><div style="background:#fdf0d5;color:#7a4d00;border-radius:8px;padding:8px 12px">已关闭完整网址查询：只按域名哈希、标题和片段查找，不发送完整网址，所以不能把这个网页关联到说法。</div></sc-if>
         <div style="display:flex;flex-direction:column;gap:8px">
           <b>可能相关的说法</b>
-          <sc-for list="{{related}}" as="r"><div style="display:flex;gap:8px;align-items:center;justify-content:space-between"><span>{{r.title}}<br><span style="color:#5b6873">{{r.meta}}</span></span><button onClick="{{r.link}}" style="flex:none;height:44px;padding:0 12px;border:1px solid #17324d;border-radius:8px;background:#fff;color:#17324d">关联到这条</button></div></sc-for>
+          <div style="color:#5b6873">仅为推荐，点「就是这条」后才关联到当前网址</div>
+          <sc-for list="{{related}}" as="r"><div style="display:flex;gap:8px;align-items:center;justify-content:space-between"><span>{{r.title}}<br><span style="color:#5b6873">{{r.meta}}</span></span><button onClick="{{r.link}}" aria-disabled="{{linkDisabled}}" style="{{linkStyle}}">就是这条</button></div></sc-for>
           <div role="status" style="color:#1e6b45">{{relMsg}}</div>
         </div>
         <sc-if value="{{formOpen}}">
@@ -115,7 +118,7 @@
           </label>
           <div style="color:#5b6873">{{claimNote}}</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap"><sc-for list="{{domains}}" as="d"><button onClick="{{d.pick}}" style="{{d.style}}">{{d.label}}</button></sc-for></div>
-          <div style="color:#5b6873">来源：{{url}}（自动附上）<br>只受理可以查证的事实，观点、预测和广告不受理。</div>
+          <div style="color:#5b6873">来源：{{sourceNote}}<br>只受理可以查证的事实，观点、预测和广告不受理。</div>
           <button onClick="{{createClaim}}" style="height:48px;border:0;border-radius:8px;background:#17324d;color:#fff;font-weight:700">发起核实</button>
           <div role="status" style="color:#a3342a;font-weight:700">{{formMsg}}</div>
         </div>
@@ -133,9 +136,9 @@
 class Component extends DCLogic {
   constructor(props){
     super(props);
-    this.state={open:true,kind:'news',settings:false,truth:'',like:'',link:'',sent:'',
-      urlQuery:true,autoHint:false,once:false,autoMsg:'',excluded:['mail.example.com','bank.example.com'],newSite:'',siteMsg:'',clearMsg:'',
-      claim:null,domain:'民生',formMsg:'',created:false,relMsg:'',override:false};
+    this.state={open:true,kind:'news',settings:false,truth:'',like:'',link:'',sent:'',stance:'',evText:'',
+      urlQuery:true,autoHint:false,autoMsg:'',excluded:['mail.example.com','bank.example.com'],newSite:'',siteMsg:'',clearMsg:'',
+      claim:null,domain:'民生',formMsg:'',created:false,relMsg:''};
   }
   chips(key, names){
     return names.map(([id,label]) => ({label, pick:()=>this.setState({[key]:id}),
@@ -144,27 +147,28 @@ class Component extends DCLogic {
   renderVals(){
     const s=this.state;
     const K={
-      news:{url:'news.example.com/city/water-notice',host:'news.example.com',badge:'有据 · 1 条待核实'},
-      blog:{url:'community.example.org/posts/metro-line5',host:'community.example.org',badge:'有据 · 未匹配'},
-      shop:{url:'shop.example.com/earbuds-pro',host:'shop.example.com',badge:'有据 · 不核实'}
+      news:{url:'news.example.com/city/water-notice',host:'news.example.com',badge:'有据'},
+      blog:{url:'community.example.org/posts/metro-line5',host:'community.example.org',badge:'有据'},
+      shop:{url:'shop.example.com/earbuds-pro',host:'shop.example.com',badge:'有据'}
     };
     const k=K[s.kind];
-    const reason=(!s.urlQuery&&!s.once)?'off':(s.excluded.includes(k.host)?'excl':'');
-    const mode=s.kind==='news'?'matched':(s.kind==='blog'||s.override)?'nomatch':'shop';
+    const reason=s.excluded.includes(k.host)?'excl':'';
+    // E12: with the full address off the lookup still runs, without the address, so nothing matches exactly
+    const mode=s.kind==='shop'?'shop':(s.kind==='news'&&s.urlQuery)?'matched':'nomatch';
     const view=s.settings?'settings':reason?'blocked':mode;
     const pill=on=>'padding:2px 12px;border-radius:12px;font-weight:700;flex:none;'+(on?'background:#17324d;color:#fff':'background:#e3e9ee;color:#4a5864');
     const autoOn=s.autoHint&&s.urlQuery;
-    const claimDefault=s.kind==='blog'?'新地铁 5 号线将于明年 3 月全线通车':'';
+    const claimDefault=s.kind==='blog'?'新地铁 5 号线要通车了？沿线居民这样说':s.kind==='news'?'网传：某市自来水本周末将停水 48 小时':'';
     const claimText=s.claim===null?claimDefault:s.claim;
-    const reset={claim:null,override:false,created:false,formMsg:'',relMsg:'',truth:'',like:'',once:false};
+    const reset={claim:null,created:false,formMsg:'',relMsg:'',truth:'',like:'',stance:'',evText:'',link:'',sent:''};
     const cleanSite=v=>v.trim().toLowerCase().replace(/^https?:\/\//,'').split('/')[0];
     return {
       open:s.open, toggle:()=>this.setState({open:!s.open}),
-      url:k.url, badge:reason?'有据 · 未查询':k.badge,
+      url:k.url, badge:k.badge,
       pageNews:s.kind==='news', pageBlog:s.kind==='blog', pageShop:s.kind==='shop',
       kinds:[['news','已匹配的新闻页'],['blog','未匹配的博客页'],['shop','不可核实的商品页']].map(([id,label])=>({label,pick:()=>this.setState({kind:id,...reset}),
         style:'height:44px;padding:0 14px;border-radius:8px;border:1px solid #5a4300;'+(s.kind===id?'background:#5a4300;color:#fff':'background:#fff;color:#5a4300')})),
-      demoUrlPressed:String(!s.urlQuery),demoUrl:()=>this.setState({urlQuery:!s.urlQuery,once:false}),
+      demoUrlPressed:String(!s.urlQuery),demoUrl:()=>this.setState({urlQuery:!s.urlQuery,relMsg:''}),
       demoUrlStyle:'height:44px;padding:0 14px;border-radius:8px;border:1px solid #5a4300;'+(!s.urlQuery?'background:#5a4300;color:#fff':'background:#fff;color:#5a4300'),
       demoExclPressed:String(s.excluded.includes(k.host)),demoExcl:()=>this.setState({excluded:s.excluded.includes(k.host)?s.excluded.filter(x=>x!==k.host):[...s.excluded,k.host]}),
       demoExclStyle:'height:44px;padding:0 14px;border-radius:8px;border:1px solid #5a4300;'+(s.excluded.includes(k.host)?'background:#5a4300;color:#fff':'background:#fff;color:#5a4300'),
@@ -173,7 +177,7 @@ class Component extends DCLogic {
       toggleSettings:()=>this.setState({settings:!s.settings}),
       // 设置
       urlChecked:String(s.urlQuery), urlPill:s.urlQuery?'已开启':'已关闭', urlPillStyle:pill(s.urlQuery),
-      toggleUrl:()=>this.setState({urlQuery:!s.urlQuery,autoHint:s.urlQuery?false:s.autoHint,once:false,autoMsg:''}),
+      toggleUrl:()=>this.setState({urlQuery:!s.urlQuery,autoHint:s.urlQuery?false:s.autoHint,autoMsg:''}),
       autoChecked:String(autoOn), autoPill:autoOn?'已开启':'已关闭', autoPillStyle:pill(autoOn),
       toggleAuto:()=>s.urlQuery?this.setState({autoHint:!s.autoHint,autoMsg:''}):this.setState({autoMsg:'需要先开启“查询网页完整地址”'}),
       autoMsg:s.autoMsg,
@@ -188,26 +192,37 @@ class Component extends DCLogic {
       siteMsg:s.siteMsg,
       clearHistory:()=>this.setState({clearMsg:'已清除网址查询记录'}), clearMsg:s.clearMsg,
       // 未查询
-      blockTitle:reason==='off'?'完整网址查询已关闭':'这个网站在你的不查询名单里',
-      blockText:reason==='off'?'这个页面没有自动匹配。你可以只查询这一页一次，也可以在设置里重新开启。':'你把 '+k.host+' 加入了不查询名单，所以没有查询。',
-      blockBtn:reason==='off'?'只查询这一页一次':'移出名单并查询',
-      blockAction:()=>reason==='off'?this.setState({once:true}):this.setState({excluded:s.excluded.filter(x=>x!==k.host)}),
+      blockTitle:'这个网站在你的不查询名单里',
+      blockText:'你把 '+k.host+' 加入了不查询名单，所以没有查询。',
+      blockBtn:'移出名单并查询',
+      blockAction:()=>this.setState({excluded:s.excluded.filter(x=>x!==k.host)}),
       // 已匹配
       truth:this.chips('truth',[['y','可信'],['p','部分可信'],['n','不可信']]),
       voted:!!s.truth, notVoted:!s.truth,
       likes:this.chips('like',[['up','喜欢'],['down','不喜欢']]).map((b,i)=>{const id=i?'down':'up';return {...b,pick:()=>this.setState({like:s.like===id?'':id})};}),
       link:s.link, type:(e)=>this.setState({link:e.target.value,sent:''}),
-      send:()=>this.setState(s.link.trim()?{link:'',sent:'已提交，AI 初筛中'}:{sent:'请先粘贴链接'}),
-      sent:s.sent,
-      // 不可核实
-      startOverride:()=>this.setState({override:true}),
+      stances:[['support','支持'],['refute','反驳']].map(([id,label])=>({label,pressed:String(s.stance===id),pick:()=>this.setState({stance:id,sent:''}),
+        style:'flex:1;min-height:44px;border-radius:8px;border:1px solid #17324d;'+(s.stance===id?'background:#17324d;color:#fff':'background:#fff;color:#17324d')})),
+      evText:s.evText, setEvText:e=>this.setState({evText:e.target.value,sent:''}),
+      send:()=>{
+        if(!s.stance) return this.setState({sent:'请先选择支持或反驳'});
+        if(!s.evText.trim()) return this.setState({sent:'请用一句话说明这条证据'});
+        if(!s.link.trim()) return this.setState({sent:'请粘贴来源链接'});
+        this.setState({link:'',evText:'',stance:'',sent:'已提交证据'});
+      },
+      sent:s.sent, sentStyle:'font-weight:700;color:'+(s.sent==='已提交证据'?'#1e6b45':'#a3342a'),
       // 未匹配
-      related:[['某地铁线路延期至明年通车','社会 · 暂定：部分属实'],['地铁 5 号线站点调整公告','民生 · 尚无定论']].map(([title,meta])=>({title,meta,link:()=>this.setState({relMsg:'已把这个网页关联到「'+title+'」，之后别人打开它会看到这条说法'})})),
+      urlOff:!s.urlQuery,
+      related:(s.kind==='news'?[['本市本周末全城停水 48 小时','民生 · 暂定：不实'],['某路段将封闭一周','民生 · 定论：不实']]:[['某地铁线路延期至明年通车','民生 · 暂定：属实'],['地铁 5 号线站点调整公告','民生 · 尚无定论']]).map(([title,meta])=>({title,meta,
+        link:()=>this.setState({relMsg:s.urlQuery?'已把这个网页关联到「'+title+'」，之后别人打开它会看到这条说法':'已关闭完整网址查询，无法关联'})})),
+      linkDisabled:String(!s.urlQuery),
+      linkStyle:'flex:none;height:44px;padding:0 12px;border-radius:8px;'+(s.urlQuery?'border:1px solid #17324d;background:#fff;color:#17324d':'border:1px solid #c2cbd3;background:#f1f4f6;color:#7b8794;cursor:not-allowed'),
+      sourceNote:s.urlQuery?k.url+'（自动附上）':'不附网址（已关闭完整网址查询）',
       relMsg:s.relMsg,
       formOpen:!s.created, created:s.created,
-      claimText, claimNote:(s.kind==='blog'&&s.claim===null)?'已从页面选中的文字填入，可以修改。':'选中页面上的文字，或直接输入。',
+      claimText, claimNote:s.claim===null?'已从页面标题填入，可以修改。':'写清楚谁在什么时候说了什么。',
       setClaim:e=>this.setState({claim:e.target.value,formMsg:''}),
-      domains:['民生','健康','政策','科技','社会'].map(d=>({label:d,pick:()=>this.setState({domain:d}),
+      domains:['民生','健康','科技','财经','教育','文体','政治','法治','其他'].map(d=>({label:d,pick:()=>this.setState({domain:d}),
         style:'min-height:44px;padding:0 14px;border-radius:8px;border:1px solid #17324d;'+(s.domain===d?'background:#17324d;color:#fff':'background:#fff;color:#17324d')})),
       createClaim:()=>{
         const t=claimText.trim();

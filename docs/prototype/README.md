@@ -21,4 +21,13 @@ Each `*.dc.html` is one screen. The markup inside `<x-dc>` is the layout, with i
 ## Rules
 1. **When the prototype and the contract disagree, the contract wins** (`AGENTS.md` §0), and you open a `CI-*` entry that names the screen and the difference. Sample numbers, names and dates in the prototype are examples, not data.
 2. The prototype uses plain HTML and its own colours; the product uses Ant Design. Follow the layout, the grouping, the wording and the order; map colours and spacing to the theme, and say in the PR where you could not.
-3. Only the owner changes these files (they are copied from the design tool). Copied on 2026-12-24.
+3. Only the owner changes these files (they are copied from the design tool). Every change is listed below.
+
+## Change log / 改动记录
+Newest first. Each line names the decision it follows (`docs/contract-issues.md`).
+
+| Date | Version | Files | What changed | Decision |
+|---|---|---|---|---|
+| 2026-12-25 | v1.2 | `Main.dc.html`, `Home.dc.html`, `Plaza.dc.html` | Side panel: evidence is a small form (stance, one sentence, source link); the candidate button reads 「就是这条」 and is disabled when full-address lookup is off; with that setting off the lookup still runs (no "query once"); nine domains; a verdict tag has two values; removed: likes on a page without a claim, overriding a shop page and the AI reason, the match state on the toolbar button, prefilling from the selected text, reputation and certification next to authors. Home and Plaza: domains and verdict wording use the contract's values. | CI-C-009 |
+| 2026-12-25 | v1.1 | `Claim.dc.html` | Removed "event", up and down on evidence and opinions, "add to a bounty" (the button reads 「发悬赏」); the three credibility buttons stay after a vote. | CI-C-008 |
+| 2026-12-24 | v1.0 | all 17 | First copy from the design tool, with 喜欢 / 不喜欢 and three credibility levels. | CI-O-002, CI-O-003 |
