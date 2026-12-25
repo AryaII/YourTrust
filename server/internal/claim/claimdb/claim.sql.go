@@ -155,17 +155,6 @@ func (q *Queries) CountActiveEvidences(ctx context.Context, claimID string) (int
 	return count, err
 }
 
-const countClaimSources = `-- name: CountClaimSources :one
-SELECT count(*) FROM claim_sources WHERE claim_id = $1
-`
-
-func (q *Queries) CountClaimSources(ctx context.Context, claimID string) (int64, error) {
-	row := q.db.QueryRow(ctx, countClaimSources, claimID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countHotClaims = `-- name: CountHotClaims :one
 SELECT count(*) FROM (SELECT 1 FROM claims WHERE status = 'normal' LIMIT $1) t
 `

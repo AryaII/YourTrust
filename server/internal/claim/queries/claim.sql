@@ -16,9 +16,6 @@ ON CONFLICT ON CONSTRAINT uq_claim_sources DO NOTHING;
 -- bindClaimSource: a confirm of an existing pair is answered without using quota (E27; uq_claim_sources index).
 SELECT EXISTS (SELECT 1 FROM claim_sources WHERE url_hash = @url_hash AND claim_id = @claim_id);
 
--- name: CountClaimSources :one
-SELECT count(*) FROM claim_sources WHERE claim_id = @claim_id;
-
 -- name: SetSimilarityThreshold :exec
 -- Transaction-local, so the `%` operator below (which can use idx_claims_title_trgm) uses config_params
 -- lookup.similarity_threshold instead of the server default.

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
@@ -347,6 +348,17 @@ func TestFR_CL_1_SummaryCounts_Integration(t *testing.T) {
 	}
 	all("now", want)
 
+	if e.rdb != nil { // the Redis paths of the hot list (hotRows, and the Redis branch of hotFiltered) fill them too
+		key := HotKey(e.n)
+		require.NoError(t, e.rdb.ZAdd(ctx, key, goredis.Z{Score: listScore + 1000, Member: id}).Err())
+		t.Cleanup(func() { _ = e.rdb.ZRem(context.Background(), key, id).Err() })
+		for _, q := range []string{"", "?verdict_filter=open"} {
+			w, hot := getHot(t, g, q)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			require.Equal(t, want, countsOf(t, find(t, hot.Items, id)), "hot list from Redis %q", q)
+		}
+	}
+
 	// two seconds later u1's like and u6's evidence have left the window; u1 still commented an hour ago
 	e.clk.Advance(2 * time.Second)
 	if e.rdb != nil {
@@ -457,3 +469,116 @@ func (q *namedQueries) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.T
 }
 
 func (q *namedQueries) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// forgetVotes is the production vote reader that runs onVoters inside the count load (between the cache read and the
+// write-back), to let a writer's Forget land in the middle of it.
+type forgetVotes struct {
+	votesAdapter
+	onVoters func()
+}
+
+func (v forgetVotes) RecentVoters(ctx context.Context, tx pgx.Tx, claimIDs []string, since time.Time) (map[string][]string, error) {
+	if v.onVoters != nil {
+		v.onVoters()
+	}
+	return v.votesAdapter.RecentVoters(ctx, tx, claimIDs, since)
+}
+
+// TestFR_CL_1_SummaryCountsCacheEdges_Integration (CI-C-010, NFR-CACHE): Redis down → the counts come from
+// PostgreSQL and the read does not fail; a write whose Forget lands while a load is in flight wins: the loaded (now
+// old) counts are not written back, so the next read counts again.
+func TestFR_CL_1_SummaryCountsCacheEdges_Integration(t *testing.T) {
+	e := newHotEnv(t, 0)
+	c := countsEnv{e}
+	ctx := context.Background()
+	id := testenv.NewClaim(t, e.pool, e.user, false).ID
+	c.comment(id, testenv.NewUser(t, e.pool, "human"), "visible", e.clk.Now())
+	c.bind(id)
+
+	dead := goredis.NewClient(&goredis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, DialTimeout: 100 * time.Millisecond})
+	t.Cleanup(func() { _ = dead.Close() })
+	items := []oapi.ClaimSummary{{Id: id}}
+	require.NoError(t, SummaryCounts{Pool: e.pool, Redis: dead, NS: e.n, Clock: e.clk, Votes: votesAdapter{}}.Fill(ctx, items))
+	require.Equal(t, counts{1, 1, 0}, countsOf(t, items[0]), "Redis down: PostgreSQL answers")
+
+	if e.rdb == nil {
+		return
+	}
+	pages := PageCache{Redis: e.rdb, NS: e.n}
+	pages.Forget(ctx, id)
+	sc := SummaryCounts{Pool: e.pool, Redis: e.rdb, NS: e.n, Clock: e.clk,
+		Votes: forgetVotes{onVoters: func() { pages.Forget(ctx, id) }}}
+	items = []oapi.ClaimSummary{{Id: id}}
+	require.NoError(t, sc.Fill(ctx, items))
+	require.Equal(t, counts{1, 1, 0}, countsOf(t, items[0]))
+	n, err := e.rdb.Exists(ctx, CountsKey(e.n, id)).Result()
+	require.NoError(t, err)
+	require.Zero(t, n, "a load that raced a Forget is not stored")
+
+	sc.Votes = votesAdapter{}
+	require.NoError(t, sc.Fill(ctx, []oapi.ClaimSummary{{Id: id}}))
+	n, err = e.rdb.Exists(ctx, CountsKey(e.n, id)).Result()
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n, "a load without a write in between is stored")
+}
+
+// TestFR_CL_1_SummaryCountsPoolOfTwo_Integration (AGENTS.md §8): 12 concurrent reads of the hot list (filtered and
+// not, PostgreSQL and Redis paths) and of search, each filling the counts in its own read transaction after the
+// list's, all answer on a pool of 2 connections (no read holds a transaction while it takes a second connection).
+func TestFR_CL_1_SummaryCountsPoolOfTwo_Integration(t *testing.T) {
+	e := newHotEnv(t, 2)
+	m := marker()
+	e.stateClaim("no_verdict", "并发计数测试 "+m, listScore+10)
+	h := &harness{t: t, pool: e.pool, e: e.engine(e.rdb)}
+	engines := []*gin.Engine{e.engine(nil), e.engine(e.rdb)}
+	codes := make(chan int, 12)
+	for i := range 12 {
+		go func() {
+			var w *httptest.ResponseRecorder
+			switch i % 3 {
+			case 0:
+				w, _ = getHot(t, engines[i%2], "?verdict_filter=open")
+			case 1:
+				w, _ = getHot(t, engines[i%2], "")
+			default:
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/claims?q="+m, nil)
+				w = httptest.NewRecorder()
+				h.e.ServeHTTP(w, req)
+			}
+			codes <- w.Code
+		}()
+	}
+	timeout := time.After(20 * time.Second)
+	for range 12 {
+		select {
+		case code := <-codes:
+			require.Equal(t, http.StatusOK, code)
+		case <-timeout:
+			t.Fatal("reads did not finish: a read holds a connection while it waits for another")
+		}
+	}
+}
+
+// TestFR_CL_2_VerdictFilterHandler_Integration (CI-C-010 (1)): through the handler, verdict_filter combines with
+// domain, and with Elasticsearch down the pg_trgm fallback applies the same filter.
+func TestFR_CL_2_VerdictFilterHandler_Integration(t *testing.T) {
+	e := newHotEnv(t, 0)
+	m := marker()
+	provHealth := e.stateClaim("provisional", "领域筛选测试 "+m, 0) // testenv claims are in health
+	provOther := e.stateClaim("provisional", "领域筛选测试二 "+m, 0)
+	e.exec(`UPDATE claims SET domain = 'finance' WHERE id = $1`, provOther)
+	openHealth := e.stateClaim("no_verdict", "领域筛选测试三 "+m, 0)
+
+	h := newHarness(t, 0, nil)
+	_, p := h.search(url.Values{"q": {m}, "verdict_filter": {"provisional"}, "domain": {"health"}})
+	require.Equal(t, []string{provHealth}, ids2(p.Items))
+	require.Equal(t, 1, *p.Total)
+
+	dead, err := NewESClient("http://127.0.0.1:1")
+	require.NoError(t, err)
+	h = newHarness(t, 0, ESSearcher{ES: dead, Alias: "unused", Pool: e.pool})
+	w, p := h.search(url.Values{"q": {m}, "verdict_filter": {"open"}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, []string{openHealth}, ids2(p.Items), "ES down: pg_trgm with the same filter")
+	require.Equal(t, 1, *p.Total)
+}
