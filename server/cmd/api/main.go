@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
 
+	"github.com/AryaII/yourtrust/server/cmd/internal/adapters"
 	"github.com/AryaII/yourtrust/server/internal/account"
 	"github.com/AryaII/yourtrust/server/internal/admin"
 	"github.com/AryaII/yourtrust/server/internal/ai"
@@ -80,7 +81,7 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 	}, ledger.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log,
 		GatewaySecret: []byte(cfg.GatewaySecret), PayURL: cfg.MockGatewayURL, MockGateway: cfg.MockGateway,
-		Evidences: sqlEvidences{},
+		Evidences: adapters.Evidences{},
 	}, bounty.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Directory: sqlDirectory{},
 		Materials: bountyMaterials{mats},

@@ -483,161 +483,13 @@ func (q *Queries) MarkTopupPaid(ctx context.Context, arg MarkTopupPaidParams) (i
 	return result.RowsAffected(), nil
 }
 
-const resolveAccounts = `-- name: ResolveAccounts :many
-SELECT id, owner_type, owner_id, kind
-FROM ledger_accounts
-WHERE (owner_type = 'user' AND owner_id = ANY($1::bpchar[])) OR owner_type <> 'user'
-`
-
-type ResolveAccountsRow struct {
-	ID        string
-	OwnerType string
-	OwnerID   *string
-	Kind      string
-}
-
-// The user accounts of the given owners plus every platform/external account (there are three).
-func (q *Queries) ResolveAccounts(ctx context.Context, userIds []string) ([]ResolveAccountsRow, error) {
-	rows, err := q.db.Query(ctx, resolveAccounts, userIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ResolveAccountsRow
-	for rows.Next() {
-		var i ResolveAccountsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.OwnerType,
-			&i.OwnerID,
-			&i.Kind,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const tipTotals = `-- name: TipTotals :many
-SELECT evidence_id, SUM(amount)::bigint AS total FROM tips
-WHERE evidence_id = ANY($1::bpchar[])
-GROUP BY evidence_id
-`
-
-type TipTotalsRow struct {
-	EvidenceID string
-	Total      int64
-}
-
-// Σ tips per evidence (Evidence.tips_total); evidences without a tip are absent.
-func (q *Queries) TipTotals(ctx context.Context, evidenceIds []string) ([]TipTotalsRow, error) {
-	rows, err := q.db.Query(ctx, tipTotals, evidenceIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []TipTotalsRow
-	for rows.Next() {
-		var i TipTotalsRow
-		if err := rows.Scan(&i.EvidenceID, &i.Total); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const txnEntries = `-- name: TxnEntries :many
-SELECT a.owner_id, a.kind, e.direction, e.amount
-FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id
-WHERE e.txn_id = $1
-`
-
-type TxnEntriesRow struct {
-	OwnerID   *string
-	Kind      string
-	Direction string
-	Amount    int64
-}
-
-func (q *Queries) TxnEntries(ctx context.Context, txnID string) ([]TxnEntriesRow, error) {
-	rows, err := q.db.Query(ctx, txnEntries, txnID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []TxnEntriesRow
-	for rows.Next() {
-		var i TxnEntriesRow
-		if err := rows.Scan(
-			&i.OwnerID,
-			&i.Kind,
-			&i.Direction,
-			&i.Amount,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const userAvailable = `-- name: UserAvailable :one
-SELECT COALESCE((SELECT balance FROM ledger_accounts
-                 WHERE owner_type = 'user' AND owner_id = $1 AND kind = 'available'), 0)::bigint AS balance
-`
-
-func (q *Queries) UserAvailable(ctx context.Context, ownerID *string) (int64, error) {
-	row := q.db.QueryRow(ctx, userAvailable, ownerID)
-	var balance int64
-	err := row.Scan(&balance)
-	return balance, err
-}
-
-const userBalances = `-- name: UserBalances :many
-SELECT kind, balance, updated_at FROM ledger_accounts WHERE owner_type = 'user' AND owner_id = $1
-`
-
-type UserBalancesRow struct {
-	Kind      string
-	Balance   int64
-	UpdatedAt time.Time
-}
-
-func (q *Queries) UserBalances(ctx context.Context, ownerID *string) ([]UserBalancesRow, error) {
-	rows, err := q.db.Query(ctx, userBalances, ownerID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []UserBalancesRow
-	for rows.Next() {
-		var i UserBalancesRow
-		if err := rows.Scan(&i.Kind, &i.Balance, &i.UpdatedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const reconcileBalanceSum = `-- name: ReconcileBalanceSum :one
+
 SELECT COALESCE(SUM(balance), 0)::bigint AS total FROM ledger_accounts
 `
 
+// Reconciliation (docs/state-machines.md §7, NFR-CONS, CI-A-008). Every query is read-only. user_ids NULL = every
+// user (the daily job); a list = only those users (tests in a shared database). bpchar[] so the owner_id indexes apply.
 // Σ over all accounts; must be 0 (every posting is balanced).
 func (q *Queries) ReconcileBalanceSum(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, reconcileBalanceSum)
@@ -657,7 +509,7 @@ WITH inc AS (
 SELECT inc.txn_id, inc.credited, inc.debited, d.user_id, d.debit_users, d.other_debits
 FROM inc
 CROSS JOIN LATERAL (
-  SELECT MIN(a.owner_id)::text AS user_id,
+  SELECT COALESCE(MIN(a.owner_id), '')::text AS user_id, -- '' = the txn debits no user
          COUNT(DISTINCT a.owner_id) AS debit_users,
          COUNT(*) FILTER (WHERE a.owner_type <> 'user' AND a.kind <> 'platform_income') AS other_debits
   FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id
@@ -672,7 +524,7 @@ type ReconcileIncomeTxnsRow struct {
 	TxnID       string
 	Credited    int64
 	Debited     int64
-	UserID      *string
+	UserID      string
 	DebitUsers  int64
 	OtherDebits int64
 }
@@ -697,6 +549,58 @@ func (q *Queries) ReconcileIncomeTxns(ctx context.Context, userIds []string) ([]
 			&i.UserID,
 			&i.DebitUsers,
 			&i.OtherDebits,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const reconcileTipReceivers = `-- name: ReconcileTipReceivers :many
+SELECT p.id, p.evidence_id,
+       COALESCE(MIN(a.owner_id) FILTER (WHERE a.owner_type = 'user' AND a.kind = 'available'), '')::text AS receiver,
+       COUNT(*)::bigint AS credits
+FROM tips p
+JOIN ledger_txns t ON t.biz_type = 'tip' AND t.ref_id = p.id
+JOIN ledger_entries e ON e.txn_id = t.id AND e.direction = 'credit'
+JOIN ledger_accounts a ON a.id = e.account_id
+GROUP BY p.id, p.evidence_id
+HAVING COUNT(DISTINCT t.id) = 1
+   AND ($1::bpchar[] IS NULL OR p.from_user = ANY($1::bpchar[])
+        OR bool_or(a.owner_type = 'user' AND a.owner_id = ANY($1::bpchar[])))
+ORDER BY p.id
+`
+
+type ReconcileTipReceiversRow struct {
+	ID         string
+	EvidenceID string
+	Receiver   string
+	Credits    int64
+}
+
+// Per tip with a P-TIP txn: the evidence it was for, the user whose available account the txn credited, and how many
+// accounts it credited. The caller compares the receiver with the evidence author (module B's data, read through
+// ledger.Evidences, CI-A-019 (2)). A tip without exactly one txn is ReconcileTips' diff and is not repeated here.
+// Scoped runs keep a tip when its tipper or its receiver is in scope (a scoped run that names only the real author
+// misses a misrouted tip; the daily every-user run does not).
+func (q *Queries) ReconcileTipReceivers(ctx context.Context, userIds []string) ([]ReconcileTipReceiversRow, error) {
+	rows, err := q.db.Query(ctx, reconcileTipReceivers, userIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReconcileTipReceiversRow
+	for rows.Next() {
+		var i ReconcileTipReceiversRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.EvidenceID,
+			&i.Receiver,
+			&i.Credits,
 		); err != nil {
 			return nil, err
 		}
@@ -950,6 +854,157 @@ func (q *Queries) ReconcileUserRecords(ctx context.Context, userIds []string) ([
 			&i.TipsOut,
 			&i.Shop,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const resolveAccounts = `-- name: ResolveAccounts :many
+SELECT id, owner_type, owner_id, kind
+FROM ledger_accounts
+WHERE (owner_type = 'user' AND owner_id = ANY($1::bpchar[])) OR owner_type <> 'user'
+`
+
+type ResolveAccountsRow struct {
+	ID        string
+	OwnerType string
+	OwnerID   *string
+	Kind      string
+}
+
+// The user accounts of the given owners plus every platform/external account (there are three).
+func (q *Queries) ResolveAccounts(ctx context.Context, userIds []string) ([]ResolveAccountsRow, error) {
+	rows, err := q.db.Query(ctx, resolveAccounts, userIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ResolveAccountsRow
+	for rows.Next() {
+		var i ResolveAccountsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerType,
+			&i.OwnerID,
+			&i.Kind,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const tipTotals = `-- name: TipTotals :many
+SELECT evidence_id, SUM(amount)::bigint AS total FROM tips
+WHERE evidence_id = ANY($1::bpchar[])
+GROUP BY evidence_id
+`
+
+type TipTotalsRow struct {
+	EvidenceID string
+	Total      int64
+}
+
+// Σ tips per evidence (Evidence.tips_total); evidences without a tip are absent.
+func (q *Queries) TipTotals(ctx context.Context, evidenceIds []string) ([]TipTotalsRow, error) {
+	rows, err := q.db.Query(ctx, tipTotals, evidenceIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TipTotalsRow
+	for rows.Next() {
+		var i TipTotalsRow
+		if err := rows.Scan(&i.EvidenceID, &i.Total); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const txnEntries = `-- name: TxnEntries :many
+SELECT a.owner_id, a.kind, e.direction, e.amount
+FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id
+WHERE e.txn_id = $1
+`
+
+type TxnEntriesRow struct {
+	OwnerID   *string
+	Kind      string
+	Direction string
+	Amount    int64
+}
+
+func (q *Queries) TxnEntries(ctx context.Context, txnID string) ([]TxnEntriesRow, error) {
+	rows, err := q.db.Query(ctx, txnEntries, txnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TxnEntriesRow
+	for rows.Next() {
+		var i TxnEntriesRow
+		if err := rows.Scan(
+			&i.OwnerID,
+			&i.Kind,
+			&i.Direction,
+			&i.Amount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const userAvailable = `-- name: UserAvailable :one
+SELECT COALESCE((SELECT balance FROM ledger_accounts
+                 WHERE owner_type = 'user' AND owner_id = $1 AND kind = 'available'), 0)::bigint AS balance
+`
+
+func (q *Queries) UserAvailable(ctx context.Context, ownerID *string) (int64, error) {
+	row := q.db.QueryRow(ctx, userAvailable, ownerID)
+	var balance int64
+	err := row.Scan(&balance)
+	return balance, err
+}
+
+const userBalances = `-- name: UserBalances :many
+SELECT kind, balance, updated_at FROM ledger_accounts WHERE owner_type = 'user' AND owner_id = $1
+`
+
+type UserBalancesRow struct {
+	Kind      string
+	Balance   int64
+	UpdatedAt time.Time
+}
+
+func (q *Queries) UserBalances(ctx context.Context, ownerID *string) ([]UserBalancesRow, error) {
+	rows, err := q.db.Query(ctx, userBalances, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []UserBalancesRow
+	for rows.Next() {
+		var i UserBalancesRow
+		if err := rows.Scan(&i.Kind, &i.Balance, &i.UpdatedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

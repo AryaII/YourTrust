@@ -932,7 +932,7 @@ func TestNfrCons_ReconcileCatchesDrift_Integration(t *testing.T) {
 	avail, income := ledger.UserAvailable, ledger.PlatformIncome()
 	arbs := []string{c.user(), c.user(), c.user()} // outside the reconciled users, like real arbitrators of this case
 	evidence := testenv.NewEvidence(t, c.pool, taker)
-	orphanTip, shopItem, shopOrder := ids.NewULID(), ids.NewULID(), ids.NewULID()
+	orphanTip, twiceTip, shopItem, shopOrder := ids.NewULID(), ids.NewULID(), ids.NewULID(), ids.NewULID()
 	cases := []struct {
 		name   string
 		mutate func(tx pgx.Tx) error
@@ -978,6 +978,12 @@ func TestNfrCons_ReconcileCatchesDrift_Integration(t *testing.T) {
 			return post(tx, "pay", "shop", ledger.Leg{From: avail(poster), To: income, Amount: 1},
 				ledger.Leg{From: avail(taker), To: income, Amount: 1})
 		}, []string{ledger.DiffIncomeSource + " ", ledger.DiffAvailable + " " + poster, ledger.DiffAvailable + " " + taker}},
+		// A credit to platform_income that debits no user at all (ReconcileIncomeTxns answers user_id '' for it, the
+		// generated row has a plain string): an income_source diff, never a consumption line for anyone.
+		{"income credited from no user account", func(tx pgx.Tx) error {
+			return post(tx, "x", "drift", ledger.Leg{From: ledger.Source(), To: income, Amount: 1},
+				ledger.Leg{From: ledger.Source(), To: avail(poster), Amount: 1})
+		}, []string{ledger.DiffIncomeSource + " ", ledger.DiffAvailable + " " + poster}},
 		// A movement between users is not consumption, but it still needs its record: a P-TIP without a tips row.
 		{"tip without a tips row", func(tx pgx.Tx) error {
 			return post(tx, "pay", ledger.BizTip, ledger.Leg{From: avail(poster), To: avail(taker), Amount: 7})
@@ -987,6 +993,21 @@ func TestNfrCons_ReconcileCatchesDrift_Integration(t *testing.T) {
 				orphanTip, evidence, poster, ledger.TipIdem(poster, "k-"+orphanTip))
 			return err
 		}, []string{ledger.DiffTip + " " + orphanTip, ledger.DiffAvailable + " " + poster}},
+		// One tip paid twice: one tip diff, not a second tip_receiver diff for the same fault.
+		{"tip paid twice", func(tx pgx.Tx) error {
+			idem := ledger.TipIdem(poster, "k-"+twiceTip)
+			if _, err := tx.Exec(ctx, `INSERT INTO tips (id, evidence_id, from_user, amount, idem_key) VALUES ($1, $2, $3, 7, $4)`,
+				twiceTip, evidence, poster, idem); err != nil {
+				return err
+			}
+			if _, err := lp.Post(ctx, tx, ledger.TipPosting(twiceTip, idem, poster, taker, 7)); err != nil {
+				return err
+			}
+			p := ledger.TipPosting(twiceTip, idem, poster, taker, 7)
+			p.Key += "_again"
+			_, err := lp.Post(ctx, tx, p)
+			return err
+		}, []string{ledger.DiffTip + " " + twiceTip, ledger.DiffAvailable + " " + poster}},
 		{"shop order without its posting", func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `INSERT INTO shop_items (id, name, price) VALUES ($1, '测试商品', 5)`, shopItem); err != nil {
 				return err

@@ -1,6 +1,7 @@
 // Package reconcile composes the daily ledger reconciliation (docs/state-machines.md §7, NFR-CONS): the ledger
 // module checks its own tables, and what the bounty module's records say each user must hold comes from
-// bounty.UserSums, read on the same transaction (CI-A-008 (2)). Neither module reads the other's tables; only cmd/
+// bounty.UserSums, read on the same transaction (CI-A-008 (2)); the author of each tipped evidence (module claim's
+// data) comes from adapters.Evidences on that transaction too (CI-A-019 (2)). Neither module reads the other's tables; only cmd/
 // combines them (AGENTS.md §3). The worker job (cmd/worker/reconcile_job.go) and the NFR-CONS tests call Run.
 package reconcile
 
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/AryaII/yourtrust/server/cmd/internal/adapters"
 	"github.com/AryaII/yourtrust/server/internal/bounty"
 	"github.com/AryaII/yourtrust/server/internal/ledger"
 )
@@ -50,7 +52,7 @@ func InTx(ctx context.Context, tx pgx.Tx, users []string, now time.Time) (ledger
 	for u, s := range sums {
 		ext[u] = ledger.External{Consumption: s.Fees, Frozen: s.Frozen, In: s.RewardsEarned, Out: s.RewardsPaid}
 	}
-	rep, err := ledger.Reconcile(ctx, tx, users, ext, now)
+	rep, err := ledger.Reconcile(ctx, tx, users, ext, adapters.Evidences{}, now)
 	if err != nil {
 		return ledger.Report{}, err
 	}

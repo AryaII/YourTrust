@@ -18,23 +18,44 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
 )
 
-// testEvidences is the test Evidences: the same query as cmd/api's sqlEvidences (a fixture read of B's table).
+// testEvidences is the test Evidences: the same facts and locks as cmd/internal/adapters.Evidences in one statement
+// (a fixture read of B's tables; the module cannot import cmd/). The production adapter, with its claim → evidence →
+// user lock order, has its own tests in cmd/api (TestFR_CL_6_AdapterEvidences*).
 type testEvidences struct{}
 
-func (testEvidences) Author(ctx context.Context, tx pgx.Tx, id string) (string, error) {
-	var a string
-	err := tx.QueryRow(ctx, `SELECT author_id FROM evidences WHERE id = $1`, id).Scan(&a)
+func (testEvidences) ForTip(ctx context.Context, tx pgx.Tx, id string) (EvidenceFacts, error) {
+	var f EvidenceFacts
+	err := tx.QueryRow(ctx, `SELECT e.author_id, e.status = 'folded', c.status = 'folded', u.status = 'banned', u.kind = 'ai'
+		FROM evidences e JOIN claims c ON c.id = e.claim_id JOIN users u ON u.id = e.author_id
+		WHERE e.id = $1 FOR SHARE OF e, c, u`, id).Scan(&f.AuthorID, &f.EvidenceFolded, &f.ClaimFolded, &f.AuthorBanned, &f.AuthorAI)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrEvidenceNotFound
+		return EvidenceFacts{}, ErrEvidenceNotFound
 	}
-	return a, err
+	return f, err
+}
+
+func (testEvidences) Authors(ctx context.Context, tx pgx.Tx, ids []string) (map[string]string, error) {
+	out := map[string]string{}
+	rows, err := tx.Query(ctx, `SELECT id, author_id FROM evidences WHERE id = ANY($1::bpchar[])`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, a string
+		if err := rows.Scan(&id, &a); err != nil {
+			return nil, err
+		}
+		out[id] = a
+	}
+	return out, rows.Err()
 }
 
 // lyingEvidences names someone else as the author, so only the trigger trg_tips_not_self can stop a self-tip.
-type lyingEvidences struct{}
+type lyingEvidences struct{ testEvidences }
 
-func (lyingEvidences) Author(context.Context, pgx.Tx, string) (string, error) {
-	return "01JZZZZZZZZZZZZZZZZZZZZZZZ", nil
+func (lyingEvidences) ForTip(context.Context, pgx.Tx, string) (EvidenceFacts, error) {
+	return EvidenceFacts{AuthorID: "01JZZZZZZZZZZZZZZZZZZZZZZZ"}, nil
 }
 
 func (h *harness) tip(user, key, evidence string, body any) *httptest.ResponseRecorder {
