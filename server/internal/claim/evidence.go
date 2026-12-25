@@ -219,12 +219,11 @@ type evidenceRow struct {
 	CreatedAt                                   time.Time
 }
 
-// evidence builds the response. tips_total is 0: tips are module ledger's (tipEvidence, A, M5) and no reader exists
-// yet (CI-B-006).
-func evidence(r evidenceRow, nick string, mats []oapi.MaterialRef) oapi.Evidence {
+// evidence builds the response. tips is Σ tip points of the item (Service.Tips, CI-A-016 (3)); a new item has none.
+func evidence(r evidenceRow, nick string, mats []oapi.MaterialRef, tips int64) oapi.Evidence {
 	e := oapi.Evidence{
 		Id: r.ID, ClaimId: r.ClaimID, Stance: oapi.EvidenceStance(r.Stance), Body: r.Body, SourceUrl: r.SourceURL,
-		Materials: mats, Status: oapi.EvidenceStatus(r.Status), TipsTotal: 0, CreatedAt: r.CreatedAt.UTC(),
+		Materials: mats, Status: oapi.EvidenceStatus(r.Status), TipsTotal: int(tips), CreatedAt: r.CreatedAt.UTC(),
 	}
 	e.Author.Id, e.Author.Nickname = r.AuthorID, nick
 	return e
@@ -329,7 +328,7 @@ func (s *Service) CreateEvidence(ctx context.Context, tx pgx.Tx, claimID, userID
 	return evidence(evidenceRow{
 		ID: row.ID, ClaimID: row.ClaimID, AuthorID: row.AuthorID, Stance: row.Stance, Body: row.Body, Status: row.Status,
 		SourceURL: row.SourceUrl, CreatedAt: row.CreatedAt,
-	}, nick, refs), nil
+	}, nick, refs, 0), nil // a new item has no tips yet
 }
 
 // EvidenceList is one page of evidence and the number of active evidence items.
@@ -393,6 +392,10 @@ func (s *Service) Evidences(ctx context.Context, v Viewer, claimID string, q Pag
 		if err != nil {
 			return err
 		}
+		totals, err := tips(s.Tips).Totals(ctx, tx, evIDs)
+		if err != nil {
+			return fmt.Errorf("tip totals: %w", err)
+		}
 		res.Items = make([]oapi.Evidence, 0, len(rows))
 		for _, r := range rows {
 			m := mats[r.ID]
@@ -402,7 +405,7 @@ func (s *Service) Evidences(ctx context.Context, v Viewer, claimID string, q Pag
 			res.Items = append(res.Items, evidence(evidenceRow{
 				ID: r.ID, ClaimID: r.ClaimID, AuthorID: r.AuthorID, Stance: r.Stance, Body: r.Body, Status: r.Status,
 				SourceURL: r.SourceUrl, CreatedAt: r.CreatedAt,
-			}, nicks[r.AuthorID], m))
+			}, nicks[r.AuthorID], m, totals[r.ID]))
 		}
 		return nil
 	})

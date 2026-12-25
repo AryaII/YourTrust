@@ -114,7 +114,9 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   `source_type` only, never the body or link) are written in that transaction, with the claim row `FOR SHARE` as for
   comments (E34: author 409, others 404). A replay re-signs its download links (`ResignMaterials`, one pool read after
   the run), so a stored body never hands out an expired link. Evidence and comments are separate tables, lists and
-  events. `tips_total` is 0 until A provides a tips reader (tipEvidence, M5, CI-B-006).
+  events. `tips_total` in `listEvidences` is Σ tip points per item from **Tips** (`api.go`, `Deps.Tips`): `cmd/api`
+  adapts `ledger.TipTotals` (`claim_tips.go`), one query for all ids of the page on the list's transaction
+  (CI-A-016 (3)); nil = `NoTips` (every total 0). `createEvidence` answers 0 (a new item has no tips).
 - **MaterialVerifier** (`api.go`): `Verify(ctx, userID, keys)` → mime and size per key, or `ErrMaterialInvalid` /
   `ErrMaterialsUnavailable` (both 400 on `material_keys`; conventions §4 keeps 422 for key reuse); `DownloadURL(key)`
   for `MaterialRef.download_url`. Module bounty may use it through `cmd/api` (CI-A-004 (4)).

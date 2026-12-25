@@ -48,12 +48,28 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
 
 ## Claims (FR-CL-1, FR-CL-2, FR-CL-3)
 
-- `/` hot list (`getHotClaims`): the server's order, 20 per page, at most 5 pages (`?page=`); refetched every minute.
-  「发起核实」 sits above the list (and in the top navigation); empty → 「暂时没有热点」.
-- `/search`: keyword box (`searchClaims`, `?q=`, trimmed, 1 to 100 characters; an empty keyword sends nothing;
-  records `search_submitted` with length and count only) and URL box (`lookupClaims` with `url` and `domain_hash`,
-  `?url=`; must start with http or https, else 「请输入完整网址」). Results: exact, related (candidates with their
-  similarity), none (「暂无说法」), unverifiable (「暂不核实」, no create entry). No result → 「发起核实」 on the right.
+- `/`, laid out as the owner's prototype `docs/prototype/Home.dc.html`: 「查一查，这件事核实了吗」, the two search boxes
+  (「按说法关键词搜索」, 「按网页地址查找」), 「排序：热度 / 最新」 while browsing, then the list (one row per claim:
+  title, state badge, 「领域 · 证据 N 条 · 评论 N 条」, never vote numbers) under a heading, and a side column: the
+  guide box with 「发起核实」 and the 悬赏广场 box. The view is in the address (`?q=`, `?url=`, `?sort=new`, `?page=`).
+  - 热度 (default): `getHotClaims`, the server's order, 20 per page, at most 5 pages; 最新 (`?sort=new`):
+    `searchClaims` without a keyword (the contract's "latest"), no page cap. Both refetch every minute; empty →
+    「暂时没有热点」 / 「还没有说法」.
+  - Keyword (`searchClaims`, `?q=`, trimmed, 1 to 100 characters; an empty keyword sends nothing; records
+    `search_submitted` with length and count only): heading 「匹配到 N 条说法」 (no number when `total` is null,
+    E36); no result → 「没有找到和“…”相关的说法」 and the guide box outlined, 「没找到？发起一次核实」, with the keyword
+    as the draft title. The sort switch is hidden: search results are in relevance order.
+  - URL (`lookupClaims` with `url` and `domain_hash`, `?url=`; must start with http or https, else 「请输入完整网址」):
+    exact 「这个网页已关联 N 条说法」; related 「这个网页还没有关联说法，以下是可能相关的」 (with similarity); none
+    「这个网页还没有关联说法」 + 「暂无说法」; related and none outline the guide box with the URL as source;
+    unverifiable 「暂不核实」, and no guide box when `can_create` is false (E56).
+  - 悬赏广场: `listBounties` with `page_size=3` and no `status` (every state, newest first): title (cut at 40),
+    「N 积分 · 状态」, 「查看全部悬赏」. A failure there shows one line and never hides the claim list.
+  - Each result kind returns its two columns from the same place in the tree in every state, so the side column is
+    not remounted when an answer arrives (a remount would drop a click on 「发起核实」 made during loading).
+  - Not built, not in the contract (CI-C-010): the state filter 全部 / 尚无定论 / 暂定 / 定论, and 「关联网页 N 个 ·
+    今日新增 N 人参与、新证据 N 条」 per row. The prototype's header links 社区规则, 评审, 通知, 我的主页 come with their pages.
+- `/search?…` redirects to `/` with the same query (old links keep working); the top navigation has no 搜索 item.
 - `/claims/new` (login only, trigger `create_claim`; reached from the top navigation, the hot list and search):
   title, domain, optional URL. While the user types, after a 400 ms pause, the page runs the existing lookups
   (`searchClaims` for the title, `lookupClaims` for the URL) and lists what they find above the submit button
@@ -252,8 +268,8 @@ login prompt, search submit, publish form opened).
 | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | shell (any page)                                                                                                                                 | `refreshToken`, `logout`, `postEvents`                                                                                                                                          | `postEvents` (fire and forget: nothing visible)                                                                       |
 | `/login`, `/register`                                                                                                                            | `login`, `register`                                                                                                                                                             | –                                                                                                                     |
-| `/`                                                                                                                                              | `getHotClaims`                                                                                                                                                                  | –                                                                                                                     |
-| `/search`                                                                                                                                        | `searchClaims`, `lookupClaims`                                                                                                                                                  | –                                                                                                                     |
+| `/`                                                                                                                                              | `getHotClaims`, `searchClaims` (latest and keyword), `lookupClaims`, `listBounties`                                                                                             | –                                                                                                                     |
+| `/search`                                                                                                                                        | – (redirects to `/` with the same query)                                                                                                                                        | –                                                                                                                     |
 | `/claims/new`                                                                                                                                    | `searchClaims` (similar titles), `createClaim`                                                                                                                                  | –                                                                                                                     |
 | `/claims/:id`                                                                                                                                    | `getClaim`, `listEvidences`, `listComments`, `castVote`, `removeLike`, `createEvidence`, `presignUpload` (+ PUT to the object store), `createComment`, `getAiSummary`           | `getAiSummary` (a signed-in user who voted, or sees `ai_summary_available`, gets 「AI 暂不可用」; others see no card) |
 | `/bounties`                                                                                                                                      | `listBounties`                                                                                                                                                                  | –                                                                                                                     |

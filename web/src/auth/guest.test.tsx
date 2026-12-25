@@ -52,20 +52,20 @@ describe('FR-AC-8 guest mode', () => {
 
   it('the prompt leads to login and back to the current page', async () => {
     mockFetch({ 'POST /api/v1/events': () => json(202, { accepted: 1 }) });
-    renderApp('/search?q=%E7%96%AB%E8%8B%97');
+    renderApp('/?q=%E7%96%AB%E8%8B%97');
     fireEvent.click(await screen.findByTestId('guest-entry'));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: /登\s*录/ }));
     await waitFor(() =>
       expect(screen.getByTestId('location').textContent).toBe(
-        `/login?redirect=${encodeURIComponent('/search?q=%E7%96%AB%E8%8B%97')}`,
+        `/login?redirect=${encodeURIComponent('/?q=%E7%96%AB%E8%8B%97')}`,
       ),
     );
   });
 
   it.each([
-    ['/', '热榜'],
-    ['/search', '搜索'],
+    ['/', '查一查，这件事核实了吗'],
+    ['/search?q=x', '按说法关键词搜索'],
     ['/bounties', '悬赏大厅'],
     // No handler: the page itself renders (here its 404 state), not the login gate. claim.test.tsx reads a claim.
     ['/claims/01HZ8K3M5Q7R9T1V3X5Z7B9D2F', '说法不存在'],
@@ -120,7 +120,7 @@ describe('FR-AC-8 guest mode', () => {
   it('the nav item 发起核实 opens the create form for a signed-in user', async () => {
     localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
     mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)) });
-    renderApp('/search');
+    renderApp('/');
     await screen.findByTestId('user-entry');
     fireEvent.click(screen.getByRole('menuitem', { name: '发起核实' }));
     expect(await screen.findByRole('textbox', { name: '说法标题' })).toBeInTheDocument();
