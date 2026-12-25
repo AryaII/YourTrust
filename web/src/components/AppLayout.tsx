@@ -9,9 +9,9 @@ import { routes } from '../routes';
 
 /**
  * Top navigation. Login-only targets open the login prompt for a guest instead of navigating (「发起核实」:
- * trigger `create_claim`).
+ * trigger `create_claim`). Search lives on the home page (prototype `Home.dc.html`), so it has no item.
  */
-const NAV = ['/', '/search', '/claims/new', '/bounties', '/bounties/new'] as const;
+const NAV = ['/', '/claims/new', '/bounties', '/bounties/new'] as const;
 
 function UserEntry() {
   const state = useSession();

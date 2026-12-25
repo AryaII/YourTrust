@@ -25,7 +25,7 @@ describe('routing skeleton', () => {
 
   it('renders the hot list at /', async () => {
     at('/');
-    expect(await screen.findByText('热榜')).toBeInTheDocument();
+    expect(await screen.findByText('查一查，这件事核实了吗')).toBeInTheDocument();
   });
 
   it('renders a parameterised route', async () => {
