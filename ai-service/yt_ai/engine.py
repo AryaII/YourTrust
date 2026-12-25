@@ -309,6 +309,7 @@ class TaskEngine:
         self._done: OrderedDict[str, None] = OrderedDict()  # task ids whose final outcome the broker acknowledged
         self._busy: dict[str, asyncio.Future[bool]] = {}  # True: the run published its outcome
         self._warned: dict[tuple[str, int, str], datetime] = {}
+        self._commit_warned: datetime | None = None
         self._inflight: set[asyncio.Task[None]] = set()
         self._consumer: Consumer | None = None
         self.fatal: str | None = None
@@ -398,7 +399,10 @@ class TaskEngine:
         except asyncio.CancelledError:
             raise
         except Exception as e:  # e.g. CommitFailedError during a rebalance: retried on the next loop
-            log.warning("offset commit failed", extra={"error_type": type(e).__name__})
+            now = self._clock()
+            if self._commit_warned is None or (now - self._commit_warned).total_seconds() >= WARN_EVERY_S:
+                self._commit_warned = now  # one WARN per minute, as while waiting on an outage (rule 3)
+                log.warning("offset commit failed", extra={"error_type": type(e).__name__})
             return
         self._wm.committed(offsets)
 
@@ -588,8 +592,9 @@ class TaskEngine:
         return outs, not failure.retryable and not failure.dlq
 
     async def _run_handler(self, handler: Handler, task: Task, ctx: TaskContext) -> Result | TaskFailed:
-        """The handler's own retries (model, content) happen inside it. An exception that escapes it is retried here
-        by the same rules: an outage without limit, anything else counts (a bug: 3 retries, then INTERNAL + DLQ)."""
+        """The handler's own retries (model, content) happen inside it, through `ctx`, where outages are waited out. An
+        exception that escapes the handler is therefore our bug, whatever its type: it always counts (3 retries, then
+        INTERNAL + DLQ), so it can never hold the partition (review of NFR-MQ)."""
         while True:
             try:
                 return await handler(task, ctx)
@@ -598,12 +603,8 @@ class TaskEngine:
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # the message text may quote task content, so log the type only
-                log.log(
-                    logging.DEBUG if infrastructure_cause(e) else logging.ERROR,
-                    "handler error",
-                    extra={"task_id": task.task_id, "error_type": type(e).__name__},
-                )
-                if not await ctx.retry.wait(e, "handler"):
+                log.error("handler error", extra={"task_id": task.task_id, "error_type": type(e).__name__})
+                if not await ctx.retry.wait_counted():
                     return internal("handler_error")
 
     # ── message building ─────────────────────────────────────────────────────────────────────────────────────────

@@ -120,6 +120,16 @@ class Retry:
     def succeeded(self) -> None:
         self._outage = 0
 
+    async def wait_counted(self) -> bool:
+        """Sleep before the next try of an error that counts, whatever it is. False when the retries are used up."""
+        self._outage = 0
+        if self.exhausted:
+            return False
+        delay = self._delays[self.counted]
+        self.counted += 1
+        await self._sleep(delay)
+        return True
+
     async def wait(self, exc: BaseException, dependency: str) -> bool:
         """Sleep before the next try of a step that raised `exc`. False when the counted retries are used up: the
         caller then fails the message. Infrastructure errors always return True (after the backoff)."""
@@ -132,10 +142,4 @@ class Retry:
                 self._warn(dependency, cause)
             await self._sleep(delay)
             return True
-        self._outage = 0
-        if self.exhausted:
-            return False
-        delay = self._delays[self.counted]
-        self.counted += 1
-        await self._sleep(delay)
-        return True
+        return await self.wait_counted()

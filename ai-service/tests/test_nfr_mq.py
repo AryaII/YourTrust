@@ -304,6 +304,28 @@ def test_nfr_mq_handler_bug_counts_then_internal_and_dlq() -> None:
     assert (h["x-error"], h["x-attempts"]) == (b"handler_error", b"4")
 
 
+def test_nfr_mq_timeout_escaping_a_handler_counts() -> None:
+    """Outages are waited out inside `ctx`; an exception that escapes the handler is a bug even if it looks like a
+    timeout, so it counts and cannot hold the partition (review finding)."""
+
+    async def buggy(task: Task, ctx: TaskContext) -> Result:
+        raise TimeoutError
+
+    rig = make_rig(handlers={"ai.precheck_requested": buggy})
+    rig.kafka.feed(Msg(raw(precheck_task(1)), 0))
+    run(run_until(rig, lambda: rig.kafka.committed() == 1))
+    assert rig.sleep.delays == [1.0, 5.0, 30.0] and dict(rig.dlq()[0].headers)["x-error"] == b"handler_error"
+
+
+def test_nfr_mq_commit_failures_warn_once_per_minute(caplog: pytest.LogCaptureFixture) -> None:
+    rig = make_rig()
+    rig.kafka.fail_commit = True
+    rig.kafka.feed(*[Msg(raw(precheck_task(n)), n) for n in range(1, 6)])
+    with caplog.at_level(logging.WARNING, logger="yt_ai"):
+        run(run_until(rig, lambda: len(rig.pub.on(RESULTS)) == 5))
+    assert sum(r.getMessage() == "offset commit failed" for r in caplog.records) == 1  # the fake clock stands still
+
+
 def test_nfr_mq_handler_error_once_then_result() -> None:
     stub = StubPrecheck()
     runs: list[int] = []
