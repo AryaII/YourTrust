@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
@@ -139,6 +140,52 @@ func TestFR_CL_6_TipProductionWiring_Integration(t *testing.T) {
 	require.Contains(t, w.Body.String(), `"author_not_tippable"`)
 	checkErrorBody(t, c, route, w)
 	require.EqualValues(t, 95, balance(tippers[0]))
+}
+
+// TestFR_CL_6_AdapterEvidencesLocks_Integration: the production adapter's ForTip keeps the claim, the evidence and the
+// author locked until the transaction ends: a fold of either and a ban of the author fail with 55P03 under a 200 ms
+// lock_timeout while it is open, and go through after it ends. (Without the FOR SHARE locks a fold could commit
+// between the refusal check and the posting.) Another ForTip on the same evidence is not blocked.
+func TestFR_CL_6_AdapterEvidencesLocks_Integration(t *testing.T) {
+	pool := testenv.PG(t)
+	ctx := context.Background()
+	author := testenv.NewUser(t, pool, "human")
+	ev := testenv.NewEvidence(t, pool, author)
+	writes := []string{
+		`UPDATE claims SET status = 'folded' WHERE id = (SELECT claim_id FROM evidences WHERE id = $1)`,
+		`UPDATE evidences SET status = 'folded' WHERE id = $1`,
+		`UPDATE users SET status = 'banned' WHERE id = (SELECT author_id FROM evidences WHERE id = $1)`,
+	}
+	try := func(sql string) error {
+		return db.InTx(ctx, pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '200ms'`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, sql, ev)
+			return err
+		})
+	}
+	a := adapters.Evidences{}
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	_, err = a.ForTip(ctx, tx, ev)
+	require.NoError(t, err)
+	require.NoError(t, db.InTx(ctx, pool, func(tx2 pgx.Tx) error { // a concurrent tip's read is not blocked
+		if _, err := tx2.Exec(ctx, `SET LOCAL lock_timeout = '200ms'`); err != nil {
+			return err
+		}
+		_, err := a.ForTip(ctx, tx2, ev)
+		return err
+	}))
+	for _, sql := range writes {
+		var pgErr *pgconn.PgError
+		require.ErrorAs(t, try(sql), &pgErr, sql)
+		require.Equal(t, "55P03", pgErr.Code, sql)
+	}
+	require.NoError(t, tx.Rollback(ctx))
+	for _, sql := range writes {
+		require.NoError(t, try(sql), sql)
+	}
 }
 
 // TestFR_CL_6_AdapterEvidences_Integration: the production adapter (cmd/internal/adapters.Evidences) reads the

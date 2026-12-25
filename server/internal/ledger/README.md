@@ -73,8 +73,9 @@ transaction (the one of the Idempotency-Key flow):
 2. `amount` must be a bare JSON integer within the limits (1–1000 by the seed) → else 400 `VALIDATION_FAILED`;
 3. `Deps.Evidences.ForTip` (module claim's `evidences`, `claims` and `users` tables, adapter
    `cmd/internal/adapters/evidences.go`, on the same `tx`): unknown → 404; the tipper's own evidence → 403 `FORBIDDEN`
-   「不能打赏自己的证据」 (the trigger `trg_tips_not_self` is the backstop and maps to the same 403). The evidence row,
-   its claim row and the author's user row stay locked `FOR SHARE` until commit;
+   「不能打赏自己的证据」 (the trigger `trg_tips_not_self` is the backstop and maps to the same 403). The claim row, the
+   evidence row and the author's user row stay locked `FOR SHARE` until commit, taken in that order (parent first;
+   a fold must use the same order, `cmd/internal/adapters/README.md`);
 4. a tip already paid under this key (`tips.idem_key` = `<tipper>.<key>`) replays: same evidence and amount → the
    first `tip_id`, anything else → 422 `IDEMPOTENCY_KEY_REUSED`. This comes before step 5, so a paid tip's retry gets
    the same answer even if the evidence was folded since;

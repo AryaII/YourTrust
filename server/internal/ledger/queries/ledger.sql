@@ -215,8 +215,9 @@ ORDER BY p.id;
 -- name: ReconcileTipReceivers :many
 -- Per tip with a P-TIP txn: the evidence it was for, the user whose available account the txn credited, and how many
 -- accounts it credited. The caller compares the receiver with the evidence author (module B's data, read through
--- ledger.Evidences, CI-A-019 (2)). A tip without a txn is ReconcileTips' diff and is not repeated here. Scoped runs
--- keep a tip when its tipper or its receiver is in scope.
+-- ledger.Evidences, CI-A-019 (2)). A tip without exactly one txn is ReconcileTips' diff and is not repeated here.
+-- Scoped runs keep a tip when its tipper or its receiver is in scope (a scoped run that names only the real author
+-- misses a misrouted tip; the daily every-user run does not).
 SELECT p.id, p.evidence_id,
        COALESCE(MIN(a.owner_id) FILTER (WHERE a.owner_type = 'user' AND a.kind = 'available'), '')::text AS receiver,
        COUNT(*)::bigint AS credits
@@ -225,6 +226,7 @@ JOIN ledger_txns t ON t.biz_type = 'tip' AND t.ref_id = p.id
 JOIN ledger_entries e ON e.txn_id = t.id AND e.direction = 'credit'
 JOIN ledger_accounts a ON a.id = e.account_id
 GROUP BY p.id, p.evidence_id
-HAVING sqlc.narg('user_ids')::bpchar[] IS NULL OR p.from_user = ANY(sqlc.narg('user_ids')::bpchar[])
-    OR bool_or(a.owner_type = 'user' AND a.owner_id = ANY(sqlc.narg('user_ids')::bpchar[]))
+HAVING COUNT(DISTINCT t.id) = 1
+   AND (sqlc.narg('user_ids')::bpchar[] IS NULL OR p.from_user = ANY(sqlc.narg('user_ids')::bpchar[])
+        OR bool_or(a.owner_type = 'user' AND a.owner_id = ANY(sqlc.narg('user_ids')::bpchar[])))
 ORDER BY p.id;

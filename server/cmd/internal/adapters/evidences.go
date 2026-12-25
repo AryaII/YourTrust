@@ -23,21 +23,26 @@ var _ ledger.Evidences = Evidences{}
 // ForTip reads what tipEvidence checks (CI-A-016 (4)) and locks the evidence row, its claim row and the author's user
 // row FOR SHARE until the transaction ends: a fold or a ban that commits after this read waits for the tip to commit,
 // so it can never slip in between the check and the posting. FOR SHARE (not FOR UPDATE): concurrent tips of one
-// evidence do not wait for each other. The rows are locked in the order evidence, claim, user (the join order with
-// the evidence fetched by primary key); a fold or ban that writes more than one of these rows should lock them in the
-// same order.
+// evidence do not wait for each other.
+//
+// Lock order: claim, then evidence, then user, parent before child, one statement each so the order does not depend
+// on a join plan. A fold that updates a claim and then its evidences takes the same order and cannot deadlock with a
+// tip. The first read (claim_id, author_id) needs no lock: both columns never change.
 func (Evidences) ForTip(ctx context.Context, tx pgx.Tx, evidenceID string) (ledger.EvidenceFacts, error) {
 	var f ledger.EvidenceFacts
-	var evStatus, claimStatus, userStatus, userKind string
-	err := tx.QueryRow(ctx, `
-		SELECT e.author_id, e.status, c.status, u.status, u.kind
-		FROM evidences e
-		JOIN claims c ON c.id = e.claim_id
-		JOIN users u ON u.id = e.author_id
-		WHERE e.id = $1
-		FOR SHARE OF e, c, u`, evidenceID).Scan(&f.AuthorID, &evStatus, &claimStatus, &userStatus, &userKind)
+	var claimID, evStatus, claimStatus, userStatus, userKind string
+	err := tx.QueryRow(ctx, `SELECT claim_id, author_id FROM evidences WHERE id = $1`, evidenceID).Scan(&claimID, &f.AuthorID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ledger.EvidenceFacts{}, ledger.ErrEvidenceNotFound
+	}
+	if err == nil {
+		err = tx.QueryRow(ctx, `SELECT status FROM claims WHERE id = $1 FOR SHARE`, claimID).Scan(&claimStatus)
+	}
+	if err == nil {
+		err = tx.QueryRow(ctx, `SELECT status FROM evidences WHERE id = $1 FOR SHARE`, evidenceID).Scan(&evStatus)
+	}
+	if err == nil {
+		err = tx.QueryRow(ctx, `SELECT status, kind FROM users WHERE id = $1 FOR SHARE`, f.AuthorID).Scan(&userStatus, &userKind)
 	}
 	if err != nil {
 		return ledger.EvidenceFacts{}, fmt.Errorf("evidence %s: %w", evidenceID, err)

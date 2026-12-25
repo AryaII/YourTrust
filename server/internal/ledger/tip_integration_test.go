@@ -18,8 +18,9 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
 )
 
-// testEvidences is the test Evidences: the same queries as cmd/internal/adapters.Evidences (a fixture read of B's
-// tables; the module cannot import cmd/). The production adapter has its own tests in cmd/api.
+// testEvidences is the test Evidences: the same facts and locks as cmd/internal/adapters.Evidences in one statement
+// (a fixture read of B's tables; the module cannot import cmd/). The production adapter, with its claim → evidence →
+// user lock order, has its own tests in cmd/api (TestFR_CL_6_AdapterEvidences*).
 type testEvidences struct{}
 
 func (testEvidences) ForTip(ctx context.Context, tx pgx.Tx, id string) (EvidenceFacts, error) {
