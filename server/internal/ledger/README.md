@@ -133,8 +133,9 @@ log line with `alert=true`).
 
 Worker job `ledger-reconcile` (`cmd/worker/reconcile_job.go`): first run 5 minutes after start, then every 24 h. Clean →
 one INFO line (`checked_count`, `diff_count` 0); any diff → ERROR `alert=true` plus one line per diff (ids and amounts
-only, at most 100). Measured on the shared dev database (470 000 entries, 80 000 accounts): 2 users 0.8 s, every user
-about 30 s.
+only, at most 100). Measured on the shared dev database (470 000 entries, 80 000 accounts, 41 000 users): 2 users
+0.7 s, every user 2.1 s (32.5 s before the top-up and tip checks were changed from a per-row lateral count to one
+aggregate join).
 
 ## Tests
 
