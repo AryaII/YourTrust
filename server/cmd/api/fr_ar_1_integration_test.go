@@ -48,6 +48,7 @@ type arbHarness struct {
 	e     *gin.Engine
 	bsvc  *bounty.Service // drives B9 as the ai-result consumer does
 	accts *authtest.Accounts
+	asvc  *arbitration.Service // same deps as the mounted module: Request on a test transaction
 }
 
 // newArbHarness uses the shared test pool, or its own pool of maxConns connections when maxConns > 0 (AGENTS.md §8).
@@ -71,7 +72,8 @@ func newArbHarness(t *testing.T, maxConns int32) *arbHarness {
 	bd, ad := withArbitration(bd)
 	e := httpx.NewEngine(log)
 	httpx.Mount(e, []httpx.Module{bounty.Module(bd), arbitration.Module(ad)})
-	return &arbHarness{t: t, pool: pool, clk: clk, e: e, bsvc: bounty.NewService(bd), accts: accts}
+	return &arbHarness{t: t, pool: pool, clk: clk, e: e, bsvc: bounty.NewService(bd), accts: accts,
+		asvc: arbitration.NewService(ad)}
 }
 
 func (h *arbHarness) user() string { return testenv.NewUser(h.t, h.pool, "human") }
@@ -492,12 +494,70 @@ func TestFR_AR_1_AIBountyForbidden_Integration(t *testing.T) {
 		VALUES ($1, $2, $3, $4, 'ai', 100, 1, '需要提供原始出处链接和截图', $5, 'rejected', 0, 'none')`,
 		id, claim.ID, poster, ai, h.clk.Now().Add(24*time.Hour))
 	require.NoError(t, err)
-	side := arbitrationBounties{bounty.NewArbitrationSide(bounty.Deps{Pool: h.pool, Clock: h.clk})}
-	_, err = side.RequestArbitration(ctx, tx, ai, id, h.clk.Now())
+	_, err = h.asvc.Request(ctx, tx, ai, id, h.clk.Now()) // the whole service path, as the handler runs it
 	require.ErrorIs(t, err, yterr.ErrForbidden)
-	var status string
-	require.NoError(t, tx.QueryRow(ctx, `SELECT status FROM bounties WHERE id = $1`, id).Scan(&status))
-	assert.Equal(t, "rejected", status)
+	assert.Equal(t, "rejected|0|0|0|0", txWritten(t, tx, id), "status, arbitrations, bounty_events, outbox, ledger txns")
+}
+
+// txWritten reads, inside tx, the status of bounty id and what a request could have written for it.
+func txWritten(t *testing.T, tx pgx.Tx, id string) string {
+	t.Helper()
+	var s string
+	require.NoError(t, tx.QueryRow(context.Background(), `SELECT b.status || '|' ||
+		(SELECT count(*) FROM arbitrations WHERE bounty_id = b.id) || '|' ||
+		(SELECT count(*) FROM bounty_events WHERE bounty_id = b.id) || '|' ||
+		(SELECT count(*) FROM outbox_events WHERE aggregate_id = b.id) || '|' ||
+		(SELECT count(*) FROM ledger_txns WHERE ref_id = b.id)
+		FROM bounties b WHERE b.id = $1`, id).Scan(&s))
+	return s
+}
+
+// TestFR_AR_1_E6_AfterTheCaseClosed_Integration: once the arbitration has ended and the bounty is terminal (B14–B16
+// are FR-AR-2 to FR-AR-5, so the end state is set by SQL in a transaction that is rolled back, which keeps the shared
+// ledger consistent), a new request is still E6, not ILLEGAL_STATE_TRANSITION, and writes nothing.
+func TestFR_AR_1_E6_AfterTheCaseClosed_Integration(t *testing.T) {
+	h := newArbHarness(t, 0)
+	ctx := context.Background()
+	b := h.rejected(100)
+	w := h.request(b.taker, ids.NewULID(), b.id)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	arb := arbView(t, w).Id
+
+	for _, end := range []struct{ bounty, hold, outcome string }{
+		{"refunded", "released", "poster"}, {"completed", "consumed", "taker"}, {"completed", "released", "mediated"},
+	} {
+		tx, err := h.pool.Begin(ctx)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `UPDATE bounties SET status = $2, hold_state = $3 WHERE id = $1`, b.id, end.bounty, end.hold)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `UPDATE arbitrations SET status = 'closed', outcome = $2, closed_by = 'vote' WHERE id = $1`,
+			arb, end.outcome)
+		require.NoError(t, err)
+		before := txWritten(t, tx, b.id)
+		_, err = h.asvc.Request(ctx, tx, b.taker, b.id, h.clk.Now())
+		var ye *yterr.Error
+		require.ErrorAs(t, err, &ye, end.bounty)
+		assert.Equal(t, oapi.ARBITRATIONALREADYREQUESTED, ye.Code, end.bounty)
+		assert.Equal(t, before, txWritten(t, tx, b.id), end.bounty)
+		require.NoError(t, tx.Rollback(ctx))
+	}
+	assert.Equal(t, "arbitrating", h.str(`SELECT status FROM bounties WHERE id = $1`, b.id), "rolled back")
+}
+
+// TestFR_AR_1_E6_UniqueKeyIsE6_Integration: the unique key on arbitrations.bounty_id has the name the service maps to
+// E6 (any other unique violation stays a 500): a second row for one bounty fails on exactly that constraint.
+func TestFR_AR_1_E6_UniqueKeyIsE6_Integration(t *testing.T) {
+	h := newArbHarness(t, 0)
+	ctx := context.Background()
+	b := h.rejected(100)
+	require.Equal(t, http.StatusCreated, h.request(b.taker, ids.NewULID(), b.id).Code)
+	tx, err := h.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `INSERT INTO arbitrations (id, kind, bounty_id, requested_by) VALUES ($1, 'bounty', $2, $3)`,
+		ids.NewULID(), b.id, b.taker)
+	require.True(t, db.HasCode(err, db.CodeUniqueViolation), "%v", err)
+	assert.Equal(t, "arbitrations_bounty_id_key", db.ConstraintName(err))
 }
 
 // TestFR_AR_1_GetArbitration_Integration: getArbitration lets in the parties and the active arbitrators, nobody else

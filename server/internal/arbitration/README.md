@@ -24,7 +24,8 @@ the same key replays the stored 201). One transaction, `Service.Request`:
    CI-022) and stay frozen.
 2. E6: on that 409 the bounty row is now locked by this transaction, so an arbitration created by an earlier request
    has committed and is visible (READ COMMITTED). If there is one the answer is 409 `ARBITRATION_ALREADY_REQUESTED`
-   "每个悬赏只能申请一次仲裁", otherwise the 409 stays. The unique key `arbitrations.bounty_id` answers E6 as well.
+   "每个悬赏只能申请一次仲裁" (also after the case closed and the bounty ended), otherwise the 409 stays. A violation of
+   the unique key `arbitrations_bounty_id_key` answers E6 as well; any other unique violation is a 500.
 3. A1: `arbitrations` row: kind `bounty`, status `accepted`, `requested_by` = taker, `compensation_hold` = the
    bounty's hold, round 0, `due_at` null (A2 sets it).
 4. The `arbitration_request` ticket through `Tickets.OpenArbitrationRequest` (tables of module B). Until a2 implements
@@ -78,6 +79,10 @@ None of them may take a second pool connection inside the transaction (AGENTS.md
 - `TestFR_AR_1_E6_SecondRequestRefused_Integration`: the same key replays the 201; a new key gets E6; nothing written.
 - `TestFR_AR_1_E6_ConcurrentRequests_Integration`: 12 requests with 12 keys on a 2-connection pool: one 201, eleven
   E6, one case and one event of each kind.
+- `TestFR_AR_1_E6_AfterTheCaseClosed_Integration`: after the case closed (bounty `refunded` or `completed`, set in a
+  rolled-back transaction until B14–B16 exist) a new request is still E6, not 409 `ILLEGAL_STATE_TRANSITION`.
+- `TestFR_AR_1_E6_UniqueKeyIsE6_Integration`: the unique key on `bounty_id` is `arbitrations_bounty_id_key`, the only
+  unique violation the service maps to E6 (any other is a 500).
 - `TestFR_AR_1_OnlyTheTaker_Integration`: poster and another user 403, guest 401, no key 400, banned taker 403
   `ACCOUNT_BANNED`; nothing written; then the control succeeds.
 - `TestFR_AR_1_IllegalStates_Integration`: 404 for unknown and malformed ids; 409 from `in_progress`,
@@ -85,7 +90,7 @@ None of them may take a second pool connection inside the transaction (AGENTS.md
 - `TestFR_AR_1_ResponseWindow_Integration`: at `due_at` the request is 409, not offered, and the scan refunds; one
   second before, it succeeds and the scan leaves the arbitrating bounty alone.
 - `TestFR_AR_1_AIBountyForbidden_Integration`: a `mode=ai` bounty (inserted in a rolled-back transaction, as
-  `mode=ai` publishing is not built) is 403 for its AI taker.
+  `mode=ai` publishing is not built) is 403 for its AI taker, through the whole service path, with nothing written.
 - `TestFR_AR_1_GetArbitration_Integration`: who may read (stranger, recused arbitrator, guest, unknown, malformed),
   members with nicknames, statement visibility in `awaiting_statements` and in `mediating`, round answers per role.
 

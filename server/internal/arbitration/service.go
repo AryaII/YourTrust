@@ -46,6 +46,11 @@ const aggregateBounty = "bounty"
 // errAlreadyRequested is E6: one arbitration per bounty (PRD 11.1 E6 "每个悬赏只能申请一次").
 var errAlreadyRequested = yterr.New(http.StatusConflict, oapi.ARBITRATIONALREADYREQUESTED, "每个悬赏只能申请一次仲裁")
 
+// constraintOnePerBounty is PostgreSQL's default name of the UNIQUE on arbitrations.bounty_id (migration 0001). Only
+// that violation is E6; any other unique violation is a real error (500). TestFR_AR_1_E6_UniqueKeyIsE6_Integration
+// checks the name against the database.
+const constraintOnePerBounty = "arbitrations_bounty_id_key"
+
 // openedPayload is the arbitration.opened payload (additionalProperties: false).
 type openedPayload struct {
 	ArbitrationID    string `json:"arbitration_id"`
@@ -95,7 +100,7 @@ func (s *Service) Request(ctx context.Context, tx pgx.Tx, callerID, bountyID str
 	a, err := arbitrationdb.New(tx).InsertBountyArbitration(ctx, arbitrationdb.InsertBountyArbitrationParams{
 		ID: ids.NewULID(), BountyID: p.BountyID, RequestedBy: p.TakerID, CompensationHold: p.CompensationHold, Now: now,
 	})
-	if db.HasCode(err, db.CodeUniqueViolation) {
+	if db.HasCode(err, db.CodeUniqueViolation) && db.ConstraintName(err) == constraintOnePerBounty {
 		return oapi.ArbitrationView{}, errAlreadyRequested
 	}
 	if err != nil {
