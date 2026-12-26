@@ -149,24 +149,25 @@ func (q *Queries) InsertPanel(ctx context.Context, arg InsertPanelParams) error 
 const lastPanel = `-- name: LastPanel :one
 
 SELECT COALESCE(max(round), 0)::integer AS round,
-       COALESCE(max(updated_at) FILTER (WHERE status = 'closed'), 'epoch'::timestamptz)::timestamptz AS closed_at
+       COALESCE(max(created_at), 'epoch'::timestamptz)::timestamptz AS opened_at
 FROM review_panels WHERE claim_id = $1
 `
 
 type LastPanelRow struct {
 	Round    int32
-	ClosedAt time.Time
+	OpenedAt time.Time
 }
 
 // Queries of the review module (review_panels, review_votes; docs/state-machines.md §3, FR-RV-1, FR-RV-2).
 // Generated into internal/review/reviewdb by `make gen`.
-// The claim's newest panel round and the time its last closed panel closed (epoch when none): C1 opens a new panel
-// only for evidence newer than that, so a panel that closed without a verdict (C3) is not reopened on the same
-// evidence.
+// The claim's newest panel round and the time its newest panel opened (epoch when none): the entry scan opens a new
+// panel only for evidence created after that, so a panel that closed without a verdict (C3) is not reopened on the
+// evidence it was given. created_at, not updated_at: the touch trigger sets updated_at from the database clock, while
+// evidences.created_at and review_panels.created_at both come from the application clock.
 func (q *Queries) LastPanel(ctx context.Context, claimID string) (LastPanelRow, error) {
 	row := q.db.QueryRow(ctx, lastPanel, claimID)
 	var i LastPanelRow
-	err := row.Scan(&i.Round, &i.ClosedAt)
+	err := row.Scan(&i.Round, &i.OpenedAt)
 	return i, err
 }
 

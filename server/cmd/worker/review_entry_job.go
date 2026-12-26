@@ -34,11 +34,16 @@ func runReviewEntry(ctx context.Context, d Deps) error {
 		Pool: d.Pool, Clock: clock.Real{}, Log: log,
 		Pages: claim.PageCache{Redis: rdb, NS: ns.NS(d.Cfg.NS), Log: log},
 	})
+	var cursor claim.EntryCursor // where the next run continues; the zero cursor starts from the newest evidence
 	for {
-		res, err := svc.Scan(ctx, reviewEntryBatch)
+		res, err := svc.Scan(ctx, reviewEntryBatch, cursor)
 		if err != nil && ctx.Err() == nil {
 			log.ErrorContext(ctx, "review entry scan failed", "err", err.Error())
-		} else if err == nil && (res.Opened > 0 || res.FewReviewers > 0) {
+			cursor = claim.EntryCursor{}
+		} else if err == nil {
+			cursor = res.Next
+		}
+		if err == nil && (res.Opened > 0 || res.FewReviewers > 0) {
 			log.InfoContext(ctx, "review entry scan", "checked", res.Checked, "opened", res.Opened, "few_reviewers", res.FewReviewers)
 		}
 		t := time.NewTimer(reviewEntryEvery)

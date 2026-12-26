@@ -143,7 +143,7 @@ func (h *handlers) voteReview(c *gin.Context) {
 	}
 	var res VoteResult
 	resp, err := h.idem.Run(ctx, idempotency.Request{UserID: p.UserID, Key: key, Hash: hash}, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
-		r, err := h.svc.Vote(ctx, tx, cfg, reviewID, p.UserID, in, h.svc.Clock.Now())
+		r, err := h.svc.Vote(ctx, tx, cfg, reviewID, p.UserID, in, h.svc.now())
 		if err != nil {
 			return 0, nil, err
 		}
@@ -229,7 +229,7 @@ type taskRow struct {
 func (s *Service) Tasks(ctx context.Context, sums Summaries, userID, status string, page, size int) (oapi.ReviewTaskPage, error) {
 	q := reviewdb.New(s.Pool)
 	off, lim := int32((page-1)*size), int32(size) //nolint:gosec // page*size <= maxDepth
-	now := s.Clock.Now()
+	now := s.now()
 	var rows []taskRow
 	var total int64
 	var err error

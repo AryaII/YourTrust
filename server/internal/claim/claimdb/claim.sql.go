@@ -1217,36 +1217,51 @@ func (q *Queries) RecentEvidenceCounts(ctx context.Context, arg RecentEvidenceCo
 }
 
 const reviewEntryCandidates = `-- name: ReviewEntryCandidates :many
-SELECT c.id
+SELECT c.id, ev.latest::timestamptz AS latest
 FROM claims c
 JOIN LATERAL (SELECT count(*) AS n, max(e.created_at) AS latest
               FROM evidences e WHERE e.claim_id = c.id AND e.status = 'active') ev ON true
 WHERE c.status = 'normal' AND c.verdict_state = 'no_verdict' AND ev.n >= $1::bigint
-ORDER BY ev.latest DESC, c.id
-LIMIT $2
+  AND ($2::timestamptz IS NULL
+       OR (ev.latest, c.id) < ($2::timestamptz, $3::bpchar))
+ORDER BY ev.latest DESC, c.id DESC
+LIMIT $4
 `
 
 type ReviewEntryCandidatesParams struct {
 	MinEvidence int64
+	AfterLatest *time.Time
+	AfterID     *string
 	Lim         int32
+}
+
+type ReviewEntryCandidatesRow struct {
+	ID     string
+	Latest time.Time
 }
 
 // The review entry scan (C1): normal claims without a verdict that have at least @min_evidence active evidence items,
 // the newest evidence first. The review module still checks each under the claim lock (Verdicts.Lock) and skips one
-// whose evidence is not newer than its last closed panel.
-func (q *Queries) ReviewEntryCandidates(ctx context.Context, arg ReviewEntryCandidatesParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, reviewEntryCandidates, arg.MinEvidence, arg.Lim)
+// whose evidence is not newer than its last closed panel. Keyset paging on (latest, id) descending: a run continues
+// after the cursor of the previous one, so claims that are always skipped cannot starve the others.
+func (q *Queries) ReviewEntryCandidates(ctx context.Context, arg ReviewEntryCandidatesParams) ([]ReviewEntryCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, reviewEntryCandidates,
+		arg.MinEvidence,
+		arg.AfterLatest,
+		arg.AfterID,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []ReviewEntryCandidatesRow
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var i ReviewEntryCandidatesRow
+		if err := rows.Scan(&i.ID, &i.Latest); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

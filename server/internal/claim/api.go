@@ -286,14 +286,36 @@ func (v Verdicts) Transition(ctx context.Context, tx pgx.Tx, ch VerdictChange) e
 	return nil
 }
 
+// EntryCursor is the position of the review entry scan: the (newest evidence time, claim id) of the last claim it
+// checked. The zero value starts from the newest.
+type EntryCursor struct {
+	Latest time.Time
+	ID     string
+}
+
 // ReviewEntryCandidates lists up to limit normal claims without a verdict that have at least minEvidence active
-// evidence items, newest evidence first: the claims the review entry scan (C1) checks. q is the pool or a transaction.
-func ReviewEntryCandidates(ctx context.Context, q claimdb.DBTX, minEvidence int64, limit int32) ([]string, error) {
-	ids, err := claimdb.New(q).ReviewEntryCandidates(ctx, claimdb.ReviewEntryCandidatesParams{MinEvidence: minEvidence, Lim: limit})
-	if err != nil {
-		return nil, fmt.Errorf("review entry candidates: %w", err)
+// evidence items, newest evidence first, after cursor: the claims the review entry scan (C1) checks. It returns the
+// cursor for the next call, which is the zero cursor (start again) when fewer than limit claims were left. q is the
+// pool or a transaction.
+func ReviewEntryCandidates(ctx context.Context, q claimdb.DBTX, minEvidence int64, limit int32, cursor EntryCursor) ([]string, EntryCursor, error) {
+	p := claimdb.ReviewEntryCandidatesParams{MinEvidence: minEvidence, Lim: limit}
+	if cursor.ID != "" {
+		p.AfterLatest, p.AfterID = &cursor.Latest, &cursor.ID
 	}
-	return ids, nil
+	rows, err := claimdb.New(q).ReviewEntryCandidates(ctx, p)
+	if err != nil {
+		return nil, EntryCursor{}, fmt.Errorf("review entry candidates: %w", err)
+	}
+	ids := make([]string, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, r.ID)
+	}
+	next := EntryCursor{}
+	if len(rows) == int(limit) && len(rows) > 0 {
+		last := rows[len(rows)-1]
+		next = EntryCursor{Latest: last.Latest, ID: last.ID}
+	}
+	return ids, next, nil
 }
 
 // ActiveEvidenceCounts returns the number of active evidence items per claim id, for all ids in one query; a claim

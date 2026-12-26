@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/internal/account"
+	"github.com/AryaII/yourtrust/server/internal/claim"
 	"github.com/AryaII/yourtrust/server/internal/platform/auth/authtest"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
@@ -769,7 +770,7 @@ func TestFR_RV_1_EntryScan_Integration(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			var err error
-			res[i], err = h.svc.Scan(context.Background(), 1)
+			res[i], err = h.svc.Scan(context.Background(), 1, claim.EntryCursor{})
 			assert.NoError(t, err)
 		}()
 	}
@@ -778,4 +779,54 @@ func TestFR_RV_1_EntryScan_Integration(t *testing.T) {
 	st, _, _ := h.state(c)
 	assert.Equal(t, "in_review", st)
 	assert.Equal(t, 1, h.count(`SELECT count(*) FROM review_panels WHERE claim_id = $1`, c))
+}
+
+// TestFR_RV_1_EntryScan_CursorPassesSkippedClaims_Integration: a claim that the scan skips every time (no new evidence
+// after C3) does not starve an older claim: the next run continues after the cursor and opens the older one (review
+// finding 1). Offset +500 h stays below TestFR_RV_1_EntryScan's +1000 h, so leftovers of earlier runs (Y stays
+// no_verdict) never come before that test's claim.
+func TestFR_RV_1_EntryScan_CursorPassesSkippedClaims_Integration(t *testing.T) {
+	h := newHarness(t, 0)
+	for range 3 {
+		h.reviewer("health", 80)
+	}
+	h.clk.Advance(500 * time.Hour)
+	x, _ := h.claim() // missed its C1: older evidence
+	h.evidence(x, testenv.NewUser(t, h.pool, "human"))
+	h.evidence(x, testenv.NewUser(t, h.pool, "human"))
+	h.clk.Advance(time.Second)
+	y, tasks := h.openPanel() // newer evidence, closed by C3: skipped by every scan
+	h.voteAll(tasks, "supported", "refuted", "insufficient")
+	st, _, _ := h.state(y)
+	require.Equal(t, "no_verdict", st)
+
+	first, err := h.svc.Scan(context.Background(), 1, claim.EntryCursor{})
+	require.NoError(t, err)
+	assert.Equal(t, ScanResult{Checked: 1, Next: first.Next}, first, "y is checked and skipped")
+	assert.Equal(t, y, first.Next.ID)
+	second, err := h.svc.Scan(context.Background(), 1, first.Next)
+	require.NoError(t, err)
+	assert.Equal(t, 1, second.Opened)
+	st, _, _ = h.state(x)
+	assert.Equal(t, "in_review", st)
+}
+
+// TestFR_RV_1_AfterEvidenceAfterC3_EarlierTimestamp_Integration: evidence whose created_at was taken before it waited
+// for a claim lock (so it looks older than the panel) still opens the next round after C3 when its createEvidence
+// calls AfterEvidence; the scan alone would skip it (review finding 2).
+func TestFR_RV_1_AfterEvidenceAfterC3_EarlierTimestamp_Integration(t *testing.T) {
+	h := newHarness(t, 0)
+	c, tasks := h.openPanel()
+	opened := h.clk.Now()
+	h.clk.Advance(time.Second)
+	h.voteAll(tasks, "supported", "refuted", "insufficient")
+	id := ids.NewULID()
+	h.exec(`INSERT INTO evidences (id, claim_id, author_id, stance, body, source_url, created_at, updated_at)
+		VALUES ($1, $2, $3, 'refute', '晚到的证据', $4, $5, $5)`, id, c, testenv.NewUser(t, h.pool, "human"),
+		"https://example.org/late/"+id, opened.Add(-500*time.Millisecond))
+	assert.Equal(t, SkipNoNewEvidence, h.open(c).Skip, "by time alone the item looks old")
+	h.svc.AfterEvidence(context.Background(), c)
+	st, _, _ := h.state(c)
+	assert.Equal(t, "in_review", st)
+	assert.Equal(t, 1, h.count(`SELECT count(*) FROM review_panels WHERE claim_id = $1 AND status = 'open' AND round = 2`, c))
 }

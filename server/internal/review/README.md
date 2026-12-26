@@ -14,15 +14,18 @@ Contract: `docs/state-machines.md` §3 (C1, C2, C3) and §2.1 (R1); open questio
 ## How it works
 
 - **C1 (open a panel).** `Service.Open(claimID)` in one transaction: lock the claim (`claim.Verdicts.Lock`, `FOR NO KEY
-  UPDATE`), check the entry condition (no_verdict, not folded, ≥ `review.min_evidence` active evidence, evidence newer
-  than the last closed panel), exclude interested parties (`Conflicts`: creator, every evidence author, earlier
+  UPDATE`), check the entry condition (no_verdict, not folded, ≥ `review.min_evidence` active evidence; for the scan
+  also evidence created after the newest panel's `created_at`, both app-clock times; `updated_at` is a DB-trigger
+  clock and is not used), exclude interested parties (`Conflicts`: creator, every evidence author, earlier
   recusals), read eligible reviewers (human, normal, switch on, reputation ≥ `review.min_reputation` in the domain),
   draw 3, move the claim to `in_review`, insert the panel and 3 tasks, write `claim.status_changed` and
   `review.panel_opened`. Not meeting the condition is a skip, not an error.
 - **When C1 runs.** Right after the `createEvidence` commit (`claim.ReviewEntry`, wired in `cmd/api`), never inside the
   evidence transaction: that transaction holds the claim's `FOR SHARE` lock and two of them upgrading to update the claim
-  deadlock (40P01). The worker job `review-entry-scan` (`cmd/worker/review_entry_job.go`, every minute, 100 claims,
-  newest evidence first) catches a missed attempt and claims that had fewer than 3 eligible reviewers. Concurrent
+  deadlock (40P01). That attempt skips the "newer than the last panel" check (a just-committed item may carry an older
+  timestamp). The worker job `review-entry-scan` (`cmd/worker/review_entry_job.go`, every minute, 100 claims, newest
+  evidence first, a keyset cursor `(latest, id)` carried between runs so always-skipped claims cannot starve others)
+  catches a missed attempt and claims that had fewer than 3 eligible reviewers. Concurrent
   attempts on one claim are serialised by the claim lock; one panel opens (`uq_review_panels_open` backs it up).
 - **Weighted draw.** `Draw`: weight `1/(1+open tasks)` (PRD 「待办越少权重越高」), Efraimidis–Spirakis (`u^(1+p)`, the 3
   largest keys win), result in id order so rows and events do not reveal the draw order. The random source is

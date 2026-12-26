@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/internal/account"
@@ -21,6 +24,69 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
 )
+
+// TestFR_RV_1_ConcurrentEvidenceOpensOnePanel_Integration: 12 createEvidence requests on one claim at the same instant,
+// on a pool of 2 connections (AGENTS.md §8), all answer 201 (no 40P01 between the evidence transactions' FOR SHARE
+// locks and C1, which runs after the commit) and exactly one panel opens (review finding 5).
+func TestFR_RV_1_ConcurrentEvidenceOpensOnePanel_Integration(t *testing.T) {
+	withEnv(t, nil)
+	_ = testenv.PG(t) // skip without YT_TEST_PG_DSN; one-time migration
+	cfg, err := pgxpool.ParseConfig(os.Getenv("YT_TEST_PG_DSN"))
+	require.NoError(t, err)
+	cfg.MaxConns = 2
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	rdb, n := testenv.Redis(t)
+	clk := clock.Real{}
+	e := newEngine(config.Config{JWTSecret: testSecret, GatewaySecret: testSecret}, pool, rdb, n, clk)
+	tok := &account.Tokens{Secret: []byte(testSecret), Clock: clk}
+	ctx := context.Background()
+	for range 3 {
+		u := testenv.NewUser(t, pool, "human")
+		_, err := pool.Exec(ctx, `UPDATE users SET is_reviewer = true WHERE id = $1`, u)
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, `INSERT INTO user_domain_reputation (id, user_id, domain, score) VALUES ($1, $2, 'health', 80)`, ids.NewULID(), u)
+		require.NoError(t, err)
+	}
+	c := testenv.NewClaim(t, pool, testenv.NewUser(t, pool, "human"), false).ID
+	bearers := make([]string, 12)
+	for i := range bearers {
+		pair, err := tok.Issue(testenv.NewUser(t, pool, "human"), "human", 0, time.Hour)
+		require.NoError(t, err)
+		bearers[i] = "Bearer " + pair.Access
+	}
+	codes := make([]int, 12)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range 12 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/claims/"+c+"/evidences",
+				strings.NewReader(fmt.Sprintf(`{"stance":"support","body":"并发证据 %d","source_url":"https://example.com/c/%d"}`, i, i)))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", "k-"+ids.NewULID())
+			req.Header.Set("Authorization", bearers[i])
+			w := httptest.NewRecorder()
+			e.ServeHTTP(w, req)
+			codes[i] = w.Code
+		}()
+	}
+	close(start)
+	wg.Wait()
+	for i, code := range codes {
+		require.Equal(t, http.StatusCreated, code, "request %d: %v", i, codes)
+	}
+	var panels, open int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE status = 'open') FROM review_panels WHERE claim_id = $1`, c).
+		Scan(&panels, &open))
+	require.Equal(t, [2]int{1, 1}, [2]int{panels, open})
+	var st string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT verdict_state FROM claims WHERE id = $1`, c).Scan(&st))
+	require.Equal(t, "in_review", st)
+}
 
 // TestFR_RV_1_ProductionWiring_Integration: on the production wiring (wire, real JWTs, RequireActive from the
 // database), the second evidence item opens a review panel at once (C1 after the createEvidence commit); the drawn

@@ -320,13 +320,16 @@ WHERE id = @id AND verdict_state = @from_state AND version = @version;
 -- name: ReviewEntryCandidates :many
 -- The review entry scan (C1): normal claims without a verdict that have at least @min_evidence active evidence items,
 -- the newest evidence first. The review module still checks each under the claim lock (Verdicts.Lock) and skips one
--- whose evidence is not newer than its last closed panel.
-SELECT c.id
+-- whose evidence is not newer than its last closed panel. Keyset paging on (latest, id) descending: a run continues
+-- after the cursor of the previous one, so claims that are always skipped cannot starve the others.
+SELECT c.id, ev.latest::timestamptz AS latest
 FROM claims c
 JOIN LATERAL (SELECT count(*) AS n, max(e.created_at) AS latest
               FROM evidences e WHERE e.claim_id = c.id AND e.status = 'active') ev ON true
 WHERE c.status = 'normal' AND c.verdict_state = 'no_verdict' AND ev.n >= @min_evidence::bigint
-ORDER BY ev.latest DESC, c.id
+  AND (sqlc.narg('after_latest')::timestamptz IS NULL
+       OR (ev.latest, c.id) < (sqlc.narg('after_latest')::timestamptz, sqlc.narg('after_id')::bpchar))
+ORDER BY ev.latest DESC, c.id DESC
 LIMIT @lim;
 
 -- name: ActiveEvidenceCounts :many

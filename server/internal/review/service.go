@@ -110,7 +110,7 @@ const (
 	SkipFolded         = "claim_folded"
 	SkipState          = "verdict_state"     // not no_verdict (a panel is open, or a verdict exists)
 	SkipFewEvidence    = "too_few_evidence"  // fewer than review.min_evidence active items
-	SkipNoNewEvidence  = "no_new_evidence"   // nothing newer than the last closed panel (after C3)
+	SkipNoNewEvidence  = "no_new_evidence"   // nothing created after the last panel opened (after C3; scan only)
 	SkipFewCandidates  = "too_few_reviewers" // fewer than 3 eligible reviewers
 	SkipLostTransition = "lost_transition"   // the claim changed under the lock (cannot happen while it is held)
 )
@@ -128,7 +128,7 @@ type OpenResult struct {
 func (s *Service) AfterEvidence(ctx context.Context, claimID string) {
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), afterEvidenceTimeout)
 	defer cancel()
-	res, err := s.Open(actx, claimID)
+	res, err := s.open(actx, claimID, true)
 	switch {
 	case err != nil:
 		s.warn(ctx, "review entry after evidence failed; the entry scan retries", "claim_id", claimID, "err", err.Error())
@@ -139,16 +139,27 @@ func (s *Service) AfterEvidence(ctx context.Context, claimID string) {
 }
 
 // Open applies C1 to claimID when the entry condition holds: no_verdict, not folded, at least review.min_evidence
-// active evidence items, evidence newer than the last closed panel, no open panel, and 3 eligible reviewers. In one
-// transaction it locks the claim (FOR NO KEY UPDATE), moves it to in_review, creates the panel and its 3 tasks and
+// active evidence items, evidence created after the last panel opened, no open panel, and 3 eligible reviewers. In
+// one transaction it locks the claim (FOR NO KEY UPDATE), moves it to in_review, creates the panel and its 3 tasks and
 // writes claim.status_changed and review.panel_opened. Concurrent calls for one claim are serialised by the claim
 // lock: the first opens the panel, the others find in_review and skip. Not meeting the condition is not an error.
+//
+// "Evidence created after the last panel opened" compares evidences.created_at with review_panels.created_at, both
+// from the application clock (updated_at is set by a database trigger, another clock). Evidence added during a
+// review therefore opens one more round after C3. That check is only how the scan decides; AfterEvidence (fresh) runs
+// right after an evidence item was committed and skips it: an item whose created_at was taken before it waited for a
+// claim lock can commit later than its timestamp says, and the panel never saw it (clean-context review, finding 2).
+// A replayed createEvidence may then open one more round on the same evidence, which is harmless.
 func (s *Service) Open(ctx context.Context, claimID string) (OpenResult, error) {
+	return s.open(ctx, claimID, false)
+}
+
+func (s *Service) open(ctx context.Context, claimID string, fresh bool) (OpenResult, error) {
 	cfg, err := s.LoadConfig(ctx)
 	if err != nil {
 		return OpenResult{}, err
 	}
-	now := s.Clock.Now()
+	now := s.now()
 	var res OpenResult
 	err = db.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		res = OpenResult{}
@@ -176,7 +187,7 @@ func (s *Service) Open(ctx context.Context, claimID string) (OpenResult, error) 
 		if err != nil {
 			return fmt.Errorf("last panel: %w", err)
 		}
-		if last.Round > 0 && !c.LatestEvidenceAt.After(last.ClosedAt) {
+		if !fresh && last.Round > 0 && !c.LatestEvidenceAt.After(last.OpenedAt) {
 			res.Skip = SkipNoNewEvidence
 			return nil
 		}
@@ -239,25 +250,29 @@ func (s *Service) Open(ctx context.Context, claimID string) (OpenResult, error) 
 	return res, nil
 }
 
-// ScanResult counts one run of the review entry scan.
+// ScanResult counts one run of the review entry scan; Next is where the next run continues.
 type ScanResult struct {
 	Checked, Opened, FewReviewers int
+	Next                          claim.EntryCursor
 }
 
 // Scan is the review entry scan: it runs Open on up to limit claims that may meet the entry condition (no_verdict,
-// enough active evidence), newest evidence first. It catches a C1 attempt that never ran after a createEvidence
-// commit (the process died, the database was briefly down) and a claim that waited for eligible reviewers. Running it
-// twice, or on two workers at once, opens each panel once (the claim lock and the state condition decide).
-func (s *Service) Scan(ctx context.Context, limit int32) (ScanResult, error) {
+// enough active evidence), newest evidence first, after cursor (the Next of the previous run; the zero cursor starts
+// from the newest). Walking the whole set over successive runs means claims that are skipped every time (no new
+// evidence after C3, too few reviewers) cannot starve the others. It catches a C1 attempt that never ran after a
+// createEvidence commit (the process died, the database was briefly down) and a claim that waited for eligible
+// reviewers. Running it twice, or on two workers at once, opens each panel once (the claim lock and the state
+// condition decide).
+func (s *Service) Scan(ctx context.Context, limit int32, cursor claim.EntryCursor) (ScanResult, error) {
 	cfg, err := s.LoadConfig(ctx)
 	if err != nil {
 		return ScanResult{}, err
 	}
-	claimIDs, err := claim.ReviewEntryCandidates(ctx, s.Pool, cfg.MinEvidence, limit)
+	claimIDs, next, err := claim.ReviewEntryCandidates(ctx, s.Pool, cfg.MinEvidence, limit, cursor)
 	if err != nil {
 		return ScanResult{}, err
 	}
-	var out ScanResult
+	out := ScanResult{Next: next}
 	for _, id := range claimIDs {
 		if ctx.Err() != nil {
 			return out, ctx.Err()
@@ -327,6 +342,10 @@ func Draw(candidates []string, pending map[string]int64, k int, uniform func() f
 	}
 	return out
 }
+
+// now is the clock truncated to microseconds, the precision of timestamptz, so a time written in an event
+// (dissent_until) equals the stored one (review finding 4).
+func (s *Service) now() time.Time { return s.Clock.Now().Truncate(time.Microsecond) }
 
 func (s *Service) rand() func() float64 {
 	if s.Rand != nil {
