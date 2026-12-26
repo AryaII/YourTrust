@@ -25,8 +25,9 @@ WHERE v.reviewer_id = ANY(@reviewer_ids::bpchar[]) AND v.status = 'assigned' AND
 GROUP BY v.reviewer_id;
 
 -- name: InsertPanel :exec
-INSERT INTO review_panels (id, claim_id, status, round, created_at, updated_at)
-VALUES (@id, @claim_id, 'open', @round, @now, @now);
+-- C1: due_at = opened + review.vote_hours, the voting deadline of the panel (CI-B-017 (4)).
+INSERT INTO review_panels (id, claim_id, status, round, due_at, created_at, updated_at)
+VALUES (@id, @claim_id, 'open', @round, @due_at, @now, @now);
 
 -- name: InsertAssignment :exec
 INSERT INTO review_votes (id, panel_id, reviewer_id, status, created_at, updated_at)
@@ -48,7 +49,7 @@ SET status = 'voted', decision = @decision::text, reason = @reason::text, voted_
 WHERE id = @id AND status = 'assigned';
 
 -- name: PanelVotes :many
-SELECT reviewer_id, status, decision FROM review_votes WHERE panel_id = @panel_id ORDER BY reviewer_id;
+SELECT id, reviewer_id, status, decision FROM review_votes WHERE panel_id = @panel_id ORDER BY reviewer_id;
 
 -- name: ClosePanel :execrows
 -- C2 or C3 with R1: state and version in WHERE (docs/state-machines.md §0 rule 2).
@@ -95,3 +96,33 @@ SELECT p.id AS panel_id, p.round, v.reviewer_id, v.decision::text AS decision, v
 FROM review_panels p JOIN review_votes v ON v.panel_id = p.id
 WHERE p.claim_id = @claim_id AND p.status = 'closed' AND v.status = 'voted'
 ORDER BY p.round DESC, p.id, v.voted_at, v.id;
+
+-- name: DuePanels :many
+-- The voting-deadline scan (CI-B-017 (4)): open panels whose deadline has passed at @now, in (due, id) order after the
+-- keyset cursor (@after_due, @after_id), so panels that wait for a replacement every run cannot starve the others. A
+-- panel opened before migration 0011 has due_at NULL; its deadline is created_at + @vote_hours.
+SELECT id, due::timestamptz AS due
+FROM (SELECT id, COALESCE(due_at, created_at + make_interval(hours => @vote_hours::integer)) AS due
+      FROM review_panels WHERE status = 'open') d
+WHERE due <= @now::timestamptz AND (due, id) > (@after_due::timestamptz, @after_id::bpchar)
+ORDER BY due, id
+LIMIT @lim;
+
+-- name: LockOpenPanel :one
+-- ReplaceLate: the panel row locked FOR UPDATE (the lock voteReview takes first, so a vote and the scan are
+-- serialised); no row = closed or unknown.
+SELECT id, claim_id, due_at, created_at, version
+FROM review_panels
+WHERE id = @id AND status = 'open'
+FOR UPDATE;
+
+-- name: RecuseTask :execrows
+-- A reviewer who has not voted by the deadline is recused (permanent for the claim, RecusedOnClaim). 0 rows = the task
+-- was voted on meanwhile (cannot happen while the panel lock is held).
+UPDATE review_votes SET status = 'recused', updated_at = @now
+WHERE id = @id AND status = 'assigned';
+
+-- name: ExtendPanel :execrows
+-- After a replacement: a new deadline of review.vote_hours for the panel; state and version in WHERE.
+UPDATE review_panels SET due_at = @due_at, version = version + 1, updated_at = @now
+WHERE id = @id AND status = 'open' AND version = @version;

@@ -61,6 +61,7 @@ type Config struct {
 	MinEvidence   int64         // review.min_evidence
 	Observation   time.Duration // review.provisional_observation_hours
 	DissentWindow time.Duration // arbitration.dissent_window_hours
+	VoteWindow    time.Duration // review.vote_hours: a reviewer's time to vote (CI-B-017 (4))
 }
 
 // LoadConfig reads the review parameters. review.panel_size must be 3 (the event contract); anything else is an
@@ -95,9 +96,14 @@ func (s *Service) LoadConfig(ctx context.Context) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	vote, err := get(KeyVoteHours, 1, 24*365)
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
 		MinReputation: int32(rep), MinEvidence: ev, //nolint:gosec // bounded above
 		Observation: time.Duration(obs) * time.Hour, DissentWindow: time.Duration(win) * time.Hour,
+		VoteWindow: time.Duration(vote) * time.Hour,
 	}, nil
 }
 
@@ -140,7 +146,8 @@ func (s *Service) AfterEvidence(ctx context.Context, claimID string) {
 
 // Open applies C1 to claimID when the entry condition holds: no_verdict, not folded, at least review.min_evidence
 // active evidence items, evidence created after the last panel opened, no open panel, and 3 eligible reviewers. In
-// one transaction it locks the claim (FOR NO KEY UPDATE), moves it to in_review, creates the panel and its 3 tasks and
+// one transaction it locks the claim (FOR NO KEY UPDATE), moves it to in_review, creates the panel (voting deadline
+// due_at = now + review.vote_hours) and its 3 tasks and
 // writes claim.status_changed and review.panel_opened. Concurrent calls for one claim are serialised by the claim
 // lock: the first opens the panel, the others find in_review and skip. Not meeting the condition is not an error.
 //
@@ -224,7 +231,10 @@ func (s *Service) open(ctx context.Context, claimID string, fresh bool) (OpenRes
 			return err
 		}
 		panelID := ids.NewULID()
-		if err := q.InsertPanel(ctx, reviewdb.InsertPanelParams{ID: panelID, ClaimID: claimID, Round: last.Round + 1, Now: now}); err != nil {
+		due := now.Add(cfg.VoteWindow)
+		if err := q.InsertPanel(ctx, reviewdb.InsertPanelParams{
+			ID: panelID, ClaimID: claimID, Round: last.Round + 1, DueAt: &due, Now: now,
+		}); err != nil {
 			return fmt.Errorf("insert panel: %w", err)
 		}
 		for _, r := range picked {
@@ -459,7 +469,7 @@ func (s *Service) Vote(ctx context.Context, tx pgx.Tx, cfg Config, reviewID, use
 		}
 	}
 	if len(decisions) < PanelSize {
-		return res, nil // a recusal left the panel short; it waits for a replacement (not built: CI-B-017)
+		return res, nil // cannot happen: a recused reviewer is replaced in the same transaction (ReplaceLate)
 	}
 	out := Decide(decisions)
 	c, err := s.Claims.Lock(ctx, tx, row.ClaimID)

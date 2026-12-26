@@ -35,4 +35,5 @@ const (
 	KeyMinEvidence   = "review.min_evidence"
 	KeyObservation   = "review.provisional_observation_hours"
 	KeyDissentWindow = "arbitration.dissent_window_hours"
+	KeyVoteHours     = "review.vote_hours" // migration 0011, CI-B-017 (4)
 )
