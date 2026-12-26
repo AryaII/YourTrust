@@ -1,0 +1,8 @@
+# 评审投票期限：到期未投票者全部替换，否则一个都不换 / Review voting deadline: replace every late reviewer or none
+- agent: b-content (a2) · feature: FR-RV-1 (CI-B-017 (4)) · type: trade-off
+- context / 背景: 每个评审团只有一个 `due_at`（无逐任务期限）；规则是“到期未投票者记为回避并补派一人，没有合格替补时评审团保持进行中、下次再试”。/ A panel has one `due_at` (no per-task deadline); the rule: a late reviewer is recused and one replacement drawn; with no eligible replacement the panel stays open and the scan retries.
+- problem / 问题: 两人同时逾期、只有一个合格替补时，部分替换会让新期限要么多给留下的逾期者 72 小时，要么新替补没有完整的期限。/ Two late reviewers and one candidate: a partial replacement either gives the late one who stays another 72 h or leaves the new reviewer without a full deadline.
+- choice / 决定: 全部替换或不替换：替补不够时什么都不写，逾期者保留任务、仍可投票，下一轮扫描再试。没选“部分替换”和“加逐任务期限”（要改契约）。/ All or nothing: too few candidates → nothing written, the late reviewers keep their tasks and may still vote, the next scan retries. Not chosen: partial replacement, or a per-task deadline (a contract change).
+- concurrency / 并发: 扫描先锁评审团行（与 `voteReview` 同一把锁，顺序评审团 → 说法），投票与扫描只会有一个生效；12 个扫描在 2 连接池上只替换一次。/ The scan locks the panel row first (the lock `voteReview` takes; order panel → claim): a vote and the scan never both win; 12 scanners on a pool of 2 replace once.
+- result / 结果: 8 个 `TestFR_RV_1_VoteDeadline_*` 通过（假时钟，真实 PostgreSQL），`make test-fr FR=FR-RV-1` 43 个通过。/ 8 `TestFR_RV_1_VoteDeadline_*` pass (fake clock, real PostgreSQL); `make test-fr FR=FR-RV-1`: 43 pass.
+- follow-up / 后续: 替补通知等通知模块；迁移 0011 之前开启的评审团按 `created_at + vote_hours` 计算期限。/ Notifying a replacement waits for notifications; panels opened before migration 0011 use `created_at + vote_hours`.

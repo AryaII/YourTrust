@@ -149,6 +149,83 @@ func (q *Queries) CountOpenTasks(ctx context.Context, reviewerID string) (int64,
 	return column_1, err
 }
 
+const duePanels = `-- name: DuePanels :many
+SELECT id, due::timestamptz AS due
+FROM (SELECT id, COALESCE(due_at, created_at + make_interval(hours => $1::integer)) AS due
+      FROM review_panels WHERE status = 'open') d
+WHERE due <= $2::timestamptz AND (due, id) > ($3::timestamptz, $4::bpchar)
+ORDER BY due, id
+LIMIT $5
+`
+
+type DuePanelsParams struct {
+	VoteHours int32
+	Now       time.Time
+	AfterDue  time.Time
+	AfterID   string
+	Lim       int32
+}
+
+type DuePanelsRow struct {
+	ID  string
+	Due time.Time
+}
+
+// The voting-deadline scan (CI-B-017 (4)): open panels whose deadline has passed at @now, in (due, id) order after the
+// keyset cursor (@after_due, @after_id), so panels that wait for a replacement every run cannot starve the others. A
+// panel opened before migration 0011 has due_at NULL; its deadline is created_at + @vote_hours.
+func (q *Queries) DuePanels(ctx context.Context, arg DuePanelsParams) ([]DuePanelsRow, error) {
+	rows, err := q.db.Query(ctx, duePanels,
+		arg.VoteHours,
+		arg.Now,
+		arg.AfterDue,
+		arg.AfterID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DuePanelsRow
+	for rows.Next() {
+		var i DuePanelsRow
+		if err := rows.Scan(&i.ID, &i.Due); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const extendPanel = `-- name: ExtendPanel :execrows
+UPDATE review_panels SET due_at = $1, version = version + 1, updated_at = $2
+WHERE id = $3 AND status = 'open' AND version = $4
+`
+
+type ExtendPanelParams struct {
+	DueAt   *time.Time
+	Now     time.Time
+	ID      string
+	Version int32
+}
+
+// After a replacement: a new deadline of review.vote_hours for the panel; state and version in WHERE.
+func (q *Queries) ExtendPanel(ctx context.Context, arg ExtendPanelParams) (int64, error) {
+	result, err := q.db.Exec(ctx, extendPanel,
+		arg.DueAt,
+		arg.Now,
+		arg.ID,
+		arg.Version,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertAssignment = `-- name: InsertAssignment :exec
 INSERT INTO review_votes (id, panel_id, reviewer_id, status, created_at, updated_at)
 VALUES ($1, $2, $3, 'assigned', $4, $4)
@@ -172,22 +249,25 @@ func (q *Queries) InsertAssignment(ctx context.Context, arg InsertAssignmentPara
 }
 
 const insertPanel = `-- name: InsertPanel :exec
-INSERT INTO review_panels (id, claim_id, status, round, created_at, updated_at)
-VALUES ($1, $2, 'open', $3, $4, $4)
+INSERT INTO review_panels (id, claim_id, status, round, due_at, created_at, updated_at)
+VALUES ($1, $2, 'open', $3, $4, $5, $5)
 `
 
 type InsertPanelParams struct {
 	ID      string
 	ClaimID string
 	Round   int32
+	DueAt   *time.Time
 	Now     time.Time
 }
 
+// C1: due_at = opened + review.vote_hours, the voting deadline of the panel (CI-B-017 (4)).
 func (q *Queries) InsertPanel(ctx context.Context, arg InsertPanelParams) error {
 	_, err := q.db.Exec(ctx, insertPanel,
 		arg.ID,
 		arg.ClaimID,
 		arg.Round,
+		arg.DueAt,
 		arg.Now,
 	)
 	return err
@@ -336,6 +416,36 @@ func (q *Queries) ListOpenTasks(ctx context.Context, arg ListOpenTasksParams) ([
 	return items, nil
 }
 
+const lockOpenPanel = `-- name: LockOpenPanel :one
+SELECT id, claim_id, due_at, created_at, version
+FROM review_panels
+WHERE id = $1 AND status = 'open'
+FOR UPDATE
+`
+
+type LockOpenPanelRow struct {
+	ID        string
+	ClaimID   string
+	DueAt     *time.Time
+	CreatedAt time.Time
+	Version   int32
+}
+
+// ReplaceLate: the panel row locked FOR UPDATE (the lock voteReview takes first, so a vote and the scan are
+// serialised); no row = closed or unknown.
+func (q *Queries) LockOpenPanel(ctx context.Context, id string) (LockOpenPanelRow, error) {
+	row := q.db.QueryRow(ctx, lockOpenPanel, id)
+	var i LockOpenPanelRow
+	err := row.Scan(
+		&i.ID,
+		&i.ClaimID,
+		&i.DueAt,
+		&i.CreatedAt,
+		&i.Version,
+	)
+	return i, err
+}
+
 const lockVotePanel = `-- name: LockVotePanel :one
 SELECT v.id, v.panel_id, v.reviewer_id, v.status, p.claim_id, p.status AS panel_status, p.version AS panel_version
 FROM review_votes v JOIN review_panels p ON p.id = v.panel_id
@@ -371,10 +481,11 @@ func (q *Queries) LockVotePanel(ctx context.Context, id string) (LockVotePanelRo
 }
 
 const panelVotes = `-- name: PanelVotes :many
-SELECT reviewer_id, status, decision FROM review_votes WHERE panel_id = $1 ORDER BY reviewer_id
+SELECT id, reviewer_id, status, decision FROM review_votes WHERE panel_id = $1 ORDER BY reviewer_id
 `
 
 type PanelVotesRow struct {
+	ID         string
 	ReviewerID string
 	Status     string
 	Decision   *string
@@ -389,7 +500,12 @@ func (q *Queries) PanelVotes(ctx context.Context, panelID string) ([]PanelVotesR
 	var items []PanelVotesRow
 	for rows.Next() {
 		var i PanelVotesRow
-		if err := rows.Scan(&i.ReviewerID, &i.Status, &i.Decision); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.ReviewerID,
+			&i.Status,
+			&i.Decision,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -431,6 +547,26 @@ func (q *Queries) PendingCounts(ctx context.Context, reviewerIds []string) ([]Pe
 		return nil, err
 	}
 	return items, nil
+}
+
+const recuseTask = `-- name: RecuseTask :execrows
+UPDATE review_votes SET status = 'recused', updated_at = $1
+WHERE id = $2 AND status = 'assigned'
+`
+
+type RecuseTaskParams struct {
+	Now time.Time
+	ID  string
+}
+
+// A reviewer who has not voted by the deadline is recused (permanent for the claim, RecusedOnClaim). 0 rows = the task
+// was voted on meanwhile (cannot happen while the panel lock is held).
+func (q *Queries) RecuseTask(ctx context.Context, arg RecuseTaskParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recuseTask, arg.Now, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const recusedOnClaim = `-- name: RecusedOnClaim :many

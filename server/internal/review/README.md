@@ -43,6 +43,20 @@ Contract: `docs/state-machines.md` §3 (C1, C2, C3) and §2.1 (R1); open questio
   credibility votes and two votes of three never set `verdict`; a panel without two identical non-`insufficient`
   votes goes back to `no_verdict` with `verdict` and `due_at` NULL. What "independent" means is open (CI-B-018): today
   every active item counts, whoever wrote it and whatever it cites.
+- **Voting deadline (CI-B-017 (4)).** C1 sets `review_panels.due_at = opened + review.vote_hours` (72 h; it is the
+  `due_at` of `ReviewTask`). `Service.ReplaceLate(panelID)`, in one transaction: lock the panel (`FOR UPDATE`, the lock
+  `Vote` takes first), check it is open and `due_at <= now`, mark every reviewer without a vote `recused`, draw as many
+  replacements by the C1 draw (same eligibility; excluded: the claim's interested parties, everyone who recused on
+  the claim, the panel's members), insert their tasks, `due_at = now + review.vote_hours`, `version + 1`. Lock order
+  panel → claim, as in `Vote`. **All or nothing**: with fewer eligible replacements than late reviewers nothing is
+  written, the late reviewers keep their tasks (and may still vote), and the next scan tries again; a partial
+  replacement would need a deadline per task, and there is one `due_at` per panel. No event (CI-B-017 (4)); no cache to
+  drop (the claim page does not show the panel). A vote and the scan on one panel are serialised by the panel lock:
+  one wins, the other sees the result (closed panel, or 409 for a recused task). A recused reviewer is never drawn
+  again for that claim (`RecusedOnClaim`). The worker job `review-deadline-scan` (`cmd/worker/review_deadline_job.go`,
+  every minute, 100 panels, oldest deadline first, keyset cursor `(due, id)` so panels waiting for reviewers cannot
+  starve others) runs `ScanDeadlines`. A panel opened before this change has `due_at` NULL: its deadline is
+  `created_at + review.vote_hours`, and it gets a stored `due_at` at its first replacement.
 - **Hidden votes.** No answer of this module contains another reviewer's decision or reason; `review.vote_cast` carries
   only who voted. The votes of an open panel are never returned to anyone; once the panel closes, `listClaimReviews`
   makes every vote and signed reason public (CI-B-017 (2)).
@@ -52,8 +66,8 @@ Contract: `docs/state-machines.md` §3 (C1, C2, C3) and §2.1 (R1); open questio
 
 ## Not built (CI-B-017, CI-B-018)
 
-Voting deadline and replacement of a reviewer, a recusal operation (FR-RV-2 stays `passes: false` until a4's page shows the reasons),
-`arbitration_id` and the full R2 check (a1's interface). "Independent" evidence (distinct authors and sources) for the
+A recusal operation by the reviewer (FR-RV-2 stays `passes: false` until a4's page shows the reasons), a notification to
+a replacement reviewer (notifications are not built), `arbitration_id` and the full R2 check (a1's interface). "Independent" evidence (distinct authors and sources) for the
 entry condition waits for the owner's decision on CI-B-018.
 
 ## Tests
@@ -71,4 +85,10 @@ review and after C3 make no verdict (`cmd/api`). FR-RV-2 (`public_test.go`, `pub
 listed to nobody (guest, other user, creator, a reviewer who voted, one who did not), two rounds newest first with C3
 `result` null, a closed round listed while the next is open, a replaced reviewer not listed, folded/unknown 404,
 creator of a folded claim 200, 400, 401, 12 concurrent reads on 2 connections; the production wiring reads it as a
-guest (`cmd/api`).
+guest (`cmd/api`). Voting deadline (`deadline_integration_test.go`, `TestFR_RV_1_VoteDeadline_*`, fake clock): `due_at`
+set at C1 and listed; 1 ms before the deadline nothing changes, 1 ms after two late reviewers are recused at once and
+replaced by eligible non-members, new deadline, no event, recused 409 and unlisted, replacements close the panel; no
+candidate → nothing written, the late reviewer may still vote, the next attempt replaces; a recused reviewer is
+excluded from the next panel (deterministic threshold); a vote racing the scan on 2 connections → exactly one wins
+(6 rounds); 12 concurrent scanners on 2 connections → replaced once; the scan (one with `due_at` NULL) before and
+after the deadline; the worker registers `review-deadline-scan` (`cmd/worker`).
