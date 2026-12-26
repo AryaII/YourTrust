@@ -28,6 +28,9 @@ func TestFR_AR_2_ParseVote(t *testing.T) {
 	assert.NoError(t, err, "10 characters; the kind is checked against the case later")
 	_, err = ParseVote([]byte("{\"vote\":\"poster\",\"reason\":\"第一行理由\\n第二行理由\"}"))
 	assert.NoError(t, err, "a line break is allowed")
+	r, err = ParseVote([]byte("{\"vote\":\"poster\",\"reason\":\"第一行理由\\r\\n第二行\\t理由\"}"))
+	require.NoError(t, err, "CRLF and tab are allowed")
+	assert.Equal(t, "第一行理由\n第二行\t理由", r.Reason, "CRLF becomes LF")
 
 	for name, body := range map[string]string{
 		"not json":     `vote=poster`,

@@ -60,7 +60,8 @@ var _ arbitration.Arbitrators = Arbitrators{}
 
 // Eligible: human, status normal (not banned, restricted or muted, as for reviewers), both switches on (the database
 // already requires is_reviewer for is_arbitrator), reputation ≥ MinReputation in the claim's domain, at least
-// MinReviews review votes cast (review_votes.status = voted), not in Exclude. Ascending id. An unknown claim is an
+// MinReviews completed reviews (votes cast on panels that have closed; a vote on an open panel is not yet a completed
+// review), not in Exclude. Ascending id. An unknown claim is an
 // error: a bounty always has one.
 func (Arbitrators) Eligible(ctx context.Context, tx pgx.Tx, f arbitration.ArbitratorFilter) ([]string, error) {
 	var domain string
@@ -79,7 +80,8 @@ func (Arbitrators) Eligible(ctx context.Context, tx pgx.Tx, f arbitration.Arbitr
 		WHERE u.kind = 'human' AND u.status = 'normal' AND u.is_reviewer AND u.is_arbitrator
 		  AND r.score >= $2::integer
 		  AND NOT (u.id = ANY($4::bpchar[]))
-		  AND (SELECT count(*) FROM review_votes v WHERE v.reviewer_id = u.id AND v.status = 'voted') >= $3::bigint
+		  AND (SELECT count(*) FROM review_votes v JOIN review_panels p ON p.id = v.panel_id
+		       WHERE v.reviewer_id = u.id AND v.status = 'voted' AND p.status = 'closed') >= $3::bigint
 		ORDER BY u.id`, domain, f.MinReputation, f.MinReviews, exclude)
 	if err != nil {
 		return nil, fmt.Errorf("eligible arbitrators in %s: %w", domain, err)

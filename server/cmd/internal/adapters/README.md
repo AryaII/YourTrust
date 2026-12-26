@@ -23,7 +23,7 @@ Tests: `TestFR_CL_6_AdapterEvidences_Integration` and `TestFR_CL_6_TipProduction
 `TestNfrCons_ReconcileTipReceiver_Integration` (`cmd/worker`).
 
 `Arbitrators.Eligible` (FR-AR-2, A2) returns, ascending, the human accounts with status `normal`, both switches on,
-reputation ≥ `MinReputation` in the claim's domain and ≥ `MinReviews` review votes with status `voted`, minus
+reputation ≥ `MinReputation` in the claim's domain and ≥ `MinReviews` votes cast on closed review panels, minus
 `Exclude`; no lock, on the caller's transaction. Test: `TestFR_AR_2_Eligibility_Integration` (`cmd/api`), one user per
 rule that fails it. `ArbitrationBounties` moved here from `cmd/api/arbitration.go` because the worker's A2 scan needs
 it too.

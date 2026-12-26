@@ -220,8 +220,8 @@ type viewer struct {
 //     accepted and awaiting_statements, so nobody writes their statement after reading the other side's;
 //   - allowed_actions: what would succeed if the reader called now (CI-A-012 (2)): vote for an active arbitrator who
 //     has not voted, while a kind=bounty case is deciding. Statement, mediation and recusal ship with FR-AR-4,
-//     FR-AR-3 and FR-AR-6; an action whose endpoint does not exist is not offered. A vote that would close the case
-//     for the taker is refused until FR-AR-5, but which way an arbitrator votes is theirs, so vote stays offered;
+//     FR-AR-3 and FR-AR-6; an action whose endpoint does not exist is not offered. A taker vote is refused until
+//     FR-AR-5, but a poster vote succeeds, so vote stays offered;
 //   - dissent_decision: null; kind review is built with FR-RV-8.
 func (s *Service) view(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitration, members []arbitrationdb.ArbitrationMember, v viewer) (oapi.ArbitrationView, error) {
 	q := arbitrationdb.New(tx)

@@ -63,8 +63,8 @@ var (
 	errVersionConflict = yterr.New(http.StatusConflict, oapi.VERSIONCONFLICT, "数据已被更新，请刷新后重试")
 	errAlreadyVoted    = yterr.New(http.StatusConflict, oapi.ILLEGALSTATETRANSITION, "你已经投过票，投票不能修改")
 	errNotDeciding     = yterr.New(http.StatusConflict, oapi.ILLEGALSTATETRANSITION, "案件当前不在裁决阶段，不能投票")
-	// errTakerOutcomeNotYet: the vote would close the case with outcome taker, whose settlement and compensation
-	// (B14, P-COMPENSATE) ship with FR-AR-5. Nothing is written; FR-AR-5 removes this refusal.
+	// errTakerOutcomeNotYet: any taker vote, until FR-AR-5 builds outcome taker (B14, P-COMPENSATE). Nothing is
+	// written; FR-AR-5 removes this refusal (docs/contract-issues.md CI-A-023 (5)).
 	errTakerOutcomeNotYet = yterr.New(http.StatusConflict, oapi.ILLEGALSTATETRANSITION, "「支持接单人」的裁决结算尚未开放，请稍后再投")
 	// errReviewNotYet: kind review (R3v) is built with FR-RV-8; no such case exists before it.
 	errReviewNotYet = yterr.New(http.StatusConflict, oapi.ILLEGALSTATETRANSITION, "评审异议仲裁尚未开放")
@@ -88,7 +88,7 @@ type VoteRequest struct {
 }
 
 // ParseVote validates the body of voteArbitration: a JSON object, vote one of taker|poster|uphold|dismiss, reason
-// 10–1000 characters after trimming, no control characters. Anything else is 400 VALIDATION_FAILED. Whether the vote
+// 10–1000 characters after trimming, CRLF turned into LF, no control characters except line break and tab. Anything else is 400 VALIDATION_FAILED. Whether the vote
 // fits the kind of the case is checked by Vote (422).
 func ParseVote(body []byte) (VoteRequest, error) {
 	obj, ok := jsonx.Object(body)
@@ -111,7 +111,8 @@ func ParseVote(body []byte) (VoteRequest, error) {
 	if n := utf8.RuneCountInString(r); n < minVoteReason || n > maxVoteReason {
 		return VoteRequest{}, yterr.Validation(msg, yterr.FieldError{Field: "reason", Rule: "length", Message: msg})
 	}
-	if strings.ContainsFunc(r, func(c rune) bool { return unicode.IsControl(c) && c != '\n' }) {
+	r = strings.ReplaceAll(r, "\r\n", "\n") // browsers on Windows send CRLF line breaks
+	if strings.ContainsFunc(r, func(c rune) bool { return unicode.IsControl(c) && c != '\n' && c != '\t' }) {
 		const cm = "裁决理由不能包含控制字符"
 		return VoteRequest{}, yterr.Validation(cm, yterr.FieldError{Field: "reason", Rule: "charset", Message: cm})
 	}
@@ -139,8 +140,8 @@ func voteFitsKind(kind, vote string) bool {
 //     never edited; the same Idempotency-Key replays the first answer instead);
 //  5. store the vote and its signed reason. When it makes 2 identical votes the case closes (closed_by vote):
 //     outcome poster → the case is closed and B15 runs through Bounties.CloseArbitration (P-REFUND + P-RELEASE, no
-//     compensation) and arbitration.closed is written, all in tx; outcome taker → 409 and nothing is written until
-//     FR-AR-5 builds B14.
+//     compensation) and arbitration.closed is written, all in tx. Every taker vote is refused with 409 before step
+//     5 and writes nothing until FR-AR-5 builds B14: refusing only the closing one would reveal another vote.
 //
 // Votes stay hidden: the answer, like getArbitration, shows each member's voted flag and never a vote or a reason
 // (ArbMember; how they are published is CI-A-023 (2)). Lock order: the case row, then the bounty row.
@@ -182,6 +183,11 @@ func (s *Service) Vote(ctx context.Context, tx pgx.Tx, callerID, id string, req 
 		return oapi.ArbitrationView{}, errReviewNotYet
 	}
 
+	// Every taker vote is refused until FR-AR-5, whatever the others voted: refusing only the closing one would tell
+	// the caller that another arbitrator voted taker before their own vote is cast (A7; clean-context review 1).
+	if req.Vote == VoteTaker {
+		return oapi.ArbitrationView{}, errTakerOutcomeNotYet
+	}
 	same := 1 // this vote
 	for i, m := range members {
 		if i != seat && m.Status == MemberActive && m.Vote != nil && *m.Vote == req.Vote {
@@ -189,9 +195,6 @@ func (s *Service) Vote(ctx context.Context, tx pgx.Tx, callerID, id string, req 
 		}
 	}
 	closes := same >= 2
-	if closes && req.Vote == VoteTaker {
-		return oapi.ArbitrationView{}, errTakerOutcomeNotYet
-	}
 
 	n, err := q.CastArbitrationVote(ctx, arbitrationdb.CastArbitrationVoteParams{
 		ID: members[seat].ID, Vote: req.Vote, Reason: req.Reason, Now: now,
@@ -205,7 +208,7 @@ func (s *Service) Vote(ctx context.Context, tx pgx.Tx, callerID, id string, req 
 	members[seat].Vote = &req.Vote
 	members[seat].Reason = &req.Reason
 
-	if closes { // outcome poster (taker returned above)
+	if closes { // outcome poster (taker votes are refused above)
 		na, err := q.CloseArbitration(ctx, arbitrationdb.CloseArbitrationParams{
 			ID: a.ID, FromStatus: StatusDeciding, Version: a.Version, Outcome: OutcomePoster, ClosedBy: ClosedByVote, Now: now,
 		})

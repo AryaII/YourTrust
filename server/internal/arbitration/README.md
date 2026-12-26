@@ -65,7 +65,7 @@ per case, in its own transaction (parameters read before it opens, AGENTS.md §8
    not excluded, there is no data for them (as CI-B-017 (1)); the conflict-of-interest definition is CI-A-023 (1);
 3. `Arbitrators.Eligible` (module B's tables, `cmd/internal/adapters.Arbitrators`): human, status `normal`, reviewer
    and arbitrator switches on, reputation ≥ `arbitration.min_reputation` (80) in the **claim's** domain, ≥
-   `arbitration.min_reviews` (5) review votes cast;
+   `arbitration.min_reviews` (5) review votes cast on **closed** panels (reviews completed);
 4. fewer than 3 → nothing is written, the case stays `accepted` and the scan logs WARN with
    `alert=arbitration_too_few_arbitrators` on every run (the metric is row 24 of `docs/deferred.md`; an admin's
    assignment, FR-AD-4, is postponed);
@@ -81,7 +81,7 @@ Scan cost: `ListAssignable` filters `status='accepted' AND due_at IS NULL`, whic
 
 `Gates.Active()` (403 `ACCOUNT_BANNED`), idempotency (key required; a replay returns the stored answer), then
 `ParseVote` (400 `VALIDATION_FAILED`: vote not one of `taker|poster|uphold|dismiss`, reason not 10–1000 characters
-after trimming, a control character other than a line break) and `Service.Vote` in that transaction:
+after trimming, CRLF turned into LF, a control character other than line break and tab) and `Service.Vote` in that transaction:
 
 1. lock the case row `FOR UPDATE` (404 unknown or malformed); the votes of one case are serialised;
 2. the caller holds an active seat of the case, else 403 `FORBIDDEN` (parties, strangers, recused members);
@@ -91,8 +91,11 @@ after trimming, a control character other than a line break) and `Service.Vote` 
    - `poster` → the case is closed (`outcome=poster`, compensation 0, `due_at` null; version in WHERE), B15 through
      `Bounties.CloseArbitration` (`P-REFUND` + `P-RELEASE`: reward and whole hold back to the poster, fee kept), and
      `arbitration.closed` (`ratio` null, `rounds` = the case's round), all in the same transaction;
-   - `taker` → 409 `ILLEGAL_STATE_TRANSITION` "「支持接单人」的裁决结算尚未开放" and nothing is written, until FR-AR-5
-     builds B14 (settle + compensation from the hold); a first `taker` vote is stored normally.
+   - every `taker` vote, first or closing, → 409 `ILLEGAL_STATE_TRANSITION` "「支持接单人」的裁决结算尚未开放" and
+     nothing is written, until FR-AR-5 builds B14 (settle + compensation from the hold). Refusing only the closing one
+     would tell the caller that another arbitrator voted `taker` (A7; clean-context review). So no path into
+     `deciding` (A6, FR-AR-3) may ship before FR-AR-5, or a case whose arbitrators find for the taker cannot close
+     (CI-A-023 (5)).
 
 200 with the arbitrator's `ArbitrationView`. Votes stay hidden: no answer contains a vote or a reason, only
 `members[].voted` (publication: CI-A-023 (2)). Lock order everywhere: the arbitration row, then the bounty row. Kind
@@ -157,7 +160,7 @@ through a fixture `UPDATE` until A3–A6 exist):
 - `TestFR_AR_2_Eligibility_Integration`: the unscoped adapter; one user per rule that fails it.
 - `TestFR_AR_2_VotePosterWins_Integration`: votes hidden from everyone, 1 : 1 stays open, 2 of 3 `poster` closes:
   balances, `refunded|released`, the bounty event, both ledger keys once, the exact `arbitration.closed`.
-- `TestFR_AR_2_TwoVotesClose_Integration`, `TestFR_AR_2_TakerMajorityWaitsForFRAR5_Integration`,
+- `TestFR_AR_2_TwoVotesClose_Integration`, `TestFR_AR_2_TakerVotesWaitForFRAR5_Integration` (any taker vote 409, nothing written),
   `TestFR_AR_2_VoteReplay_Integration` (same key replays; new key 409, never edited),
   `TestFR_AR_2_WhoMayVote_Integration`, `TestFR_AR_2_VoteValidation_Integration` (400 and 422),
   `TestFR_AR_2_VoteIllegalStates_Integration`, `TestFR_AR_2_ConcurrentVotes_Integration` (12 votes on a 2-connection
