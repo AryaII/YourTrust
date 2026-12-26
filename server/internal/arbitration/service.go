@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -60,11 +62,27 @@ type openedPayload struct {
 
 // Service holds the dependencies of the arbitration use cases.
 type Service struct {
-	Bounties Bounties
-	Users    Users
-	Tickets  Tickets
-	Out      outbox.Writer
-	Clock    clock.Clock
+	Bounties    Bounties
+	Users       Users
+	Tickets     Tickets
+	Arbitrators Arbitrators // A2 eligibility (module B's tables, adapted in cmd/)
+	Params      intParams   // config_params, read before a transaction opens
+	Out         outbox.Writer
+	Clock       clock.Clock
+	Log         *slog.Logger   // nil = discard
+	Rand        func() float64 // the A2 draw; nil = math/rand/v2 (tests pass a fixed source)
+}
+
+// intParams reads an integer config_params value (params.Reader).
+type intParams interface {
+	Int(ctx context.Context, key string) (int64, error)
+}
+
+func (s *Service) log() *slog.Logger {
+	if s.Log == nil {
+		return slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	return s.Log
 }
 
 // Request is requestArbitration (FR-AR-1) inside tx, the idempotency transaction: B13 and A1 commit together or not at
@@ -200,8 +218,10 @@ type viewer struct {
 //   - statements: the applicant's (requested_by) and the respondent's (the poster; kind review has none). A reader
 //     always sees their own statement; the other party's and, for arbitrators, both, only once the case has left
 //     accepted and awaiting_statements, so nobody writes their statement after reading the other side's;
-//   - allowed_actions: empty. Statement, mediation, recusal and vote endpoints ship with FR-AR-2 to FR-AR-6, and an
-//     action whose endpoint does not exist is not offered (CI-A-012 (2));
+//   - allowed_actions: what would succeed if the reader called now (CI-A-012 (2)): vote for an active arbitrator who
+//     has not voted, while a kind=bounty case is deciding. Statement, mediation and recusal ship with FR-AR-4,
+//     FR-AR-3 and FR-AR-6; an action whose endpoint does not exist is not offered. A taker vote is refused until
+//     FR-AR-5, but a poster vote succeeds, so vote stays offered;
 //   - dissent_decision: null; kind review is built with FR-RV-8.
 func (s *Service) view(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitration, members []arbitrationdb.ArbitrationMember, v viewer) (oapi.ArbitrationView, error) {
 	q := arbitrationdb.New(tx)
@@ -237,6 +257,10 @@ func (s *Service) view(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitrati
 				return oapi.ArbitrationView{}, fmt.Errorf("arbitration %s: arbitrator %s not in directory", a.ID, m.ArbitratorID)
 			}
 			out.Members = append(out.Members, oapi.ArbMember{Nickname: nick, Status: oapi.ArbMemberStatus(m.Status), Voted: m.Vote != nil})
+			if v.role == oapi.ArbitrationViewMyRoleArbitrator && m.ArbitratorID == v.id && m.Status == MemberActive &&
+				m.Vote == nil && a.Status == StatusDeciding && a.Kind == KindBounty {
+				out.AllowedActions = append(out.AllowedActions, oapi.ArbitrationViewAllowedActionsVote)
+			}
 		}
 	}
 

@@ -49,6 +49,7 @@ type arbHarness struct {
 	bsvc  *bounty.Service // drives B9 as the ai-result consumer does
 	accts *authtest.Accounts
 	asvc  *arbitration.Service // same deps as the mounted module: Request on a test transaction
+	ad    arbitration.Deps     // the deps the module was mounted with (FR-AR-2 builds scoped services from them)
 }
 
 // newArbHarness uses the shared test pool, or its own pool of maxConns connections when maxConns > 0 (AGENTS.md §8).
@@ -73,7 +74,7 @@ func newArbHarness(t *testing.T, maxConns int32) *arbHarness {
 	e := httpx.NewEngine(log)
 	httpx.Mount(e, []httpx.Module{bounty.Module(bd), arbitration.Module(ad)})
 	return &arbHarness{t: t, pool: pool, clk: clk, e: e, bsvc: bounty.NewService(bd), accts: accts,
-		asvc: arbitration.NewService(ad)}
+		asvc: arbitration.NewService(ad), ad: ad}
 }
 
 func (h *arbHarness) user() string { return testenv.NewUser(h.t, h.pool, "human") }

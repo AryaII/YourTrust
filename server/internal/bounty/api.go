@@ -224,13 +224,14 @@ func UserSums(ctx context.Context, tx pgx.Tx, userIDs []string) (sums map[string
 // compensation hold frozen at publish (B1), which A1 copies into arbitrations.compensation_hold.
 type ArbitrationParties struct {
 	BountyID         string
+	ClaimID          string // the arbitrators' reputation is counted in this claim's domain (A2)
 	PosterID         string
 	TakerID          string
 	CompensationHold int64
 }
 
-// ArbitrationSide is the part of the bounty state machine that module arbitration drives: B13 (request, FR-AR-1)
-// today, B14 to B16 (the outcomes) with FR-AR-2 to FR-AR-5. cmd/api builds it with NewArbitrationSide and adapts it
+// ArbitrationSide is the part of the bounty state machine that module arbitration drives: B13 (request, FR-AR-1) and
+// B15 (outcome poster, FR-AR-2) today, B14 and B16 with FR-AR-5 and FR-AR-3. cmd/api builds it with NewArbitrationSide and adapts it
 // to arbitration's own interface, so module arbitration never imports this package (the CI-040 pattern).
 type ArbitrationSide struct{ svc *Service }
 
@@ -263,7 +264,36 @@ func (a ArbitrationSide) RequestArbitration(ctx context.Context, tx pgx.Tx, call
 	if err != nil {
 		return ArbitrationParties{}, err
 	}
-	return ArbitrationParties{BountyID: nb.ID, PosterID: nb.PosterID, TakerID: callerID, CompensationHold: nb.CompensationHold}, nil
+	return ArbitrationParties{BountyID: nb.ID, ClaimID: nb.ClaimID, PosterID: nb.PosterID, TakerID: callerID, CompensationHold: nb.CompensationHold}, nil
+}
+
+// Arbitration outcomes that CloseArbitration turns into a bounty transition (arbitrations.outcome, kind bounty).
+const (
+	ArbitrationOutcomeTaker    = "taker"    // B14, FR-AR-5
+	ArbitrationOutcomePoster   = "poster"   // B15
+	ArbitrationOutcomeMediated = "mediated" // B16, FR-AR-3
+)
+
+// ErrOutcomeNotBuilt: CloseArbitration was asked for an outcome whose bounty transition is not built yet (taker:
+// FR-AR-5; mediated: FR-AR-3). Nothing is written.
+var ErrOutcomeNotBuilt = errors.New("arbitration outcome not built yet")
+
+// CloseArbitration is the bounty side of a closed arbitration, on the caller's transaction tx (the one that closes the
+// case): lock the bounty row (404 when unknown), then outcome poster → B15: arbitrating → refunded, P-REFUND of the
+// reward and P-RELEASE of the whole hold back to the poster, no compensation, reason arbitrated, actor system, with
+// its bounty_events row and bounty.status_changed. From any other state → 409 ILLEGAL_STATE_TRANSITION, nothing
+// written. Outcomes taker and mediated answer ErrOutcomeNotBuilt until FR-AR-5 and FR-AR-3. The postings use the
+// deterministic keys of docs/state-machines.md §0 rule 4. It takes no second pool connection (AGENTS.md §8).
+func (a ArbitrationSide) CloseArbitration(ctx context.Context, tx pgx.Tx, bountyID, outcome string, now time.Time) error {
+	if outcome != ArbitrationOutcomePoster {
+		return fmt.Errorf("bounty %s: outcome %q: %w", bountyID, outcome, ErrOutcomeNotBuilt)
+	}
+	b, err := lockForTransition(ctx, tx, bountyID)
+	if err != nil {
+		return err
+	}
+	_, err = a.svc.Apply(ctx, tx, b, TrigArbitratedPoster, nil, now)
+	return err
 }
 
 // ArbitrationPartiesOf returns the poster, the taker and the hold of bountyID, for getArbitration (my_role). Errors:
@@ -283,7 +313,7 @@ func ArbitrationPartiesOf(ctx context.Context, tx pgx.Tx, bountyID string) (Arbi
 	if b.TakerID == nil {
 		return ArbitrationParties{}, ErrNoTaker
 	}
-	return ArbitrationParties{BountyID: b.ID, PosterID: b.PosterID, TakerID: *b.TakerID, CompensationHold: b.CompensationHold}, nil
+	return ArbitrationParties{BountyID: b.ID, ClaimID: b.ClaimID, PosterID: b.PosterID, TakerID: *b.TakerID, CompensationHold: b.CompensationHold}, nil
 }
 
 // Arbitrations is what getBounty needs from module arbitration: the id of the bounty's arbitration
