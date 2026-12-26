@@ -89,22 +89,30 @@ const DOMAIN_LABEL_ID = 'create-claim-domain-label';
 /**
  * 领域 as the prototype draws it: nine buttons in one group named 「领域」, the chosen one pressed (`aria-pressed`).
  * They wrap, so a phone shows them on two or three lines instead of one wide row. Form.Item passes `id`, `value`
- * and `onChange`. `autoInsertSpace={false}`: Ant Design would otherwise show 「民 生」 for a two-character label.
+ * and `onChange`, and on a failed check `aria-invalid` and `aria-describedby` (the error text): both go on the group,
+ * so a screen reader hears 「请选择领域」 with it, as it did with the old select. `autoInsertSpace={false}`: Ant Design
+ * would otherwise show 「民 生」 for a two-character label.
  */
 function DomainPicker({
   id,
   value,
   onChange,
+  'aria-invalid': invalid,
+  'aria-describedby': describedBy,
 }: {
   id?: string;
   value?: Domain;
   onChange?: (d: Domain) => void;
+  'aria-invalid'?: boolean | 'true' | 'false';
+  'aria-describedby'?: string;
 }) {
   return (
     <div
       id={id}
       role="group"
       aria-labelledby={DOMAIN_LABEL_ID}
+      aria-invalid={invalid}
+      aria-describedby={describedBy}
       data-testid="domain-picker"
       style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}
     >
@@ -276,7 +284,8 @@ export default function CreateClaimPage() {
   const titleAnswered = debouncedTitle === title && byTitle.data !== undefined;
 
   // The count line under the title (prototype: 「N / 120，至少 5 个字」), in characters as the server counts them.
-  const titleLength = charLength(rawTitle);
+  // Trimmed, as `titleError` and the server count it.
+  const titleLength = charLength(title);
 
   return (
     <Row gutter={[48, 24]}>
@@ -304,7 +313,18 @@ export default function CreateClaimPage() {
                 <span data-testid="title-count">{`${titleLength} / ${TITLE_MAX}，至少 ${TITLE_MIN} 个字`}</span>
               }
             >
-              <Input maxLength={TITLE_MAX} placeholder="用一句话写清要核实的说法" style={{ height: 44 }} />
+              {/* `count` stops typing at 120 characters (code points); a native maxlength counts UTF-16 units and
+                  would stop at 60 emoji. One line: Enter submits the form (the old text area took a line break,
+                  which a title cannot hold anyway). */}
+              <Input
+                count={{
+                  max: TITLE_MAX,
+                  strategy: charLength,
+                  exceedFormatter: (txt, { max }) => firstChars(txt, max),
+                }}
+                placeholder="用一句话写清要核实的说法"
+                style={{ height: 44 }}
+              />
             </Form.Item>
             <Form.Item
               label={<b id={DOMAIN_LABEL_ID}>领域</b>}

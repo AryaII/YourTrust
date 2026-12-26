@@ -84,6 +84,28 @@ describe('FR-CL-2 发起核实 as the prototype Create.dc.html', { timeout: 20_0
     expect(count()).toHaveTextContent('6 / 120，至少 5 个字');
     fireEvent.change(await titleBox(), { target: { value: '喝咖啡😀' } });
     expect(count()).toHaveTextContent('4 / 120，至少 5 个字');
+    // Spaces around the title do not count (the check and the server trim them).
+    fireEvent.change(await titleBox(), { target: { value: '   喝咖啡伤骨  ' } });
+    expect(count()).toHaveTextContent('5 / 120，至少 5 个字');
+  });
+
+  it('typing stops at 120 characters, counted in code points: 125 emoji keep 120, not 60', async () => {
+    createPage();
+    renderApp('/claims/new');
+    const box = await titleBox();
+    fireEvent.change(box, { target: { value: '😀'.repeat(125) } });
+    expect(box).toHaveValue('😀'.repeat(120));
+    expect(screen.getByTestId('title-count')).toHaveTextContent('120 / 120，至少 5 个字');
+  });
+
+  it('four emoji are refused on the page (under 5 characters), as the server would', async () => {
+    const m = createPage();
+    renderApp('/claims/new');
+    fireEvent.change(await titleBox(), { target: { value: '😀😀😀😀' } });
+    fireEvent.click(domainButton('健康'));
+    fireEvent.click(screen.getByRole('button', { name: '发起' }));
+    expect(await screen.findByText('标题需要 5 到 120 个字')).toBeInTheDocument();
+    expect(m.to('POST', '/api/v1/claims')).toHaveLength(0);
   });
 
   it('a title carried over from the search is counted from the start', async () => {
@@ -135,8 +157,17 @@ describe('FR-CL-2 发起核实 as the prototype Create.dc.html', { timeout: 20_0
     renderApp('/claims/new');
     fireEvent.change(await titleBox(), { target: { value: '新的说法标题' } });
     fireEvent.click(screen.getByRole('button', { name: '发起' }));
-    expect(await screen.findByText('请选择领域')).toBeInTheDocument();
+    const error = await screen.findByText('请选择领域');
     expect(m.to('POST', '/api/v1/claims')).toHaveLength(0);
+    // The group is marked invalid and points at its error, as the old select did.
+    expect(domains()).toHaveAttribute('aria-invalid', 'true');
+    const described = (domains().getAttribute('aria-describedby') ?? '').split(' ');
+    expect(described.map((id) => document.getElementById(id)?.textContent ?? '').join(' ')).toContain(
+      error.textContent!,
+    );
+    // Choosing a domain clears it.
+    fireEvent.click(domainButton('健康'));
+    await waitFor(() => expect(domains()).not.toHaveAttribute('aria-invalid', 'true'));
   });
 
   it('E30 each similar claim shows its domain and state on the right, as 「健康 · 暂定：属实」', async () => {

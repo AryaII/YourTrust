@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { components } from '../api/schema';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
@@ -56,10 +56,16 @@ function claimPage(reviews: Handler | Handler[], extra: Record<string, Handler |
   };
 }
 
-/** The page is drawn (its title is there) and the reviews request has answered. */
+/**
+ * The page is drawn, the reviews request was sent, and its answer has been handled: the component returns null
+ * while the query is pending too, so an assertion of "nothing shown" before this point would prove nothing.
+ */
 async function loaded(m: ReturnType<typeof mockFetch>) {
   await screen.findByRole('heading', { level: 1 });
   await waitFor(() => expect(m.to('GET', `/api/v1/claims/${CLAIM_ID}/reviews`).length).toBeGreaterThan(0));
+  // Let the answer be read and rendered (a few macrotasks; checked by mutation: rendering the heading for an
+  // empty list makes the "nothing" tests fail).
+  await act(() => new Promise((r) => setTimeout(r, 100)));
 }
 
 describe('FR-RV-2 the claim page shows the closed review panels with signed reasons', () => {
