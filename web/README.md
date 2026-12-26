@@ -187,7 +187,8 @@ so the value stays as typed and the field rule refuses it.
   with 「10 到 5000 的整数」 as its description, 「支付方式」 (the mock gateway only), the sentence 「积分只能在平台内使用，
   不能提现，充值后不可退款。」, 「确认支付」, the error under it; right column 「订单摘要」 (「充值 ¥N，获得 M 积分」,
   「支付后余额：B 积分」; only while choosing), 「充值记录」 (a link to `/wallet`: the contract has no list of top-up
-  orders) and the prototype's note. Following an order keeps the frame. Not built (CI-D-009): 支付宝 / 微信支付 /
+  orders) and the prototype's note (its last sentence in E44's words, CI-D-009 (7)). Following an order keeps the frame and
+  does not read the wallet. Not built (CI-D-009): 支付宝 / 微信支付 /
   银行卡, the tick box before paying, a list of top-ups; the labels 「N 元」「其他金额」「确认支付」 stay, so
   `wallet.test.tsx` passes unchanged.
 - `/bounties`, 悬赏广场 (guests too), laid out as the prototype `Plaza.dc.html`: 「待接单」 by default (PRD 13.4),

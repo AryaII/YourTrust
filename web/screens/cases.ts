@@ -653,7 +653,6 @@ const web: ScreenCase[] = [
     path: `/wallet/topup?order=${ORDER_ID}`,
     signedIn: true,
     routes: {
-      'GET /api/v1/wallet': { body: WALLET },
       [`GET /api/v1/topup/${ORDER_ID}`]: { body: topupOrder({ expires_at: '2026-12-24T02:30:00Z' }) },
     },
     ready: '等待支付结果',

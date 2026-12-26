@@ -135,9 +135,9 @@ function OrderStatus({ orderId, onNew }: { orderId: string; onNew: () => void })
 
 /** PRD §2: points come only from top-ups and cannot be withdrawn or refunded. The prototype's tick box says this (CI-D-009 (3)). */
 export const TOPUP_TERMS = '积分只能在平台内使用，不能提现，充值后不可退款。';
-/** The prototype's yellow note: E43 credits an order once, E44 closes an unpaid one. */
+/** The prototype's yellow note, with its last sentence in the contract's words: E44 closes an order unpaid for 30 minutes, E43 credits once (CI-D-009 (7)). */
 export const TOPUP_NOTE =
-  '积分只能用来发悬赏、打赏、兑换商品。信誉分不能购买。支付失败时订单自动取消，不会重复到账。';
+  '积分只能用来发悬赏、打赏、兑换商品。信誉分不能购买。超过 30 分钟未支付的订单自动关闭，不会重复到账。';
 
 type BoxTone = 'fill' | 'border' | 'warning';
 
@@ -214,6 +214,7 @@ function TopupAside({ summary }: { summary?: ReactNode }) {
 /** The frame of `TopUp.dc.html`: the heading with 「返回个人主页」, then the main column and the right column. */
 function TopupFrame({ main, aside }: { main: ReactNode; aside: ReactNode }) {
   const s = useSession();
+  const { token } = theme.useToken();
   return (
     <Space direction="vertical" size="middle" style={{ width: '100%' }} data-testid="topup-frame">
       <Flex justify="space-between" align="baseline" wrap="wrap" gap="small">
@@ -222,7 +223,7 @@ function TopupFrame({ main, aside }: { main: ReactNode; aside: ReactNode }) {
         </Typography.Title>
         {s.status === 'user' && <Link to={`/users/${s.user.id}`}>返回个人主页</Link>}
       </Flex>
-      <Row gutter={[48, 24]}>
+      <Row gutter={[token.marginXXL, token.marginLG]}>
         <Col xs={24} lg={14} style={{ minWidth: 0 }}>
           {main}
         </Col>
@@ -234,21 +235,24 @@ function TopupFrame({ main, aside }: { main: ReactNode; aside: ReactNode }) {
   );
 }
 
-function useWallet() {
+/** Read only while choosing an amount: following an order shows neither the balance nor the summary. */
+function useWallet(enabled: boolean) {
   return useQuery({
     queryKey: ['wallet'],
     queryFn: () => unwrap(api.GET('/api/v1/wallet')),
+    enabled,
   });
 }
 
 /** 当前可用积分 from `getWallet`; a failed read shows the error with a retry and does not block the form. */
 function Balance({ wallet }: { wallet: ReturnType<typeof useWallet> }) {
+  const { token } = theme.useToken();
   if (wallet.isError) return <QueryError error={wallet.error} onRetry={() => void wallet.refetch()} />;
   return (
     <Space align="baseline">
       <span>当前可用积分</span>
       {wallet.data ? (
-        <Typography.Text strong style={{ fontSize: 26 }} data-testid="topup-available">
+        <Typography.Text strong style={{ fontSize: token.fontSizeHeading3 }} data-testid="topup-available">
           {wallet.data.available}
         </Typography.Text>
       ) : (
@@ -274,7 +278,7 @@ export default function TopupPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(false);
-  const wallet = useWallet();
+  const wallet = useWallet(!orderId);
 
   if (orderId) {
     return (

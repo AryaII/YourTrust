@@ -90,7 +90,7 @@ describe('FR-AC-3 top-up page as the prototype TopUp.dc.html', () => {
   });
 
   it('E42 the summary follows the amount, and shows no figures for an amount out of range', async () => {
-    signedIn();
+    const m = signedIn();
     renderApp('/wallet/topup');
     await topupPage();
     await screen.findByTestId('topup-available');
@@ -107,6 +107,10 @@ describe('FR-AC-3 top-up page as the prototype TopUp.dc.html', () => {
     expect(within(summary).queryByTestId('topup-after')).toBeNull();
     fireEvent.change(input, { target: { value: '9' } });
     await waitFor(() => expect(summary).toHaveTextContent('选择 10 到 5000 元的整数金额后显示'));
+    // E42: nothing is ordered for 9 CNY.
+    expect(confirmButton()).toBeDisabled();
+    fireEvent.click(confirmButton());
+    expect(m.to('POST', '/api/v1/topup')).toHaveLength(0);
     fireEvent.change(input, { target: { value: '2000' } });
     await waitFor(() => expect(summary).toHaveTextContent('充值 ¥2000，获得 20000 积分'));
     expect(within(summary).getByTestId('topup-after')).toHaveTextContent('支付后余额：20520 积分');
@@ -158,8 +162,8 @@ describe('FR-AC-3 top-up page as the prototype TopUp.dc.html', () => {
     inOrder(confirmButton(), error);
   });
 
-  it('following an order keeps the frame: heading, 充值记录 and the note, without the amount summary', async () => {
-    signedIn({ [ORDER]: () => json(200, topupOrder()) });
+  it('following an order keeps the frame: heading, 充值记录 and the note, without the amount summary or a wallet read', async () => {
+    const m = signedIn({ [ORDER]: () => json(200, topupOrder()) });
     renderApp(`/wallet/topup?order=${ORDER_ID}`);
     const pending = await screen.findByTestId('topup-pending');
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('积分充值');
@@ -168,5 +172,7 @@ describe('FR-AC-3 top-up page as the prototype TopUp.dc.html', () => {
     expect(within(aside).getByTestId('topup-note')).toHaveTextContent(TOPUP_NOTE);
     expect(screen.queryByTestId('topup-summary')).toBeNull();
     inOrder(pending, aside);
+    // The balance is not shown here, so it is not read.
+    expect(m.to('GET', '/api/v1/wallet')).toHaveLength(0);
   });
 });
