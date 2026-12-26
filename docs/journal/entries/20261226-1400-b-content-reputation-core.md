@@ -1,0 +1,7 @@
+# 信誉核心：最低 0 与"信誉是事件之和" / Reputation core: floor 0 and "reputation is the sum of events"
+- agent: b-content (a2) · feature: FR-RV-6, FR-RV-7 · type: trade-off, contract gap (CI-B-016)
+- context / 背景: PRD 要求信誉最低 0，同时"用户信誉是事件累加"；如果事件记名义步长（−10），分数被截在 0，两者就不相等。/ The PRD wants a floor of 0 and "reputation is the sum of the events"; recording the nominal step (−10) while the score is cut at 0 breaks the equality.
+- choice / 决定: 事件记录实际生效的变化（分数 1 时 −3 记为 −1，分数 0 时记 0 但仍写一行），所以 `score = Σ delta` 永远成立，去重索引保证同一规则只算一次。代价：事件里看不到名义步长，只能从原因码和当时的参数推回。/ The event records the change that was applied (−3 at score 1 is −1; at 0 it is 0 and the row is still written), so `score = Σ delta` always holds and the dedupe index counts each rule once. Cost: the nominal step is not in the row; it follows from the reason and the parameter at the time.
+- choice 2 / 决定 2: 并发用 `(user, domain)` 行锁、按升序加锁；测试 2 个连接 12 个并发：同一变更只有一个赢家，两用户反序也不死锁。/ Concurrency: row locks on `(user, domain)`, taken in ascending order; test with 2 connections and 12 requests: one winner for the same change, no deadlock with two users in opposite orders.
+- gap / 缺口: `bounty.events` 没有信誉消费者组，事件里也没有接单人；处理函数已做好但未注册，见 CI-B-016。/ No reputation group on `bounty.events` and no taker in the event; the handler is built but not registered, see CI-B-016.
+- result / 结果: 19 个 `TestFR_RV_6_*` / `TestFR_RV_7_*` 测试通过（单元 + 真实 PostgreSQL）。/ 19 `TestFR_RV_6_*` / `TestFR_RV_7_*` tests pass (unit + real PostgreSQL).

@@ -8,9 +8,11 @@ package main
 // Refused unless YT_ENV is exactly "dev" or "ci" (config.Production, fail closed). Running it again reuses the same
 // users (by e-mail), sets new passwords and tops up only what is missing, so it is safe to repeat.
 //
-// The reputation comes from ApplyReputation with the dev-only reason dev_seed (ref_type seed), so the score is
-// still the sum of reputation_events; that reason exists in no config_params row and no rule of §8 uses it. The
-// votes are on closed panels of one folded seed claim per domain, which neither the hot list nor search shows.
+// The reputation comes from account.ApplyDevSeedReputation with the dev-only reason dev_seed (ref_type seed), so the
+// score is still the sum of reputation_events; ApplyReputation refuses that reason, and the function refuses
+// production again. The votes are on closed panels of one folded seed claim per domain, which neither the hot list
+// nor search shows. These rows are fixtures inserted directly: no claim or review event rows and no outbox rows are
+// written (docs/state-machines.md §0 rule 2 is about real transitions; nothing consumes these), CI-B-016 (6).
 
 import (
 	"context"
@@ -39,7 +41,6 @@ const (
 	SeedReviewerCount = 6
 	seedReputation    = 85 // ≥ arbitration.min_reputation (80) ≥ review.min_reputation (60)
 	seedReviews       = 5  // = arbitration.min_reviews
-	seedReason        = "dev_seed"
 	seedDefaultDomain = "technology"
 )
 
@@ -54,6 +55,9 @@ func runSeedReviewers(ctx context.Context, d Deps) error {
 		return fmt.Errorf("%s: refused: YT_ENV must be dev or ci, this is production (got %q)", cmdSeedReviewers, d.Cfg.Env)
 	}
 	domain := seedDefaultDomain
+	if len(os.Args) > 3 {
+		return fmt.Errorf("usage: worker %s [domain]", cmdSeedReviewers)
+	}
 	if len(os.Args) == 3 {
 		domain = os.Args[2]
 	}
@@ -61,7 +65,7 @@ func runSeedReviewers(ctx context.Context, d Deps) error {
 		return fmt.Errorf("usage: worker %s [domain], domain one of %s", cmdSeedReviewers, strings.Join(seedDomains, ", "))
 	}
 	h := account.NewHasher(account.DefaultHashParams, runtime.GOMAXPROCS(0))
-	logins, err := seedReviewers(ctx, d.Pool, h, domain, time.Now())
+	logins, err := seedReviewers(ctx, d.Pool, h, d.Cfg.Production, domain, "", time.Now())
 	if err != nil {
 		return err
 	}
@@ -88,7 +92,9 @@ func seedPassword() (string, error) {
 	return "Rv" + string(b[:12]) + "7" + string(b[12:13]), nil
 }
 
-func seedReviewers(ctx context.Context, pool *pgxpool.Pool, h *account.Hasher, domain string, now time.Time) ([]seedLogin, error) {
+// seedReviewers seeds the users of domain. tag ([A-Za-z0-9]{0,5}) goes into their nicknames and e-mails: "" for the
+// command, a random one in tests, so a test does not leave the command's users behind in a shared database.
+func seedReviewers(ctx context.Context, pool *pgxpool.Pool, h *account.Hasher, production bool, domain, tag string, now time.Time) ([]seedLogin, error) {
 	logins := make([]seedLogin, SeedReviewerCount)
 	hashes := make([]string, SeedReviewerCount)
 	for i := range logins {
@@ -100,8 +106,8 @@ func seedReviewers(ctx context.Context, pool *pgxpool.Pool, h *account.Hasher, d
 			return nil, err
 		}
 		logins[i] = seedLogin{
-			Nickname: fmt.Sprintf("rv_%s_%d", domain, i+1),
-			Email:    fmt.Sprintf("seed.reviewer%d.%s@yourtrust.test", i+1, strings.ReplaceAll(domain, "_", "-")),
+			Nickname: fmt.Sprintf("rv%s_%s_%d", tag, domain, i+1),
+			Email:    fmt.Sprintf("seed%s.reviewer%d.%s@yourtrust.test", strings.ToLower(tag), i+1, strings.ReplaceAll(domain, "_", "-")),
 			Password: pw,
 		}
 	}
@@ -118,7 +124,7 @@ func seedReviewers(ctx context.Context, pool *pgxpool.Pool, h *account.Hasher, d
 			return err
 		}
 		for i := range logins {
-			if err := seedUserReputation(ctx, tx, &logins[i], domain, now); err != nil {
+			if err := seedUserReputation(ctx, tx, &logins[i], production, domain, now); err != nil {
 				return err
 			}
 			if err := seedUserReviews(ctx, tx, &logins[i], claimID, now); err != nil {
@@ -174,23 +180,12 @@ func seedClaim(ctx context.Context, tx pgx.Tx, domain, creatorID string, now tim
 	return id, nil
 }
 
-func seedUserReputation(ctx context.Context, tx pgx.Tx, l *seedLogin, domain string, now time.Time) error {
-	var score int64
-	err := tx.QueryRow(ctx, `SELECT score FROM user_domain_reputation WHERE user_id = $1 AND domain = $2::text`, l.UserID, domain).Scan(&score)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("reputation of %s: %w", l.Email, err)
-	}
-	l.Score = score
-	if score >= seedReputation {
-		return nil
-	}
-	out, err := account.ApplyReputation(ctx, tx, account.Steps{seedReason: seedReputation - score}, now, []account.ReputationChange{{
-		UserID: l.UserID, Domain: domain, Reason: seedReason, RefType: "seed", RefID: ids.NewULID(),
-	}})
+func seedUserReputation(ctx context.Context, tx pgx.Tx, l *seedLogin, production bool, domain string, now time.Time) error {
+	out, err := account.ApplyDevSeedReputation(ctx, tx, production, now, l.UserID, domain, seedReputation)
 	if err != nil {
 		return fmt.Errorf("reputation of %s: %w", l.Email, err)
 	}
-	l.Score = out[0].Score
+	l.Score = out.Score
 	return nil
 }
 

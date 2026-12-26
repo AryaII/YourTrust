@@ -131,7 +131,9 @@ type AppliedReputation struct {
 	Score   int64 // the user's score in the domain after this change
 }
 
-// ErrUnknownReputationReason is returned by ApplyReputation for a reason that steps has no value for.
+// ErrUnknownReputationReason is returned by ApplyReputation for a reason that is not one of StepReasons (§8) or
+// that steps has no value for. A Steps map built by hand cannot add a reason, and a step outside ±MaxReputationStep is
+// refused too, so callers can only apply the §8 rules.
 var ErrUnknownReputationReason = errors.New("unknown reputation reason")
 
 // ApplyReputation applies changes on the caller's transaction tx, which also holds the business change that

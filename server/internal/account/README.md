@@ -84,7 +84,8 @@ Then duplicates are removed (the first keeps its
   identified by `(user, domain, reason, ref_type, ref_id, verdict_seq)` (`uq_reputation_events_dedupe`): applying it
   again writes nothing and returns `Applied=false` with the current score, so a redelivered event or a resumed
   recompute counts once; a new `verdict_seq` (§3 C6) is a new event, and old events are never edited (the table is
-  append-only by trigger). An unknown reason, domain or id is an error and nothing is written. No endpoint writes
+  append-only by trigger). An unknown reason, domain or id is an error and nothing is written; only the twelve §8 reasons pass, even when a
+  caller builds its own `Steps`, and no step may exceed ±`MaxReputationStep` (1000). No endpoint writes
   reputation: nothing buys, transfers or exchanges it (`TestFR_RV_6_*` walks the API and the sources).
 - **`bounty_accepted`** (`bounty_reputation.go`): `BountyAcceptedHandler` gives the taker +5 when
   `bounty.status_changed` goes to `completed` with `reason` `accepted`, `auto_accepted` (B10) or `arbitrated` (B14),
@@ -92,8 +93,9 @@ Then duplicates are removed (the first keeps its
   yet**: there is no consumer group in `events/topics.yaml` and no way to read the taker (CI-B-016 (1)(2)).
 - **`make seed-reviewers [DOMAIN=technology]`** (`cmd/worker/seed_reviewers.go`, development only, refused unless
   `YT_ENV` is `dev` or `ci`): 6 users `rv_<domain>_<n>` / `seed.reviewer<n>.<domain>@yourtrust.test` with both
-  switches on, reputation 85 in the domain (reason `dev_seed` through `ApplyReputation`, CI-B-016 (6)) and 5 votes on
-  closed panels of one folded seed claim; prints their logins. Repeatable: same users, new passwords, only what is
+  switches on, reputation 85 in the domain (reason `dev_seed` through `ApplyDevSeedReputation`, which is not in
+  `api.go` and refuses production; `ApplyReputation` refuses that reason, CI-B-016 (6)) and 5 votes on closed panels
+  of one folded seed claim, inserted as fixtures without event or outbox rows; prints their logins. Repeatable: same users, new passwords, only what is
   missing is added.
 
 ## Not here yet

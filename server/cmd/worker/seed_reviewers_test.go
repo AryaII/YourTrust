@@ -28,6 +28,15 @@ func TestFR_RV_6_SeedReviewers_UnknownDomain(t *testing.T) {
 	assert.Contains(t, err.Error(), "usage")
 }
 
+func TestFR_RV_6_SeedReviewers_ExtraArgumentsRefused(t *testing.T) {
+	old := os.Args
+	t.Cleanup(func() { os.Args = old })
+	os.Args = []string{"worker", cmdSeedReviewers, "health", "finance"}
+	err := runSeedReviewers(context.Background(), Deps{Cfg: config.Config{Env: "dev"}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "usage")
+}
+
 func TestFR_RV_6_SeedReviewers_PasswordIsValid(t *testing.T) {
 	seen := map[string]bool{}
 	for i := 0; i < 50; i++ {

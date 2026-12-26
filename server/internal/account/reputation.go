@@ -4,10 +4,13 @@ package account
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/AryaII/yourtrust/server/internal/account/accountdb"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
@@ -33,7 +36,51 @@ type reputationQueries interface {
 	SetReputationScore(ctx context.Context, arg accountdb.SetReputationScoreParams) error
 }
 
-func checkChange(steps Steps, c ReputationChange) error {
+// DevSeedReason is the reason of ApplyDevSeedReputation (make seed-reviewers, CI-B-016 (6)). It is no rule of §8 and
+// ApplyReputation refuses it.
+const DevSeedReason = "dev_seed"
+
+// ErrDevSeedInProduction is returned by ApplyDevSeedReputation when the process runs in production.
+var ErrDevSeedInProduction = errors.New("dev_seed reputation refused in production")
+
+// stepReasonSet is StepReasons as a set: the only reasons ApplyReputation accepts, whatever the caller's Steps hold.
+var stepReasonSet = func() map[string]bool {
+	m := map[string]bool{}
+	for _, r := range StepReasons() {
+		m[r] = true
+	}
+	return m
+}()
+
+// ApplyDevSeedReputation raises userID's score in domain to target with one dev_seed event (nothing when it is
+// already there), on tx. Development only: production is config.Config.Production of the caller, and true refuses.
+// It is not in api.go, so no module can call it; only cmd/worker's seed-reviewers does.
+func ApplyDevSeedReputation(ctx context.Context, tx pgx.Tx, production bool, now time.Time, userID, domain string, target int64) (AppliedReputation, error) {
+	if production {
+		return AppliedReputation{}, ErrDevSeedInProduction
+	}
+	q := accountdb.New(tx)
+	if err := q.EnsureReputationRow(ctx, accountdb.EnsureReputationRowParams{ID: ids.NewULID(), UserID: userID, Domain: domain, Now: now}); err != nil {
+		return AppliedReputation{}, fmt.Errorf("reputation row of %s: %w", userID, err)
+	}
+	s, err := q.LockReputation(ctx, accountdb.LockReputationParams{UserID: userID, Domain: domain})
+	if err != nil {
+		return AppliedReputation{}, fmt.Errorf("reputation of %s: %w", userID, err)
+	}
+	cur := int64(s)
+	if cur >= target {
+		return AppliedReputation{ReputationChange: ReputationChange{UserID: userID, Domain: domain, Reason: DevSeedReason}, Score: cur}, nil
+	}
+	out, err := applyReputationAllowing(ctx, q, Steps{DevSeedReason: target - cur}, now, []ReputationChange{{
+		UserID: userID, Domain: domain, Reason: DevSeedReason, RefType: "seed", RefID: ids.NewULID(),
+	}}, map[string]bool{DevSeedReason: true})
+	if err != nil {
+		return AppliedReputation{}, err
+	}
+	return out[0], nil
+}
+
+func checkChange(steps Steps, allowed map[string]bool, c ReputationChange) error {
 	switch {
 	case !ids.ValidULID(c.UserID):
 		return fmt.Errorf("reputation change: user id %q is not a ULID", c.UserID)
@@ -46,20 +93,29 @@ func checkChange(steps Steps, c ReputationChange) error {
 	case c.VerdictSeq != nil && *c.VerdictSeq < 1:
 		return fmt.Errorf("reputation change: verdict_seq %d < 1", *c.VerdictSeq)
 	}
-	if _, ok := steps[c.Reason]; !ok {
+	step, ok := steps[c.Reason]
+	if !ok || !allowed[c.Reason] {
 		return fmt.Errorf("%w: %q", ErrUnknownReputationReason, c.Reason)
+	}
+	if step < -MaxReputationStep || step > MaxReputationStep {
+		return fmt.Errorf("reputation change: step %d of %s is outside ±%d", step, c.Reason, MaxReputationStep)
 	}
 	return nil
 }
 
+// applyReputation accepts only the reasons of §8 (stepReasonSet), whatever else the caller's steps contain.
 func applyReputation(ctx context.Context, q reputationQueries, steps Steps, now time.Time, changes []ReputationChange) ([]AppliedReputation, error) {
+	return applyReputationAllowing(ctx, q, steps, now, changes, stepReasonSet)
+}
+
+func applyReputationAllowing(ctx context.Context, q reputationQueries, steps Steps, now time.Time, changes []ReputationChange, allowed map[string]bool) ([]AppliedReputation, error) {
 	if len(changes) == 0 {
 		return nil, nil
 	}
 	keys := make([]repKey, 0, len(changes))
 	seen := make(map[repKey]bool, len(changes))
 	for _, c := range changes {
-		if err := checkChange(steps, c); err != nil {
+		if err := checkChange(steps, allowed, c); err != nil {
 			return nil, err
 		}
 		k := repKey{c.UserID, c.Domain}

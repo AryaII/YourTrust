@@ -192,6 +192,32 @@ func TestFR_RV_6_Apply_RefusesWhatNoRuleNames(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrUnknownReputationReason))
 }
 
+// TestFR_RV_6_Apply_HandBuiltStepsCannotAddARule: a caller that builds its own Steps can neither add a reason (a
+// "purchase", the dev-only dev_seed) nor apply a step outside ±MaxReputationStep; only the §8 reasons pass.
+func TestFR_RV_6_Apply_HandBuiltStepsCannotAddARule(t *testing.T) {
+	u, ref := ids.NewULID(), ids.NewULID()
+	for name, tc := range map[string]struct {
+		steps  Steps
+		reason string
+	}{
+		"purchase in the caller's steps":   {Steps{"purchase": 50}, "purchase"},
+		"dev_seed through ApplyReputation": {Steps{DevSeedReason: 85}, DevSeedReason},
+		"a §8 reason with a huge step":     {Steps{ReasonReviewAgreed: MaxReputationStep + 1}, ReasonReviewAgreed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := newFakeRepQ()
+			_, err := applyReputation(context.Background(), q, tc.steps, time.Now(), []ReputationChange{{
+				UserID: u, Domain: "health", Reason: tc.reason, RefType: "shop_order", RefID: ref}})
+			require.Error(t, err)
+			assert.Empty(t, q.events)
+		})
+	}
+	// A §8 reason with a step the owner configured differently still works (FR-AD-7).
+	_, err := applyReputation(context.Background(), newFakeRepQ(), Steps{ReasonReviewAgreed: 4}, time.Now(), []ReputationChange{{
+		UserID: u, Domain: "health", Reason: ReasonReviewAgreed, RefType: "review_vote", RefID: ref}})
+	require.NoError(t, err)
+}
+
 func TestFR_RV_7_BountyAcceptedHandler_SkipsWhatIsNotAnAcceptance(t *testing.T) {
 	h := &BountyAcceptedHandler{} // no DB: every case below must return before the transaction
 	bid := ids.NewULID()
