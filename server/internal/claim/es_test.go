@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	"github.com/AryaII/yourtrust/server/internal/platform/kafka"
 )
 
 // TestNfrEs_BreakerSkipsPrimaryDuringCooldown: after ES failed once, searches go straight to PostgreSQL until the
@@ -193,6 +194,32 @@ func TestNfrEs_E36_ESErrorFallsBack(t *testing.T) {
 	r, err = f.Search(context.Background(), SearchQuery{Q: "疫苗 不孕", Page: 1, PageSize: 20})
 	require.NoError(t, err)
 	require.EqualValues(t, 2, r.Total)
+}
+
+// TestNfrEs_ESErrorHTTPStatusIsInfrastructure: an ES answer of 502, 503 or 504 is an infrastructure error for a
+// consumer (events/README.md rule 3: retried without counting towards the dead letter); any other status counts
+// (CI-B-016, from a1's journal of #147). Checked on the error the index write really returns, wrapped as the indexer
+// wraps it, and on a per-document bulk failure.
+func TestNfrEs_ESErrorHTTPStatusIsInfrastructure(t *testing.T) {
+	for status, want := range map[int]bool{502: true, 503: true, 504: true, 500: false, 400: false, 404: false,
+		409: false, 429: false} {
+		err := fmt.Errorf("es-indexer-claims: %w", &ESError{Status: status})
+		_, infra := kafka.Infrastructure(err)
+		require.Equal(t, want, infra, status)
+	}
+
+	es, _ := fakeES(t, http.StatusServiceUnavailable, `{"error":{"type":"cluster_block_exception","reason":"x"},"status":503}`)
+	_, err := ESIndex{ES: es, Alias: "yt_claims"}.Index(context.Background(), []IndexDoc{{ID: "01JDOC0000000000000000000A", Version: 1}})
+	require.Error(t, err)
+	dep, infra := kafka.Infrastructure(fmt.Errorf("es-indexer-claims: %w", err))
+	require.True(t, infra, "a 503 answer of ES is infrastructure: %v", err)
+	require.Equal(t, "http (503)", dep)
+
+	es, _ = fakeES(t, http.StatusBadRequest, `{"error":{"type":"mapper_parsing_exception","reason":"x"},"status":400}`)
+	_, err = ESIndex{ES: es, Alias: "yt_claims"}.Index(context.Background(), []IndexDoc{{ID: "01JDOC0000000000000000000A", Version: 1}})
+	require.Error(t, err)
+	_, infra = kafka.Infrastructure(err)
+	require.False(t, infra, "a 400 counts (and the indexer makes it permanent)")
 }
 
 // TestNfrEs_SearchTimeout: an ES that hangs is cut off by the search timeout.
