@@ -43,7 +43,26 @@ const ALL = 'all';
 
 export const TAKEN_TEXT = '已接单，请在截止前提交证据';
 export const AI_ONLY_TEXT = '这条悬赏由 UTrust AI 接单，真人不能接';
-export const FILTER_EMPTY_TEXT = '没有符合条件的悬赏。换一个状态或领域试试。';
+export const FILTER_EMPTY_TEXT = '没有符合条件的悬赏。换一个状态、领域或核实方式试试。';
+
+type Mode = BountySummary['mode'];
+/** 核实方式 (CI-C-011 (1)): `?mode=` sends `mode`; 不限 sends nothing. */
+const MODE_LABEL: Record<Mode, string> = { human: '真人核实', ai: 'UTrust AI' };
+type Sort = 'reward_desc' | 'deadline_asc';
+/**
+ * 排序 (CI-C-011 (2)): one button that steps through the orders. The page opens in the server's default order
+ * (newest first) and sends no `sort`; `?sort=` holds the other two.
+ */
+const SORT_LABEL: Record<'newest' | Sort, string> = {
+  newest: '最新发布',
+  reward_desc: '赏金从高到低',
+  deadline_asc: '截止时间最近',
+};
+const NEXT_SORT: Record<'newest' | Sort, Sort | undefined> = {
+  newest: 'reward_desc',
+  reward_desc: 'deadline_asc',
+  deadline_asc: undefined,
+};
 
 /** Own keys only: `?status=toString` must not pass through the prototype chain. */
 const own = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
@@ -52,6 +71,12 @@ function isStatus(s: string | null): s is BountyStatus {
 }
 function isDomain(s: string | null): s is Domain {
   return s !== null && own(DOMAIN_LABEL, s);
+}
+function isMode(s: string | null): s is Mode {
+  return s !== null && own(MODE_LABEL, s);
+}
+function isSort(s: string | null): s is Sort {
+  return s === 'reward_desc' || s === 'deadline_asc';
 }
 
 /** The answer to a click on one row: shown under the row, or above the list once the row has left it. */
@@ -82,7 +107,7 @@ function NoteText({ note }: { note: Note }) {
  * - 待接单 and 真人核实: 「接单」 (FR-BT-3), after a confirm, through `takeBounty`. The server decides: it answers
  *   E49 to E51, E59, E60, `TAKER_EXCLUDED`, `CANNOT_TAKE_OWN_BOUNTY` with its message, shown under the row; the
  *   row has no `allowed_actions`, so nothing is guessed in the client (CI-A-012 (2)). A guest gets the login
- *   prompt and nothing is sent. An answer that arrives after a sign-out or an account switch is dropped.
+ *   prompt (trigger `bounty_take`, CI-C-011 (6)) and nothing is sent. An answer that arrives after a sign-out or an account switch is dropped.
  * - 待接单 and UTrust AI: 「AI 自动处理」, which says that a person cannot take it (E60) without a request.
  * - otherwise 「查看详情」; after this user took it, 「去提交证据」.
  * Opening a bounty asks a guest to log in (the detail route is login only, trigger `bounty_detail`).
@@ -138,7 +163,7 @@ function HallRow({
           </Button>
         </Popconfirm>
       ) : (
-        <Button type="primary" style={outline} onClick={() => guard('other', () => {})}>
+        <Button type="primary" style={outline} onClick={() => guard('bounty_take', () => {})}>
           接单
         </Button>
       );
@@ -270,13 +295,13 @@ function RulesBox() {
 /**
  * Route `/bounties`, 悬赏广场 (FR-BT-1 hall, readable by guests: FR-AC-8), laid out as the prototype
  * `Plaza.dc.html`. By default only 「待接单」 (spec 13.4), in the server's order (newest first), 20 per page;
- * state chips 全部 / 待接单 / 进行中 / 待验收 / 已完成, a 「其他状态」 picker for the rest, and the domain. Filters
- * and page live in the address (`?status=`, `?domain=`, `?page=`). No bounty at all → 「暂无悬赏」 and the publish
- * entry; none under a filter → 「没有符合条件的悬赏……」. A guest's publish click opens the login prompt (trigger
- * `bounty`).
+ * state chips 全部 / 待接单 / 进行中 / 待验收 / 已完成, a 「其他状态」 picker for the rest, the domain, the
+ * 核实方式 chips 不限 / 真人核实 / UTrust AI (`mode`) and the 排序 button (`sort`, CI-C-011 (1)(2)). Filters, order
+ * and page live in the address (`?status=`, `?domain=`, `?mode=`, `?sort=`, `?page=`); every change goes back to
+ * page 1. No bounty at all → 「暂无悬赏」 and the publish entry; none under a filter → 「没有符合条件的悬赏……」
+ * (the order is not a filter). A guest's publish click opens the login prompt (trigger `bounty`).
  *
- * Not built, since the contract lacks them (CI-C-011): the 核实方式 filter, the sort switch, and the poster's
- * service rating.
+ * Not shown until FR-BT-8 (CI-C-011 (3)): the poster's service rating.
  */
 export default function BountyHallPage() {
   const [params, setParams] = useSearchParams();
@@ -289,10 +314,12 @@ export default function BountyHallPage() {
   const status: BountyStatus | undefined =
     rawStatus === ALL ? undefined : isStatus(rawStatus) ? rawStatus : 'open';
   const domain = isDomain(params.get('domain')) ? (params.get('domain') as Domain) : undefined;
+  const mode = isMode(params.get('mode')) ? (params.get('mode') as Mode) : undefined;
+  const sort = isSort(params.get('sort')) ? (params.get('sort') as Sort) : undefined;
   const page = pageParam(params.get('page'));
-  const view = `${status ?? ALL}|${domain ?? ''}|${page}`;
+  const view = `${status ?? ALL}|${domain ?? ''}|${mode ?? ''}|${sort ?? ''}|${page}`;
 
-  // Notes belong to one user and one view (state, domain, page): a sign-out, an account switch, another filter or
+  // Notes belong to one user and one view (state, domain, mode, order, page): a sign-out, an account switch, another filter or
   // another page clears them, so an old answer never hangs over a different list.
   const [notes, setNotes] = useState<{ owner: string | null; view: string; byId: Record<string, Note> }>({
     owner,
@@ -309,7 +336,7 @@ export default function BountyHallPage() {
     });
 
   const q = useQuery({
-    queryKey: ['bounties', 'hall', status ?? ALL, domain ?? '', page],
+    queryKey: ['bounties', 'hall', status ?? ALL, domain ?? '', mode ?? '', sort ?? '', page],
     queryFn: () =>
       unwrap(
         api.GET('/api/v1/bounties', {
@@ -317,6 +344,8 @@ export default function BountyHallPage() {
             query: {
               ...(status ? { status } : {}),
               ...(domain ? { domain } : {}),
+              ...(mode ? { mode } : {}),
+              ...(sort ? { sort } : {}),
               page,
               page_size: PAGE_SIZE,
             },
@@ -325,7 +354,13 @@ export default function BountyHallPage() {
       ),
   });
 
-  const update = (next: { status?: string; domain?: string; page?: number }) => {
+  const update = (next: {
+    status?: string;
+    domain?: string;
+    mode?: string;
+    sort?: string;
+    page?: number;
+  }) => {
     const p = new URLSearchParams(params);
     for (const [k, v] of Object.entries(next)) {
       if (v === undefined || v === '' || (k === 'page' && v === 1) || (k === 'status' && v === 'open'))
@@ -345,6 +380,16 @@ export default function BountyHallPage() {
       onClick={() => update({ status: value })}
     >
       {label}
+    </Button>
+  );
+  const modeChip = (value: Mode | undefined, text: string) => (
+    <Button
+      key={value ?? ''}
+      type={mode === value ? 'primary' : 'default'}
+      aria-pressed={mode === value}
+      onClick={() => update({ mode: value ?? '' })}
+    >
+      {text}
     </Button>
   );
   const label = (text: string) => <span style={{ width: 72, flex: 'none', fontWeight: 700 }}>{text}</span>;
@@ -375,7 +420,7 @@ export default function BountyHallPage() {
       />
     ));
     if (q.data.items.length === 0 && page === 1) {
-      const unfiltered = !domain && (status === undefined || status === 'open');
+      const unfiltered = !domain && !mode && (status === undefined || status === 'open');
       list = (
         <>
           {banner}
@@ -439,6 +484,18 @@ export default function BountyHallPage() {
           onChange={(v: string) => update({ status: v })}
           options={HALL_OTHER_STATUSES.map((s) => ({ value: s, label: BOUNTY_STATUS_LABEL[s] }))}
         />
+      </div>
+      <div
+        style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}
+        data-testid="mode-chips"
+      >
+        {label('核实方式')}
+        {modeChip(undefined, '不限')}
+        {(Object.keys(MODE_LABEL) as Mode[]).map((m) => modeChip(m, MODE_LABEL[m]))}
+        <span style={{ flex: 1 }} />
+        <Button data-testid="sort-button" onClick={() => update({ sort: NEXT_SORT[sort ?? 'newest'] ?? '' })}>
+          排序：{SORT_LABEL[sort ?? 'newest']}
+        </Button>
       </div>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
         {label('领域')}
