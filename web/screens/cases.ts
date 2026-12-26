@@ -117,6 +117,8 @@ const claimRoutes = (d: ReturnType<typeof detail>): Routes => ({
   [`GET /api/v1/claims/${CLAIM_ID}`]: { body: d },
   [`GET /api/v1/claims/${CLAIM_ID}/evidences`]: { body: EVIDENCES },
   [`GET /api/v1/claims/${CLAIM_ID}/comments`]: { body: COMMENTS },
+  // No closed review panel unless a case says otherwise (FR-RV-2): the 评审记录 section is not drawn.
+  [`GET /api/v1/claims/${CLAIM_ID}/reviews`]: { body: { items: [] } },
   [`GET /api/v1/claims/${CLAIM_ID}/ai-summary`]: {
     body: {
       claim_id: CLAIM_ID,
@@ -191,6 +193,63 @@ const HALL_OPEN = bounty(1, {
 });
 
 /** A signed-in reader who voted, with one bounty on the claim (the prototype's 悬赏核实 box). */
+/** Two closed review panels (FR-RV-2): round 2 reached 不实 2:1, round 1 reached nothing (C3). */
+const reviewer = (n: number, nickname: string) => ({ id: `01HZ8K3M5Q7R9T1V3X5Z7B9R0${n}`, nickname });
+const REVIEW_PANELS: components['schemas']['ClaimReviewPanel'][] = [
+  {
+    panel_id: '01HZ8K3M5Q7R9T1V3X5Z7B9P02',
+    round: 2,
+    result: 'refuted',
+    closed_at: '2026-12-23T11:00:00Z',
+    votes: [
+      {
+        reviewer: reviewer(1, '评审员阿青'),
+        decision: 'refuted',
+        reason: '荟萃分析显示钙摄入充足时咖啡与骨折风险没有显著关联 [2]；队列研究只说明相关。',
+        voted_at: '2026-12-23T09:10:00Z',
+      },
+      {
+        reviewer: reviewer(2, '评审员老周'),
+        decision: 'refuted',
+        reason: '“导致”需要因果证据，现有两条证据都只到相关这一步。',
+        voted_at: '2026-12-23T10:20:00Z',
+      },
+      {
+        reviewer: reviewer(4, '评审员大海'),
+        decision: 'supported',
+        reason: '队列研究样本量大，每天 4 杯以上的人群骨密度确实偏低。',
+        voted_at: '2026-12-23T10:55:00Z',
+      },
+    ],
+  },
+  {
+    panel_id: '01HZ8K3M5Q7R9T1V3X5Z7B9P01',
+    round: 1,
+    result: null,
+    closed_at: '2026-12-22T08:00:00Z',
+    votes: [
+      {
+        reviewer: reviewer(1, '评审员阿青'),
+        decision: 'supported',
+        reason: '当时只有一项队列研究，方向支持这个说法。',
+        voted_at: '2026-12-21T12:00:00Z',
+      },
+      {
+        reviewer: reviewer(2, '评审员老周'),
+        decision: 'refuted',
+        reason: '研究对象是绝经后女性，不能推到所有人。',
+        voted_at: '2026-12-21T15:30:00Z',
+      },
+      {
+        reviewer: reviewer(3, '评审员小林'),
+        decision: 'insufficient',
+        reason: '两条证据都不是一手来源，等原始论文。',
+        voted_at: '2026-12-22T07:40:00Z',
+      },
+    ],
+  },
+];
+
 const VOTED_DETAIL = detail({
   stats: STATS,
   my_votes: { like: true, dislike: false, credibility: 'partly_credible' },
@@ -318,6 +377,29 @@ const web: ScreenCase[] = [
     ready: '营养师小李',
   },
   {
+    // FR-RV-2: a guest reads a provisional claim with two closed panels, newest round first.
+    file: 'web-claim-reviews',
+    app: 'web',
+    path: `/claims/${CLAIM_ID}`,
+    routes: {
+      ...claimRoutes(
+        detail({
+          claim: claim(1, {
+            id: CLAIM_ID,
+            title: '喝咖啡会导致骨质疏松',
+            evidence_count: 2,
+            comment_count: 1,
+            verdict_state: 'provisional',
+            verdict: 'refuted',
+          }),
+        }),
+      ),
+      [`GET /api/v1/claims/${CLAIM_ID}/reviews`]: { body: { items: REVIEW_PANELS } },
+    },
+    ready: '第 2 轮评审 · 结果：不实',
+    afterReady: '营养师小李',
+  },
+  {
     file: 'web-claim-not-voted',
     app: 'web',
     path: `/claims/${CLAIM_ID}`,
@@ -428,7 +510,34 @@ const web: ScreenCase[] = [
       'GET /api/v1/claims': { body: page([]) },
       'POST /api/v1/claims/lookup': { body: noneLookup() },
     },
-    ready: '网址（可选）',
+    ready: '发起之后',
+  },
+  {
+    // E30: the title is typed, the keyword search finds two claims, the button reads 仍然发起.
+    file: 'web-claim-new-similar',
+    app: 'web',
+    path: '/claims/new',
+    signedIn: true,
+    routes: {
+      'GET /api/v1/claims': {
+        body: page([
+          claim(1, {
+            title: '本市本周末全城停水 48 小时',
+            domain: 'livelihood',
+            verdict_state: 'provisional',
+            verdict: 'refuted',
+          }),
+          claim(2, { title: '东区两个片区周六停水 8 小时', domain: 'livelihood' }),
+        ]),
+      },
+      'POST /api/v1/claims/lookup': { body: noneLookup() },
+    },
+    ready: '发起之后',
+    act: async (p) => {
+      await p.getByRole('textbox', { name: '说法标题' }).fill('本市本周末停水 48 小时');
+      await p.getByRole('group', { name: '领域' }).getByRole('button', { name: '民生' }).click();
+    },
+    afterReady: '已有相似说法，先看看',
   },
   {
     file: 'web-bounties',

@@ -412,8 +412,9 @@ describe('FR-CL-2 create a claim', { timeout: 20_000 }, () => {
 
   async function fill(title: string, domain = '健康', url?: string) {
     fireEvent.change(await screen.findByRole('textbox', { name: '说法标题' }), { target: { value: title } });
-    fireEvent.mouseDown(screen.getByRole('combobox', { name: '领域' }));
-    fireEvent.click(await screen.findByTitle(domain));
+    fireEvent.click(
+      within(screen.getByRole('group', { name: '领域' })).getByRole('button', { name: domain }),
+    );
     if (url !== undefined)
       fireEvent.change(screen.getByRole('textbox', { name: '网址（可选）' }), { target: { value: url } });
   }
