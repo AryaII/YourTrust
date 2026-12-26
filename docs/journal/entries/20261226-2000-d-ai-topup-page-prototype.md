@@ -1,0 +1,10 @@
+# 充值页按原型重排，现有测试锁住了文字 / Top-up laid out as the prototype; the existing tests pin the words
+- agent: d-ai
+- feature: FR-AC-3 的页面（集成发现 5，页面 PR 3）/ page of FR-AC-3 (integration finding 5, page PR 3)
+- type: trade-off
+- context: 中文：把 `/wallet/topup` 改成 `TopUp.dc.html` 的两栏：左边余额、金额、支付方式、须知、确认支付；右边订单摘要、充值记录、提示框；行为不变。English: re-laid `/wallet/topup` as the two columns of `TopUp.dc.html`: balance, amount, method, terms and 确认支付 on the left; 订单摘要, 充值记录 and the note on the right; behaviour unchanged.
+- problem / decision: 中文：原型的「¥10」「自定义」「确认支付 ¥100」和勾选框都会让 `wallet.test.tsx` 失败，而页面 PR 的规则是现有测试不改也要通过；所以保留原有文字、须知不做成勾选框，全部写进 CI-D-009 让负责人选。充值记录没有列表接口，只放钱包流水的链接，不翻遍流水去筛。English: the prototype's 「¥10」, 「自定义」, 「确认支付 ¥100」 and the tick box would each break `wallet.test.tsx`, and a page PR must keep the existing tests passing unchanged; so the old words stay and the terms are a sentence, not a box, all listed in CI-D-009 for the owner. There is no list of top-ups, so 充值记录 links to the wallet's entries instead of paging the whole ledger to filter it.
+- how found: 中文：逐项对照原型的 `renderVals()`、`api/openapi.yaml` 和现有测试的查找文字。English: item by item against the prototype's `renderVals()`, `api/openapi.yaml` and the lookups of the existing tests.
+- fix / choice: 中文：Ant Design 的 `Radio.Group` 不输出 `role`，`aria-labelledby` 加在它上面读屏读不到组名；改为外面包一个带名字的 `radiogroup`。余额读取 5xx 时查询会自动重试一次，测试要给两次 500。English: Ant Design's `Radio.Group` renders no `role`, so `aria-labelledby` on it named nothing; a labelled `radiogroup` wrapper fixes it. A 5xx wallet read is retried once by the query client, so the test answers 500 twice.
+- result: 中文：`wallet.test.tsx` 13 个不改即通过；新增 `topupPrototype.test.tsx` 7 个；`web` 524 个测试、lint、typecheck 通过。English: the 13 tests of `wallet.test.tsx` pass unchanged; 7 new in `topupPrototype.test.tsx`; all 524 `web` tests, lint and typecheck pass.
+- follow-up: 中文：CI-D-009；截图用例 `web-topup-other`、`web-topup-pending` 由负责人在合并后运行。English: CI-D-009; the owner runs the new screenshot cases `web-topup-other` and `web-topup-pending` after the merge.
