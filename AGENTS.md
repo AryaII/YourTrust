@@ -35,9 +35,9 @@ yourself**: write the problem to `docs/contract-issues.md` and carry on with som
 2. **Stay in your directory** (§3). Out-of-scope commits are sent back.
 3. **One agent = one full clone folder + one branch**, inside its own sandbox container (§10): `agent/a-ledger`, `agent/b-content`, `agent/c-frontend`, `agent/d-ai`. Not a git worktree: a worktree points back to files outside its folder. One feature per commit series; commit messages say what and why.
 4. **Merge order**: contracts → A → B → D → C. Backend before frontend. CI green + review pass before merge.
-   Merge policy (owner): squash-merge only, so one feature is one commit on `main`; merge only when CI is green and every review finding is fixed or answered in the PR; delete the agent branch after the merge; the next feature starts from the latest `main`.
+   Merge policy (owner): squash-merge only, so one batch (one to three features, see `/next-feature`) is one commit on `main` and its message names every feature; merge only when CI is green and every review finding is fixed or answered in the PR; delete the agent branch after the merge; the next feature starts from the latest `main`.
 5. **Definition of done** (§6) is checked per feature, not per day.
-6. **Boot routine** (§1) every session; one feature at a time.
+6. **Boot routine** (§1) every session; one feature at a time **inside a batch of up to three** (owner decision 2026-12-27): finish one, with its commit, tests, evidence and journal entry, before you start the next; one pull request per batch.
 7. **No new dependency or middleware** unless approved via `docs/contract-issues.md`.
 8. **Secrets only via environment variables.** Only `.env.example` is committed.
 9. **Follow `docs/conventions.md`** (money, time, errors, ids, logging, naming, paging, idempotency).
