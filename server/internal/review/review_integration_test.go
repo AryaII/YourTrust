@@ -33,6 +33,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
+	"github.com/AryaII/yourtrust/server/internal/platform/params"
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
 	"github.com/AryaII/yourtrust/server/internal/review/reviewdb"
 )
@@ -391,6 +392,10 @@ func (p noCacheParams) Int(ctx context.Context, key string) (int64, error) {
 	var v int64
 	err := p.pool.QueryRow(ctx, `SELECT (value #>> '{}')::bigint FROM config_params WHERE key = $1`, key).Scan(&v)
 	return v, err
+}
+
+func (p noCacheParams) JSON(ctx context.Context, key string, v any) error {
+	return params.New(p.pool, clock.Real{}).JSON(ctx, key, v)
 }
 
 // TestFR_RV_1_ConcurrentOpen_OnePanel_Integration: 12 C1 attempts on one claim at the same instant, on a pool of 2

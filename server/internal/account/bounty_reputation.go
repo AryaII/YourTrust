@@ -3,9 +3,9 @@ package account
 // bounty_reputation.go: the bounty_accepted rule of docs/state-machines.md §8 (+5 to the taker when a bounty is
 // accepted, auto-accepted or won in arbitration), as the handler of a consumer of bounty.events.
 //
-// Not wired yet: events/topics.yaml has no consumer group for it (docs/contract-issues.md CI-B-016), and the
-// bounty.status_changed payload names neither the taker nor the claim, which live in module bounty's tables. When the
-// group exists, cmd/worker runs this handler with a BountyTakers built on bounty/api.go (CI-B-016 (2)).
+// Wired in cmd/worker (reputation_bounty_job.go) as the consumer group reputation-bounty of bounty.events
+// (events/topics.yaml, CI-B-016 (1)). The bounty.status_changed payload names neither the taker nor the claim, so
+// cmd/internal/adapters.BountyTakers reads them with bounty.TakerOf and claim.Directory (CI-B-016 (2), option (a)).
 
 import (
 	"context"
@@ -24,7 +24,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/kafka"
 )
 
-// GroupReputationBounty is the consumer group proposed in CI-B-016 (not in events/topics.yaml yet).
+// GroupReputationBounty is the consumer group of events/topics.yaml (CI-B-016 (1)).
 const GroupReputationBounty = "reputation-bounty"
 
 // RefTypeBounty is reputation_events.ref_type of the bounty_accepted rule; ref_id is the bounty id.

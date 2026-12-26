@@ -103,6 +103,10 @@ type ESError struct {
 
 func (e *ESError) Error() string { return fmt.Sprintf("es: %d %s: %s", e.Status, e.Type, e.Reason) }
 
+// HTTPStatus implements kafka.HTTPStatusError: a 502, 503 or 504 from Elasticsearch is an infrastructure error for a
+// consumer (events/README.md rule 3), retried without counting towards the dead letter; other statuses count.
+func (e *ESError) HTTPStatus() int { return e.Status }
+
 // esErrType returns the ES error type of err ("" when err is not an ESError).
 func esErrType(err error) string {
 	var e *ESError

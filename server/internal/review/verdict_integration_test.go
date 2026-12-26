@@ -17,9 +17,10 @@ import (
 
 // FR-RV-3 (PRD 3.3): 「定论条件：有权威一手来源加至少 2 条独立证据，或评审员意见一致；不满足时保持「尚无定论」」. In the
 // contract (docs/state-machines.md §3, CI-001, CI-002) the evidence half is the entry condition of a review (C1: at
-// least review.min_evidence active evidence items), "authoritative first-hand source" is the reviewers' judgement,
-// and a verdict comes only from two identical non-insufficient votes of a panel (C2). Everything else keeps the
-// claim at no_verdict (C3) or in_review. What "independent" means is open: CI-B-018.
+// least review.min_evidence independent active evidence items: distinct authors and distinct sources, CI-B-018,
+// independent_integration_test.go), "authoritative first-hand source" is the reviewers' judgement, and a verdict
+// comes only from two identical non-insufficient votes of a panel (C2). Everything else keeps the claim at
+// no_verdict (C3) or in_review.
 
 // overrideParams answers some config_params keys itself and the rest from the database, so a test can change a
 // parameter without touching the shared config_params table.
@@ -33,6 +34,10 @@ func (p overrideParams) Int(ctx context.Context, key string) (int64, error) {
 		return v, nil
 	}
 	return p.base.Int(ctx, key)
+}
+
+func (p overrideParams) JSON(ctx context.Context, key string, v any) error {
+	return p.base.JSON(ctx, key, v)
 }
 
 // requireNoVerdict asserts the claim has no verdict: the given state, verdict NULL and no observation deadline.
