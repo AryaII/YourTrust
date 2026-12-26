@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Card, Form, Input, Select, Space, Typography } from 'antd';
+import { Alert, Button, Col, Form, Input, Row, Space, Typography, theme } from 'antd';
 import type { Rule } from 'antd/es/form';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -9,7 +9,15 @@ import { networkError, toUiError } from '../api/errors';
 import { newIdempotencyKey } from '../api/query';
 import { applyFieldErrors } from '../auth/formErrors';
 import { DOMAIN_LABEL, verdictText, type ClaimSummary, type Domain } from '../lib/claimLabels';
-import { firstChars, MAX_KEYWORD_LENGTH, sourceUrlError, titleError, TITLE_MAX } from '../lib/claimRules';
+import {
+  charLength,
+  firstChars,
+  MAX_KEYWORD_LENGTH,
+  sourceUrlError,
+  titleError,
+  TITLE_MAX,
+  TITLE_MIN,
+} from '../lib/claimRules';
 import { checkUrlInput, domainHash } from '../lib/urlInput';
 
 type CreateClaimRequest = components['schemas']['CreateClaimRequest'];
@@ -75,9 +83,89 @@ async function similarByUrl(url: string, host: string): Promise<ClaimSummary[]> 
   }
 }
 
+const DOMAINS = Object.keys(DOMAIN_LABEL) as Domain[];
+const DOMAIN_LABEL_ID = 'create-claim-domain-label';
+
+/**
+ * 领域 as the prototype draws it: nine buttons in one group named 「领域」, the chosen one pressed (`aria-pressed`).
+ * They wrap, so a phone shows them on two or three lines instead of one wide row. Form.Item passes `id`, `value`
+ * and `onChange`. `autoInsertSpace={false}`: Ant Design would otherwise show 「民 生」 for a two-character label.
+ */
+function DomainPicker({
+  id,
+  value,
+  onChange,
+}: {
+  id?: string;
+  value?: Domain;
+  onChange?: (d: Domain) => void;
+}) {
+  return (
+    <div
+      id={id}
+      role="group"
+      aria-labelledby={DOMAIN_LABEL_ID}
+      data-testid="domain-picker"
+      style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}
+    >
+      {DOMAINS.map((d) => {
+        const on = value === d;
+        return (
+          <Button
+            key={d}
+            type={on ? 'primary' : 'default'}
+            aria-pressed={on}
+            autoInsertSpace={false}
+            onClick={() => onChange?.(d)}
+            style={{ height: 44, padding: '0 16px', fontWeight: on ? 700 : 400 }}
+          >
+            {DOMAIN_LABEL[d]}
+          </Button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * 发起之后 and 怎样写标题 (prototype `Create.dc.html`). Line 1 says 「登录用户」 where the prototype says 「任何人」:
+ * every write needs a login (PRD v1.4 访客规则, FR-AC-8). Line 2 is `CreateClaimRequest.source_url` (bind the URL to
+ * the new claim) and the exact match of the side panel's lookup; line 4 is C1 and FR-RV-4.
+ */
+function AfterCreate() {
+  const { token } = theme.useToken();
+  return (
+    <aside
+      data-testid="after-create"
+      style={{
+        background: token.colorFillAlter,
+        borderRadius: 10,
+        padding: 20,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 12,
+      }}
+    >
+      <Typography.Text strong>发起之后</Typography.Text>
+      <span>1. 生成说法页，登录用户都可以投可信度票、提交证据、评论。</span>
+      <span>2. 填了网址的话，这个网页会关联到说法；之后别人打开同一网页，插件会显示它。</span>
+      <span>3. 想更快查清，可以在说法页发悬赏，请人或 UTrust AI 核实。</span>
+      <span>4. 证据足够后进入评审，先给出暂定结论，观察期后成为定论。</span>
+      <Typography.Text strong>怎样写标题</Typography.Text>
+      <span>
+        写成一句可以判断真假的陈述，例如「本市本周末全城停水 48 小时」。不要写成问题，也不要带评价。
+      </span>
+    </aside>
+  );
+}
+
 /**
  * Route `/claims/new` (FR-CL-2 发起说法), signed-in users only (FR-AC-8, trigger `create_claim`). It is reached
- * from the top navigation, the hot list and the search results.
+ * from the top navigation, the hot list and the search results. Laid out as the prototype `Create.dc.html`: the form
+ * on the left (title with the count line under it, 领域 as buttons, URL, the similar-claims notice, the button, the
+ * error, the rule line), 发起之后 and 怎样写标题 on the right. The prototype's 「演示用：填入示例」 is a demo control;
+ * its success line is not shown because the page opens the new claim instead. 社区规则 is plain text: there is no
+ * rules page yet.
  *
  * E30: while the user types the title or the URL, the page runs the existing lookups (keyword search for the
  * title, `lookupClaims` for the URL) after a short pause and lists the claims found above the submit button
@@ -103,7 +191,8 @@ export default function CreateClaimPage() {
   // Never cut a URL: a cut URL is another URL. An over-long one is refused by the field rule.
   const initialUrl = (params.get('source_url') ?? '').trim();
 
-  const title = ((Form.useWatch('title', form) as string | undefined) ?? initialTitle).trim();
+  const rawTitle = (Form.useWatch('title', form) as string | undefined) ?? initialTitle;
+  const title = rawTitle.trim();
   const url = ((Form.useWatch('source_url', form) as string | undefined) ?? initialUrl).trim();
   const [debouncedTitle, flushTitle] = useDebounced(title, SIMILAR_DEBOUNCE_MS);
   const [debouncedUrl] = useDebounced(url, SIMILAR_DEBOUNCE_MS);
@@ -186,65 +275,107 @@ export default function CreateClaimPage() {
   // The list on screen already holds the answer for the title as it is now (empty or not).
   const titleAnswered = debouncedTitle === title && byTitle.data !== undefined;
 
+  // The count line under the title (prototype: 「N / 120，至少 5 个字」), in characters as the server counts them.
+  const titleLength = charLength(rawTitle);
+
   return (
-    <Card title="发起核实" style={{ maxWidth: 720, margin: '0 auto' }}>
-      <Form<CreateForm>
-        form={form}
-        layout="vertical"
-        initialValues={{ title: initialTitle, source_url: initialUrl }}
-        onFinish={(v) => void onFinish(v, titleAnswered)}
-        onValuesChange={() => setAlert(null)}
-      >
-        <Form.Item label="说法标题" name="title" rules={[rule(titleError)]}>
-          <Input.TextArea autoSize maxLength={TITLE_MAX} showCount placeholder="用一句话写清要核实的说法" />
-        </Form.Item>
-        <Form.Item label="领域" name="domain" rules={[{ required: true, message: '请选择领域' }]}>
-          <Select
-            placeholder="请选择"
-            options={(Object.keys(DOMAIN_LABEL) as Domain[]).map((d) => ({
-              value: d,
-              label: DOMAIN_LABEL[d],
-            }))}
-          />
-        </Form.Item>
-        <Form.Item label="网址（可选）" name="source_url" rules={[rule(sourceUrlError)]}>
-          <Input placeholder="https://..." />
-        </Form.Item>
+    <Row gutter={[48, 24]}>
+      <Col xs={24} lg={16} style={{ minWidth: 0 }}>
+        <Space direction="vertical" size={18} style={{ width: '100%' }}>
+          <Typography.Title level={1} style={{ margin: 0, fontSize: 28 }}>
+            发起核实
+          </Typography.Title>
+          <Typography.Text type="secondary">
+            把一条可以查证的说法提交出来，大家一起投票、找证据。发起不花积分。
+          </Typography.Text>
+          <Form<CreateForm>
+            form={form}
+            layout="vertical"
+            requiredMark={false}
+            initialValues={{ title: initialTitle, source_url: initialUrl }}
+            onFinish={(v) => void onFinish(v, titleAnswered)}
+            onValuesChange={() => setAlert(null)}
+          >
+            <Form.Item
+              label={<b>说法标题</b>}
+              name="title"
+              rules={[rule(titleError)]}
+              extra={
+                <span data-testid="title-count">{`${titleLength} / ${TITLE_MAX}，至少 ${TITLE_MIN} 个字`}</span>
+              }
+            >
+              <Input maxLength={TITLE_MAX} placeholder="用一句话写清要核实的说法" style={{ height: 44 }} />
+            </Form.Item>
+            <Form.Item
+              label={<b id={DOMAIN_LABEL_ID}>领域</b>}
+              name="domain"
+              rules={[{ required: true, message: '请选择领域' }]}
+            >
+              <DomainPicker />
+            </Form.Item>
+            <Form.Item label={<b>网址（可选）</b>} name="source_url" rules={[rule(sourceUrlError)]}>
+              <Input placeholder="出现这条说法的网页地址，填了会自动关联到新说法" style={{ height: 44 }} />
+            </Form.Item>
 
-        {hasSimilar && (
-          <Alert
-            type="warning"
-            showIcon
-            data-testid="similar-claims"
-            message="已有相似说法，先看看"
-            description={
-              <Space direction="vertical" style={{ width: '100%' }}>
-                {shown.map((c) => (
-                  <Space key={c.id} wrap>
-                    <Link to={`/claims/${c.id}`}>{c.title}</Link>
-                    <Typography.Text type="secondary">{verdictText(c)}</Typography.Text>
+            {hasSimilar && (
+              <Alert
+                type="warning"
+                data-testid="similar-claims"
+                message={<b>已有相似说法，先看看</b>}
+                description={
+                  <Space direction="vertical" style={{ width: '100%' }}>
+                    {shown.map((c) => (
+                      <div
+                        key={c.id}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          gap: 16,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <Link to={`/claims/${c.id}`}>{c.title}</Link>
+                        <Typography.Text type="secondary">
+                          {`${DOMAIN_LABEL[c.domain] ?? c.domain} · ${verdictText(c)}`}
+                        </Typography.Text>
+                      </div>
+                    ))}
+                    <Typography.Text type="secondary">都不是你要的？可以继续发起。</Typography.Text>
                   </Space>
-                ))}
-                <Typography.Text type="secondary">都不是你要的？可以继续发起。</Typography.Text>
-              </Space>
-            }
-            style={{ marginBottom: 16 }}
-          />
-        )}
-        {alert && (
-          <Alert
-            type="error"
-            showIcon
-            message={alert}
-            data-testid="form-alert"
-            style={{ marginBottom: 16 }}
-          />
-        )}
+                }
+                style={{ marginBottom: 18 }}
+              />
+            )}
 
-        <Button type="primary" htmlType="submit" loading={submitting}>
-          {hasSimilar ? '仍然发起' : '发起'}
-        </Button>
-      </Form>
-    </Card>
+            <Button
+              type="primary"
+              htmlType="submit"
+              size="large"
+              block
+              loading={submitting}
+              autoInsertSpace={false}
+              style={{ height: 48, fontWeight: 700 }}
+            >
+              {hasSimilar ? '仍然发起' : '发起'}
+            </Button>
+            {alert && (
+              <Alert
+                type="error"
+                showIcon
+                message={alert}
+                data-testid="form-alert"
+                style={{ marginTop: 12 }}
+              />
+            )}
+          </Form>
+          <Typography.Text type="secondary" data-testid="create-rule">
+            发起即表示遵守社区规则：不涉及人肉搜索或他人隐私。
+          </Typography.Text>
+        </Space>
+      </Col>
+      <Col xs={24} lg={8}>
+        <AfterCreate />
+      </Col>
+    </Row>
   );
 }

@@ -428,7 +428,34 @@ const web: ScreenCase[] = [
       'GET /api/v1/claims': { body: page([]) },
       'POST /api/v1/claims/lookup': { body: noneLookup() },
     },
-    ready: '网址（可选）',
+    ready: '发起之后',
+  },
+  {
+    // E30: the title is typed, the keyword search finds two claims, the button reads 仍然发起.
+    file: 'web-claim-new-similar',
+    app: 'web',
+    path: '/claims/new',
+    signedIn: true,
+    routes: {
+      'GET /api/v1/claims': {
+        body: page([
+          claim(1, {
+            title: '本市本周末全城停水 48 小时',
+            domain: 'livelihood',
+            verdict_state: 'provisional',
+            verdict: 'refuted',
+          }),
+          claim(2, { title: '东区两个片区周六停水 8 小时', domain: 'livelihood' }),
+        ]),
+      },
+      'POST /api/v1/claims/lookup': { body: noneLookup() },
+    },
+    ready: '发起之后',
+    act: async (p) => {
+      await p.getByRole('textbox', { name: '说法标题' }).fill('本市本周末停水 48 小时');
+      await p.getByRole('group', { name: '领域' }).getByRole('button', { name: '民生' }).click();
+    },
+    afterReady: '已有相似说法，先看看',
   },
   {
     file: 'web-bounties',

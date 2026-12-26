@@ -93,7 +93,15 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
   (`searchClaims` for the title, `lookupClaims` for the URL) and lists what they find above the submit button
   (「已有相似说法，先看看」, E30); the button then reads 「仍然发起」. A submit before the title lookup answered
   waits for it and stops if it found anything. A failed lookup never blocks creating; the server rule is
-  unchanged. One `Idempotency-Key` per content; a retry of the same content reuses it.
+  unchanged. One `Idempotency-Key` per content; a retry of the same content reuses it. Laid out as the prototype
+  `docs/prototype/Create.dc.html`: the `h1` 发起核实 and its line, then two columns. Left: 说法标题 (one line, with
+  「N / 120，至少 5 个字」 under it, N in characters as the server counts them), 领域 as nine buttons in one group
+  (`aria-pressed`; they wrap on a phone, so no select is needed), 网址（可选）, the E30 notice (each claim with
+  「领域 · 状态」 on the right), the full-width button, the server's refusal under it, then the rule line 「发起即表示
+  遵守社区规则：不涉及人肉搜索或他人隐私。」 (社区规则 is plain text until a rules page exists). Right: 「发起之后」 (four
+  steps; step 1 says 「登录用户」 where the prototype says 「任何人」, because every write needs a login) and 「怎样写
+  标题」. Not built: the prototype's 「演示用：填入示例」 (a demo control) and its success line (the page opens the
+  new claim instead).
 - `/claims/:id`, laid out as the owner's prototype `docs/prototype/Claim.dc.html`: a title band (domain · 关联网页 N
   个 · creator · time, the title as the `h1`, the verdict tag), then two columns. Main column: 「投票后显示 AI 总结和投票
   统计」 for a reader who could vote credibility and has not, the AI summary after the vote, then the tabs 「事实证据
