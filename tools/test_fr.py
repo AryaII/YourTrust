@@ -10,6 +10,9 @@ The pattern is a name prefix; the suffix `_` (Go, Python) or a word boundary (TS
 selecting FR-BT-10. A language counts as run when at least one matching test passed or failed; skipped tests do
 not count. The command fails when any test failed, a runner could not start, or a language that has a pattern
 for the feature ran no test. A language without an entry in `test_pattern` is not run and is not a failure.
+Integration tests are included in Go (`-tags integration`) and Python (`-m 'not e2e'` replaces the default
+`not integration and not e2e`). pytest `-k` is a case-insensitive substring match that also sees module and class
+names: a test file named after a feature id (`test_fr_bt_1_x.py`) would select all its tests; name files otherwise.
 Standard library only (the sandbox has no PyYAML); the report goes to stdout, the runners' own output as well.
 """
 
@@ -120,19 +123,21 @@ _PYTEST_COUNTS = {"passed": "passed", "xpassed": "passed", "failed": "failed", "
                   "errors": "failed", "skipped": "skipped", "xfailed": "skipped"}  # fmt: skip
 
 
-def count_pytest_summary(lines: list[str], res: Result) -> None:
-    """Count from pytest's last summary line, e.g. `3 passed, 1 skipped, 1316 deselected in 2.10s`."""
+def count_pytest_summary(lines: list[str], res: Result) -> bool:
+    """Count from pytest's last summary line, e.g. `3 passed, 1 skipped, 1316 deselected in 2.10s`.
+
+    The last line with a duration is the summary, even without counts (`no tests ran in 0.01s`): never look
+    further up, where test output could look like a summary. Returns whether a summary line was found.
+    """
     for line in reversed(lines):
         if not re.search(r" in \d+(\.\d+)?s\b", line):
             continue
-        found = _PYTEST_SUMMARY.findall(line)
-        if not found:
-            continue
-        for n, word in found:
+        for n, word in _PYTEST_SUMMARY.findall(line):
             kind = _PYTEST_COUNTS.get(word)
             if kind:
                 setattr(res, kind, getattr(res, kind) + int(n))
-        return
+        return True
+    return False
 
 
 def count_vitest_json(report: dict, res: Result) -> None:
@@ -212,14 +217,14 @@ def run_python(pattern: str) -> Result:
     except RunnerError as e:
         res.errors.append(str(e))
         return res
-    count_pytest_summary(lines, res)
+    found = count_pytest_summary(lines, res)
     # 0 = passed, 1 = some failed (counted above), 5 = nothing collected (ran stays 0)
     if code not in (0, 1, 5):
         res.errors.append(f"pytest exited {code}")
+    elif not found:
+        res.errors.append(f"pytest exited {code} but its summary line was not found")
     elif code == 1 and res.failed == 0:
         res.errors.append("pytest exited 1 without a failed test in its summary")
-    elif code == 0 and res.ran == 0:
-        res.errors.append("pytest exited 0 but its summary line was not found")
     return res
 
 

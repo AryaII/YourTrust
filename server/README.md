@@ -29,7 +29,7 @@ Go 1.23 · Gin · pgx v5 + sqlc · golang-migrate · go-redis v9 · slog JSON lo
 | `tools/lintdeps` | `make lint-deps`: module boundary check |
 | `tools/openapi30` | 3.1 → 3.0 converter used only as code-generator input (the contract stays 3.1) |
 | `sqlc.yaml` | sqlc config; queries per module under `internal/<module>/queries/`. After every change to a query file run `make gen-sqlc` (sqlc v1.27.0 only; `make gen` also runs the two generators that read `api/openapi.yaml`, which the owner runs). Generated files are never edited by hand; the CI job `server` fails when the committed output differs |
-| `make test-fr FR=<id>` | `tools/test_fr.py`: runs the feature's `test_pattern` from `docs/features.json` in Go (`-tags integration`), Python and TS, and fails when a language with a pattern ran no test (CI-A-018) |
+| `make test-fr FR=<id>` | `tools/test_fr.py`: runs the feature's `test_pattern` from `docs/features.json` in Go (`-tags integration`), Python (integration tests included, e2e excluded) and TS, and fails when a language with a pattern ran no test (CI-A-018) |
 
 ```bash
 make lint-deps

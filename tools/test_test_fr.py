@@ -114,6 +114,14 @@ class TestCI_A_018_Counting(unittest.TestCase):
         test_fr.count_pytest_summary(lines, r)
         self.assertEqual((r.passed, r.failed, r.skipped), (70, 2, 3))
 
+    def test_ci_a_018_pytest_no_tests_ran_stops_at_that_line(self) -> None:
+        # review finding 2: an earlier output line that looks like a summary must not be read
+        r = test_fr.Result("python", "test_fr_bt_1")
+        found = test_fr.count_pytest_summary(["log: 2 passed in 1s\n", "no tests ran in 0.01s\n"], r)
+        self.assertTrue(found)
+        self.assertEqual((r.passed, r.failed, r.skipped), (0, 0, 0))
+        self.assertFalse(test_fr.count_pytest_summary(["no summary here\n"], r))
+
     def test_ci_a_018_pytest_nothing_selected(self) -> None:
         r = test_fr.Result("python", "test_nfr_cons")
         test_fr.count_pytest_summary(["1316 deselected in 0.71s\n"], r)
