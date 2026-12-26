@@ -6,6 +6,9 @@ Why you start now: M3 needs only the frozen contracts in `events/` and `api/`, p
 
 Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-3, E4, E54, E57, E58, E61, the §9 AI row), `docs/spec/architecture.md` §10, `docs/spec/milestone-plan.md` (M3), `events/topics.yaml`, `events/schemas/envelope.v1.json`, `events/schemas/domain-events.v1.json`, `events/examples/domain.examples.json`, `api/ai-service.openapi.yaml`, and the existing code: `ai-service/README.md`, `ai-service/yt_ai/consumer.py`, `ai-service/yt_ai/events.py`, `ai-service/yt_ai/config.py`, `ai-service/yt_ai/providers/base.py`, `ai-service/yt_ai/providers/fake.py`, `ai-service/tests/test_consumer.py`.
 
+## Update (owner, 2026-12-27, 2): FR-BT-10 page tests are in `test_pattern`
+The owner added `ts` (`describe('FR-BT-10`) back to FR-BT-10 in `docs/features.json`. Next: the ai-service half of FR-PL-6 (`/v1/judge-same-claim`), as in the update below.
+
 ## Update (owner, 2026-12-27): CI-D-010 is decided; batches of up to three; your next work
 `/next-feature` now takes a batch of up to three items and opens one pull request for it (read the changed `.claude/commands/next-feature.md` and AGENTS.md §2 rule 6): one item at a time inside the batch, each with its own commit, tests, evidence and journal entry.
 CI-D-010: what you built is confirmed (the bar, "0 is not listed", your wording; the counts line is in the prototype now, `Profile.dc.html` v1.9). (12)(13) stay out. Everything under "not now" comes with its feature (rows 34 and 35 of `docs/deferred.md`); keep 「即将开放」.
