@@ -181,6 +181,15 @@ so the value stays as typed and the field rule refuses it.
   is paying in the gateway tab). `paid` → 「已到账 N 积分」 and the wallet is read again; `closed` → 「订单已关闭」,
   nothing credited (E44). The website never calls `topupCallback`: it is signed with the gateway secret, which only
   the server side holds. The gateway page behind `pay_url` does not exist yet (CI-038 (1), CI-C-004).
+  Laid out as the prototype `TopUp.dc.html` (`topupPrototype.test.tsx`): heading 「积分充值」 with 「返回个人主页」
+  (`/users/<own id>`); main column 「当前可用积分 N」 (`getWallet`; a failed read shows 重试 and does not block the
+  order), 「选择金额（1 元 = 10 积分）」 and the tiers (a labelled `radiogroup`), the other amount 「充值金额（元）」
+  with 「10 到 5000 的整数」 as its description, 「支付方式」 (the mock gateway only), the sentence 「积分只能在平台内使用，
+  不能提现，充值后不可退款。」, 「确认支付」, the error under it; right column 「订单摘要」 (「充值 ¥N，获得 M 积分」,
+  「支付后余额：B 积分」; only while choosing), 「充值记录」 (a link to `/wallet`: the contract has no list of top-up
+  orders) and the prototype's note. Following an order keeps the frame. Not built (CI-D-009): 支付宝 / 微信支付 /
+  银行卡, the tick box before paying, a list of top-ups; the labels 「N 元」「其他金额」「确认支付」 stay, so
+  `wallet.test.tsx` passes unchanged.
 - `/bounties`, 悬赏广场 (guests too), laid out as the prototype `Plaza.dc.html`: 「待接单」 by default (PRD 13.4),
   newest first, 20 per page. State buttons 「全部、待接单、进行中、待验收、已完成」 plus a 「其他状态」 picker
   (`?status=`, `all` for every state) and the domain (`?domain=`); a filter goes back to page 1. Each row: claim

@@ -1,13 +1,35 @@
-import { Alert, Button, Card, Descriptions, InputNumber, Radio, Result, Space, Spin, Typography } from 'antd';
+import {
+  Alert,
+  Button,
+  Col,
+  Descriptions,
+  Flex,
+  InputNumber,
+  Radio,
+  Result,
+  Row,
+  Space,
+  Spin,
+  Typography,
+  theme,
+} from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { errorText, networkError, toUiError } from '../api/errors';
 import { unwrap } from '../api/query';
+import { useSession } from '../auth/useSession';
 import { QueryError } from '../components/QueryError';
 import { useIntentKey } from '../lib/intentKey';
-import { POINTS_PER_CNY, TOPUP_DEFAULT_CNY, TOPUP_TIERS, topupAmountError } from '../lib/points';
+import {
+  POINTS_PER_CNY,
+  TOPUP_DEFAULT_CNY,
+  TOPUP_MAX_CNY,
+  TOPUP_MIN_CNY,
+  TOPUP_TIERS,
+  topupAmountError,
+} from '../lib/points';
 import { formatTime } from '../lib/time';
 import { safeHref } from '../lib/urlInput';
 
@@ -111,11 +133,137 @@ function OrderStatus({ orderId, onNew }: { orderId: string; onNew: () => void })
   );
 }
 
+/** PRD §2: points come only from top-ups and cannot be withdrawn or refunded. The prototype's tick box says this (CI-D-009 (3)). */
+export const TOPUP_TERMS = '积分只能在平台内使用，不能提现，充值后不可退款。';
+/** The prototype's yellow note: E43 credits an order once, E44 closes an unpaid one. */
+export const TOPUP_NOTE =
+  '积分只能用来发悬赏、打赏、兑换商品。信誉分不能购买。支付失败时订单自动取消，不会重复到账。';
+
+type BoxTone = 'fill' | 'border' | 'warning';
+
+/** One box of the right column, coloured from the theme (the prototype's #eef4f8, #cfd8df and #fdf0d5). */
+function Box({ testId, tone, children }: { testId: string; tone: BoxTone; children: ReactNode }) {
+  const { token } = theme.useToken();
+  const look =
+    tone === 'fill'
+      ? { background: token.colorFillAlter }
+      : tone === 'warning'
+        ? { background: token.colorWarningBg }
+        : { border: `1px solid ${token.colorBorderSecondary}` };
+  return (
+    <div
+      data-testid={testId}
+      style={{
+        ...look,
+        borderRadius: token.borderRadiusLG,
+        padding: token.padding,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: token.marginXXS,
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** 订单摘要 while an amount is being chosen: the points and the balance after paying (null amount = not valid yet). */
+function OrderSummary({ amount, available }: { amount: number | null; available: number | undefined }) {
+  const points = amount === null ? null : amount * POINTS_PER_CNY;
+  return (
+    <Box testId="topup-summary" tone="fill">
+      <Typography.Text strong>订单摘要</Typography.Text>
+      {points === null ? (
+        <span>{`选择 ${TOPUP_MIN_CNY} 到 ${TOPUP_MAX_CNY} 元的整数金额后显示`}</span>
+      ) : (
+        <>
+          <span>{`充值 ¥${amount}，获得 ${points} 积分`}</span>
+          <span data-testid="topup-after">
+            {available === undefined
+              ? '支付后余额：读取余额后显示'
+              : `支付后余额：${available + points} 积分`}
+          </span>
+        </>
+      )}
+    </Box>
+  );
+}
+
 /**
- * Route `/wallet/topup` (FR-AC-3, login only). Choose an amount (quick tiers 10, 50, 100, 500 CNY, default 100, or
- * another whole amount from 10 to 5000; E42), see the points (1 CNY = 10 points), and 「确认支付」 creates the order
- * with an `Idempotency-Key`; the button is disabled until the answer. The order id goes into `?order=`, so a reload
- * keeps following the same order.
+ * The right column of `TopUp.dc.html`: 订单摘要 (only while choosing), 充值记录 and the note. 充值记录: the contract
+ * has no list of the caller's top-up orders, so the box links to the wallet's entries instead of building a second
+ * ledger list (CI-D-009 (4)).
+ */
+function TopupAside({ summary }: { summary?: ReactNode }) {
+  return (
+    <Space direction="vertical" size="middle" style={{ width: '100%' }} data-testid="topup-aside">
+      {summary}
+      <Box testId="topup-records" tone="border">
+        <Typography.Text strong>充值记录</Typography.Text>
+        <span>
+          到账的充值记在积分流水里：<Link to="/wallet">去钱包查看</Link>
+        </span>
+      </Box>
+      <Box testId="topup-note" tone="warning">
+        {TOPUP_NOTE}
+      </Box>
+    </Space>
+  );
+}
+
+/** The frame of `TopUp.dc.html`: the heading with 「返回个人主页」, then the main column and the right column. */
+function TopupFrame({ main, aside }: { main: ReactNode; aside: ReactNode }) {
+  const s = useSession();
+  return (
+    <Space direction="vertical" size="middle" style={{ width: '100%' }} data-testid="topup-frame">
+      <Flex justify="space-between" align="baseline" wrap="wrap" gap="small">
+        <Typography.Title level={1} style={{ margin: 0 }}>
+          积分充值
+        </Typography.Title>
+        {s.status === 'user' && <Link to={`/users/${s.user.id}`}>返回个人主页</Link>}
+      </Flex>
+      <Row gutter={[48, 24]}>
+        <Col xs={24} lg={14} style={{ minWidth: 0 }}>
+          {main}
+        </Col>
+        <Col xs={24} lg={10} style={{ minWidth: 0 }}>
+          {aside}
+        </Col>
+      </Row>
+    </Space>
+  );
+}
+
+function useWallet() {
+  return useQuery({
+    queryKey: ['wallet'],
+    queryFn: () => unwrap(api.GET('/api/v1/wallet')),
+  });
+}
+
+/** 当前可用积分 from `getWallet`; a failed read shows the error with a retry and does not block the form. */
+function Balance({ wallet }: { wallet: ReturnType<typeof useWallet> }) {
+  if (wallet.isError) return <QueryError error={wallet.error} onRetry={() => void wallet.refetch()} />;
+  return (
+    <Space align="baseline">
+      <span>当前可用积分</span>
+      {wallet.data ? (
+        <Typography.Text strong style={{ fontSize: 26 }} data-testid="topup-available">
+          {wallet.data.available}
+        </Typography.Text>
+      ) : (
+        <Spin size="small" />
+      )}
+    </Space>
+  );
+}
+
+/**
+ * Route `/wallet/topup` (FR-AC-3, login only), laid out as the prototype `TopUp.dc.html`. Choose an amount (quick
+ * tiers 10, 50, 100, 500 CNY, default 100, or another whole amount from 10 to 5000; E42), see the points (1 CNY = 10
+ * points) and the balance after paying, and 「确认支付」 creates the order with an `Idempotency-Key`; the button is
+ * disabled until the answer. The order id goes into `?order=`, so a reload keeps following the same order. What the
+ * prototype shows and the contract lacks (payment methods, the tick box, a list of top-ups) is not built: CI-D-009.
  */
 export default function TopupPage() {
   const [params, setParams] = useSearchParams();
@@ -126,8 +274,16 @@ export default function TopupPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(false);
+  const wallet = useWallet();
 
-  if (orderId) return <OrderStatus orderId={orderId} onNew={() => setParams({}, { replace: true })} />;
+  if (orderId) {
+    return (
+      <TopupFrame
+        main={<OrderStatus orderId={orderId} onNew={() => setParams({}, { replace: true })} />}
+        aside={<TopupAside />}
+      />
+    );
+  }
 
   const amount = tier === 'other' ? other : tier;
   const amountError = topupAmountError(amount);
@@ -161,9 +317,14 @@ export default function TopupPage() {
     }
   };
 
-  return (
-    <Card title="充值" style={{ maxWidth: 560, margin: '0 auto' }}>
-      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+  const main = (
+    <Space direction="vertical" size="middle" style={{ width: '100%' }} data-testid="topup-main">
+      <Balance wallet={wallet} />
+      <Typography.Text strong id="topup-amount-heading">
+        {`选择金额（1 元 = ${POINTS_PER_CNY} 积分）`}
+      </Typography.Text>
+      {/* Radio.Group renders a plain div: the group role and its name are on this wrapper. */}
+      <div role="radiogroup" aria-labelledby="topup-amount-heading">
         <Radio.Group value={tier} onChange={(e) => setTier(e.target.value as number | 'other')}>
           {TOPUP_TIERS.map((t) => (
             <Radio.Button key={t} value={t}>
@@ -172,9 +333,15 @@ export default function TopupPage() {
           ))}
           <Radio.Button value="other">其他金额</Radio.Button>
         </Radio.Group>
-        {tier === 'other' && (
+      </div>
+      {tier === 'other' && (
+        <Space direction="vertical" size={4}>
+          <label htmlFor="topup-other">
+            <Typography.Text strong>充值金额（元）</Typography.Text>
+          </label>
           <InputNumber
-            aria-label="充值金额（元）"
+            id="topup-other"
+            aria-describedby="topup-other-help"
             // No min, max or precision: InputNumber would silently change 9 to 10 or 10.5 to 11 on blur.
             // The amount stays as typed and the rule refuses it (E42).
             value={other}
@@ -182,29 +349,47 @@ export default function TopupPage() {
             addonAfter="元"
             style={{ width: 200 }}
           />
-        )}
-        {amountError ? (
-          <Typography.Text type="danger" data-testid="amount-error">
-            {amountError}
+          <Typography.Text type="secondary" id="topup-other-help">
+            {`${TOPUP_MIN_CNY} 到 ${TOPUP_MAX_CNY} 的整数`}
           </Typography.Text>
-        ) : (
-          <Typography.Text data-testid="topup-points">
-            {`${amount} 元 = ${amount! * POINTS_PER_CNY} 积分`}
-          </Typography.Text>
-        )}
-        {error && <Alert type="error" showIcon message={error} data-testid="topup-error" />}
-        <Button
-          type="primary"
-          loading={submitting}
-          disabled={amountError !== null}
-          onClick={() => void confirm()}
-        >
-          确认支付
-        </Button>
-        <Typography.Text type="secondary">
-          模拟支付：在打开的支付页面点「支付」即成功，积分立即到账。
+        </Space>
+      )}
+      {amountError ? (
+        <Typography.Text type="danger" data-testid="amount-error">
+          {amountError}
         </Typography.Text>
-      </Space>
-    </Card>
+      ) : (
+        <Typography.Text data-testid="topup-points">
+          {`${amount} 元 = ${amount! * POINTS_PER_CNY} 积分`}
+        </Typography.Text>
+      )}
+      <Typography.Text strong>支付方式</Typography.Text>
+      <Typography.Text data-testid="topup-method">
+        模拟支付（不会真的扣款）：在打开的支付页面点「支付」即成功，积分立即到账。
+      </Typography.Text>
+      <Typography.Text data-testid="topup-terms">{TOPUP_TERMS}</Typography.Text>
+      <Button
+        type="primary"
+        size="large"
+        block
+        loading={submitting}
+        disabled={amountError !== null}
+        onClick={() => void confirm()}
+      >
+        确认支付
+      </Button>
+      {error && <Alert type="error" showIcon message={error} data-testid="topup-error" />}
+    </Space>
+  );
+
+  return (
+    <TopupFrame
+      main={main}
+      aside={
+        <TopupAside
+          summary={<OrderSummary amount={amountError ? null : amount} available={wallet.data?.available} />}
+        />
+      }
+    />
   );
 }

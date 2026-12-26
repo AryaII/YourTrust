@@ -1,7 +1,15 @@
 import type { Page } from '@playwright/test';
 import type { components } from '../src/api/schema';
 import { CLAIM_ID, claim, comment, detail, evidence, page } from '../src/test/claims';
-import { BOUNTY_ID, bounty, ledgerEntry, submission, viewOf } from '../src/test/bounties';
+import {
+  BOUNTY_ID,
+  ORDER_ID,
+  bounty,
+  ledgerEntry,
+  submission,
+  topupOrder,
+  viewOf,
+} from '../src/test/bounties';
 import { USER, tokenPair } from '../src/test/users';
 import type { ChromeStubInit } from './chromeStub';
 import type { Routes } from './router';
@@ -623,7 +631,32 @@ const web: ScreenCase[] = [
     path: '/wallet/topup',
     signedIn: true,
     routes: { 'GET /api/v1/wallet': { body: WALLET } },
-    ready: '其他金额',
+    ready: '支付后余额',
+  },
+  // TopUp.dc.html: another amount typed in (订单摘要 follows it), and the page while an order waits for payment.
+  {
+    file: 'web-topup-other',
+    app: 'web',
+    path: '/wallet/topup',
+    signedIn: true,
+    routes: { 'GET /api/v1/wallet': { body: WALLET } },
+    ready: '支付后余额',
+    act: async (p) => {
+      await p.getByText('其他金额').click();
+      await p.getByLabel('充值金额（元）').fill('2000');
+    },
+    afterReady: '充值 ¥2000，获得 20000 积分',
+  },
+  {
+    file: 'web-topup-pending',
+    app: 'web',
+    path: `/wallet/topup?order=${ORDER_ID}`,
+    signedIn: true,
+    routes: {
+      'GET /api/v1/wallet': { body: WALLET },
+      [`GET /api/v1/topup/${ORDER_ID}`]: { body: topupOrder({ expires_at: '2026-12-24T02:30:00Z' }) },
+    },
+    ready: '等待支付结果',
   },
   { file: 'web-login', app: 'web', path: '/login', routes: {}, ready: '邮箱或手机号' },
   { file: 'web-register', app: 'web', path: '/register', routes: {}, ready: '注册' },
