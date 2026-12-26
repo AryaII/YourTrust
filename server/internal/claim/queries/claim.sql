@@ -309,6 +309,11 @@ SELECT count(*)::bigint AS n,
        COALESCE(max(created_at), 'epoch'::timestamptz)::timestamptz AS latest
 FROM evidences WHERE claim_id = @claim_id AND status = 'active';
 
+-- name: ClaimActiveEvidenceSources :many
+-- Independent evidence of C1 (CI-B-018): author and source link of every active item. The links are normalised in Go
+-- (lookup.NormalizeURL with lookup.strip_params), so the distinct counts are taken there.
+SELECT id, author_id, source_url FROM evidences WHERE claim_id = @claim_id AND status = 'active' ORDER BY id;
+
 -- name: UpdateVerdictState :execrows
 -- One transition of docs/state-machines.md §3: the state condition and the version read under the lock are in WHERE
 -- (rule 2); 0 rows = an illegal or lost transition, nothing written. version + 1 tells es-indexer-claims to reindex.
@@ -318,15 +323,20 @@ SET verdict_state = @to_state, verdict = sqlc.narg('verdict'), due_at = sqlc.nar
 WHERE id = @id AND verdict_state = @from_state AND version = @version;
 
 -- name: ReviewEntryCandidates :many
--- The review entry scan (C1): normal claims without a verdict that have at least @min_evidence active evidence items,
--- the newest evidence first. The review module still checks each under the claim lock (Verdicts.Lock) and skips one
+-- The review entry scan (C1): normal claims without a verdict whose active evidence has at least @min_evidence distinct
+-- authors and at least @min_evidence distinct raw sources (the link as stored, or the item itself when it has no
+-- link), the newest evidence first. That is a necessary condition only: normalisation can merge two raw links, so the
+-- review module checks the exact rule (Verdicts.Independent, CI-B-018) under the claim lock, and also skips a claim
 -- whose evidence is not newer than its last closed panel. Keyset paging on (latest, id) descending: a run continues
 -- after the cursor of the previous one, so claims that are always skipped cannot starve the others.
 SELECT c.id, ev.latest::timestamptz AS latest
 FROM claims c
-JOIN LATERAL (SELECT count(*) AS n, max(e.created_at) AS latest
+JOIN LATERAL (SELECT count(DISTINCT e.author_id) AS authors,
+                     count(DISTINCT COALESCE(e.source_url, 'material:' || e.id)) AS sources,
+                     max(e.created_at) AS latest
               FROM evidences e WHERE e.claim_id = c.id AND e.status = 'active') ev ON true
-WHERE c.status = 'normal' AND c.verdict_state = 'no_verdict' AND ev.n >= @min_evidence::bigint
+WHERE c.status = 'normal' AND c.verdict_state = 'no_verdict'
+  AND ev.authors >= @min_evidence::bigint AND ev.sources >= @min_evidence::bigint
   AND (sqlc.narg('after_latest')::timestamptz IS NULL
        OR (ev.latest, c.id) < (sqlc.narg('after_latest')::timestamptz, sqlc.narg('after_id')::bpchar))
 ORDER BY ev.latest DESC, c.id DESC

@@ -1,0 +1,8 @@
+# 独立证据：不同作者数与不同来源数都要达到 min_evidence / Independent evidence: distinct authors and distinct sources
+- agent: b-content (a2) · feature: FR-RV-3 (CI-B-018 (1)) · type: trade-off
+- context / 背景: C1 原来只数有效证据条数；负责人定为“不同作者数 ≥ N 且 不同来源数 ≥ N”，来源 = 规范化后的链接，纯材料证据各算一个来源。/ C1 counted active items; the owner decided distinct authors ≥ N and distinct sources ≥ N (normalised link; a materials-only item is its own source).
+- decision / 决定: URL 规范化只有 Go 实现（`lookup.NormalizeURL` + `lookup.strip_params`），表里存的是原始链接、不能改表。精确规则在 Go 里、在说法锁内算（`claim.Verdicts.Independent`，`Service.open` 调用，扫描和提交后尝试共用）；扫描 SQL 只按“不同作者 + 不同原始链接”预筛（必要条件：规范化只会合并链接）。/ Normalisation exists only in Go and the table stores raw links (no schema change). The exact rule runs in Go under the claim lock (shared by the scan and the after-commit attempt); the scan SQL pre-filters on distinct authors and distinct raw links, a necessary condition since normalisation only merges links.
+- not chosen / 没选: 新增规范化链接列（要迁移、要回填）；在 SQL 里近似规范化（与 `testdata/url_normalize.json` 70 条规则会走样）。/ A normalised-link column (migration + backfill); approximating normalisation in SQL (drifts from the 70 cases).
+- cost / 代价: 只在规范化后才合并的说法每轮扫描都会被列出再跳过，游标分页保证不饿死别的说法。/ A claim whose links merge only after normalisation is listed and skipped each run; the keyset cursor keeps others from starving.
+- result / 结果: `TestFR_RV_3_CountIndependent`（9 例）与 6 个 `TestFR_RV_3_IndependentEvidence_*_Integration` 通过，每例两条路径都验证；已在评审中的说法不受影响。/ All pass, each case on both paths; claims already in review keep their panel.
+- follow-up / 后续: FR-RV-5（C5 新证据重开评审）复用同一规则。/ FR-RV-5 (C5) reuses the same rule.

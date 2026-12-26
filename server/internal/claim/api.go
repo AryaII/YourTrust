@@ -14,6 +14,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 
 	"github.com/AryaII/yourtrust/server/internal/claim/claimdb"
+	"github.com/AryaII/yourtrust/server/internal/lookup"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
@@ -249,6 +250,61 @@ func (Verdicts) Lock(ctx context.Context, tx pgx.Tx, claimID string) (ReviewClai
 		VerdictState: row.VerdictState, Verdict: row.Verdict, VerdictSeq: row.VerdictSeq, Version: row.Version,
 		ActiveEvidence: ev.N, LatestEvidenceAt: latest, EvidenceAuthors: authors,
 	}, nil
+}
+
+// Independence is the independent evidence of a claim (C1, CI-B-018; the note after docs/state-machines.md §3): among
+// its active items, the number of distinct authors and the number of distinct sources. The entry condition needs both
+// to reach review.min_evidence.
+type Independence struct {
+	Authors int64
+	Sources int64
+}
+
+// EvidenceSource is one active evidence item as the independence rule sees it.
+type EvidenceSource struct {
+	ID        string
+	AuthorID  string
+	SourceURL *string // nil: an item with materials and no link
+}
+
+// Independent reads the active evidence of claimID on tx and counts its distinct authors and sources (CountIndependent).
+// Call it after Lock, in the same transaction, so the count and the transition see the same evidence. strip is
+// config_params lookup.strip_params, read before the transaction (AGENTS.md §8).
+func (Verdicts) Independent(ctx context.Context, tx pgx.Tx, claimID string, strip []string) (Independence, error) {
+	rows, err := claimdb.New(tx).ClaimActiveEvidenceSources(ctx, claimID)
+	if err != nil {
+		return Independence{}, fmt.Errorf("claim %s evidence sources: %w", claimID, err)
+	}
+	items := make([]EvidenceSource, len(rows))
+	for i, r := range rows {
+		items[i] = EvidenceSource{ID: r.ID, AuthorID: r.AuthorID, SourceURL: r.SourceUrl}
+	}
+	return CountIndependent(items, strip), nil
+}
+
+// CountIndependent counts distinct authors and distinct sources of items (the active evidence of one claim). A source
+// is the source link normalised by lookup.NormalizeURL with strip (so two links that differ only in what the rules of
+// testdata/url_normalize.json remove are one source); a link the normaliser refuses is compared as stored; an item
+// with no link (materials only) is a source of its own.
+func CountIndependent(items []EvidenceSource, strip []string) Independence {
+	authors := make(map[string]struct{}, len(items))
+	sources := make(map[string]struct{}, len(items))
+	for _, it := range items {
+		authors[it.AuthorID] = struct{}{}
+		var key string
+		switch {
+		case it.SourceURL == nil:
+			key = "material:" + it.ID
+		default:
+			if n, err := lookup.NormalizeURL(*it.SourceURL, strip); err == nil {
+				key = "url:" + n.URL
+			} else {
+				key = "raw:" + *it.SourceURL
+			}
+		}
+		sources[key] = struct{}{}
+	}
+	return Independence{Authors: int64(len(authors)), Sources: int64(len(sources))}
 }
 
 // claimStatusChanged is the payload of claim.status_changed (events/schemas/domain-events.v1.json).
