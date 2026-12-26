@@ -26,6 +26,7 @@ import { useAiSummary } from '../components/claim/useAiSummary';
 import { BountyCard } from '../components/claim/BountyCard';
 import { CommentForm } from '../components/claim/CommentForm';
 import { EvidenceForm } from '../components/claim/EvidenceForm';
+import { ReviewRecord } from '../components/claim/ReviewRecord';
 import { TipBox } from '../components/claim/TipBox';
 import { VotePanel } from '../components/claim/VotePanel';
 import { DOMAIN_LABEL, verdictText } from '../lib/claimLabels';
@@ -237,7 +238,8 @@ function voteHintShown(d: ClaimDetail, status: string, userId: string | undefine
  * band (domain and linked pages, the title, the verdict), then two columns. The main column has the AI summary
  * (after a credibility vote, FR-PL-3) or the hint that voting shows it, and the tabs 「事实证据」 and 「观点」
  * (evidence and comments, two separate lists with separate counts, spec 13.2), each with its write form below the
- * list. The side column has the votes and the statistics (VotePanel) and the bounty box. The statistics show only
+ * list. The side column has the votes and the statistics (VotePanel), the bounty box and, once a review panel has
+ * closed, 评审记录 (ReviewRecord, FR-RV-2). The statistics show only
  * once the caller has voted credibility, or for the claim's creator (CI-B-004 (7)); the page shows `stats`
  * whenever the server sends them. Guests can read it (FR-AC-8). A folded claim answers 404 to everyone but its
  * author (CI-B-004 (3)). What the prototype shows and the contract lacks is not built (CI-C-008).
@@ -416,6 +418,7 @@ export default function ClaimDetailPage() {
               bountyIds={d.bounty_ids ?? []}
               canPublish={allowed.includes('create_bounty')}
             />
+            <ReviewRecord claimId={claimId} />
           </div>
         </Col>
       </Row>
