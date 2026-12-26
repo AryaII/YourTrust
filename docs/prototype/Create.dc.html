@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>发起核实</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&amp;display=swap">
+<style>body{margin:0}button,input{font:inherit}button{cursor:pointer}a{color:#17557f}a:hover{color:#0d3450}label{font-weight:700;display:flex;flex-direction:column;gap:6px}input{box-sizing:border-box;border:1px solid #9aa8b4;border-radius:8px;padding:8px 12px;font-weight:400}</style>
+</helmet>
+<div style="width:1280px;height:900px;background:#fff;color:#17232e;font:14px/1.6 'Noto Sans SC',sans-serif;overflow:hidden">
+  <header style="height:56px;display:flex;align-items:center;justify-content:space-between;padding:0 56px;background:#17324d;color:#fff"><b style="font-size:18px">有据 YourTrust</b><span><a href="Home.dc.html" style="color:#fff">热点首页</a><a href="Plaza.dc.html" style="color:#fff;margin-left:20px">悬赏广场</a><a href="Profile.dc.html" style="color:#fff;margin-left:20px">林同学</a></span></header>
+  <div style="display:flex;gap:48px;padding:32px 56px">
+    <main style="flex:1;display:flex;flex-direction:column;gap:18px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:16px"><h1 style="margin:0;font-size:28px">发起核实</h1><button onClick="{{fill}}" style="height:44px;padding:0 14px;border:1px dashed #5b6873;border-radius:8px;background:#fff;color:#4a5864">演示用：填入示例</button></div>
+      <div style="color:#5b6873">把一条可以查证的说法提交出来，大家一起投票、找证据。发起不花积分。</div>
+      <label>说法标题<input value="{{title}}" onChange="{{setTitle}}" maxlength="120" placeholder="用一句话写清要核实的说法" style="height:44px"><span style="font-weight:400;color:#5b6873">{{count}} / 120，至少 5 个字</span></label>
+      <div style="display:flex;flex-direction:column;gap:6px"><b id="domain-label">领域</b><div role="group" aria-labelledby="domain-label" style="display:flex;flex-wrap:wrap;gap:8px"><sc-for list="{{domains}}" as="d"><button onClick="{{d.pick}}" aria-pressed="{{d.on}}" style="{{d.style}}">{{d.label}}</button></sc-for></div></div>
+      <label>网址（可选）<input value="{{url}}" onChange="{{setUrl}}" placeholder="出现这条说法的网页地址，填了会自动关联到新说法" style="height:44px"></label>
+      <sc-if value="{{hasSimilar}}"><section style="background:#fdf6e3;border:1px solid #d9b65a;border-radius:10px;padding:14px 18px;display:flex;flex-direction:column;gap:8px">
+        <b>已有相似说法，先看看</b>
+        <sc-for list="{{similar}}" as="c"><div style="display:flex;justify-content:space-between;gap:16px"><a href="Claim.dc.html">{{c.title}}</a><span style="color:#5b6873;white-space:nowrap">{{c.meta}}</span></div></sc-for>
+        <div style="color:#5b6873">都不是你要的？可以继续发起。</div>
+      </section></sc-if>
+      <button onClick="{{submit}}" style="height:48px;border:0;border-radius:8px;background:#17324d;color:#fff;font-weight:700">{{submitLabel}}</button>
+      <div role="status" style="color:{{msgColor}};font-weight:700;min-height:22px">{{msg}}<sc-if value="{{ok}}"> <a href="Claim.dc.html">打开说法页</a></sc-if></div>
+      <div style="color:#5b6873">发起即表示遵守<a href="Rules.dc.html">社区规则</a>：不涉及人肉搜索或他人隐私。</div>
+    </main>
+    <aside style="width:340px;background:#eef4f8;border-radius:10px;padding:20px;align-self:flex-start;display:flex;flex-direction:column;gap:12px">
+      <b>发起之后</b>
+      <div>1. 生成说法页，任何人都可以投可信度票、提交证据、评论。</div>
+      <div>2. 填了网址的话，这个网页会关联到说法；之后别人打开同一网页，插件会显示它。</div>
+      <div>3. 想更快查清，可以在说法页发悬赏，请人或 UTrust AI 核实。</div>
+      <div>4. 证据足够后进入评审，先给出暂定结论，观察期后成为定论。</div>
+      <b>怎样写标题</b>
+      <div>写成一句可以判断真假的陈述，例如「本市本周末全城停水 48 小时」。不要写成问题，也不要带评价。</div>
+    </aside>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props){ super(props); this.state={title:'',domain:'',url:'',msg:'',ok:false}; }
+  renderVals(){
+    const s=this.state;
+    const set=(k,v)=>this.setState({[k]:v,msg:'',ok:false});
+    const t=s.title.trim();
+    // 演示：标题里出现“停水”时，模拟查到两条相似说法
+    const similar=t.includes('停水')?[
+      {title:'本市本周末全城停水 48 小时（虚构示例）',meta:'民生 · 暂定：部分可信'},
+      {title:'东区两个片区周六停水 8 小时',meta:'民生 · 尚无定论'}
+    ]:[];
+    const submit=()=>{
+      const u=s.url.trim();
+      const err=t.length<5?'说法标题至少 5 个字':!s.domain?'请选择领域':(u&&!/^https?:\/\//.test(u))?'网址需以 http:// 或 https:// 开头':'';
+      this.setState({ok:!err,msg:err||'已发起，说法页已生成。'});
+    };
+    const D=[['livelihood','民生'],['health','健康'],['technology','科技'],['finance','财经'],['education','教育'],['culture_sports','文体'],['politics','政治'],['rule_of_law','法治'],['other','其他']];
+    return {
+      title:s.title, url:s.url, count:s.title.length, msg:s.msg, ok:s.ok, msgColor:s.ok?'#1e6b45':'#a3342a', submit,
+      hasSimilar:similar.length>0, similar, submitLabel:similar.length>0?'仍然发起':'发起',
+      setTitle:e=>set('title',e.target.value), setUrl:e=>set('url',e.target.value),
+      fill:()=>this.setState({title:'本市本周末全城停水 48 小时',domain:'livelihood',url:'https://example.com/news/water',msg:'',ok:false}),
+      domains:D.map(([id,label])=>({label,on:s.domain===id?'true':'false',pick:()=>set('domain',id),
+        style:'height:44px;padding:0 16px;border-radius:8px;border:1px solid #17324d;'+(s.domain===id?'background:#17324d;color:#fff;font-weight:700':'background:#fff;color:#17324d')}))
+    };
+  }
+}
+</script>
+</body>
+</html>

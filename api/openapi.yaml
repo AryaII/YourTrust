@@ -1004,6 +1004,45 @@ paths:
       - FORBIDDEN
       - INSUFFICIENT_BALANCE
       - CLAIM_FOLDED
+  /api/v1/claims/{claim_id}/reviews:
+    get:
+      operationId: listClaimReviews
+      tags:
+      - review
+      summary: 说法的评审记录（已结束的评审团，理由署名公开）
+      description: 'FR-RV-2 (CI-B-017 (2)). Closed panels of the claim only, newest round first; the votes of an open panel are never returned, so reviewers vote independently. Each vote carries the reviewer (id, nickname), the decision, the signed reason and the vote time; a reviewer who was replaced without voting is not listed. Guests may read it. A folded claim answers 404 like getClaim.'
+      security:
+      - {}
+      - bearerAuth: []
+      parameters:
+      - name: claim_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimReviews'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooMany'
+      x-fr:
+      - FR-RV-2
+      x-priority: P1
+      x-owner: B
+      x-idempotent: false
+      x-errors:
+      - UNAUTHENTICATED
+      x-added-by-contract: true
   /api/v1/claims/{claim_id}/ai-summary:
     get:
       operationId: getAiSummary
@@ -5584,7 +5623,7 @@ components:
       - allowed_actions
       - compensation_hold
       - hold_state
-      description: 'Viewer-specific (spec 8.1). Only poster and taker see submissions and reject_reason; others get empty arrays/null. A taker sees only its own submissions and their pre-check reasons, also after a reopen (B8) brought a new taker (CI-A-012 (1)); the poster sees all of them, in created_at order. Requires login (guests see cards only).'
+      description: 'Viewer-specific (spec 8.1). Only poster and taker see submissions and reject_reason; others get empty arrays/null. A taker sees only its own submissions and their pre-check reasons, also after a reopen (B8) brought a new taker (CI-A-012 (1)); the poster sees all of them, in created_at order. Requires login (guests see cards only). FR-BT-9 (P2, not built; rule changed by CI-C-012 (3)): once a bounty is completed, every signed-in reader gets the accepted submission with, per evidence item, only stance and source_url (the conclusion and the key sources); from result_public_at on (bounty.result_public_days after completion) the accepted submission is returned in full (body, note, materials). Earlier submissions and pre-check reasons stay with the parties.'
     RejectRequest:
       type: object
       properties:
@@ -5865,6 +5904,77 @@ components:
       required:
       - vote
       - reason
+    ClaimReviews:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClaimReviewPanel'
+      required:
+      - items
+    ClaimReviewPanel:
+      type: object
+      description: One closed review panel of a claim (FR-RV-2).
+      properties:
+        panel_id:
+          $ref: '#/components/schemas/Ulid'
+        round:
+          type: integer
+          minimum: 1
+          description: 1 for the first panel of the claim, counted in the order the panels were opened.
+        result:
+          oneOf:
+          - type: string
+            enum:
+            - supported
+            - refuted
+          - type: 'null'
+          description: The verdict the panel reached (C2); null when it reached none (C3).
+        closed_at:
+          type: string
+          format: date-time
+        votes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClaimReviewVote'
+      required:
+      - panel_id
+      - round
+      - result
+      - closed_at
+      - votes
+    ClaimReviewVote:
+      type: object
+      properties:
+        reviewer:
+          type: object
+          properties:
+            id:
+              $ref: '#/components/schemas/Ulid'
+            nickname:
+              type: string
+          required:
+          - id
+          - nickname
+          description: Public user reference
+        decision:
+          type: string
+          enum:
+          - supported
+          - refuted
+          - insufficient
+        reason:
+          type: string
+          description: The signed reason, 10 to 500 characters.
+        voted_at:
+          type: string
+          format: date-time
+      required:
+      - reviewer
+      - decision
+      - reason
+      - voted_at
     ReviewTask:
       type: object
       properties:

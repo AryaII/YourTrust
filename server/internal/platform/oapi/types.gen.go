@@ -260,6 +260,19 @@ const (
 	CertificationRequestTypeRealName CertificationRequestType = "real_name"
 )
 
+// Defines values for ClaimReviewPanelResult.
+const (
+	ClaimReviewPanelResultRefuted   ClaimReviewPanelResult = "refuted"
+	ClaimReviewPanelResultSupported ClaimReviewPanelResult = "supported"
+)
+
+// Defines values for ClaimReviewVoteDecision.
+const (
+	ClaimReviewVoteDecisionInsufficient ClaimReviewVoteDecision = "insufficient"
+	ClaimReviewVoteDecisionRefuted      ClaimReviewVoteDecision = "refuted"
+	ClaimReviewVoteDecisionSupported    ClaimReviewVoteDecision = "supported"
+)
+
 // Defines values for ClaimSummaryStatus.
 const (
 	ClaimSummaryStatusFolded ClaimSummaryStatus = "folded"
@@ -1142,7 +1155,7 @@ type BindSourceResponse struct {
 	UrlHash string `json:"url_hash"`
 }
 
-// BountyDetail Viewer-specific (spec 8.1). Only poster and taker see submissions and reject_reason; others get empty arrays/null. A taker sees only its own submissions and their pre-check reasons, also after a reopen (B8) brought a new taker (CI-A-012 (1)); the poster sees all of them, in created_at order. Requires login (guests see cards only).
+// BountyDetail Viewer-specific (spec 8.1). Only poster and taker see submissions and reject_reason; others get empty arrays/null. A taker sees only its own submissions and their pre-check reasons, also after a reopen (B8) brought a new taker (CI-A-012 (1)); the poster sees all of them, in created_at order. Requires login (guests see cards only). FR-BT-9 (P2, not built; rule changed by CI-C-012 (3)): once a bounty is completed, every signed-in reader gets the accepted submission with, per evidence item, only stance and source_url (the conclusion and the key sources); from result_public_at on (bounty.result_public_days after completion) the accepted submission is returned in full (body, note, materials). Earlier submissions and pre-check reasons stay with the parties.
 type BountyDetail struct {
 	AcceptanceCriteria string `json:"acceptance_criteria"`
 	AiPrecheckSkipped  *bool  `json:"ai_precheck_skipped,omitempty"`
@@ -1313,6 +1326,48 @@ type ClaimRef struct {
 	// Id 26-char ULID (docs/conventions.md §1)
 	Id    Ulid   `json:"id"`
 	Title string `json:"title"`
+}
+
+// ClaimReviewPanel One closed review panel of a claim (FR-RV-2).
+type ClaimReviewPanel struct {
+	ClosedAt time.Time `json:"closed_at"`
+
+	// PanelId 26-char ULID (docs/conventions.md §1)
+	PanelId Ulid `json:"panel_id"`
+
+	// Result The verdict the panel reached (C2); null when it reached none (C3).
+	Result *ClaimReviewPanelResult `json:"result"`
+
+	// Round 1 for the first panel of the claim, counted in the order the panels were opened.
+	Round int               `json:"round"`
+	Votes []ClaimReviewVote `json:"votes"`
+}
+
+// ClaimReviewPanelResult defines model for ClaimReviewPanel.Result.
+type ClaimReviewPanelResult string
+
+// ClaimReviewVote defines model for ClaimReviewVote.
+type ClaimReviewVote struct {
+	Decision ClaimReviewVoteDecision `json:"decision"`
+
+	// Reason The signed reason, 10 to 500 characters.
+	Reason string `json:"reason"`
+
+	// Reviewer Public user reference
+	Reviewer struct {
+		// Id 26-char ULID (docs/conventions.md §1)
+		Id       Ulid   `json:"id"`
+		Nickname string `json:"nickname"`
+	} `json:"reviewer"`
+	VotedAt time.Time `json:"voted_at"`
+}
+
+// ClaimReviewVoteDecision defines model for ClaimReviewVote.Decision.
+type ClaimReviewVoteDecision string
+
+// ClaimReviews defines model for ClaimReviews.
+type ClaimReviews struct {
+	Items []ClaimReviewPanel `json:"items"`
 }
 
 // ClaimStats Only returned to a user who has already voted credibility (spec 8.1). participant_count is the number of people who cast any vote on the claim. The like bar is like_count / (like_count + dislike_count) (CI-O-002, which replaces the participant_count rule of CI-C-002); the credibility bar is described at partly_credible_count.
