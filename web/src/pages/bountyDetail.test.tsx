@@ -88,7 +88,8 @@ describe('FR-BT-3 take a bounty', { timeout: 20_000 }, () => {
       [post('take')]: () => apiError(409, 'BOUNTY_ALREADY_TAKEN', '已被接走'),
     });
     renderApp('/bounties');
-    fireEvent.click(await screen.findByTestId('bounty-card'));
+    // The hall row opens the bounty from its title (prototype Plaza.dc.html), not from the whole row.
+    fireEvent.click(within(await screen.findByTestId('bounty-card')).getByRole('link'));
     await confirm('接单');
     expect(await alertText()).toBe('已被接走');
     fireEvent.click(screen.getByTestId('history-back'));

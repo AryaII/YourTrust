@@ -1,3 +1,5 @@
+import type { components } from '../api/schema';
+
 /** The signed-in user of tests and screenshots, shaped like the contract's `User`. Imports nothing from vitest. */
 export const USER = {
   id: '01HZ8K3M5Q7R9T1V3X5Z7B9D2F',
@@ -7,7 +9,7 @@ export const USER = {
   kind: 'human' as const,
   is_reviewer: false,
   is_arbitrator: false,
-  reputation: [],
+  reputation: [] as components['schemas']['Reputation'][],
   certifications: [],
   created_at: '2026-12-17T09:30:00Z',
 };

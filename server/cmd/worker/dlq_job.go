@@ -3,13 +3,16 @@ package main
 // Agent A (NFR-MQ): the dead-letter side of the Kafka consumers.
 //
 // Every consumer job sets kafka.Consumer.DLQ = Deps.DLQ (one writer shared by the worker, created in main.go), so a
-// message whose handler still fails after the retries (1 s, 5 s, 30 s), or can never be applied, is kept in
-// <topic>.dlq with x-error and x-attempts instead of blocking its partition (events/README.md rule 3).
+// message whose handler still fails after the counted retries (1 s, 5 s, 30 s), or can never be applied, is kept in
+// <topic>.dlq with x-error and x-attempts instead of blocking its partition (events/README.md rule 3). An outage of
+// a dependency (kafka.Infrastructure) is not counted: the consumer waits and catches up by itself, nothing goes to
+// the DLQ.
 //
 // `worker dlq-replay <topic>.dlq` (make dlq-replay TOPIC=...) copies those messages back to <topic> with their key,
 // value and original headers, then exits once it reached the end offsets the topic had at the start (or after
 // kafka.DefaultReplayIdle without a message). It needs PostgreSQL only because every worker command opens the pool.
-// After a database outage longer than the retries (about 36 s), run it for every topic whose consumers failed.
+// Run it after the cause of a dead letter is fixed (a handler bug, or a dependency that accepted connections and then
+// hung: a deadline after the request was sent counts, CI-D-006 (3)).
 
 import (
 	"context"

@@ -68,7 +68,7 @@ export function LoginPromptProvider({ children }: { children: ReactNode }) {
         }
       >
         <Typography.Paragraph>
-          访客可以浏览热点、悬赏大厅、说法详情和搜索。投票、评论、提交证据、发布和接悬赏需要先登录。
+          访客可以浏览热点、悬赏广场、说法详情和搜索。投票、评论、提交证据、发布和接悬赏需要先登录。
         </Typography.Paragraph>
       </Modal>
     </LoginPromptContext.Provider>

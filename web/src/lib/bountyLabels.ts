@@ -35,3 +35,39 @@ export function cardTitle(title: string): string {
   const chars = Array.from(title);
   return chars.length > CARD_TITLE_MAX ? `${chars.slice(0, CARD_TITLE_MAX).join('')}…` : title;
 }
+
+/** The state chips of 悬赏广场 (prototype `Plaza.dc.html`), with the spec's state names. */
+export const HALL_STATUS_CHIPS: readonly BountyStatus[] = [
+  'open',
+  'in_progress',
+  'pending_acceptance',
+  'completed',
+];
+/** The states the prototype has no chip for: a 「其他状态」 picker, since spec 13.4 filters by any state. */
+export const HALL_OTHER_STATUSES: readonly BountyStatus[] = (
+  Object.keys(BOUNTY_STATUS_LABEL) as BountyStatus[]
+).filter((s) => !HALL_STATUS_CHIPS.includes(s));
+
+const HOUR_MS = 60 * 60 * 1000;
+
+/**
+ * The time part of a hall row (prototype `Plaza.dc.html`): while a deadline runs (待接单, 进行中) how long is left,
+ * in whole hours under 48 hours and in whole days from there, rounded down so it never promises more time than
+ * there is; 「等待发起人验收」 while 待验收; nothing in the other states (the state tag says it).
+ */
+export function hallTimeText(status: BountyStatus, deadline: string, nowMs: number): string | null {
+  if (status === 'pending_acceptance') return '等待发起人验收';
+  if (status !== 'open' && status !== 'in_progress') return null;
+  const left = new Date(deadline).getTime() - nowMs;
+  if (Number.isNaN(left)) return null;
+  if (left <= 0) return '已过截止时间';
+  const hours = Math.floor(left / HOUR_MS);
+  if (hours < 1) return '不到 1 小时截止';
+  return hours < 48 ? `剩 ${hours} 小时截止` : `剩 ${Math.floor(hours / 24)} 天截止`;
+}
+
+/** Who verifies, and the reputation a human taker needs (FR-BT-3, spec 13.4 门槛). */
+export function hallRuleText(mode: 'human' | 'ai', minReputation: number, domainLabel: string): string {
+  if (mode === 'ai') return '由 UTrust AI 核实';
+  return minReputation > 0 ? `由真人核实，需要 ${domainLabel} 领域信誉 ≥ ${minReputation}` : '由真人核实';
+}

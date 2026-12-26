@@ -20,7 +20,7 @@ SQLC         := github.com/sqlc-dev/sqlc/cmd/sqlc@v1.27.0
 GOLANGCI     ?= golangci-lint
 
 .PHONY: help up down migrate migrate-down gen lint lint-deps test test-int test-fr smoke mock contract-check db-test \
-        dlq-replay es-reindex perf screens infra-up infra-down infra-reset ns-create ns-drop certs deps
+        dlq-replay es-reindex seed-reviewers perf screens infra-up infra-down infra-reset ns-create ns-drop certs deps
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -79,6 +79,13 @@ ifneq ($(strip $(YT_PG_DSN)),)
 	cd server && $(GOENV) $(GO) run ./cmd/worker reindex-claims
 else
 	$(COMPOSE) run --rm --no-deps worker /app/worker reindex-claims
+endif
+
+seed-reviewers: ## (dev only) 6 users who may review and arbitrate in one domain, prints their logins: make seed-reviewers [DOMAIN=technology]
+ifneq ($(strip $(YT_PG_DSN)),)
+	cd server && $(GOENV) $(GO) run ./cmd/worker seed-reviewers $(DOMAIN)
+else
+	$(COMPOSE) run --rm --no-deps worker /app/worker seed-reviewers $(DOMAIN)
 endif
 
 perf: ## (docker) k6 scenarios in perf/ (owner / test agent, milestone M8)

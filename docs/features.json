@@ -663,8 +663,25 @@
         "python": "test_fr_rv_6",
         "ts": "describe('FR-RV-6'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "a0f1619",
+        "tests": [
+          "TestFR_RV_6_NoOperationBuysTransfersOrExchangesReputation",
+          "TestFR_RV_6_OnlyApplyReputationWritesReputation",
+          "TestFR_RV_6_Apply_RefusesWhatNoRuleNames",
+          "TestFR_RV_6_Apply_HandBuiltStepsCannotAddARule",
+          "TestFR_RV_6_EventsAreAppendOnly_Integration",
+          "TestFR_RV_6_SeedReviewers_EligibleAndRepeatable_Integration",
+          "TestFR_RV_6_SeedReviewers_ProductionRefusedInTheTransaction_Integration",
+          "TestFR_RV_6_SeedReviewers_RefusedInProduction",
+          "TestFR_RV_6_SeedReviewers_UnknownDomain",
+          "TestFR_RV_6_SeedReviewers_ExtraArgumentsRefused",
+          "TestFR_RV_6_SeedReviewers_PasswordIsValid"
+        ],
+        "output": "go test -tags integration -count=1 -run 'TestFR_RV_6_' -v ./internal/account/ ./cmd/worker/ → --- PASS: TestFR_RV_6_EventsAreAppendOnly_Integration (0.02s) --- PASS: TestFR_RV_6_Apply_RefusesWhatNoRuleNames (0.00s) --- PASS: TestFR_RV_6_Apply_HandBuiltStepsCannotAddARule (0.00s) --- PASS: TestFR_RV_6_NoOperationBuysTransfersOrExchangesReputation (0.04s) --- PASS: TestFR_RV_6_OnlyApplyReputationWritesReputation (0.05s) ok internal/account; --- PASS: TestFR_RV_6_SeedReviewers_EligibleAndRepeatable_Integration (0.20s) --- PASS: TestFR_RV_6_SeedReviewers_ProductionRefusedInTheTransaction_Integration (0.21s) --- PASS: TestFR_RV_6_SeedReviewers_RefusedInProduction (0.00s) --- PASS: TestFR_RV_6_SeedReviewers_UnknownDomain (0.00s) --- PASS: TestFR_RV_6_SeedReviewers_ExtraArgumentsRefused (0.00s) --- PASS: TestFR_RV_6_SeedReviewers_PasswordIsValid (0.00s) ok cmd/worker. Certification (P2) is not built; it must not call ApplyReputation (account/README.md).",
+        "journal": "docs/journal/entries/20261226-1400-b-content-reputation-core.md"
+      }
     },
     {
       "id": "FR-RV-7",
@@ -681,8 +698,25 @@
         "python": "test_fr_rv_7",
         "ts": "describe('FR-RV-7'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "a0f1619",
+        "tests": [
+          "TestFR_RV_7_StepsAreTheSeededConfig_Integration",
+          "TestFR_RV_7_FixedStepPerDomainFloorZero_Integration",
+          "TestFR_RV_7_Replay_SameChangeCountsOnce_Integration",
+          "TestFR_RV_7_Concurrent_ExactlyOnce_Integration",
+          "TestFR_RV_7_BountyAccepted_PlusFiveOnce_Integration",
+          "TestFR_RV_7_LoadSteps_EveryReasonFromConfig",
+          "TestFR_RV_7_LoadSteps_MissingOrOutOfRangeParamIsAnError",
+          "TestFR_RV_7_Apply_FloorZeroRecordsTheAppliedPart",
+          "TestFR_RV_7_Apply_LocksInAscendingOrder",
+          "TestFR_RV_7_Apply_ConfiguredStepIsUsed",
+          "TestFR_RV_7_BountyAcceptedHandler_SkipsWhatIsNotAnAcceptance"
+        ],
+        "output": "go test -tags integration -count=1 -run 'TestFR_RV_7_' -v ./internal/account/ → --- PASS: TestFR_RV_7_StepsAreTheSeededConfig_Integration (0.04s) --- PASS: TestFR_RV_7_FixedStepPerDomainFloorZero_Integration (0.06s) --- PASS: TestFR_RV_7_Replay_SameChangeCountsOnce_Integration (0.03s) --- PASS: TestFR_RV_7_Concurrent_ExactlyOnce_Integration (0.12s) --- PASS: TestFR_RV_7_BountyAccepted_PlusFiveOnce_Integration (0.05s) --- PASS: TestFR_RV_7_LoadSteps_EveryReasonFromConfig (0.00s) --- PASS: TestFR_RV_7_LoadSteps_MissingOrOutOfRangeParamIsAnError (0.00s) --- PASS: TestFR_RV_7_Apply_FloorZeroRecordsTheAppliedPart (0.00s) --- PASS: TestFR_RV_7_Apply_LocksInAscendingOrder (0.00s) --- PASS: TestFR_RV_7_Apply_ConfiguredStepIsUsed (0.00s) --- PASS: TestFR_RV_7_BountyAcceptedHandler_SkipsWhatIsNotAnAcceptance (0.00s) ok internal/account. The bounty_accepted handler is built and tested but not registered in the worker until CI-B-016 (1)(2) is decided.",
+        "journal": "docs/journal/entries/20261226-1400-b-content-reputation-core.md"
+      }
     },
     {
       "id": "FR-RV-8",
@@ -2093,8 +2127,58 @@
         "python": "test_nfr_mq",
         "ts": "describe('NFR-MQ'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "61794c9",
+        "tests": [
+          "TestNfrMq_ConsumerCommitsOnlyAfterSuccess",
+          "TestNfrMq_ConsumerRetriesTransientErrorsUntilSuccess",
+          "TestNfrMq_ConsumerPermanentErrorIsLoggedAndSkipped",
+          "TestNfrMq_ConsumerShutdownDuringRetryCommitsNothing",
+          "TestNfrMq_ConsumerShutdownDuringHandlerCommitsNothing",
+          "TestNfrMq_ConsumerCommitFailureIsLoggedNotFatal",
+          "TestNfrMq_ConsumerRunInOrder",
+          "TestNfrMq_PerMessageErrors",
+          "TestNfrMq_PerMessageKeepsKafkaWriteErrors",
+          "TestNfrMq_ReplayerStopsAtStartEndOffsets",
+          "TestNfrMq_ReplayerSkipsRecordsAfterEnd",
+          "TestNfrMq_ReplayerEmptyTopicEndsAtOnce",
+          "TestNfrMq_DLQAcknowledgedDuringShutdownStillCommits",
+          "TestNfrMq_DLQTransientErrorAfterThreeRetries",
+          "TestNfrMq_DLQNotUsedWhenLastRetrySucceeds",
+          "TestNfrMq_DLQPermanentErrorAtOnce",
+          "TestNfrMq_DLQPublishFailureCommitsNothingUntilAcknowledged",
+          "TestNfrMq_DLQShutdownDuringPublishRetryCommitsNothing",
+          "TestNfrMq_DLQErrorHeaderCapped",
+          "TestNfrMq_ReplayMessageRestoresOriginal",
+          "TestNfrMq_ReplayerCopiesAndCommitsEach",
+          "TestNfrMq_ReplayerProduceFailureCommitsNothing",
+          "TestNfrMq_IntegrationDeadlineAfterSendIsNotInfrastructure",
+          "TestNfrMq_InfrastructureList",
+          "TestNfrMq_InfrastructureRealClients",
+          "TestNfrMq_InfraOutageLongerThanRetriesDeadLettersNothing",
+          "TestNfrMq_CountedErrorDeadLetteredAfterThreeRetriesDespiteInfraBetween",
+          "TestNfrMq_DeadlineAfterSendCounts",
+          "TestNfrMq_WrappedConnectionErrorIsRecognised",
+          "TestNfrMq_InfraWaitEndsOnShutdownWithoutCommit",
+          "TestNfrMq_RelayBadRowDoesNotStallOthers_Integration",
+          "TestNfrMq_RelayShutdownAfterAckStillMarksSent_Integration",
+          "TestNfrMq_RelayKafkaOutageLosesNothing_Integration",
+          "TestNfrMq_RelayPartialFailureKeepsOnlyUnacknowledgedRowsPending_Integration",
+          "TestNfrMq_RelayRestartAfterAckResendsIdenticalBytes_Integration",
+          "TestNfrMq_RelaySingleLeader_Integration",
+          "TestNfrMq_RelayPoolOfTwoTwelveConcurrent_Integration",
+          "TestNfrMq_RelayRealKafkaOutageThenRecovery_Integration",
+          "TestNfrMq_RelayOrdersOneAggregateBySeqNotTxStart_Integration",
+          "TestNfrMq_DeadLetteredResultAppliesOnceAfterReplay_Integration",
+          "TestNfrMq_DeadLetterAndReplayRealKafka_Integration",
+          "TestNfrMq_DLQReplayKnowsEveryTopic",
+          "TestNfrMq_EveryConsumerDeadLetters",
+          "TestNfrMq_DLQReplayCommandRealKafka_Integration"
+        ],
+        "output": "After merging origin/main (15347ac): go test -tags integration -p 1 -count=1 -v -run 'TestNfrMq' ./internal/platform/kafka ./cmd/worker -> 44 PASS, 0 FAIL, 0 SKIP (ok internal/platform/kafka, ok cmd/worker; rule 3: InfrastructureList, InfrastructureRealClients, InfraOutageLongerThanRetriesDeadLettersNothing (PostgreSQL down 5 min on a fake clock: 0 dead letters, 3 messages applied once in order), CountedErrorDeadLetteredAfterThreeRetriesDespiteInfraBetween, DeadlineAfterSendCounts, WrappedConnectionErrorIsRecognised, InfraWaitEndsOnShutdownWithoutCommit, IntegrationDeadlineAfterSendIsNotInfrastructure). D part (a3, #139, #143): ai-service .venv/bin/pytest -k test_nfr_mq -> 74 passed, 1242 deselected. make test-fr FR=NFR-MQ does not select the Go tests yet (its Go pattern is TestNFR_MQ_, the test_pattern is TestNfrMq): fixed in the next PR (CI-A-018).",
+        "journal": "docs/journal/entries/20261226-1300-a-ledger-infra-errors-not-counted.md"
+      }
     },
     {
       "id": "NFR-ES",

@@ -66,7 +66,7 @@ describe('FR-AC-8 guest mode', () => {
   it.each([
     ['/', '查一查，这件事核实了吗'],
     ['/search?q=x', '按说法关键词搜索'],
-    ['/bounties', '悬赏大厅'],
+    ['/bounties', '悬赏广场'],
     // No handler: the page itself renders (here its 404 state), not the login gate. claim.test.tsx reads a claim.
     ['/claims/01HZ8K3M5Q7R9T1V3X5Z7B9D2F', '说法不存在'],
   ])('a guest can open the read-only page %s', async (path, title) => {
