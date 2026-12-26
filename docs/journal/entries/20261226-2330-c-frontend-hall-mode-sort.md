@@ -1,0 +1,8 @@
+# 悬赏广场的排序按钮在三种顺序间切换；一个空状态测试原来不起作用 / The hall's sort button steps through three orders; an empty-state test proved nothing
+- agent: c-frontend · feature: FR-BT-1（CI-C-011 (1)(2)(6)）· type: trade-off, bug
+- context / 背景: 悬赏广场加「核实方式」筛选（`mode`）和「排序」按钮（`sort`），都放在地址里，改了就回到第 1 页。/ The hall gets the 核实方式 filter (`mode`) and the 排序 button (`sort`), both kept in the address; any change goes back to page 1.
+- decision / 决定: 原型的按钮只在「赏金从高到低」和「截止时间最近」之间切换，但负责人要求打开页面时用默认顺序、不发 `sort`。所以按钮依次切换三种：「最新发布」（不发 `sort`）→ 赏金从高到低 → 截止时间最近 → 再回到最新发布。没有采用的做法：下拉菜单（和原型画的按钮不一样）。/ The prototype's button toggles between 赏金从高到低 and 截止时间最近, but the owner wants the page to open in the default order with no `sort` sent. So the button steps through three orders: 最新发布 (no `sort`) → 赏金从高到低 → 截止时间最近 → back to 最新发布. Not taken: a dropdown, which would not match the button the prototype draws.
+- bug / 问题: 原来的「筛选后没有结果」测试在一个测试里渲染两次页面，但没有卸载第一次的页面；第二次的 `findByText` 在第二个页面加载之前就找到了第一个页面里的文字，所以第二个断言其实没有检查任何东西。加第三次渲染时出现 "Found multiple elements"，才发现这个问题。/ The old "nothing under a filter" test rendered the page twice without unmounting the first; the second `findByText` matched the first page's text before the second page had loaded, so the second assertion proved nothing. A third render failed with "Found multiple elements", which showed the problem.
+- fix / 修复: 每次重新渲染前先调用 `cleanup()`。/ `cleanup()` before each re-render.
+- result / 结果: `bountyHall.test.tsx` 从 24 个测试增加到 30 个；网站 583 个测试全部通过；新增截图用例 `web-bounties-mode-sort`、`web-bounties-mode-empty`。/ `bountyHall.test.tsx` 24 → 30 tests; all 583 web tests pass; new screenshot cases `web-bounties-mode-sort`, `web-bounties-mode-empty`.
+- follow-up / 后续: 无 / none
