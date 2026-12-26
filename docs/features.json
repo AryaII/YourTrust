@@ -569,8 +569,35 @@
         "python": "test_fr_rv_1",
         "ts": "describe('FR-RV-1'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "2db31c8",
+        "tests": [
+          "TestFR_RV_1_Decide",
+          "TestFR_RV_1_Draw_ThreeDistinctInIDOrder",
+          "TestFR_RV_1_Draw_WeightIsOneOverOnePlusPending",
+          "TestFR_RV_1_Draw_FewerOpenTasksChosenMoreOften",
+          "TestFR_RV_1_Conflicts",
+          "TestFR_RV_1_EntryCondition_Integration",
+          "TestFR_RV_1_DrawnReviewersAreEligible_Integration",
+          "TestFR_RV_1_EligibleReviewersExcludes_Integration",
+          "TestFR_RV_1_TooFewReviewers_Integration",
+          "TestFR_RV_1_ConcurrentOpen_OnePanel_Integration",
+          "TestFR_RV_1_TwoOfThree_C2_Integration",
+          "TestFR_RV_1_NoAgreement_C3_Integration",
+          "TestFR_RV_1_R1_DissentBothDirections_Integration",
+          "TestFR_RV_1_ThreeVotesSameInstant_ClosesOnce_Integration",
+          "TestFR_RV_1_VoteNegative_Integration",
+          "TestFR_RV_1_VotesHiddenUntilCast_Integration",
+          "TestFR_RV_1_ListAssignedReviews_Integration",
+          "TestFR_RV_1_EntryScan_Integration",
+          "TestFR_RV_1_EntryScan_CursorPassesSkippedClaims_Integration",
+          "TestFR_RV_1_AfterEvidenceAfterC3_EarlierTimestamp_Integration",
+          "TestFR_RV_1_ConcurrentEvidenceOpensOnePanel_Integration",
+          "TestFR_RV_1_ProductionWiring_Integration"
+        ],
+        "journal": "docs/journal/entries/20261226-1700-b-content-review-panel.md"
+      }
     },
     {
       "id": "FR-RV-2",
