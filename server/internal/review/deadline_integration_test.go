@@ -4,7 +4,6 @@ package review
 
 import (
 	"context"
-	"math"
 	"net/http"
 	"sync"
 	"testing"
@@ -14,7 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/AryaII/yourtrust/server/internal/account"
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
 )
 
@@ -172,7 +170,7 @@ func TestFR_RV_1_VoteDeadline_NoCandidate_Integration(t *testing.T) {
 	h.clk.Set(due.Add(time.Hour))
 	events := h.claimEvents(c)
 
-	none := h.withParams(map[string]int64{KeyMinReputation: math.MaxInt32})
+	none := h.withParams(map[string]int64{KeyMinReputation: h.aboveEveryone("health")})
 	res, err := none.ReplaceLate(context.Background(), panelID)
 	require.NoError(t, err)
 	assert.Equal(t, LateSkipFewReviewers, res.Skip)
@@ -205,12 +203,9 @@ func TestFR_RV_1_VoteDeadline_TwoLateOneCandidate_Integration(t *testing.T) {
 	require.Equal(t, http.StatusOK, h.vote(reviewers[0], tasks[reviewers[0]], "supported", "").Code)
 	h.clk.Set(due.Add(time.Second))
 
-	const threshold = math.MaxInt32 - 2
-	first := h.reviewer("health", threshold)
-	created := []string{first}
-	t.Cleanup(func() { // keep the shared database free of users above the threshold
-		_, _ = h.pool.Exec(context.Background(), `UPDATE users SET is_reviewer = false WHERE id = ANY($1::bpchar[])`, created)
-	})
+	threshold := h.aboveEveryone("health")
+	first := h.reviewer("health", 60)
+	h.raise("health", threshold, first) // restored when the test ends (threshold_integration_test.go)
 	high := h.withParams(map[string]int64{KeyMinReputation: threshold})
 	res, err := high.ReplaceLate(context.Background(), panelID)
 	require.NoError(t, err)
@@ -224,8 +219,8 @@ func TestFR_RV_1_VoteDeadline_TwoLateOneCandidate_Integration(t *testing.T) {
 	assert.True(t, sameDue.Equal(*due))
 	assert.Equal(t, version, sameVersion)
 
-	second := h.reviewer("health", threshold)
-	created = append(created, second)
+	second := h.reviewer("health", 60)
+	h.raise("health", threshold, second)
 	res, err = high.ReplaceLate(context.Background(), panelID)
 	require.NoError(t, err)
 	require.Empty(t, res.Skip)
@@ -252,19 +247,13 @@ func TestFR_RV_1_VoteDeadline_RecusedNeverOnLaterPanel_Integration(t *testing.T)
 	require.Equal(t, http.StatusOK, h.vote(sub, h.tasks(c)[sub], "insufficient", "").Code)
 	h.requireNoVerdict(c, "no_verdict") // C3
 
-	const threshold = math.MaxInt32 - 1
-	h.exec(`UPDATE user_domain_reputation SET score = $2 WHERE user_id = $1 AND domain = 'health'`, gone, threshold)
-	fresh := []string{h.reviewer("health", threshold), h.reviewer("health", threshold)}
-	t.Cleanup(func() { // keep the shared database free of users above the threshold
-		_, _ = h.pool.Exec(context.Background(), `UPDATE users SET is_reviewer = false WHERE id = ANY($1::bpchar[])`,
-			append(fresh, gone))
-	})
-	tx, err := h.pool.Begin(context.Background())
-	require.NoError(t, err)
-	all, err := account.EligibleReviewers(context.Background(), tx, "health", threshold, nil)
-	_ = tx.Rollback(context.Background())
-	require.NoError(t, err)
-	require.Contains(t, all, gone, "the recused reviewer is otherwise eligible")
+	// gone was drawn from the shared database and may be an arbitrator: raise restores its old score, it never
+	// touches the switches (ck_users_arbitrator_is_reviewer; TestFR_RV_1_TestCleanupWithArbitrator).
+	threshold := h.aboveEveryone("health")
+	fresh := []string{h.reviewer("health", 60), h.reviewer("health", 60)}
+	h.raise("health", threshold, append(fresh, gone)...)
+	require.ElementsMatch(t, append(fresh, gone), h.eligible("health", threshold),
+		"the recused reviewer is otherwise eligible, and nobody else is")
 
 	h.clk.Advance(time.Minute)
 	h.evidence(c, testenv.NewUser(t, h.pool, "human"))
