@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/AryaII/yourtrust/server/internal/ledger"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
 
@@ -18,19 +19,31 @@ import (
 // actions: a role that calls the other side's action endpoint gets 403 (PRD 3.4 and 13.4 状态与权限).
 
 // fr10Snap is everything a refused action must leave untouched: the bounty row, its events, outbox rows and
-// postings, both parties' balances, due_at, the reject reason and the submissions.
+// postings, both parties' balances, the other caller's balances, due_at, the reject reason and the submissions.
 type fr10Snap struct {
 	accSnap
-	submissions, submissionCount int64
+	submissions, submissionCount      int64
+	strangerAvailable, strangerFrozen int64
 }
 
-func (h *harness) fr10Snap(id, poster, taker string) fr10Snap {
+func (h *harness) fr10Snap(id, poster, taker, stranger string) fr10Snap {
 	h.t.Helper()
 	return fr10Snap{
-		accSnap:         h.accSnap(id, poster, taker),
-		submissions:     h.count(`SELECT count(*) FROM bounty_submissions WHERE bounty_id=$1`, id),
-		submissionCount: h.count(`SELECT submission_count FROM bounties WHERE id=$1`, id),
+		accSnap:           h.accSnap(id, poster, taker),
+		submissions:       h.count(`SELECT count(*) FROM bounty_submissions WHERE bounty_id=$1`, id),
+		submissionCount:   h.count(`SELECT submission_count FROM bounties WHERE id=$1`, id),
+		strangerAvailable: h.balance(stranger, ledger.KindAvailable),
+		strangerFrozen:    h.balance(stranger, ledger.KindFrozen),
 	}
+}
+
+// requireFr10Refused: 403 FORBIDDEN and nothing in before changed. label names the case in a failure (the helpers
+// fail on h.t, so the matrix runs without subtests).
+func (h *harness) requireFr10Refused(label string, w *httptest.ResponseRecorder, id, poster, taker, stranger string, before fr10Snap) {
+	h.t.Helper()
+	require.Equal(h.t, http.StatusForbidden, w.Code, "%s: %s", label, w.Body.String())
+	assert.Equal(h.t, string(oapi.FORBIDDEN), errCode(h.t, w), label)
+	assert.Equal(h.t, before, h.fr10Snap(id, poster, taker, stranger), "%s: a refused call writes nothing", label)
 }
 
 // fr10Endpoint is one party action endpoint and the role that owns it.
@@ -63,8 +76,8 @@ var fr10Endpoints = []fr10Endpoint{
 // caller which actions the other side has now). In the same states, getBounty never offers a caller an action of
 // the other side. The poster calling take is E59 (403 CANNOT_TAKE_OWN_BOUNTY, checked after the open status by the
 // contract's order, so only in open). The owner's own call is the control: in the states where it is offered it
-// succeeds (open/cancel, in_progress/submit, pending_acceptance/accept and reject, rejected/accept_result), which the
-// last block proves for the same bounties.
+// succeeds (open/cancel, in_progress/submit, pending_acceptance/accept on one bounty and reject on another,
+// rejected/accept_result), which the last block proves for the same bounties after all the refusals.
 func TestFR_BT_10_WrongRoleGets403_Integration(t *testing.T) {
 	h := newHarness(t)
 	type fixture struct {
@@ -85,6 +98,8 @@ func TestFR_BT_10_WrongRoleGets403_Integration(t *testing.T) {
 	add(StatusAIPrecheck, p, tk, id)
 	p, tk, id = h.awaitingAcceptance(100)
 	add(StatusPendingAcceptance, p, tk, id)
+	p, tk, id = h.awaitingAcceptance(100) // a second one: the control accepts one and rejects the other
+	add(StatusPendingAcceptance, p, tk, id)
 	p, tk, id = h.rejectedBounty(100)
 	add(StatusRejected, p, tk, id)
 	p, tk, id = h.awaitingAcceptance(100)
@@ -98,6 +113,7 @@ func TestFR_BT_10_WrongRoleGets403_Integration(t *testing.T) {
 	add(StatusCancelled, p, "", id)
 	stranger := h.user()
 
+	refusals := 0
 	for _, f := range fx {
 		callers := map[oapi.BountyDetailMyRole]string{oapi.BountyDetailMyRolePoster: f.poster, oapi.BountyDetailMyRoleOther: stranger}
 		if f.taker != "" {
@@ -105,7 +121,7 @@ func TestFR_BT_10_WrongRoleGets403_Integration(t *testing.T) {
 		}
 		balanceOf := f.taker
 		if balanceOf == "" {
-			balanceOf = stranger
+			balanceOf = f.poster
 		}
 		for role, user := range callers {
 			for _, a := range h.detailAs(user, f.id).AllowedActions {
@@ -115,13 +131,10 @@ func TestFR_BT_10_WrongRoleGets403_Integration(t *testing.T) {
 				if ep.owner == role {
 					continue
 				}
-				t.Run(fmt.Sprintf("%s/%s calls %s", f.state, role, ep.name), func(t *testing.T) {
-					before := h.fr10Snap(f.id, f.poster, balanceOf)
-					w := ep.call(h, user, f.id)
-					require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
-					assert.Equal(t, string(oapi.FORBIDDEN), errCode(t, w))
-					assert.Equal(t, before, h.fr10Snap(f.id, f.poster, balanceOf), "a refused call writes nothing")
-				})
+				label := fmt.Sprintf("%s/%s calls %s", f.state, role, ep.name)
+				before := h.fr10Snap(f.id, f.poster, balanceOf, stranger)
+				h.requireFr10Refused(label, ep.call(h, user, f.id), f.id, f.poster, balanceOf, stranger, before)
+				refusals++
 			}
 		}
 		if f.state == StatusOpen {
@@ -130,7 +143,11 @@ func TestFR_BT_10_WrongRoleGets403_Integration(t *testing.T) {
 		}
 	}
 
+	// 7 states with a taker × (poster 2 + taker 3 + other 5) + 2 without one × (poster 2 + other 5)
+	assert.Equal(t, 7*10+2*7, refusals, "every wrong-role call was made")
+
 	// control: after all the refusals, each owner's own action still goes through where the state offers it
+	accepted := false
 	for _, f := range fx {
 		var w *httptest.ResponseRecorder
 		switch f.state {
@@ -139,6 +156,10 @@ func TestFR_BT_10_WrongRoleGets403_Integration(t *testing.T) {
 		case StatusInProgress:
 			w = h.submit(f.taker, newKey(), f.id, validSubmission())
 		case StatusPendingAcceptance:
+			if !accepted {
+				w, accepted = h.accept(f.poster, newKey(), f.id), true
+				break
+			}
 			w = h.reject(f.poster, newKey(), f.id, rejectBody())
 		case StatusRejected:
 			w = h.acceptResult(f.taker, newKey(), f.id)
@@ -200,8 +221,8 @@ func TestFR_BT_10_ViewsByRole_Integration(t *testing.T) {
 	assert.Len(t, h.detailAs(rp, rid).Submissions, 3, "the poster still sees all three")
 	for _, ep := range fr10Endpoints {
 		if ep.owner == oapi.BountyDetailMyRoleTaker {
-			w := ep.call(h, oldTaker, rid)
-			assert.Equal(t, http.StatusForbidden, w.Code, "former taker calls %s: %s", ep.name, w.Body.String())
+			before := h.fr10Snap(rid, rp, oldTaker, stranger)
+			h.requireFr10Refused("former taker calls "+string(ep.name), ep.call(h, oldTaker, rid), rid, rp, oldTaker, stranger, before)
 		}
 	}
 }

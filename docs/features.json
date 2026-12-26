@@ -1137,8 +1137,17 @@
         "python": "test_fr_bt_10",
         "ts": "describe('FR-BT-10'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "76ba6cf",
+        "tests": [
+          "TestFR_BT_10_AllowedActionsOwnedByRole",
+          "TestFR_BT_10_WrongRoleGets403_Integration",
+          "TestFR_BT_10_ViewsByRole_Integration"
+        ],
+        "output": "go test -tags integration -race -count=2 -v -run 'TestFR_BT_10' ./internal/bounty/ -> 3 PASS x2, 0 FAIL, ok internal/bounty 43.0s (84 wrong-role calls over 8 states (9 bounties), each 403 FORBIDDEN with nothing written, count asserted; clean-context review: 4 nits, all fixed; mutation: removing the taker check of accept_result fails them); make test-fr FR=FR-BT-10: go TestFR_BT_10 passed=3 ok; python test_fr_bt_10 matched no test (no Python part by design: the owner removes the pattern, CI-A-020); ts describe('FR-BT-10') is C's (a4), not part of this flip",
+        "journal": "docs/journal/entries/20261226-2330-a-ledger-role-matrix-and-0012-plans.md"
+      }
     },
     {
       "id": "FR-BT-11",

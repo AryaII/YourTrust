@@ -221,9 +221,10 @@ submissions (not even its own), no actions, 403 on the taker's endpoints. `getBo
 `AllowedActions` never offers a role an action it does not own.
 
 Tests: unit `TestFR_BT_10_AllowedActionsOwnedByRole` (every state × role); `TestFR_BT_10_WrongRoleGets403_Integration`
-(8 states reached through the real endpoints and transitions, `open` to `cancelled`; the poster, the taker and another
-user each call every action endpoint they do not own: 74 calls, each 403 with nothing written; `getBounty` per caller
-offers only its own actions; then each owner's own call still succeeds); `TestFR_BT_10_ViewsByRole_Integration` (a
+(9 bounties in 8 states, two of them `pending_acceptance`, reached through the real endpoints and transitions, `open` to `cancelled`; the poster, the taker and another
+user each call every action endpoint they do not own: 84 calls, each 403 `FORBIDDEN` with nothing written (bounty, events, outbox, postings,
+submissions, every caller's balances), and the count itself is asserted; `getBounty` per caller
+offers only its own actions; then each owner's own call still succeeds, accept and reject included); `TestFR_BT_10_ViewsByRole_Integration` (a
 rejected bounty seen by poster, taker and another user; a former taker after B8).
 
 ## AI pre-check, Go half (FR-BT-5) — B7, B8, B9, B9b and `GET /internal/ai/precheck-input/{submission_id}`
@@ -306,7 +307,9 @@ same cards.
 - **Since migration 0012** (CI-A-021 decided): `status=open` + `reward_desc` → `idx_bounties_list_reward`, and
   `mine=taken` without a status (or with an ended one) → `idx_bounties_taker`. Measured on 2026-12-26 on the namespace
   database (43 457 bounties, 2 383 `open`, a taker with 19 ended bounties), `EXPLAIN (ANALYZE, BUFFERS)` of the
-  prepared sqlc query; "before" is the same transaction after `DROP INDEX` of the two new indexes, rolled back:
+  prepared sqlc query; "before" is the same transaction after `DROP INDEX` of the two new indexes, rolled back. The
+  script is `testdata/explain_list_indexes.sql` (its header has the command); run it **only on your own namespace with
+  no tests running**: the `DROP INDEX` holds an ACCESS EXCLUSIVE lock on `bounties` until the rollback.
 
   | Query | Before 0012 | After 0012 |
   |---|---|---|
