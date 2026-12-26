@@ -102,12 +102,10 @@ func (s *Service) LoadConfig(ctx context.Context) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	strip := []string{}
+	// JSON null leaves strip nil, which NormalizeURL reads as DefaultStripParams: the same as module lookup.
+	var strip []string
 	if err := s.Params.JSON(ctx, KeyStripParams, &strip); err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", KeyStripParams, err)
-	}
-	if strip == nil {
-		strip = []string{} // JSON null: no list (NormalizeURL with an empty list still removes utm_* keys)
 	}
 	return Config{
 		MinReputation: int32(rep), MinEvidence: ev, //nolint:gosec // bounded above

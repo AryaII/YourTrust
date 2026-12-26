@@ -187,6 +187,10 @@ func TestFR_RV_3_IndependentEvidence_InReviewStays_Integration(t *testing.T) {
 	h.item(c, a, "https://news.example.com/a/1")
 	h.item(c, a, "https://news.example.com/a/1")
 	assert.Equal(t, SkipState, h.open(c).Skip)
+	h.svc.AfterEvidence(context.Background(), c)
 	h.requireOpened(c)
+	assert.Equal(t, 1, h.count(`SELECT count(*) FROM review_panels WHERE claim_id = $1`, c), "no second panel")
 	assert.Len(t, tasks, 3)
+	assert.Equal(t, 3, h.count(`SELECT count(*) FROM review_votes t JOIN review_panels p ON p.id = t.panel_id
+		WHERE p.claim_id = $1 AND t.status <> 'recused'`, c), "the panel keeps its 3 reviewers")
 }

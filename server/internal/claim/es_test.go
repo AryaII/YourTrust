@@ -198,8 +198,8 @@ func TestNfrEs_E36_ESErrorFallsBack(t *testing.T) {
 
 // TestNfrEs_ESErrorHTTPStatusIsInfrastructure: an ES answer of 502, 503 or 504 is an infrastructure error for a
 // consumer (events/README.md rule 3: retried without counting towards the dead letter); any other status counts
-// (CI-B-016, from a1's journal of #147). Checked on the error the index write really returns, wrapped as the indexer
-// wraps it, and on a per-document bulk failure.
+// (CI-B-016, from a1's journal of #147). Checked on the error the index write really returns for a whole-request answer,
+// wrapped as the indexer wraps it.
 func TestNfrEs_ESErrorHTTPStatusIsInfrastructure(t *testing.T) {
 	for status, want := range map[int]bool{502: true, 503: true, 504: true, 500: false, 400: false, 404: false,
 		409: false, 429: false} {

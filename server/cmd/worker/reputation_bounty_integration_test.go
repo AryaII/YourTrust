@@ -113,7 +113,19 @@ func TestFR_RV_7_BountyAcceptedProductionWiring_Integration(t *testing.T) {
 	score, _ = takerReputation(t, pool, bountyTaker(t, pool, b2), "health")
 	assert.EqualValues(t, -1, score, "mediated and forced are not an acceptance")
 
-	err := h.Handle(ctx, bountyStatusRecord(uuid.NewString(), ids.NewULID(), "completed", "accepted"))
+	// CI-B-016 (4): an AI taker gets the reputation too, once. The bounty is a consistent one by a human taker; only
+	// the taker read by the adapter is moved to an AI account (the submission keeps its own taker_id column).
+	b3, _ := awaitingPrecheck(t, pool)
+	aiTaker := testenv.NewUser(t, pool, "ai")
+	_, err := pool.Exec(ctx, `UPDATE bounties SET taker_id = $2 WHERE id = $1`, b3, aiTaker)
+	require.NoError(t, err)
+	e3 := uuid.NewString()
+	require.NoError(t, h.Handle(ctx, bountyStatusRecord(e3, b3, "completed", "auto_accepted")))
+	require.NoError(t, h.Handle(ctx, bountyStatusRecord(e3, b3, "completed", "auto_accepted")))
+	score, n = takerReputation(t, pool, aiTaker, "health")
+	assert.Equal(t, []int64{5, 1}, []int64{score, n}, "the AI taker gets +5 once")
+
+	err = h.Handle(ctx, bountyStatusRecord(uuid.NewString(), ids.NewULID(), "completed", "accepted"))
 	assert.True(t, kafka.IsPermanent(err), "unknown bounty: %v", err)
 	err = h.Handle(ctx, bountyStatusRecord(uuid.NewString(), openBounty(t, pool), "completed", "accepted"))
 	assert.True(t, kafka.IsPermanent(err), "a bounty without a taker: %v", err)
