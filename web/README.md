@@ -196,7 +196,13 @@ so the value stays as typed and the field rule refuses it.
   session, domains with a score, highest first; a guest sees none, FR-AC-8), 接单规则, 「发起悬赏」. No bounty at
   all → 「暂无悬赏」 and 「发起悬赏」; none under a filter → 「没有符合条件的悬赏。换一个状态或领域试试。」 Not built
   (CI-C-011): the 核实方式 filter, the sort switch, the poster's service rating.
-- `/bounties/new` (login only): the claim from `?claim_id=` (the claim page's 「发悬赏」, shown when
+- `/bounties/new` (login only), 发起悬赏 laid out as the prototype `Bounty.dc.html`: heading 「发起悬赏核实」,
+  「关联说法：…」, 验收标准, 谁来核实 as two cards (真人核实 / UTrust AI with the prototype's hints), 悬赏积分 and
+  截止时间 side by side, the optional threshold, the cost line, the pledge checkbox 「不涉及人肉搜索或他人隐私，遵守社区规则」
+  (client only, never sent; publishing is refused until it is ticked), the button 「冻结 N 积分并发布（另收 F 积分发布费）」
+  (N = reward + hold for 真人核实, the reward for UTrust AI; 「冻结积分并发布」 until the reward and the wallet are known),
+  and the column 「发布之后」 in the PRD's words. Not built (CI-C-012): 「你想查清什么」, the prototype's sentences on a
+  share for investigating takers and on publishing the conclusion at once. The claim from `?claim_id=` (the claim page's 「发悬赏」, shown when
   `allowed_actions` has `create_bounty`; a guest gets the prompt, trigger `bounty`) or picked by keyword search.
   Acceptance criteria 10 to 500, reward 10 to 10000 (E45), deadline 24 h to 30 days ahead, default 72 h (E46,
   `datetime-local` filled in Beijing time whatever the browser's time zone, as every time on the pages, CI-C-004 (3);
