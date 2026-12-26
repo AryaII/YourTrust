@@ -49,9 +49,10 @@ Jobs that use it (`cmd/worker`, registered from `init`): `outbox-relay` (`relay_
   message, and those that had applied it skip it (`processed_events` or version-checked writes). Topic names are
   plain or with the worker's own `YT_NS` prefix (the compose worker has none). Like every worker command it opens
   PostgreSQL first, so PostgreSQL must be up.
-- **After an outage.** An outage of PostgreSQL, Redis, Kafka, Elasticsearch or MinIO, however long, dead-letters
-  nothing: each consumer waits on the message it holds and catches up by itself when the dependency is back
-  (CI-A-017). `make dlq-replay` is needed only after the cause of a dead letter is fixed: a handler bug, or a
+- **After an outage.** Nothing is dead-lettered because PostgreSQL, Redis, Kafka, Elasticsearch or MinIO cannot be
+  reached, however long the outage: each consumer waits on the message it holds and catches up by itself when the
+  dependency is back (CI-A-017). The message in flight when the outage starts may get `unexpected EOF` or a read
+  timeout, which counts once (of 3); an Elasticsearch 503 answer counts today (see below). `make dlq-replay` is needed only after the cause of a dead letter is fixed: a handler bug, or a
   dependency that accepted connections and then hung (a deadline after the request was sent counts, CI-D-006 (3)).
 - **Infrastructure errors** (`Infrastructure(err) (dependency, ok)`, `infra.go`). The test is: would every message
   fail the same way right now? The list is closed, checked by type or code through every `%w` wrapping, never by
@@ -70,6 +71,15 @@ Jobs that use it (`cmd/worker`, registered from `init`): `outbox-relay` (`relay_
   dependency that accepts connections and then hangs dead-letters messages after 3 retries, repaired with
   `make dlq-replay`. `claim.ESError` (agent B's) has no `HTTPStatus()` method yet, so an Elasticsearch 503 answer
   counts today; Elasticsearch being unreachable is a net error and is on the list.
+
+  Limits of the list: (1) it is for clients of the consumer's own dependencies; a handler that dials a host taken
+  from the message must not pass that DNS or dial error through as is. (2) `EPIPE` and `ECONNABORTED` are treated as
+  "reset"; a reset counts as infrastructure even after the request was sent, so a dependency that resets the
+  connection for one particular message would hold its partition (no consumer has such a dependency today; asked
+  in the PR). (3) An HTTP adapter must give its dialer a timeout shorter than `http.Client.Timeout`; otherwise a
+  timeout while connecting comes back as the client's deadline, not as a dial error, and counts. (4)
+  `kafka-go`'s `WriteErrors` does not unwrap, so a handler that produced through a `Writer` would have a broker
+  outage counted; every handler writes the outbox instead.
 - **Order after a dead letter.** A dead-lettered message no longer blocks its partition, so later messages of its
   key can be applied before it is replayed. Handlers read state from PostgreSQL, never from event order (rule 4).
 - **Dispatcher.** `processed_events (ai-task-dispatcher, event_id)` and the task's outbox row are written in one

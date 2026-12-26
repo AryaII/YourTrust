@@ -39,6 +39,11 @@ type HTTPStatusError interface {
 // (the consumer's shutdown is its ctx ending, handled before this), go-redis's pool timeout (waiting for a free
 // connection of our own pool), kafka-go RequestTimedOut, a read that times out (*net.OpError with Op "read"),
 // io.EOF. A Permanent error is never infrastructure.
+//
+// Use it only for errors of clients of the consumer's own dependencies: a DNS or dial error for a host taken from
+// the message (a user's URL) is that message's problem, and the handler must return it as Permanent or as its own
+// error type. EPIPE and ECONNABORTED are treated as "reset" (rule 3 says "connection refused or reset"); a reset
+// counts as infrastructure even after the request was sent.
 func Infrastructure(err error) (dep string, ok bool) {
 	if err == nil || IsPermanent(err) {
 		return "", false

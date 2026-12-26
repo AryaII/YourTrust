@@ -118,13 +118,33 @@ func TestNfrMq_InfrastructureRealClients(t *testing.T) {
 		assert.Equal(t, "postgresql (connect)", dep)
 	})
 	t.Run("pgx, deadline while connecting", func(t *testing.T) {
-		host, port, _ := strings.Cut(closedAddr(t), ":")
-		ctx, cancel := context.WithTimeout(context.Background(), time.Nanosecond)
-		defer cancel()
-		_, err := pgconn.Connect(ctx, fmt.Sprintf("postgres://u@%s:%s/db?sslmode=disable", host, port))
+		// A server that accepts TCP and never answers the startup message: the connection is open, so this is not
+		// a dial error; only the connect deadline ends it.
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer func() { _ = l.Close() }()
+		go func() {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+				defer func() { _ = c.Close() }()
+			}
+		}()
+		host, port, _ := strings.Cut(l.Addr().String(), ":")
+		_, err = pgconn.Connect(context.Background(),
+			fmt.Sprintf("postgres://u@%s:%s/db?sslmode=disable&connect_timeout=1", host, port))
 		require.Error(t, err)
-		_, ok := Infrastructure(err)
+		var connErr *pgconn.ConnectError
+		require.ErrorAs(t, err, &connErr)
+		var opErr *net.OpError
+		if errors.As(err, &opErr) {
+			assert.NotEqual(t, "dial", opErr.Op, "the dial succeeded; the deadline came while connecting")
+		}
+		dep, ok := Infrastructure(err)
 		assert.True(t, ok, err.Error())
+		assert.Equal(t, "postgresql (connect)", dep)
 	})
 	t.Run("go-redis, connection refused", func(t *testing.T) {
 		c := goredis.NewClient(&goredis.Options{Addr: closedAddr(t), MaxRetries: -1})
