@@ -87,9 +87,22 @@ describe('FR-BT-1 发起悬赏 as the prototype Bounty.dc.html', { timeout: 20_0
       '每次发布收 1 积分发布费，无论悬赏结果如何都不退还。',
       '无人接单或截止前没有提交证据时，赏金退还给你。',
       '真人核实另冻结赏金的 20% 作补偿金，悬赏结束时解冻；只有仲裁判你败诉且双方未接受调解时，用来补偿接单人和仲裁员。',
-      '悬赏结果 30 天后公开，在此之前只有当事人和平台后台能看到。',
+      '结论和关键来源在悬赏完成后立即公开，完整报告 30 天后公开。',
     ])
       expect(within(aside).getByText(text)).toBeInTheDocument();
+  });
+
+  it('CI-C-012 (3) the page says one thing about publication: conclusion and key sources at once, the report after 30 days', async () => {
+    publishPage();
+    renderApp(PUBLISH);
+    await form();
+    // 「适合可公开检索的问题」 (the UTrust AI card) is about the question, not about publishing the result.
+    const lines = screen
+      .getAllByText(/公开/)
+      .map((e) => e.textContent)
+      .filter((t) => t !== '适合可公开检索的问题');
+    expect(lines).toEqual(['结论和关键来源在悬赏完成后立即公开，完整报告 30 天后公开。']);
+    expect(screen.queryByText(/只有当事人和平台后台能看到/)).toBeNull();
   });
 
   it('真人核实 is chosen by default; the UTrust AI card switches the mode and is sent', async () => {

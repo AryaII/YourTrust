@@ -1,7 +1,7 @@
 import { Button, Space, Spin, Typography, theme as antTheme } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
-import { api } from '../../api/client';
+import { api, isApiError } from '../../api/client';
 import { errorText, networkError, toUiError } from '../../api/errors';
 import { unwrap } from '../../api/query';
 import type { components } from '../../api/schema';
@@ -16,6 +16,15 @@ const TIP_AMOUNTS = [10, 20, 50] as const;
 const TIP_DEFAULT = 20;
 /** Said after a tip whose result is unknown: the amount is locked, so a retry reuses the key and cannot tip twice. */
 const UNKNOWN = '上次结果未知，请再次确认（不会重复打赏）';
+/** Shown for 403 `details.reason` = `author_not_tippable` when the body has no message (CI-A-016 (4)). */
+const NOT_TIPPABLE = '该证据的作者不能接受打赏';
+
+/** True for the 403 of an author who is banned or an AI account (`details.reason` = `author_not_tippable`). */
+function authorNotTippable(error: unknown): boolean {
+  if (!isApiError(error) || error.code !== 'FORBIDDEN') return false;
+  const d: unknown = error.details;
+  return typeof d === 'object' && d !== null && (d as { reason?: unknown }).reason === 'author_not_tippable';
+}
 
 /**
  * 「打赏」 on one evidence item (FR-CL-6), laid out as in the prototype: the button, 「已收到打赏 N 积分」
@@ -30,6 +39,12 @@ const UNKNOWN = '上次结果未知，请再次确认（不会重复打赏）';
  * error never tips twice. After a result that is unknown (network error or 5xx) the amount is locked until a
  * retry settles it, so changing the amount and back cannot make a new key and tip twice; a 4xx unlocks it. A second
  * click while a request is in flight sends nothing. The local balance check uses only a finished fresh read.
+ *
+ * Refused tips (CI-A-016 (4)): 409 `CLAIM_FOLDED` (the evidence or its claim is folded) and 403 `FORBIDDEN` with
+ * `details.reason` = `author_not_tippable` (the author is banned or an AI account) show the server's message in
+ * this box, and the row stays open. Nothing is read again after a refusal: reading the claim or the list would
+ * remove the folded item, and with it the message. The button is never hidden by guessing, because the page does
+ * not know whether an author is an AI account.
  */
 export function TipBox({ claimId, evidence }: { claimId: string; evidence: Evidence }) {
   const { status, user } = useSession();
@@ -106,7 +121,8 @@ export function TipBox({ claimId, evidence }: { claimId: string; evidence: Evide
       keys.done();
       setUncertain(null);
       if (e.code === 'INSUFFICIENT_BALANCE') void wallet.refetch();
-      setNote({ ok: false, text: errorText(e) });
+      const serverSaid = isApiError(error) && error.message !== '';
+      setNote({ ok: false, text: authorNotTippable(error) && !serverSaid ? NOT_TIPPABLE : errorText(e) });
     } catch {
       setUncertain(amount);
       setNote({ ok: false, text: `${networkError().message}。${UNKNOWN}` });

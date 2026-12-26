@@ -148,7 +148,10 @@ the telemetry enum has no evidence trigger, CI-C-003). Every POST carries an `Id
   nothing is sent; a server `INSUFFICIENT_BALANCE` re-reads the wallet. The same evidence and amount keep their
   `Idempotency-Key` until success; after a result that is unknown (network error or 5xx) the amount is locked until a retry settles it (「上次结果未知，请再次确认（不会重复打赏）」), so changing it and back cannot tip twice; a 4xx unlocks it. The local balance check uses only a finished fresh read. A double click is one request. The author never sees 「打赏」 on their own evidence
   (the server says 403); a guest gets the login prompt (trigger `other`, no `tip` value in the telemetry enum). After
-  a tip the evidence list and the wallet are read again.
+  a tip the evidence list and the wallet are read again. Refused tips (CI-A-016 (4)): 409 `CLAIM_FOLDED` and 403
+  `FORBIDDEN` with `details.reason` = `author_not_tippable` show the server's message in the box (without a message:
+  「该证据的作者不能接受打赏」), the row stays open and nothing is read again (a re-read would remove a folded item and
+  the message with it). The button is never hidden by guessing whether the author is an AI account.
 - `BountyCard` (`getBounty`): the prototype's 「悬赏核实」 box. A signed-in reader sees the first of
   `ClaimDetail.bounty_ids`: 「悬赏核实 · N 积分」, its acceptance criteria and status, 「查看悬赏」, and 「共 N 个悬赏」
   when there are more. A guest sees 「这条说法有 N 个悬赏」 and the link, and nothing is requested (`getBounty`

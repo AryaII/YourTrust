@@ -129,8 +129,9 @@ function ModePicker({ value, onChange }: { value?: BountyMode; onChange?: (v: Bo
 /**
  * 发布之后 (prototype `Bounty.dc.html`), in the words of the PRD (FR-BT-2 to FR-BT-9, CI-022). The fee and the
  * hold percent are shown only once the wallet answered with them (or without `bounty_fees`, the defaults), as the
- * cost line does. The prototype's "the investigating taker gets a share when nobody can prove it" and "the
- * conclusion and key sources are public at once" are not in the PRD: CI-C-012.
+ * cost line does. The prototype's "the investigating taker gets a share when nobody can prove it" is not in the
+ * PRD: CI-C-012. Publication is the one line of CI-C-012 (3) (FR-BT-9, B10): conclusion and key sources at once,
+ * the full report 30 days later.
  */
 function AfterPublish({ fees, mode }: { fees: BountyFees | null; mode: BountyMode }) {
   const { token } = theme.useToken();
@@ -165,7 +166,7 @@ function AfterPublish({ fees, mode }: { fees: BountyFees | null; mode: BountyMod
       <span>
         {`真人核实另冻结${fees ? `赏金的 ${fees.compensation_percent}% ` : '赏金的一部分'}作补偿金，悬赏结束时解冻；只有仲裁判你败诉且双方未接受调解时，用来补偿接单人和仲裁员。`}
       </span>
-      <span>悬赏结果 30 天后公开，在此之前只有当事人和平台后台能看到。</span>
+      <span>结论和关键来源在悬赏完成后立即公开，完整报告 30 天后公开。</span>
     </aside>
   );
 }
