@@ -136,7 +136,7 @@ func TestFR_BT_3_GetBountyViewers_Integration(t *testing.T) {
 }
 
 // After a rejection (FR-BT-6, B11) the reason is shown to the poster and the taker only; the taker's actions are
-// accept_result (no request_arbitration before M7); before that the poster's reject disappears once due_at passed.
+// accept_result and request_arbitration (FR-AR-1); before that the poster's reject disappears once due_at passed.
 func TestFR_BT_6_GetBountyRejectReason_Integration(t *testing.T) {
 	h := newHarness(t)
 	poster, taker, id := h.awaitingAcceptance(100)
@@ -157,7 +157,8 @@ func TestFR_BT_6_GetBountyRejectReason_Integration(t *testing.T) {
 		assert.Equal(t, validRejectReason, *d.RejectReason)
 	}
 	assert.Nil(t, h.detailAs(other, id).RejectReason)
-	assert.Equal(t, []oapi.BountyDetailAllowedActions{oapi.BountyDetailAllowedActionsAcceptResult}, h.detailAs(taker, id).AllowedActions)
+	assert.Equal(t, []oapi.BountyDetailAllowedActions{oapi.BountyDetailAllowedActionsAcceptResult,
+		oapi.BountyDetailAllowedActionsRequestArbitration}, h.detailAs(taker, id).AllowedActions)
 	assert.Empty(t, h.detailAs(poster, id).AllowedActions)
 	assert.Equal(t, []string{"published", "taken", "submitted", "precheck_passed", "rejected"}, timelineReasons(h.detailAs(other, id)))
 

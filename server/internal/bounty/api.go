@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AryaII/yourtrust/server/internal/bounty/bountydb"
+	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 )
 
@@ -217,4 +218,78 @@ func UserSums(ctx context.Context, tx pgx.Tx, userIDs []string) (sums map[string
 		unjudged = append(unjudged, r.ID)
 	}
 	return sums, unjudged, nil
+}
+
+// ArbitrationParties is what module arbitration needs to know about a bounty under arbitration: who is who and the
+// compensation hold frozen at publish (B1), which A1 copies into arbitrations.compensation_hold.
+type ArbitrationParties struct {
+	BountyID         string
+	PosterID         string
+	TakerID          string
+	CompensationHold int64
+}
+
+// ArbitrationSide is the part of the bounty state machine that module arbitration drives: B13 (request, FR-AR-1)
+// today, B14 to B16 (the outcomes) with FR-AR-2 to FR-AR-5. cmd/api builds it with NewArbitrationSide and adapts it
+// to arbitration's own interface, so module arbitration never imports this package (the CI-040 pattern).
+type ArbitrationSide struct{ svc *Service }
+
+// NewArbitrationSide builds the ArbitrationSide from the same dependencies as the mounted module (Pool, Clock).
+func NewArbitrationSide(d Deps) ArbitrationSide { return ArbitrationSide{svc: NewService(d)} }
+
+// RequestArbitration is B13 (docs/state-machines.md §1) on the caller's transaction tx: lock the bounty row (unknown
+// or malformed id → 404 NOT_FOUND) → the caller is not its taker, or the bounty is not mode=human (an AI taker cannot
+// request arbitration, CI-024) → 403 FORBIDDEN → a rejected bounty whose due_at has passed → 409
+// ILLEGAL_STATE_TRANSITION (the no-reply scan refunds it) → Apply(TrigRequestArbitration): only from rejected, else
+// 409 ILLEGAL_STATE_TRANSITION; to arbitrating with its bounty_events row and its bounty.status_changed outbox row, reason
+// arbitration_requested. No points move: the reward and the hold stay frozen (B13 ledger "—"), and the poster's balance
+// is never read (CI-022). The row stays locked until tx ends, so the caller creates the arbitration (A1) in the same
+// transaction and a concurrent request waits for it. It takes no second pool connection (AGENTS.md §8).
+func (a ArbitrationSide) RequestArbitration(ctx context.Context, tx pgx.Tx, callerID, bountyID string, now time.Time) (ArbitrationParties, error) {
+	b, err := lockForTransition(ctx, tx, bountyID)
+	if err != nil {
+		return ArbitrationParties{}, err
+	}
+	if b.TakerID == nil || *b.TakerID != callerID || b.Mode != ModeHuman {
+		return ArbitrationParties{}, yterr.ErrForbidden
+	}
+	// The taker's 48 h to answer a rejection end at due_at; from then on the no-reply scan (B12) owns the bounty, as
+	// Reject leaves a due pending_acceptance bounty to the auto-accept scan (CI-A-005). Without this a late request
+	// would race the scan into a different end state (arbitrating vs refunded). Contract text: CI-A-022 (3).
+	if Status(b.Status) == StatusRejected && b.DueAt != nil && !now.Before(*b.DueAt) {
+		return ArbitrationParties{}, errResponseWindowClosed
+	}
+	nb, err := a.svc.Apply(ctx, tx, b, TrigRequestArbitration, &callerID, now)
+	if err != nil {
+		return ArbitrationParties{}, err
+	}
+	return ArbitrationParties{BountyID: nb.ID, PosterID: nb.PosterID, TakerID: callerID, CompensationHold: nb.CompensationHold}, nil
+}
+
+// ArbitrationPartiesOf returns the poster, the taker and the hold of bountyID, for getArbitration (my_role). Errors:
+// ErrBountyNotFound when no bounty has that id, ErrNoTaker when it has no taker; test them with errors.Is. Read-only
+// and without a lock, on the caller's transaction tx (AGENTS.md §8).
+func ArbitrationPartiesOf(ctx context.Context, tx pgx.Tx, bountyID string) (ArbitrationParties, error) {
+	if !ids.ValidULID(bountyID) {
+		return ArbitrationParties{}, ErrBountyNotFound
+	}
+	b, err := bountydb.New(tx).GetBounty(ctx, bountyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ArbitrationParties{}, ErrBountyNotFound
+	}
+	if err != nil {
+		return ArbitrationParties{}, fmt.Errorf("bounty parties: %w", err)
+	}
+	if b.TakerID == nil {
+		return ArbitrationParties{}, ErrNoTaker
+	}
+	return ArbitrationParties{BountyID: b.ID, PosterID: b.PosterID, TakerID: *b.TakerID, CompensationHold: b.CompensationHold}, nil
+}
+
+// Arbitrations is what getBounty needs from module arbitration: the id of the bounty's arbitration
+// (BountyDetail.arbitration_id). cmd/api fills Deps.Arbitrations; nil means arbitration_id stays null.
+type Arbitrations interface {
+	// ForBounty returns the arbitration id of bountyID, "" when it has none. Read-only, on the caller's transaction
+	// tx: it must not take a second pool connection (AGENTS.md §8).
+	ForBounty(ctx context.Context, tx pgx.Tx, bountyID string) (string, error)
 }

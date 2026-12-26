@@ -48,9 +48,10 @@ import (
 
 // modules is the one list of everything mounted on the API.
 func modules(ad account.Deps, cd claim.Deps, vd vote.Deps, lkd lookup.Deps, ld ledger.Deps, bd bounty.Deps, rd review.Deps, rs *review.Service) []httpx.Module {
+	bd, arbd := withArbitration(bd)
 	return []httpx.Module{
 		account.Module(ad), claim.Module(cd), vote.Module(vd), lookup.Module(lkd),
-		bounty.Module(bd), ledger.Module(ld), arbitration.Module(),
+		bounty.Module(bd), ledger.Module(ld), arbitration.Module(arbd),
 		review.Module(rd, rs), moderation.Module(), admin.Module(), notification.Module(), ai.Module(),
 	}
 }

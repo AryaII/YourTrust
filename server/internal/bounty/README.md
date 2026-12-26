@@ -168,9 +168,11 @@ connection.
   `due_at <= now`), then `Apply(TrigAutoAcceptResult)` (actor `system`, reason `auto_result_accepted`).
 - **Race**: the taker's call holds the row lock, so the scan skips it and the next run no longer matches; a scan that
   holds the row makes the call wait and then answer 409. One refund either way.
-- B13 (`requestArbitration`, `x-fr: FR-AR-1, FR-AR-5`) ships with arbitration (M7); the taker's other choice is not
-  mounted yet. When it is built, B13 must refuse `now >= due_at` like Reject does, otherwise it races the no-reply
-  scan into a different end state (`arbitrating` vs `refunded`).
+- B13 (`requestArbitration`, FR-AR-1) is the taker's other choice: module arbitration mounts it and drives B13 through
+  `ArbitrationSide` (below). It refuses `now >= due_at` like Reject does (409 `ILLEGAL_STATE_TRANSITION`
+  "答复期已过，系统已视为接受验收结果", CI-A-022 (3)), so it never races the no-reply scan into a different end state
+  (`arbitrating` vs `refunded`): from `due_at` on the bounty is the scan's. B13 clears `due_at`, so the scan no longer
+  matches an arbitrating bounty.
 
 FR-BT-7 tests: accept-result (exact balances, event, outbox payload, `due_at` cleared, E51 slot freed), `mode=ai` (no
 release), 403 for poster and stranger, 401/400/404, 409 from the 6 other states that have a taker and 403 from `open`
@@ -201,8 +203,12 @@ malformed id: 404. The body reuses `detail()`, the builder publish already uses.
   rest of the page loads (degrade, architecture 11.3).
 - **`allowed_actions`** (`viewerActions`): the state table's actions for the role, minus what the action endpoint would
   refuse now: `take` only before the deadline, not for an excluded taker and not on a `mode=ai` bounty; `submit` not
-  after the deadline and below the limit; `reject` only before `due_at`. `request_arbitration` (M7) and `rate` (M5) are
-  never offered until their endpoints exist (CI-A-012 (2)). E50 and E51 stay with `takeBounty`.
+  after the deadline and below the limit; `reject` only before `due_at`; `request_arbitration` (FR-AR-1) only on a
+  `mode=human` bounty and only before `due_at` (`accept_result` stays after it). `rate` (FR-BT-8) is never offered until
+  its endpoint exists (CI-A-012 (2)). E50 and E51 stay with `takeBounty`.
+- **`arbitration_id`** (FR-AR-1): for a bounty in `arbitrating`, `completed` or `refunded`, read through the
+  `Arbitrations` interface (`Deps.Arbitrations`, filled in `cmd/api` with `arbitration.ForBounty`) on the read
+  transaction; shown to every logged-in viewer (an id only: `getArbitration` lets in the parties and the arbitrators).
 
 Tests: `TestFR_BT_3_GetBounty*` and `TestFR_BT_6_GetBountyRejectReason_Integration` (poster, taker, other and guest;
 every body checked against `BountyDetail` in `api/openapi.yaml`; reject reason by viewer; actions by clock and
@@ -212,8 +218,8 @@ exclusion; a new taker after a reopen does not see the earlier taker's submissio
 ## Poster's view and taker's view (FR-BT-10)
 
 PRD 3.4: the detail is split by role, and a role that calls the other side's action gets 403. Each action has one
-owner (PRD 13.4 状态与权限): the poster cancels, accepts and rejects; the taker submits, accepts the result and (M7)
-requests arbitration; `take` is for anyone else. Every party endpoint checks the caller's role **before** the state
+owner (PRD 13.4 状态与权限): the poster cancels, accepts and rejects; the taker submits, accepts the result and
+requests arbitration (FR-AR-1, the same role-before-state order in `ArbitrationSide.RequestArbitration`); `take` is for anyone else. Every party endpoint checks the caller's role **before** the state
 (`cancel.go`, `submit.go`, `accept.go`, `accept_result.go`), so a wrong role gets 403 `FORBIDDEN` in every state and
 learns nothing about what the other side may do now; the poster on `take` is E59 (403 `CANNOT_TAKE_OWN_BOUNTY`, after
 the open check, as the contract orders the guards). A former taker after a reopen (B8) is "another user": no
@@ -362,7 +368,22 @@ the first arbitration raises the alert). B15 (refund + release) is already right
 reconcile job's REPEATABLE READ snapshot); `cmd/worker/reconcile` passes it to `ledger.Reconcile`. Tests:
 `TestNfrCons_*` in `cmd/api` and `cmd/worker`.
 
+`ArbitrationSide` for module arbitration (FR-AR-1; B14 to B16 join it with FR-AR-2 to FR-AR-5), built with
+`NewArbitrationSide(deps)` and adapted to `arbitration.Bounties` in `cmd/api/arbitration.go`, so neither module imports
+the other. `RequestArbitration(ctx, tx, callerID, bountyID, now) (ArbitrationParties, error)` is B13 on the caller's
+transaction: lock the row (404) → not the taker, or not `mode=human` (CI-024) → 403 `FORBIDDEN` → a `rejected` bounty
+at or after `due_at` → 409 (above) → `Apply(TrigRequestArbitration)` (409 `ILLEGAL_STATE_TRANSITION` from any other
+state), with its `bounty_events` row and `bounty.status_changed`; no posting, the reward and the hold stay frozen and
+the poster's balance is never read (CI-022). The row stays locked until the caller's transaction ends, so A1 is
+written in the same transaction and a concurrent request waits, then sees `arbitrating`.
+`ArbitrationPartiesOf(ctx, tx, bountyID)` reads poster, taker and hold without a lock (`ErrBountyNotFound`,
+`ErrNoTaker`) for `getArbitration`. Tests: `TestFR_AR_1_*` in `cmd/api` (with the production wiring).
+
 **Needed from other modules:**
+
+`Arbitrations.ForBounty(ctx, tx, bountyID)` (module arbitration, through `cmd/api`): the arbitration id of a bounty for
+`BountyDetail.arbitration_id`, on the caller's transaction; nil leaves the field null.
+
 
 `api.go` declares `Directory` (claim title/domain/folded, user nickname, taker kind and domain reputation; for the
 hall, without locks: `ClaimRefs`, `Nicknames` (delegates to `account.Directory`), `DomainClaimIDs`). Until module B exposes them,

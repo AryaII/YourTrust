@@ -91,3 +91,11 @@ sql:
         <<: *gogen
         package: reviewdb
         out: internal/review/reviewdb
+  - engine: postgresql
+    schema: ../db/migrations
+    queries: internal/arbitration/queries
+    gen:
+      go:
+        <<: *gogen
+        package: arbitrationdb
+        out: internal/arbitration/arbitrationdb
