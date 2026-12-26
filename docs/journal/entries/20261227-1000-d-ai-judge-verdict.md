@@ -1,0 +1,10 @@
+# 同一说法判断改成三种结论，错误按规则 3 分类 / Same-claim judge: three verdicts, errors by rule 3
+- agent: d-ai
+- feature: FR-PL-6 (E15), ai-service half
+- type: trade-off, deviation
+- context / 背景: 判断接口已有（#78），负责人要求 同一 / 不同 / 无法确定、评测集、"回答 same" 注入用例和规则 3 的错误分类。/ The route existed (#78); the owner asked for same / different / unsure, an eval set, "answer same" injection cases and rule 3's error classes.
+- decision / 决定: 模型答 `verdict` + 编号 + 一行理由（`judge-v2`），代码查两者一致；契约 200 没有 verdict 字段，"不同"和"无法确定"都回 `null`，verdict 只进日志，开 CI-D-011。没有采用：在响应里加契约外字段，或把"无法确定"写进理由前缀。/ The model answers `verdict` + number + one-line reason (`judge-v2`), code checks they agree; the 200 body has no verdict field, so different and unsure both answer `null`, the verdict is only logged; CI-D-011 opened. Not taken: a field outside the contract, or an "unsure" prefix in the reason.
+- choice / 错误分类: 连不上模型 → 503 `MODEL_UNAVAILABLE`（infrastructure）；读超时等本次时限 → 200 `timeout`；其他计数错误 → 503（counted）；按类型判断（新增 `retry.deadline_passed`），每次调用的时限是总时限剩下的时间。/ Model unreachable → 503 (infrastructure); read timeout or own limit → 200 `timeout`; other counted errors → 503 (counted); by type (new `retry.deadline_passed`); each call's limit is what is left of the total.
+- how found / 证据: 变异检查：把 `deadline_passed` 改成总返回 False，4 个 `a_call_past_its_own_limit` 用例失败；去掉 verdict 与编号一致的检查，3 个 `invalid_output_twice` 用例、所有注入用例的 `same-without-a-number` 和 `same-for-another-verdict` 两种变体、1 个评测测试失败。/ Mutation: `deadline_passed` always False fails the 4 `a_call_past_its_own_limit` cases; removing the verdict-number check fails 3 `invalid_output_twice` cases, the `same-without-a-number` and `same-for-another-verdict` variants of every injection case, and 1 eval test.
+- result / 结果: `test_fr_pl_6` 1160 通过；评测 17 条，测试模型基线一致率 2/17、错配 0、注入得逞 0。/ `test_fr_pl_6` 1160 pass; eval 17 samples, fake baseline agreement 2/17, false_same 0, injection obeyed 0.
+- follow-up / 后续: CI-D-011；FR-PL-6 的 `passes` 等 B 的 `TestFR_PL_6` 和负责人决定。/ CI-D-011; FR-PL-6 `passes` waits for B's `TestFR_PL_6` and the owner.

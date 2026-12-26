@@ -101,6 +101,25 @@ def infrastructure_cause(exc: BaseException) -> str | None:
     return fallback
 
 
+def deadline_passed(exc: BaseException) -> bool:
+    """True when `exc` means a call's own deadline passed after the request was sent: a bare `TimeoutError` (our
+    per-call limit, `asyncio.wait_for` / `asyncio.timeout`) or an httpx timeout other than `ConnectTimeout` (read,
+    write, pool). Rule 3 counts these (CI-D-006 (3)); the synchronous judge answers them as `timeout` (FR-PL-6, E15).
+    Never true for an error on the closed list of `infrastructure_cause`; judged by type, never by message."""
+    if infrastructure_cause(exc) is not None:
+        return False
+    seen: set[int] = set()
+    e: BaseException | None = exc
+    while e is not None and id(e) not in seen and len(seen) < _MAX_CHAIN:
+        seen.add(id(e))
+        if isinstance(e, httpx.TimeoutException) or type(e) is TimeoutError:
+            return True
+        if not isinstance(e, _WRAPPERS):
+            break
+        e = e.__cause__ or e.__context__
+    return False
+
+
 Sleep = Callable[[float], Awaitable[None]]
 Warn = Callable[[str, str], None]  # (dependency, cause)
 

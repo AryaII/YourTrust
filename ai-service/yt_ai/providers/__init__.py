@@ -19,6 +19,7 @@ __all__ = [
     "Provider",
     "ProviderError",
     "QwenProvider",
+    "fake_judge",
     "fake_summary",
     "from_settings",
 ]
@@ -32,7 +33,8 @@ FAKE_ANSWER_ENVS = frozenset({"dev", "ci"})
 # valid for its task's output check, so the whole chain can run end to end without a model: the pre-check always
 # passes (the poster still accepts or rejects), the summary is a placeholder that says no model read the evidence and
 # cites every item it was shown by stance (so the host stack shows [n] references, CI-C-008 (9)), the same-claim judge
-# never matches (it can never bind a page). Keyed by CompletionRequest.task.
+# answers "same" only for a candidate whose title equals the page title, otherwise "unsure" (`fake_judge`). Keyed by
+# CompletionRequest.task.
 FAKE_SUMMARY_TEXT = "（测试模型）这是开发环境的占位总结，没有真实模型阅读证据。"
 FAKE_SUMMARY_MAX_REFS = 20  # the contract's maximum; the text stays within the 280-character model limit
 
@@ -50,10 +52,32 @@ def fake_summary(req: CompletionRequest) -> dict[str, Any]:
     return {"summary": "".join(parts), "references": refs}
 
 
+FAKE_JUDGE_SAME = "（测试模型）网页标题与该说法标题一字不差，视为同一说法。"
+FAKE_JUDGE_UNSURE = "（测试模型）开发环境只比较标题是否一字不差，无法确定是否为同一说法。"
+
+
+def _plain(text: object) -> str:
+    """Case-folded, without whitespace: the only normalisation the fake applies before comparing titles."""
+    return "".join(str(text).casefold().split())
+
+
+def fake_judge(req: CompletionRequest) -> dict[str, Any]:
+    """The dev/ci stand-in for FR-PL-6: "same" for the first candidate whose title equals the page title (case and
+    whitespace ignored), otherwise "unsure", never "different" (it cannot know). An exact title match is something
+    any reader of the page could claim, so no text can steer it further; it is not a model and makes no judgement
+    of truth. The answers fit the output check, so the stack shows both the "same" and the "no id" paths."""
+    page = req.data.get("page")
+    title = _plain(page.get("title", "")) if isinstance(page, dict) else ""
+    for c in req.data.get("candidates", []):
+        if isinstance(c, dict) and title and _plain(c.get("title", "")) == title and isinstance(c.get("no"), int):
+            return {"verdict": "same", "match": c["no"], "reason": FAKE_JUDGE_SAME}
+    return {"verdict": "unsure", "match": 0, "reason": FAKE_JUDGE_UNSURE}
+
+
 FAKE_ANSWERS: dict[str, Canned] = {
     "precheck": {"result": "pass", "reasons": []},
     "summary": fake_summary,
-    "judge_same_claim": {"match": 0, "reason": "（测试模型）开发环境不判断是否为同一说法。"},
+    "judge_same_claim": fake_judge,
 }
 
 

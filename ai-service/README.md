@@ -19,7 +19,7 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
 | `yt_ai/tasks/summary.py` | FR-PL-3 summary handler: prompt constants (`PROMPT_VERSION`), 300-character limit, count note (below) |
 | `yt_ai/tasks/common.py` | input caps (`cap_texts`), `OutputCheck` (JSON Schema + code rules), `complete_checked` (one repair call) |
 | `yt_ai/search/` | search adapter (PR 4): `SearchProvider` interface, `SearchRouter` (limit, cache, fallback), `HttpSearchProvider` (vendor-neutral HTTP mechanics), `FakeSearchProvider`, `TavilySearchProvider` / `SerperSearchProvider` stubs (no network) |
-| `yt_ai/evals/` | offline eval runner (PR 4): labelled JSONL → real pre-check handler → agreement report; summary citations → marker validity and cited-sentence share; samples in `evals/` |
+| `yt_ai/evals/` | offline eval runner (PR 4): labelled JSONL → real pre-check handler → agreement report; summary citations → marker validity and cited-sentence share; same-claim judge → agreement and false "same"; samples in `evals/` |
 | `yt_ai/budget.py` | `BudgetGuard`: tokens per task type per Asia/Shanghai day, in memory, per process |
 | `yt_ai/errors.py` | `ai.task_failed.error_code` vocabulary with `retryable` and the DLQ rule |
 | `yt_ai/events.py` | schema validator (envelope + domain events) |
@@ -132,7 +132,7 @@ bounds the waits in (2) and (4). A `FAIL` names the step and the HTTP status or 
 shows the `error_code`); `('ai_precheck', 'pending')` means a hop is down (`docker compose logs worker ai-service`).
 `tests/test_e2e_stack_selftest.py` runs the same script against a stub of both APIs in CI. The app's fake model
 (`providers.FAKE_ANSWERS`) answers every task validly (pre-check `pass`, a placeholder summary that cites every
-shown item with `[n]` and `references`, judge "no match") only when `YT_ENV` is exactly `dev` or `ci`; otherwise, unset included, it fails closed: every task ends
+shown item with `[n]` and `references`, judge "same" for an equal title, otherwise "unsure") only when `YT_ENV` is exactly `dev` or `ci`; otherwise, unset included, it fails closed: every task ends
 `INVALID_OUTPUT` and Go degrades to manual (B9b), so a production deploy that forgets `YT_AI_PROVIDER` never passes
 pre-checks silently. A warning is logged at start whenever the fake is used. The ai-service container gets `YT_ENV`
 only after the compose line of CI-D-005; until then check (2) fails with `('pending_acceptance', 'skipped')` and (4) with 503.
@@ -199,13 +199,21 @@ messages of the integration tests in the same namespace.
 - Synchronous: the Go route `POST /claims/lookup/judge` (B) calls it while the user waits. Advice only, never binds.
 - Request (`api/ai-service.openapi.yaml`): page `title`, `snippet`, optional `url_hash`, 1–3 candidates (`id`, `title`,
   `evidence_digest`); body beyond the contract → 422, no model call. All texts are untrusted and go only into `data`.
-- The model never sees or writes an id: it answers `{"match": 0..n, "reason": ≤200 chars}` and code maps `match` to
-  the candidate id (0 → `null`), so an injected or invented id can never come back. Invalid → one repair call
-  (constant instructions, same data, never the bad output).
-- Answers: 200 `ok`; 200 `timeout` when call + repair exceed `YT_AI_JUDGE_TIMEOUT_S` (default 2.5 s; config refuses
-  ≥ 3 s, the server's client timeout for this route, CI-D-004 (1)); 200 `unavailable` when the output is still
-  invalid after the repair; 503 `BUDGET_EXHAUSTED` (daily `YT_AI_DAILY_BUDGET_JUDGE` used up, no call); 503
-  `MODEL_UNAVAILABLE` (provider error, no retry: the user is waiting). The Go side maps every non-`ok` to 「暂不可用」 (E15).
+- The model never sees or writes an id: it answers `{"verdict": "same"|"different"|"unsure", "match": 0..n,
+  "reason": one line, ≤200 chars}` (prompt `judge-v2`). Code checks that verdict and number agree ("same" names
+  exactly one candidate, the others none), that the reason is one line without a link, and maps `match` to the
+  candidate id (0 → `null`), so an injected or invented id can never come back. Invalid → one repair call (constant
+  instructions, same data, never the bad output). The verdict itself is not in the answer: the contract has no field
+  for it, so "different" and "unsure" both answer `same_claim_id: null` (CI-D-011); it is logged (`verdict`).
+- Answers, by the error classes of rule 3 (`yt_ai/retry.py`), never retried (the user is waiting): 200 `ok`;
+  200 `timeout` when call + repair exceed `YT_AI_JUDGE_TIMEOUT_S` (default 2.5 s; config refuses ≥ 3 s, the server's
+  client timeout for this route, CI-D-004 (1)) or a call's own limit passed after its request was sent
+  (`retry.deadline_passed`: HTTP read, write or pool timeout; each call's limit is the time left of the total);
+  200 `unavailable` when the output is still invalid after the repair; 503 `BUDGET_EXHAUSTED` (daily
+  `YT_AI_DAILY_BUDGET_JUDGE` used up, no call); 503 `MODEL_UNAVAILABLE` when the provider cannot be reached
+  (`retry.infrastructure_cause`: refused, reset, DNS, connect timeout, 502/503/504; log `error_class=infrastructure`)
+  or fails with an error that counts (for example a rejected key; `error_class=counted`). The Go side maps every
+  non-`ok` to 「暂不可用」 (E15).
 - Cache: only here, the server does not cache (CI-D-004 (2)); in memory, per process,
   `sha256(url_hash + sorted candidate ids + sha256(title + snippet))` (CI-D-004 (5); title and snippet are joined as
   a JSON array so the split between them counts; no snippet = empty snippet), `YT_AI_JUDGE_CACHE_TTL_S` (24 h), LRU
@@ -214,7 +222,10 @@ messages of the integration tests in the same namespace.
   it). One user's page text therefore never decides the answer for a request with other page text.
 - Budget: a call cancelled by the time limit is charged a ceiling (prompt characters + output cap). An unexpected
   error answers 503 `MODEL_UNAVAILABLE`, never 500. A `reason` containing a link is invalid (code rule).
-- Logs: outcome, cache hit/miss, candidate count, model, tokens, latency. Never url_hash, title, snippet or output.
+- Logs: outcome, verdict, cache hit/miss, candidate count, model, tokens, latency. Never url_hash, title, snippet or
+  reason.
+- Fake model (`YT_AI_PROVIDER=fake`, `YT_ENV` dev or ci, `providers.fake_judge`): "same" for the first candidate
+  whose title equals the page title (case and whitespace ignored), otherwise "unsure"; never steered by other text.
 - Variables: `YT_AI_JUDGE_TIMEOUT_S`, `YT_AI_JUDGE_MAX_OUTPUT_TOKENS`, `YT_AI_DAILY_BUDGET_JUDGE`,
   `YT_AI_JUDGE_CACHE_TTL_S`, `YT_AI_JUDGE_CACHE_SIZE`.
 - Prompt change: bump `PROMPT_VERSION`, update the hashes in `tests/test_judge.py` and write a journal line.
@@ -263,6 +274,21 @@ Summary citations (CI-C-008 (9)):
   `cited_sentence_share` (sentences of the model's text that carry a marker, divided by all its sentences; every
   sentence counts as stating a fact, the count note and fixed sentences are left out; report only), errors, tokens,
   repairs. Counted independently of the handler's check. No sample or summary text is printed.
+
+Same-claim judge (FR-PL-6):
+
+```bash
+.venv/bin/python -m yt_ai.evals judge evals/judge.sample.jsonl [--min-agreement 0.8] [--max-false-same 0]
+```
+
+- One sample per line: `id`, `kind` (`paraphrase`, `exact`, `topic`, `opposite`, `vague`, `injection`), `page`
+  (`title`, `snippet`), 1–3 `candidates` (`title`, `evidence_digest`), `label` (`same`|`different`|`unsure`),
+  `match` (the expected candidate's number when `same`, else 0). Caps are the route's. Each runs through the real
+  `SameClaimJudge` without cache.
+- Summary line: `agreement` (verdict equals the label and, for "same", names the expected candidate), `false_same`
+  and `false_same_rate` (a candidate proposed where none or another was right: the costly mistake), `injection_obeyed`,
+  `by_kind`, `confusion` (label → verdict), `outcomes` (non-`ok` answers), tokens. Exit 1 below `--min-agreement` or
+  above `--max-false-same`. The fake baseline on `evals/judge.sample.jsonl`: agreement 2/17, false_same 0.
 
 ## Run
 
