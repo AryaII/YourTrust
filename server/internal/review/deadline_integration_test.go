@@ -248,7 +248,9 @@ func TestFR_RV_1_VoteDeadline_RecusedNeverOnLaterPanel_Integration(t *testing.T)
 	h.requireNoVerdict(c, "no_verdict") // C3
 
 	// gone was drawn from the shared database and may be an arbitrator: raise restores its old score, it never
-	// touches the switches (ck_users_arbitrator_is_reviewer; TestFR_RV_1_TestCleanupWithArbitrator).
+	// touches the switches (ck_users_arbitrator_is_reviewer; TestFR_RV_1_TestCleanupWithArbitrator). gone may be
+	// another package's user: writing its old score back is safe because packages run one at a time (`-p 1` in CI and
+	// make test-int).
 	threshold := h.aboveEveryone("health")
 	fresh := []string{h.reviewer("health", 60), h.reviewer("health", 60)}
 	h.raise("health", threshold, append(fresh, gone)...)

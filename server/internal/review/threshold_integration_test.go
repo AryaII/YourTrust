@@ -79,7 +79,7 @@ func (h *harness) eligible(domain string, threshold int64) []string {
 	var got []string
 	require.NoError(h.t, db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
 		var err error
-		got, err = account.EligibleReviewers(context.Background(), tx, domain, int32(threshold), nil) //nolint:gosec // < MaxInt32
+		got, err = account.EligibleReviewers(context.Background(), tx, domain, int32(threshold), nil) //nolint:gosec // ≤ MaxInt32 (aboveEveryone)
 		return err
 	}))
 	return got
