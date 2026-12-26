@@ -177,9 +177,10 @@ func TestFR_RV_1_ProductionWiring_Integration(t *testing.T) {
 }
 
 // TestFR_RV_3_NoAgreementProductionWiring_Integration (PRD FR-RV-3 「不满足时保持「尚无定论」」): on the production wiring,
-// one evidence item leaves the claim at no_verdict; the second opens the review; three reviewers who do not agree on
-// a pole (supported, refuted, insufficient) send it back to no_verdict, and getClaim shows that to a guest at once,
-// with a null verdict.
+// credible votes cast through castVote and one evidence item leave the claim at no_verdict; the second item opens
+// the review; three reviewers who do not agree on a pole (supported, refuted, insufficient) send it back to
+// no_verdict, and getClaim shows that to a guest at once, with a null verdict; more credible votes after that still
+// make no verdict.
 func TestFR_RV_3_NoAgreementProductionWiring_Integration(t *testing.T) {
 	withEnv(t, nil)
 	pool := testenv.PG(t)
@@ -226,6 +227,15 @@ func TestFR_RV_3_NoAgreementProductionWiring_Integration(t *testing.T) {
 		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	}
 
+	credible := func(n int) { // n new users cast a credibility vote through castVote
+		for range n {
+			w := do(http.MethodPost, "/api/v1/claims/"+c+"/votes", `{"kind":"credibility","value":"credible"}`,
+				bearer(testenv.NewUser(t, pool, "human")))
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		}
+	}
+
+	credible(5)
 	evidence(0)
 	got := claimOf()
 	require.Equal(t, oapi.ClaimSummaryVerdictState("no_verdict"), got.VerdictState, "one evidence item: no review")
@@ -254,4 +264,14 @@ func TestFR_RV_3_NoAgreementProductionWiring_Integration(t *testing.T) {
 	got = claimOf()
 	require.Equal(t, oapi.ClaimSummaryVerdictState("no_verdict"), got.VerdictState, "no two reviewers agree: 尚无定论")
 	require.Nil(t, got.Verdict)
+
+	credible(5) // after C3, more credible votes still make no verdict
+	got = claimOf()
+	require.Equal(t, oapi.ClaimSummaryVerdictState("no_verdict"), got.VerdictState, "community votes never decide")
+	require.Nil(t, got.Verdict)
+	var st string
+	var verdict *string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT verdict_state, verdict FROM claims WHERE id = $1`, c).Scan(&st, &verdict))
+	require.Equal(t, "no_verdict", st)
+	require.Nil(t, verdict)
 }

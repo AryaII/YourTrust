@@ -63,5 +63,6 @@ no reopen without new evidence, R1 both directions, 12 concurrent votes on 2 con
 paths (401, 403, 403 ACCOUNT_BANNED, 404, 400, 409, replay), votes hidden until cast, signed reason, the entry scan,
 and the production wiring (second evidence → panel → 3 votes → getClaim shows provisional). FR-RV-3: all 27 vote
 triples (`verdict_test.go`); evidence and credibility votes alone never decide; every kind of disagreement returns to
-no_verdict without verdict, deadline, dissenter or settlement; `review.min_evidence` is the parameter
-(`verdict_integration_test.go`); getClaim shows no_verdict to a guest after a split panel (`cmd/api`).
+no_verdict without verdict, deadline or dissenter; `review.min_evidence` is the parameter
+(`verdict_integration_test.go`); getClaim shows no_verdict to a guest after a split panel, and credible votes cast through castVote before the
+review and after C3 make no verdict (`cmd/api`).
