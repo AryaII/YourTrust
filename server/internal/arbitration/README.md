@@ -8,8 +8,9 @@ Tables (owner A): `arbitrations`, `arbitration_members`, `arbitration_rounds`, `
 `queries/arbitration.sql`, generated into `arbitrationdb` by `make gen-sqlc` (never edited by hand). There is no
 arbitration event table: B13 writes its `bounty_events` row, and every arbitration change goes to the outbox.
 
-Built so far: FR-AR-1. Next (one PR each): FR-AR-2 (A2 assignment, A7 vote), FR-AR-4 (statements and the 48 h scans),
-FR-AR-3 (mediation, `P-MEDIATE`), FR-AR-5 (outcome `taker`, `P-COMPENSATE`), FR-AR-6 (recusal), FR-RV-8 (kind `review`).
+Built so far: FR-AR-1, FR-AR-2 (A2 and A7; outcome `poster` → B15; the publication of the signed reasons waits for
+CI-A-023 (2), so FR-AR-2 is not flipped yet). Next: FR-AR-4 (statements and the 48 h scans), FR-AR-3 (mediation,
+`P-MEDIATE`), FR-AR-5 (outcome `taker`, `P-COMPENSATE`), FR-AR-6 (recusal), FR-RV-8 (kind `review`).
 
 ## Request arbitration, B13 + A1 (FR-AR-1, E6) — `POST /api/v1/bounties/{bounty_id}/arbitration`
 
@@ -47,9 +48,55 @@ Readers: the parties (kind `bounty`: poster → `my_role=poster`, taker → `tak
 - Statements: the applicant's (`requested_by`) and the respondent's (the poster). A reader always sees their own; the
   other party's, and both for an arbitrator, only after the case has left `accepted` and `awaiting_statements`
   (CI-A-022 (4)).
-- `allowed_actions`: `[]` for now. Statement, mediation, recusal and vote endpoints ship with FR-AR-2 to FR-AR-6, and
-  an action whose endpoint does not exist is never offered (CI-A-012 (2)).
+- `allowed_actions`: only what would succeed now (CI-A-012 (2)): `vote` for an active arbitrator who has not voted while
+  a kind=bounty case is `deciding`. Statement, mediation and recusal ship with FR-AR-4, FR-AR-3 and FR-AR-6 and are
+  never offered before their endpoint exists.
 - `dissent_decision`: null until FR-RV-8.
+
+## Draw the arbitrators, A2 (FR-AR-2) — worker job `arbitration-assign-scan`
+
+`Service.ScanAssign` runs every minute in `cmd/worker` (`arbitration_jobs.go`): every kind=bounty case still
+`accepted`, oldest first, paged on `(created_at, id)` so a case that waits cannot starve the others. `Service.Assign`
+per case, in its own transaction (parameters read before it opens, AGENTS.md §8):
+
+1. lock the case while it is `accepted` (`FOR UPDATE SKIP LOCKED`; a case another scanner holds, or that has moved on,
+   is skipped: two scanners assign once);
+2. exclude the poster, the taker and every earlier member of the case (recused ones included); related accounts are
+   not excluded, there is no data for them (as CI-B-017 (1)); the conflict-of-interest definition is CI-A-023 (1);
+3. `Arbitrators.Eligible` (module B's tables, `cmd/internal/adapters.Arbitrators`): human, status `normal`, reviewer
+   and arbitrator switches on, reputation ≥ `arbitration.min_reputation` (80) in the **claim's** domain, ≥
+   `arbitration.min_reviews` (5) review votes cast;
+4. fewer than 3 → nothing is written, the case stays `accepted` and the scan logs WARN with
+   `alert=arbitration_too_few_arbitrators` on every run (the metric is row 24 of `docs/deferred.md`; an admin's
+   assignment, FR-AD-4, is postponed);
+5. otherwise `Draw` 3 by weighted random, weight `1/(1+open seats)` where an open seat is an `active` seat without a
+   vote in a case that is not `closed` (Efraimidis–Spirakis, the algorithm of the review draw); insert the 3 seats,
+   move the case to `awaiting_statements` with `due_at = now + arbitration.statement_hours` (48 h; version in WHERE)
+   and write `arbitration.status_changed` (`accepted` → `awaiting_statements`, round 0).
+
+Scan cost: `ListAssignable` filters `status='accepted' AND due_at IS NULL`, which the partial index
+`idx_arbitrations_scan_due` (`WHERE status <> 'closed'`) can serve; the set is small (cases between A1 and A2).
+
+## Vote, A7 (FR-AR-2) — `POST /api/v1/arbitrations/{arbitration_id}/vote`
+
+`Gates.Active()` (403 `ACCOUNT_BANNED`), idempotency (key required; a replay returns the stored answer), then
+`ParseVote` (400 `VALIDATION_FAILED`: vote not one of `taker|poster|uphold|dismiss`, reason not 10–1000 characters
+after trimming, a control character other than a line break) and `Service.Vote` in that transaction:
+
+1. lock the case row `FOR UPDATE` (404 unknown or malformed); the votes of one case are serialised;
+2. the caller holds an active seat of the case, else 403 `FORBIDDEN` (parties, strangers, recused members);
+3. a vote of the other kind → 422 `VALIDATION_FAILED` (`ArbVoteRequest`);
+4. the case is `deciding`, else 409 `ILLEGAL_STATE_TRANSITION`; a seat that has voted → 409 (votes are never edited);
+5. the vote and its reason are stored; if it makes 2 identical votes the case closes (`closed_by=vote`):
+   - `poster` → the case is closed (`outcome=poster`, compensation 0, `due_at` null; version in WHERE), B15 through
+     `Bounties.CloseArbitration` (`P-REFUND` + `P-RELEASE`: reward and whole hold back to the poster, fee kept), and
+     `arbitration.closed` (`ratio` null, `rounds` = the case's round), all in the same transaction;
+   - `taker` → 409 `ILLEGAL_STATE_TRANSITION` "「支持接单人」的裁决结算尚未开放" and nothing is written, until FR-AR-5
+     builds B14 (settle + compensation from the hold); a first `taker` vote is stored normally.
+
+200 with the arbitrator's `ArbitrationView`. Votes stay hidden: no answer contains a vote or a reason, only
+`members[].voted` (publication: CI-A-023 (2)). Lock order everywhere: the arbitration row, then the bounty row. Kind
+`review` answers 409 until FR-RV-8. `ruling` stays null (CI-A-023 (2)).
 
 ## Offered to other modules (`api.go`)
 
@@ -61,7 +108,8 @@ interface, filled in `cmd/api`).
 
 | Interface | Implementation today | What |
 |---|---|---|
-| `Bounties` | `arbitrationBounties{bounty.NewArbitrationSide(...)}` | B13 and the parties of a bounty, on the caller's transaction |
+| `Bounties` | `adapters.ArbitrationBounties{bounty.NewArbitrationSide(...)}` | B13, B15 and the parties of a bounty, on the caller's transaction |
+| `Arbitrators` | `adapters.Arbitrators{}` (temporary read-only adapter, `cmd/internal/adapters`) | A2 eligibility in module B's tables |
 | `Users` | `account.Directory{}` | nicknames of the arbitrators |
 | `Tickets` | `NoTickets{}` (a2 implements it, CI-A-022) | the `arbitration_request` ticket, on the caller's transaction |
 
@@ -94,5 +142,27 @@ None of them may take a second pool connection inside the transaction (AGENTS.md
 - `TestFR_AR_1_GetArbitration_Integration`: who may read (stranger, recused arbitrator, guest, unknown, malformed),
   members with nicknames, statement visibility in `awaiting_statements` and in `mediating`, round answers per role.
 
+`cmd/api/fr_ar_2_integration_test.go` (same wiring; the A2 candidates are the production adapter scoped to the users
+each test made, because the shared dev database holds eligible arbitrators of other tests; the cases reach `deciding`
+through a fixture `UPDATE` until A3–A6 exist):
+
+- `TestFR_AR_2_Assign_Integration`: poster, taker and an earlier recused member are all eligible and never drawn; the
+  3 seats, `awaiting_statements`, `due_at` = now + 48 h, version + 1, the exact `arbitration.status_changed`; the
+  arbitrators read the case; a second run writes nothing.
+- `TestFR_AR_2_TooFewArbitrators_Integration`: 2 eligible → `accepted`, nothing written, the WARN alert; a third
+  eligible user → the next scan (page size 1) assigns.
+- `TestFR_AR_2_ConcurrentAssign_Integration`: 12 concurrent `Assign` on a 2-connection pool → one assignment.
+- `TestFR_AR_2_WeightedByOpenWork_Integration`: a candidate with 6 open seats is drawn far less often (40 draws);
+  voted and recused seats are not open work.
+- `TestFR_AR_2_Eligibility_Integration`: the unscoped adapter; one user per rule that fails it.
+- `TestFR_AR_2_VotePosterWins_Integration`: votes hidden from everyone, 1 : 1 stays open, 2 of 3 `poster` closes:
+  balances, `refunded|released`, the bounty event, both ledger keys once, the exact `arbitration.closed`.
+- `TestFR_AR_2_TwoVotesClose_Integration`, `TestFR_AR_2_TakerMajorityWaitsForFRAR5_Integration`,
+  `TestFR_AR_2_VoteReplay_Integration` (same key replays; new key 409, never edited),
+  `TestFR_AR_2_WhoMayVote_Integration`, `TestFR_AR_2_VoteValidation_Integration` (400 and 422),
+  `TestFR_AR_2_VoteIllegalStates_Integration`, `TestFR_AR_2_ConcurrentVotes_Integration` (12 votes on a 2-connection
+  pool: 2 × 200, 10 × 409, one close, one refund, one release).
+
 Unit (`service_test.go`): malformed ids answer without a query; `NoTickets` is the default; round answers by role.
+(`vote_test.go`): `ParseVote`, the kind rule (422), the shape and weights of `Draw`, the configuration bounds.
 Mutation check: removing the E6 lookup of step 2 fails both E6 tests (409 `ILLEGAL_STATE_TRANSITION` instead).

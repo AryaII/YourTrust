@@ -36,6 +36,7 @@ func ForBounty(ctx context.Context, tx pgx.Tx, bountyID string) (string, error) 
 // BountyParties is what this module knows about the bounty of a kind=bounty arbitration.
 type BountyParties struct {
 	BountyID         string
+	ClaimID          string // the arbitrators' reputation is counted in this claim's domain (A2)
 	PosterID         string // the respondent
 	TakerID          string // the applicant
 	CompensationHold int64  // frozen at publish (B1); copied into arbitrations.compensation_hold at A1
@@ -54,6 +55,27 @@ type Bounties interface {
 	RequestArbitration(ctx context.Context, tx pgx.Tx, callerID, bountyID string, now time.Time) (BountyParties, error)
 	// Parties reads the poster, the taker and the hold of bountyID without a lock (ErrBountyNotFound when absent).
 	Parties(ctx context.Context, tx pgx.Tx, bountyID string) (BountyParties, error)
+	// CloseArbitration is the bounty side of a closed case (B14–B16): it locks the bounty row and applies the outcome
+	// (today only OutcomePoster: B15, P-REFUND + P-RELEASE) with its bounty_events and outbox rows; from any state but
+	// arbitrating it answers 409 ILLEGAL_STATE_TRANSITION. Lock order: the caller holds the arbitration row first.
+	CloseArbitration(ctx context.Context, tx pgx.Tx, bountyID, outcome string, now time.Time) error
+}
+
+// ArbitratorFilter selects the users who may be drawn as arbitrators of one case (A2, and the replacement of A8).
+type ArbitratorFilter struct {
+	ClaimID       string   // the reputation is counted in this claim's domain
+	MinReputation int64    // config_params arbitration.min_reputation (80)
+	MinReviews    int64    // config_params arbitration.min_reviews (5): review votes cast
+	Exclude       []string // the parties and every member of the case so far (recused ones included); sorted
+}
+
+// Arbitrators reads arbitrator eligibility, which lives in module B's tables (users, user_domain_reputation,
+// review_votes, claims). cmd/ fills it with a read-only adapter until B exports its own (brief, M7 batch).
+type Arbitrators interface {
+	// Eligible returns, in ascending id order, the human accounts in good standing (status normal) with the reviewer
+	// and the arbitrator switch on, a reputation of at least MinReputation in the claim's domain and at least
+	// MinReviews review votes cast, minus Exclude. It runs on the caller's transaction (AGENTS.md §8).
+	Eligible(ctx context.Context, tx pgx.Tx, f ArbitratorFilter) ([]string, error)
 }
 
 // Users reads public user data owned by module B (account). It runs on the caller's transaction.

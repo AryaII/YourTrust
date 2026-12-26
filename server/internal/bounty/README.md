@@ -368,16 +368,21 @@ the first arbitration raises the alert). B15 (refund + release) is already right
 reconcile job's REPEATABLE READ snapshot); `cmd/worker/reconcile` passes it to `ledger.Reconcile`. Tests:
 `TestNfrCons_*` in `cmd/api` and `cmd/worker`.
 
-`ArbitrationSide` for module arbitration (FR-AR-1; B14 to B16 join it with FR-AR-2 to FR-AR-5), built with
-`NewArbitrationSide(deps)` and adapted to `arbitration.Bounties` in `cmd/api/arbitration.go`, so neither module imports
-the other. `RequestArbitration(ctx, tx, callerID, bountyID, now) (ArbitrationParties, error)` is B13 on the caller's
+`ArbitrationSide` for module arbitration (FR-AR-1 B13, FR-AR-2 B15; B14 and B16 join it with FR-AR-5 and FR-AR-3),
+built with `NewArbitrationSide(deps)` and adapted to `arbitration.Bounties` by `cmd/internal/adapters.ArbitrationBounties`
+(used by `cmd/api` and `cmd/worker`), so neither module imports the other. `RequestArbitration(ctx, tx, callerID, bountyID, now) (ArbitrationParties, error)` is B13 on the caller's
 transaction: lock the row (404) → not the taker, or not `mode=human` (CI-024) → 403 `FORBIDDEN` → a `rejected` bounty
 at or after `due_at` → 409 (above) → `Apply(TrigRequestArbitration)` (409 `ILLEGAL_STATE_TRANSITION` from any other
 state), with its `bounty_events` row and `bounty.status_changed`; no posting, the reward and the hold stay frozen and
 the poster's balance is never read (CI-022). The row stays locked until the caller's transaction ends, so A1 is
 written in the same transaction and a concurrent request waits, then sees `arbitrating`.
-`ArbitrationPartiesOf(ctx, tx, bountyID)` reads poster, taker and hold without a lock (`ErrBountyNotFound`,
-`ErrNoTaker`) for `getArbitration`. Tests: `TestFR_AR_1_*` in `cmd/api` (with the production wiring).
+`ArbitrationPartiesOf(ctx, tx, bountyID)` reads poster, taker, claim and hold without a lock (`ErrBountyNotFound`,
+`ErrNoTaker`) for `getArbitration` and A2 (the claim's domain counts for eligibility).
+`CloseArbitration(ctx, tx, bountyID, outcome, now)` is the bounty side of a closed case, on the caller's transaction
+(the one that closes it; the caller holds the arbitration row first, then this locks the bounty row): outcome `poster`
+→ B15 (`arbitrating` → `refunded`, `P-REFUND` + `P-RELEASE`, reason `arbitrated`, actor system; 409 from any other
+state). Outcomes `taker` and `mediated` return `ErrOutcomeNotBuilt` before any query until FR-AR-5 and FR-AR-3.
+Tests: `TestFR_AR_1_*` and `TestFR_AR_2_*` in `cmd/api` (with the production wiring), `TestFR_AR_2_CloseArbitrationOutcomes`.
 
 **Needed from other modules:**
 

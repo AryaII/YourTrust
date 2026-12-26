@@ -18,6 +18,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/idempotency"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
+	"github.com/AryaII/yourtrust/server/internal/platform/params"
 )
 
 // Deps are the handles the arbitration module needs; cmd/api builds them.
@@ -31,13 +32,17 @@ type Deps struct {
 	Bounties Bounties // module bounty's ArbitrationSide, adapted in cmd/api
 	Users    Users    // nicknames of the arbitrators (module account)
 	Tickets  Tickets  // the arbitration_request ticket (module B, CI-A-022); nil means NoTickets
+	// Arbitrators gives A2 the eligible arbitrators (module B's tables; cmd/internal/adapters.Arbitrators).
+	Arbitrators Arbitrators
+	Rand        func() float64 // the A2 draw; nil = math/rand/v2
 }
 
 // NewService builds the arbitration service from d. envelope.producer is "server" (events/topics.yaml lists only
-// the server as a producer of bounty.events).
+// the server as a producer of bounty.events; the worker's A2 scan writes through the same outbox).
 func NewService(d Deps) *Service {
 	return &Service{
-		Bounties: d.Bounties, Users: d.Users, Tickets: d.Tickets, Clock: d.Clock,
+		Bounties: d.Bounties, Users: d.Users, Tickets: d.Tickets, Arbitrators: d.Arbitrators,
+		Params: params.New(d.Pool, d.Clock), Clock: d.Clock, Log: d.Log, Rand: d.Rand,
 		Out: outbox.Writer{Producer: outbox.ProducerServer, Clock: d.Clock},
 	}
 }
@@ -52,8 +57,8 @@ func Module(d Deps) httpx.Module {
 	return httpx.Module{Name: "arbitration", Register: func(r *httpx.Routes) { h.routes(r, d.Gates) }}
 }
 
-// maxBody bounds the request body of requestArbitration, which has none (it is only part of the idempotency
-// fingerprint).
+// maxBody bounds the request bodies: requestArbitration has none (it is only part of the idempotency
+// fingerprint); a vote is at most 1000 characters of reason.
 const maxBody = 16 << 10
 
 type handlers struct {
@@ -67,6 +72,30 @@ type handlers struct {
 func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.POST("/bounties/:bounty_id/arbitration", g.Active(), h.requestArbitration)
 	r.API.GET("/arbitrations/:arbitration_id", g.Required(), h.getArbitration)
+	r.API.POST("/arbitrations/:arbitration_id/vote", g.Active(), h.voteArbitration)
+}
+
+// voteArbitration: POST /arbitrations/{arbitration_id}/vote (x-idempotent), A7 by an arbitrator, 200 ArbitrationView.
+// The body is validated inside the idempotency run, so a replay returns the stored answer. No config_params are read.
+func (h *handlers) voteArbitration(c *gin.Context) {
+	body, err := idempotency.ReadBody(c, maxBody)
+	if err != nil {
+		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON"}))
+		return
+	}
+	p, _ := auth.FromContext(c.Request.Context())
+	id := c.Param("arbitration_id")
+	h.idem.Handle(c, p.UserID, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+		req, err := ParseVote(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		v, err := h.svc.Vote(ctx, tx, p.UserID, id, req, h.svc.now())
+		if err != nil {
+			return 0, nil, err
+		}
+		return http.StatusOK, v, nil
+	})
 }
 
 // requestArbitration: POST /bounties/{bounty_id}/arbitration (x-idempotent), B13 + A1 by the taker, 201

@@ -22,3 +22,59 @@ SELECT * FROM arbitration_rounds WHERE arbitration_id = @arbitration_id ORDER BY
 
 -- name: ListArbitrationStatements :many
 SELECT * FROM arbitration_statements WHERE arbitration_id = @arbitration_id ORDER BY created_at, id;
+
+-- name: ListAssignable :many
+-- A2 scan: kind=bounty cases still waiting for their arbitrators, oldest first, after the cursor (created_at, id). A
+-- case without enough eligible arbitrators stays accepted (docs/state-machines.md §2 A2), so the scan pages on through
+-- the whole set instead of retrying the first page. due_at IS NULL holds for every accepted case (A1 leaves it unset,
+-- A2 sets it) and lets the planner use idx_arbitrations_scan_due.
+SELECT id, created_at FROM arbitrations
+WHERE kind = 'bounty' AND status = 'accepted' AND due_at IS NULL
+  AND (created_at, id) > (@after_created::timestamptz, @after_id::text)
+ORDER BY created_at, id
+LIMIT @lim;
+
+-- name: LockAssignable :many
+-- A2: the case row locked, only while it is still accepted. SKIP LOCKED: a case another scanner holds is skipped
+-- (docs/state-machines.md §0 rule 3), so two scanners never draw for one case.
+SELECT * FROM arbitrations WHERE id = @id AND status = 'accepted' FOR UPDATE SKIP LOCKED;
+
+-- name: LockArbitration :one
+-- voteArbitration: the case row locked FOR UPDATE, so the votes of one case are serialised and it closes once.
+SELECT * FROM arbitrations WHERE id = @id FOR UPDATE;
+
+-- name: OpenWorkload :many
+-- The open arbitration work of each candidate (待办): active seats without a vote in cases that are not closed. Fewer
+-- open seats, more weight in the A2 draw.
+SELECT m.arbitrator_id, count(*)::bigint AS n
+FROM arbitration_members m JOIN arbitrations a ON a.id = m.arbitration_id
+WHERE m.arbitrator_id = ANY(@arbitrator_ids::bpchar[]) AND m.status = 'active' AND m.vote IS NULL
+  AND a.status <> 'closed'
+GROUP BY m.arbitrator_id;
+
+-- name: InsertMember :exec
+INSERT INTO arbitration_members (id, arbitration_id, arbitrator_id, status, created_at, updated_at)
+VALUES (@id, @arbitration_id, @arbitrator_id, 'active', @now, @now);
+
+-- name: AssignArbitration :one
+-- A2: accepted → awaiting_statements, due_at = now + arbitration.statement_hours. State and version in WHERE
+-- (docs/state-machines.md §0 rule 2).
+UPDATE arbitrations
+SET status = 'awaiting_statements', due_at = @due_at::timestamptz, version = version + 1, updated_at = @now
+WHERE id = @id AND status = 'accepted' AND version = @version
+RETURNING *;
+
+-- name: CastArbitrationVote :execrows
+-- A7: one vote per seat, never edited; 0 rows = the seat is recused or has voted already.
+UPDATE arbitration_members
+SET vote = @vote::text, reason = @reason::text, voted_at = @now::timestamptz, updated_at = @now::timestamptz
+WHERE id = @id AND status = 'active' AND vote IS NULL;
+
+-- name: CloseArbitration :one
+-- A7 (closed_by vote) and, later, A3d and A4: the case closes with its outcome; due_at is cleared. State and version
+-- in WHERE.
+UPDATE arbitrations
+SET status = 'closed', outcome = @outcome::text, closed_by = @closed_by::text, due_at = NULL, version = version + 1,
+    updated_at = @now
+WHERE id = @id AND status = @from_status::text AND version = @version
+RETURNING *;
