@@ -259,6 +259,10 @@ reasons, the reject reason and the timeline. All user and AI text is plain text.
   decided at payout and not computed here). The contract wins over the prototype (no separate 「已退回」 state, a
   reopen after the third failed precheck, the state names of `bountyLabels.ts`); what the prototype shows and the
   contract lacks is not built (CI-D-007). Tests: `src/pages/bountyDetailPrototype.test.tsx`.
+- The poster's and the taker's views (FR-BT-10): the page offers only what `allowed_actions` lists, so each side
+  sees its own actions and never the other's. `src/pages/bountyRoleViews.test.tsx` (`describe('FR-BT-10 …')`) renders
+  every state × role (9 × 3) with the server's per-role lists and checks the exact set of controls, the banner, and
+  that a third user gets no party data; a guest gets the login prompt and no control at all.
 - 「接单条件：<领域>信誉 N，门槛 M，满足 / 不满足」 (CI-D-007 (4)) under the header, before taking: a signed-in reader
   who is neither poster nor taker, an `open` `mode=human` bounty, `min_reputation` above 0. N is the reader's score
   in the claim's domain from the session's `UserMe.reputation` (read at sign-in, no extra request; a missing domain

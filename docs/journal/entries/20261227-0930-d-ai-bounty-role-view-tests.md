@@ -1,0 +1,7 @@
+# 悬赏详情页两种视角的页面测试：9 个状态 × 3 个角色 / Page tests for the bounty page's two views: 9 states × 3 roles
+- agent: d-ai · feature: FR-BT-10（网页部分，批次 1 (b) / web part, batch 1 (b)）· type: trade-off
+- context / 背景: 服务端的 FR-BT-10 已通过（a1，#168）；网页缺少以 `describe('FR-BT-10')` 命名的测试。/ The server side of FR-BT-10 passes (a1, #168); the web had no test named `describe('FR-BT-10')`.
+- decision / 决定: 不改页面：页面本来就只显示 `allowed_actions` 里的动作。测试按服务端 `bounty.AllowedActions` 的规则给出每个状态、每个角色的列表（27 种），从屏幕上读出实际显示的控件，要求完全相等，并且没有另一方的动作。没有采用：在页面里再按角色过滤一遍（会在客户端复制服务端规则；服务端的 403 才是保证）。/ No page change: the page already shows only what `allowed_actions` lists. The test gives, per state and role (27 cases), the list of the server's `bounty.AllowedActions`, reads the controls actually on screen, requires an exact match and no action of another side. Not taken: filtering by role again in the page (it would copy the server's rule into the client; the server's 403 is the guarantee).
+- how found / 证据: 变异检查：让「取消悬赏」对任何人都在待接单时显示，`open as other` 用例失败，然后恢复。/ Mutation: showing 取消悬赏 to anyone on an open bounty fails the `open as other` case; then restored.
+- result / 结果: 新文件 `bountyRoleViews.test.tsx` 31 个测试通过；网站共 618 个测试全部通过。/ New file `bountyRoleViews.test.tsx`, 31 tests pass; all 618 web tests pass.
+- follow-up / 后续: 负责人把 `ts` 加回 FR-BT-10 的 `test_pattern`（简报所述）。/ The owner adds `ts` back to FR-BT-10's `test_pattern` (as the brief says).
