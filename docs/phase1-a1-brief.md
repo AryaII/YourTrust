@@ -4,6 +4,9 @@ You are **agent a1** (role **A** in `AGENTS.md`). The contracts (OpenAPI, SQL mi
 
 Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §6 definition of done, §8, §9, §10), `docs/conventions.md`, `docs/journal/README.md`, `db/schema-overview.md`, `events/README.md`, `docs/state-machines.md` (bounty machine B1–B17, postings `P-*`, invariants), and in `docs/spec/prd-v1.4.md`: 3.4, FR-AC-3 in 3.7, 5.1, 6, 8.1, 9, 13.3, 13.4. Also `docs/spec/milestone-plan.md` §3 (row M1) and §4 items 3 and 5; its header lists two rules that are stale. Where documents disagree, follow `AGENTS.md` §0; the contract files and CI-022 rank above PRD and plan text. One known case: the PRD E1 row in 11.1 says "balance below reward + 1", which is only the `mode=ai` case; B1 says `mode=human` needs `available ≥ reward + 1 + floor(reward×20/100)`.
 
+## Update (owner, 2026-12-26, late, 3): CI-A-021 is decided
+Migration 0012 adds the two indexes you proposed (`idx_bounties_list_reward`, `idx_bounties_taker`); `idx_bounties_taker_active` stays. `LOGIN_REQUIRED` is in the contract for `mine`, as you built it. In your next PR, run the same EXPLAIN again for `sort=reward_desc` with `status=open` and for `mine=taken` without a status, and paste the two plans (before and after) into the PR and into the README of `bounty`: it is the evidence that the indexes are used.
+
 ## Update (owner, 2026-12-26, late, 2): the arbitration module serves B's review panels (CI-B-017 (5))
 With FR-RV-8 in the M7 batch: the arbitration module's `api.go` gives B a read-only function that returns, for a list of panel ids, the arbitration id of each panel that has one (on the caller's transaction or pool, your choice; say which), and the check that R2 needs ("no arbitration for this panel yet"). Tell a2 the names in the PR; a2 wires `ReviewTask.arbitration_id` and the full R2 condition.
 

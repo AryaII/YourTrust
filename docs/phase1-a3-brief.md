@@ -6,6 +6,9 @@ Why you start now: M3 needs only the frozen contracts in `events/` and `api/`, p
 
 Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-3, E4, E54, E57, E58, E61, the §9 AI row), `docs/spec/architecture.md` §10, `docs/spec/milestone-plan.md` (M3), `events/topics.yaml`, `events/schemas/envelope.v1.json`, `events/schemas/domain-events.v1.json`, `events/examples/domain.examples.json`, `api/ai-service.openapi.yaml`, and the existing code: `ai-service/README.md`, `ai-service/yt_ai/consumer.py`, `ai-service/yt_ai/events.py`, `ai-service/yt_ai/config.py`, `ai-service/yt_ai/providers/base.py`, `ai-service/yt_ai/providers/fake.py`, `ai-service/tests/test_consumer.py`.
 
+## Update (owner, 2026-12-26, late, 2): CI-D-009 is decided
+All seven as you built them; `docs/prototype/TopUp.dc.html` is changed to match (v1.8). (3) Option (a), (4) option (b): the list of top-up orders is deferred (row 33 of `docs/deferred.md`). Nothing to change on the page; read the changed prototype once and say in your next PR if a wording still differs.
+
 ## Update (owner, 2026-12-26, late): CI-D-008 is decided
 (1) Option (a): the two boxes you built stay; (2)(4)(6) are not built (row 31 of `docs/deferred.md`); (5)(7) as you built them. `docs/prototype/Login.dc.html` is changed to match (v1.7). **(3) Option (a), one small change in your next page PR**: the register page shows the plain line 「积分不可提现，信誉分不能购买。」 under the button area, as the prototype now does; no box. Read the changed prototype once more and say in that PR if a wording still differs.
 

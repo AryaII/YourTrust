@@ -110,7 +110,7 @@ tables=$(q "select count(*) from pg_class c join pg_namespace n on n.oid=c.relna
 part=$(q "select count(*) from pg_class where relname='telemetry_events_default' and relispartition")
 [ "$part" = 1 ] && pass "postgres: telemetry_events_default partition" || fail "postgres: default telemetry partition missing"
 cfg=$(q "select count(*) from config_params")
-[ "$cfg" = 91 ] && pass "postgres: 91 config_params" || fail "postgres: $cfg config_params (want 91)"
+[ "$cfg" = 92 ] && pass "postgres: 92 config_params" || fail "postgres: $cfg config_params (want 92)"
 # system accounts only (owner_type platform/external, seeded by 0002): user accounts are created at registration, so the
 # total row count grows with use (integration finding 2). Expect exactly the three seeded rows, ids and kinds included.
 acc=$(q "select string_agg(id||':'||owner_type||':'||kind, ' ' order by id) from ledger_accounts where owner_type <> 'user'")

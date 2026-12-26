@@ -8,6 +8,9 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-26, late, 3): CI-C-013 and CI-B-018 (3)
+CI-C-013: agreed as you built it, no state filter on a lookup by web address; the prototype is changed (`Home.dc.html`, v1.8). CI-B-018 (3): when you build the review page, the voting area states the criterion reviewers judge by, for example 「有权威一手来源且至少 2 条独立证据支持时选属实或不实，否则选证据不足」, above the three choices; the exact words are yours, say them in the PR.
+
 ## Update (owner, 2026-12-26, late, 2): the claim page shows review reasons (FR-RV-2, CI-B-017 (2))
 `listClaimReviews` (`GET /api/v1/claims/{claim_id}/reviews`) is in the contract; a2 builds the server side next. When you build the review pages (your last queue item), the claim page gets the closed panels as `docs/prototype/Claim.dc.html` and `Review.dc.html` show review results: round, result, and per reviewer the nickname (a link to the profile), the decision and the reason. Build against the mock; nothing is shown for a claim without a closed panel.
 

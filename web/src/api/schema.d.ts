@@ -3666,7 +3666,7 @@ export interface operations {
             query?: {
                 status?: "open" | "in_progress" | "ai_precheck" | "pending_acceptance" | "rejected" | "arbitrating" | "completed" | "refunded" | "cancelled";
                 domain?: components["schemas"]["Domain"];
-                /** @description Optional (CI-O-004): only the bounties the caller published (posted) or took (taken), for the profile page (我发起的悬赏, 我接的悬赏). Needs a login: a guest who sends it gets 401 UNAUTHORIZED. Combines with status, domain, mode and sort; total and the pages are those of the filtered list. Absent = the public hall. */
+                /** @description Optional (CI-O-004): only the bounties the caller published (posted) or took (taken), for the profile page (我发起的悬赏, 我接的悬赏). Needs a login: a guest who sends it gets 401 LOGIN_REQUIRED (an invalid token is 401 UNAUTHENTICATED as everywhere, CI-A-021 (3)). Combines with status, domain, mode and sort; total and the pages are those of the filtered list. Absent = the public hall. */
                 mine?: "posted" | "taken";
                 /** @description Optional (CI-C-011 (1)): only bounties of this mode (真人核实 / UTrust AI). Absent = both. */
                 mode?: "human" | "ai";

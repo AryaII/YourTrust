@@ -1276,7 +1276,7 @@ paths:
           enum:
           - posted
           - taken
-        description: 'Optional (CI-O-004): only the bounties the caller published (posted) or took (taken), for the profile page (我发起的悬赏, 我接的悬赏). Needs a login: a guest who sends it gets 401 UNAUTHORIZED. Combines with status, domain, mode and sort; total and the pages are those of the filtered list. Absent = the public hall.'
+        description: 'Optional (CI-O-004): only the bounties the caller published (posted) or took (taken), for the profile page (我发起的悬赏, 我接的悬赏). Needs a login: a guest who sends it gets 401 LOGIN_REQUIRED (an invalid token is 401 UNAUTHENTICATED as everywhere, CI-A-021 (3)). Combines with status, domain, mode and sort; total and the pages are those of the filtered list. Absent = the public hall.'
       - name: mode
         in: query
         schema:
@@ -1318,6 +1318,7 @@ paths:
       x-idempotent: false
       x-errors:
       - UNAUTHENTICATED
+      - LOGIN_REQUIRED
   /api/v1/bounties/{bounty_id}:
     get:
       operationId: getBounty
