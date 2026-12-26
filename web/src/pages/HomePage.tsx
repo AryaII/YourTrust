@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { asUiError, unwrap } from '../api/query';
-import type { components } from '../api/schema';
+import type { components, paths } from '../api/schema';
 import { ClaimCard } from '../components/ClaimCard';
 import { QueryError } from '../components/QueryError';
 import { StartClaimEntry } from '../components/StartClaimEntry';
@@ -14,6 +14,10 @@ import { track } from '../lib/telemetry';
 import { checkUrlInput, domainHash } from '../lib/urlInput';
 
 type ClaimSummary = components['schemas']['ClaimSummary'];
+/** `verdict_filter` of `getHotClaims` and `searchClaims` (CI-C-010 (1)); absent = 全部. */
+type VerdictFilter = NonNullable<
+  NonNullable<paths['/api/v1/claims/hot']['get']['parameters']['query']>['verdict_filter']
+>;
 
 /*
  * Keyword search: 1 to 100 characters after trimming; an empty keyword sends nothing (spec 13.2 说法搜索).
@@ -25,6 +29,29 @@ const PAGE_SIZE = 20;
 export const HOME_BOUNTIES = 3;
 export const LOOKUP_UNAVAILABLE = '暂时无法查询，请稍后重试';
 const NO_MATCH_HINT = '可以在右侧把它提交为新的核实。';
+export const FILTER_EMPTY = '当前筛选下没有说法，换一个状态试试。';
+
+/** The state filter as the prototype draws it; `?filter=` in the address holds the value. */
+const FILTERS: { value: VerdictFilter | undefined; label: string }[] = [
+  { value: undefined, label: '全部' },
+  { value: 'open', label: '尚无定论' },
+  { value: 'provisional', label: '暂定' },
+  { value: 'final', label: '定论' },
+];
+
+/** `?filter=` of the address: one of the contract's values, anything else is 全部. */
+function filterParam(raw: string | null): VerdictFilter | undefined {
+  return FILTERS.find((f) => f.value !== undefined && f.value === raw)?.value;
+}
+
+/** Empty result under a filter (page 1): the prototype's sentence instead of the unfiltered empty state. */
+function FilterEmpty() {
+  return (
+    <Typography.Paragraph type="secondary" style={{ padding: '20px 0' }} data-testid="filter-empty">
+      {FILTER_EMPTY}
+    </Typography.Paragraph>
+  );
+}
 
 /** A keyword submit from the box; `seq` makes a repeated submit of the same keyword a new one. */
 export interface Submit {
@@ -193,15 +220,31 @@ type Sort = 'hot' | 'new';
  * without a keyword, which the contract defines as the latest claims. Both refetch every minute, matching the
  * server's one-minute refresh of the hot list.
  */
-function BrowseResults({ sort, page, onPage }: { sort: Sort; page: number; onPage: (p: number) => void }) {
+function BrowseResults({
+  sort,
+  filter,
+  page,
+  onPage,
+}: {
+  sort: Sort;
+  filter: VerdictFilter | undefined;
+  page: number;
+  onPage: (p: number) => void;
+}) {
   const hot = sort === 'hot';
   const capped = hot ? Math.min(page, HOT_MAX_PAGE) : page;
   const q = useQuery({
-    queryKey: hot ? ['claims', 'hot', capped] : ['claims', 'latest', capped],
+    queryKey: hot ? ['claims', 'hot', filter, capped] : ['claims', 'latest', filter, capped],
     queryFn: () =>
       hot
-        ? unwrap(api.GET('/api/v1/claims/hot', { params: { query: { page: capped } } }))
-        : unwrap(api.GET('/api/v1/claims', { params: { query: { page: capped, page_size: PAGE_SIZE } } })),
+        ? unwrap(
+            api.GET('/api/v1/claims/hot', { params: { query: { page: capped, verdict_filter: filter } } }),
+          )
+        : unwrap(
+            api.GET('/api/v1/claims', {
+              params: { query: { page: capped, page_size: PAGE_SIZE, verdict_filter: filter } },
+            }),
+          ),
     refetchInterval: 60_000,
   });
   const heading = hot ? '热点说法（按近期参与增长和新证据排序）' : '最新说法（按发起时间排序）';
@@ -219,7 +262,9 @@ function BrowseResults({ sort, page, onPage }: { sort: Sort; page: number; onPag
   const { items, has_more } = q.data;
   return (
     <Columns heading={heading} guide={<StartClaimEntry />}>
-      {items.length === 0 && capped === 1 ? (
+      {items.length === 0 && capped === 1 && filter ? (
+        <FilterEmpty />
+      ) : items.length === 0 && capped === 1 ? (
         <div style={{ padding: '20px 0' }} data-testid="home-empty">
           <Typography.Text strong>{hot ? '暂时没有热点' : '还没有说法'}</Typography.Text>
           <br />
@@ -241,12 +286,14 @@ function BrowseResults({ sort, page, onPage }: { sort: Sort; page: number; onPag
 /** Keyword search (FR-CL-2, `searchClaims`): relevance order from the server, 20 per page. */
 function KeywordResults({
   q,
+  filter,
   page,
   submit,
   tracked,
   onPage,
 }: {
   q: string;
+  filter: VerdictFilter | undefined;
   page: number;
   submit: Submit | null;
   /** The last submit already reported; owned by the page, so it survives this list unmounting (Back). */
@@ -255,9 +302,13 @@ function KeywordResults({
 }) {
   const query = useQuery({
     // page_size is part of the key: other pages search with smaller pages (the bounty publish picker uses 10).
-    queryKey: ['claims', 'search', q, page, PAGE_SIZE],
+    queryKey: ['claims', 'search', q, filter, page, PAGE_SIZE],
     queryFn: () =>
-      unwrap(api.GET('/api/v1/claims', { params: { query: { q, page, page_size: PAGE_SIZE } } })),
+      unwrap(
+        api.GET('/api/v1/claims', {
+          params: { query: { q, page, page_size: PAGE_SIZE, verdict_filter: filter } },
+        }),
+      ),
   });
 
   // search_submitted (spec 12.2): once per submit from the box (not for paging, a reload or an opened link),
@@ -283,7 +334,18 @@ function KeywordResults({
     );
   }
   const { items, has_more, total } = query.data;
+  // `total` is null on the PostgreSQL fallback (E36); then no number is claimed.
+  const heading = total != null ? `匹配到 ${total} 条说法` : `和“${q}”相关的说法`;
 
+  if (items.length === 0 && page === 1 && filter) {
+    // Nothing in this state; whether the keyword matches claims in another state is not known, so the guide box
+    // is not outlined as 「没找到」.
+    return (
+      <Columns heading={heading} guide={<StartClaimEntry title={q} />}>
+        <FilterEmpty />
+      </Columns>
+    );
+  }
   if (items.length === 0 && page === 1) {
     // The keyword search is itself a similarity search (pg_trgm, or ES), so "no result" already means no claim
     // is close enough; the guide box on the right is outlined and carries the keyword (FR-CL-2).
@@ -295,8 +357,6 @@ function KeywordResults({
       </Columns>
     );
   }
-  // `total` is null on the PostgreSQL fallback (E36); then no number is claimed.
-  const heading = total != null ? `匹配到 ${total} 条说法` : `和“${q}”相关的说法`;
   return (
     <Columns heading={heading} guide={<StartClaimEntry title={q} />}>
       <ClaimList items={items} page={page} hasMore={has_more} onPage={onPage} />
@@ -395,14 +455,16 @@ function UrlResults({ url, host }: { url: string; host: string }) {
  * the two search boxes of FR-CL-2 (keyword, web address), the sort switch 「排序：热度 / 最新」, then the result
  * list and a side column (guide box with 「发起核实」, 悬赏广场). Guests can use all of it (FR-AC-8). The current
  * view is in the address (`?q=`, `?url=`, `?sort=new`, `?page=`), so it survives a reload and can be shared;
- * `/search?…` redirects here. The prototype's state filter and the per-row 关联网页 / 今日新增 numbers are not in
- * the contract and are not built (CI-C-010).
+ * `/search?…` redirects here. The state filter 「全部 / 尚无定论 / 暂定 / 定论」 (CI-C-010 (1)) sends `verdict_filter`
+ * on the hot list, the latest list and a keyword search; it is kept in `?filter=`, and every change returns to
+ * page 1. A URL query (`lookupClaims`) has no such parameter, so the filter row is not shown there.
  */
 export default function HomePage() {
   const [params, setParams] = useSearchParams();
   const q = (params.get('q') ?? '').trim();
   const url = params.get('url') ?? '';
   const sort: Sort = params.get('sort') === 'new' ? 'new' : 'hot';
+  const filter = filterParam(params.get('filter'));
   const page = pageParam(params.get('page'));
   const urlCheck = checkUrlInput(url);
 
@@ -417,6 +479,16 @@ export default function HomePage() {
   useEffect(() => setKeyword(q), [q]);
   useEffect(() => setUrlText(url), [url]);
 
+  /** The address of a view: the keyword or the sort, the filter, the page (page 1 is not written). */
+  const view = (v: { q?: string; sort?: Sort; filter?: VerdictFilter; page?: number }) => {
+    const next: Record<string, string> = {};
+    if (v.q) next.q = v.q;
+    else if (v.sort === 'new') next.sort = 'new';
+    if (v.filter) next.filter = v.filter;
+    if (v.page && v.page > 1) next.page = String(v.page);
+    return next;
+  };
+
   const submitKeyword = () => {
     const k = keyword.trim();
     setUrlError(null);
@@ -430,7 +502,7 @@ export default function HomePage() {
     }
     setKeywordError(null);
     setSubmit((s) => ({ q: k, seq: (s?.seq ?? 0) + 1 }));
-    setParams({ q: k });
+    setParams(view({ q: k, filter }));
   };
 
   const submitUrl = () => {
@@ -445,11 +517,7 @@ export default function HomePage() {
   };
 
   const browsing = !q && !url;
-  const browsePage = (p: number) => {
-    const next: Record<string, string> = sort === 'new' ? { sort: 'new' } : {};
-    if (p > 1) next.page = String(p);
-    setParams(next);
-  };
+  const browsePage = (p: number) => setParams(view({ sort, filter, page: p }));
 
   let results: ReactNode;
   if (q) {
@@ -463,10 +531,11 @@ export default function HomePage() {
       ) : (
         <KeywordResults
           q={q}
+          filter={filter}
           page={page}
           submit={submit}
           tracked={trackedSubmit}
-          onPage={(p) => setParams({ q, page: String(p) })}
+          onPage={(p) => setParams(view({ q, filter, page: p }))}
         />
       );
   } else if (url) {
@@ -477,7 +546,7 @@ export default function HomePage() {
       <Typography.Text type="danger">{urlCheck.message}</Typography.Text>
     );
   } else {
-    results = <BrowseResults sort={sort} page={page} onPage={browsePage} />;
+    results = <BrowseResults sort={sort} filter={filter} page={page} onPage={browsePage} />;
   }
 
   return (
@@ -527,11 +596,30 @@ export default function HomePage() {
           </Form>
         </Col>
       </Row>
-      {browsing && (
-        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <Button size="large" onClick={() => setParams(sort === 'hot' ? { sort: 'new' } : {})}>
-            排序：{sort === 'hot' ? '热度' : '最新'}
-          </Button>
+      {!url && (
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <Space size={8} role="group" aria-label="按状态筛选" wrap>
+            {FILTERS.map((f) => (
+              <Button
+                key={f.label}
+                size="large"
+                type={f.value === filter ? 'primary' : 'default'}
+                aria-pressed={f.value === filter}
+                onClick={() => setParams(view({ q, sort, filter: f.value }))}
+              >
+                {f.label}
+              </Button>
+            ))}
+          </Space>
+          <span style={{ flex: 1 }} />
+          {browsing && (
+            <Button
+              size="large"
+              onClick={() => setParams(view({ sort: sort === 'hot' ? 'new' : 'hot', filter }))}
+            >
+              排序：{sort === 'hot' ? '热度' : '最新'}
+            </Button>
+          )}
         </div>
       )}
       {results}
