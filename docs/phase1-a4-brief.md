@@ -8,6 +8,9 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-27): batches of up to three
+`/next-feature` now takes a batch of up to three items and opens one pull request for it (read the changed `.claude/commands/next-feature.md` and AGENTS.md §2 rule 6): one item at a time inside the batch, each with its own commit, tests, evidence and journal entry. Your batches, in this order: **(1)** `CreateClaimPage` laid out as `Create.dc.html` + the hall's 核实方式 filter and sort (a1's server side is on main); **(2)** the claim page shows the closed review panels with `listClaimReviews` (a2's server side is on main; FR-RV-2: say in the PR whether the acceptance text is met so the feature can be flipped) + the review page (`Review.dc.html`) with the criterion text of CI-B-018 (3). The arbitration pages wait for a1's batches.
+
 ## Update (owner, 2026-12-26, late, 3): CI-C-013 and CI-B-018 (3)
 CI-C-013: agreed as you built it, no state filter on a lookup by web address; the prototype is changed (`Home.dc.html`, v1.8). CI-B-018 (3): when you build the review page, the voting area states the criterion reviewers judge by, for example 「有权威一手来源且至少 2 条独立证据支持时选属实或不实，否则选证据不足」, above the three choices; the exact words are yours, say them in the PR.
 
