@@ -415,8 +415,38 @@ const web: ScreenCase[] = [
       [`GET /api/v1/claims/${CLAIM_ID}`]: { body: detail({ allowed_actions: ALL_CLAIM_ACTIONS }) },
       'GET /api/v1/claims': { body: page(HOT.slice(0, 3)) },
     },
-    ready: '验收标准',
+    ready: '发布之后',
   },
+  ...(['filled', 'refused'] as const).map(
+    (state): ScreenCase => ({
+      file: `web-bounty-new-${state}`,
+      app: 'web',
+      path: `/bounties/new?claim_id=${CLAIM_ID}`,
+      signedIn: true,
+      routes: {
+        'GET /api/v1/wallet': { body: WALLET },
+        [`GET /api/v1/claims/${CLAIM_ID}`]: { body: detail({ allowed_actions: ALL_CLAIM_ACTIONS }) },
+      },
+      ready: '发布之后',
+      act: async (p) => {
+        const form = p.getByTestId('publish-form');
+        if (state === 'filled') {
+          await form
+            .getByRole('textbox', { name: '验收标准' })
+            .fill('需要原始研究的链接，写明样本量和研究对象；只引用二手报道的不算。');
+          await form.getByLabel('悬赏积分').fill('200');
+          await form.getByRole('checkbox', { name: /不涉及人肉搜索/ }).check();
+          return;
+        }
+        // Pressed with nothing filled in: each field says what is missing, and nothing is sent.
+        await form.getByRole('button', { name: /并发布/ }).click();
+      },
+      afterReady:
+        state === 'filled'
+          ? '冻结 240 积分并发布（另收 1 积分发布费）'
+          : '请先勾选：不涉及人肉搜索或他人隐私',
+    }),
+  ),
   {
     file: 'web-bounty-visitor-open',
     app: 'web',
