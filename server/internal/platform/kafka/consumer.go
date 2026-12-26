@@ -5,28 +5,37 @@ import (
 	"errors"
 	"log/slog"
 	"time"
+
+	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 )
 
 // Handler applies one message. It must be idempotent (at-least-once delivery): the usual shape is one transaction
 // with INSERT INTO processed_events ... ON CONFLICT DO NOTHING plus the effect (events/README.md rule 2). Return
-// Permanent(err) for a message that can never succeed; any other error is retried.
+// Permanent(err) for a message that can never succeed; any other error is retried (Infrastructure says which ones
+// are not counted).
 type Handler func(ctx context.Context, r Record) error
 
 // Consumer runs a Handler over a Fetcher, one message at a time (so the committed offset is always "everything
-// before this is done", no watermark needed).
+// before this is done", no watermark needed). A handler error is one of three kinds (events/README.md rule 3,
+// CI-A-017, narrowed by CI-D-006 (3)):
 //
 //   - success: commit the offset;
-//   - transient error (database down, ...): retry after each of Retry (default RetryDelays: 1 s, 5 s, 30 s). The
-//     offset is not committed before the handler succeeded, so nothing is lost; the partition waits meanwhile;
-//   - with DLQ set (NFR-MQ, events/README.md rule 3): a transient error that is still there after the last retry
-//     (the 4th run with the default delays), and a Permanent error at once (a message that can never be applied),
-//     go to the dead-letter topic: DeadLetter(r) = r.Topic + ".dlq", same key, value and headers, plus x-error,
-//     x-attempts and where it came from. It is logged at ERROR (position only, never the value), and the offset is
-//     committed only after the dead-letter topic acknowledged it, so nothing is lost. A failed dead-letter publish
-//     is retried every last delay without a commit (the partition waits). make dlq-replay puts it back (Replayer);
-//   - without DLQ (unit tests, tools): a transient error is retried every last delay until it succeeds, and a
-//     Permanent one is logged at ERROR and committed (the behaviour before M5, CI-D-002 (8));
-//   - ctx ends: return without committing; the message is delivered again after the restart.
+//   - infrastructure error (Infrastructure: the dependency cannot be reached at all, e.g. PostgreSQL refuses
+//     connections): retried without limit and not counted, after InfraRetryDelays (1 s, 5 s, 30 s, then every
+//     30 s). Nothing is committed, so the partition waits and catches up by itself after the outage; nothing is
+//     dead-lettered. One WARN line per minute names the group, topic, partition and dependency;
+//   - Permanent error: with DLQ set, to the dead-letter topic at once (a message that can never be applied);
+//   - any other error counts: retried after each of Retry (default RetryDelays: 1 s, 5 s, 30 s). With DLQ set
+//     (NFR-MQ), an error still there after the last retry (the 4th counted run) goes to the dead-letter topic.
+//     Infrastructure errors in between neither count nor reset the count.
+//
+// A dead letter is DeadLetter(r) = r.Topic + ".dlq", same key, value and headers, plus x-error, x-attempts (the
+// counted runs) and where it came from. It is logged at ERROR (position only, never the value), and the offset is
+// committed only after the dead-letter topic acknowledged it, so nothing is lost. A failed dead-letter publish is
+// retried every last delay without a commit (the partition waits). make dlq-replay puts it back (Replayer).
+// Without DLQ (unit tests, tools) a counted error is retried every last delay until it succeeds, and a Permanent
+// one is logged at ERROR and committed (the behaviour before M5, CI-D-002 (8)). When ctx ends: return without
+// committing; the message is delivered again after the restart.
 //
 // A dead-lettered message no longer blocks its partition, so a later message of the same key can be applied before
 // it is replayed. Handlers already must not depend on the order of messages (they read PostgreSQL, rule 4).
@@ -37,8 +46,15 @@ type Consumer struct {
 	Log     *slog.Logger
 	Retry   []time.Duration
 	Sleep   Sleep
-	DLQ     Producer // dead-letter producer; nil = no dead-lettering (retry forever, log and skip Permanent)
+	Clock   clock.Clock // paces the infrastructure WARN line; nil = the wall clock
+	DLQ     Producer    // dead-letter producer; nil = no dead-lettering (retry forever, log and skip Permanent)
 }
+
+// InfraRetryDelays is the backoff for infrastructure errors (rule 3): 1 s, 5 s, 30 s, then the last one for ever.
+var InfraRetryDelays = []time.Duration{time.Second, 5 * time.Second, 30 * time.Second}
+
+// infraWarnEvery is how often a consumer that waits on infrastructure logs its WARN line.
+const infraWarnEvery = time.Minute
 
 // Run consumes until ctx ends and returns ctx.Err(). A fetch error other than ctx ending is logged and retried.
 func (c *Consumer) Run(ctx context.Context) error {
@@ -66,29 +82,60 @@ func (c *Consumer) Process(ctx context.Context, r Record) error {
 	if len(retry) == 0 {
 		retry = RetryDelays
 	}
-	for attempt := 1; ; attempt++ {
+	counted := 0     // runs that ended in an error that counts (Permanent included)
+	infraStreak := 0 // infrastructure errors in a row: the backoff step; any other outcome resets it
+	var lastWarn time.Time
+	for {
 		err := c.Handle(ctx, r)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if err == nil {
+			if !lastWarn.IsZero() {
+				c.Log.InfoContext(ctx, "kafka dependency reachable again", "group", c.Group, "topic", r.Topic,
+					"partition", r.Partition, "offset", r.Offset)
+			}
 			return c.commit(ctx, r)
 		}
-		if c.DLQ != nil && (IsPermanent(err) || attempt > len(retry)) {
-			return c.deadLetter(ctx, r, attempt, err, retry[len(retry)-1])
+		if dep, ok := Infrastructure(err); ok {
+			infraStreak++
+			wait := InfraRetryDelays[min(infraStreak, len(InfraRetryDelays))-1]
+			if now := c.now(); lastWarn.IsZero() || now.Sub(lastWarn) >= infraWarnEvery {
+				lastWarn = now
+				c.Log.WarnContext(ctx, "kafka consumer waiting on infrastructure; not counted, will retry",
+					"group", c.Group, "topic", r.Topic, "partition", r.Partition, "offset", r.Offset,
+					"dependency", dep, "next_try", wait.String(), "err", err.Error())
+			}
+			if c.sleep(ctx, wait) != nil {
+				return ctx.Err()
+			}
+			continue
+		}
+		infraStreak = 0
+		counted++
+		if c.DLQ != nil && (IsPermanent(err) || counted > len(retry)) {
+			return c.deadLetter(ctx, r, counted, err, retry[len(retry)-1])
 		}
 		if IsPermanent(err) {
 			c.Log.ErrorContext(ctx, "kafka message cannot be applied; skipped", "group", c.Group, "topic", r.Topic,
 				"partition", r.Partition, "offset", r.Offset, "err", err.Error())
 			return c.commit(ctx, r)
 		}
-		wait := retry[min(attempt, len(retry))-1]
+		wait := retry[min(counted, len(retry))-1]
 		c.Log.WarnContext(ctx, "kafka handler failed, will retry", "group", c.Group, "topic", r.Topic,
-			"partition", r.Partition, "offset", r.Offset, "attempt", attempt, "next_try", wait.String(), "err", err.Error())
+			"partition", r.Partition, "offset", r.Offset, "attempt", counted, "next_try", wait.String(),
+			"err", err.Error())
 		if c.sleep(ctx, wait) != nil {
 			return ctx.Err()
 		}
 	}
+}
+
+func (c *Consumer) now() time.Time {
+	if c.Clock != nil {
+		return c.Clock.Now()
+	}
+	return time.Now()
 }
 
 // shutdownCommitTimeout bounds the one commit made after ctx ended (a dead letter acknowledged during shutdown).
