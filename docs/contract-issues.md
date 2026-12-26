@@ -924,4 +924,12 @@ To add an entry, put it **directly above your own marker line** (`<!-- new entri
 **What I did (English).** (1)(2)(3) are not built; (2) reads 「无人接单或截止前没有提交证据时，赏金退还给你。」 and 「真人核实另冻结赏金的 20% 作补偿金，悬赏结束时解冻；只有仲裁判你败诉且双方未接受调解时，用来补偿接单人和仲裁员。」 (3) reads 「悬赏结果 30 天后公开，在此之前只有当事人和平台后台能看到。」 (FR-BT-9: "only the parties and the back office before it is public"). Also, the prototype's line 4 of 「发布之后」, 「有异议进入仲裁」, does not hold for a UTrust AI bounty (state machine B13 allows `mode=human` only): with UTrust AI chosen the line reads 「验收不通过时，赏金退回给你（UTrust AI 核实不进入仲裁）」 (B12). (4) stays to the minute. (5) is built, checked in the client only and never sent; unticked, it says 「请先勾选：不涉及人肉搜索或他人隐私」. (6) stays, below the deadline. (7) N = reward + hold (the reward alone for UTrust AI); the fee number comes from `Wallet.bounty_fees`.
 **Proposal (English).** (1) One of two: an optional `question` on `CreateBountyRequest` (for example 1 to 100 characters, shown on the bounty card and page), or drop it from the prototype; I recommend dropping it, since the claim title and the acceptance criteria already say what is to be checked. (2)(3)(4)(6)(7) Please change the prototype to match the PRD and the contract. (5) Please confirm the checkbox stays; if it does, it gets a link once the community rules page exists.
 
+### CI-C-013 | open | agent a4 (FR-CL-1, FR-CL-2; CI-C-010 (1), the home page state filter) | `docs/prototype/Home.dc.html`; `api/openapi.yaml` (`lookupClaims`)
+**问题（中文）。** 原型 `Home.dc.html`（v1.3）在按网页地址查找时也显示状态筛选「全部 / 尚无定论 / 暂定 / 定论」，并在客户端筛选结果。契约只给 `getHotClaims` 和 `searchClaims` 加了 `verdict_filter`，`lookupClaims` 没有这个参数。
+**我的做法（中文）。** 按网页地址查找时不显示筛选行；提交网址时去掉 `?filter=`。不在客户端筛选：查找结果最多几条，客户端筛选会和其他列表的含义不同。
+**建议（中文）。** 把原型改成“网址查找时不显示筛选”。网址查找一般只有几条结果，筛选的意义不大。
+**Problem (English).** The prototype `Home.dc.html` (v1.3) also shows the state filter 「全部 / 尚无定论 / 暂定 / 定论」 on a lookup by web address and filters those results in the client. The contract adds `verdict_filter` to `getHotClaims` and `searchClaims` only; `lookupClaims` has no such parameter.
+**What I did (English).** No filter row on a lookup by web address; submitting a URL drops `?filter=`. No client-side filtering: a lookup returns a few claims, and filtering them in the client would mean something different from the other lists.
+**Proposal (English).** Change the prototype to "no filter on a URL lookup". A URL lookup usually returns only a few claims, so a filter adds little.
+
 <!-- new entries of agent C go above this line -->

@@ -61,8 +61,8 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
 
 - `/`, laid out as the owner's prototype `docs/prototype/Home.dc.html`: 「查一查，这件事核实了吗」, the two search boxes
   (「按说法关键词搜索」, 「按网页地址查找」), 「排序：热度 / 最新」 while browsing, then the list (one row per claim:
-  title, state badge, 「领域 · 证据 N 条 · 评论 N 条」, never vote numbers) under a heading, and a side column: the
-  guide box with 「发起核实」 and the 悬赏广场 box. The view is in the address (`?q=`, `?url=`, `?sort=new`, `?page=`).
+  title, state badge, the row line below, never vote numbers) under a heading, and a side column: the guide box
+  with 「发起核实」 and the 悬赏广场 box. The view is in the address (`?q=`, `?url=`, `?sort=new`, `?filter=`, `?page=`).
   - 热度 (default): `getHotClaims`, the server's order, 20 per page, at most 5 pages; 最新 (`?sort=new`):
     `searchClaims` without a keyword (the contract's "latest"), no page cap. Both refetch every minute; empty →
     「暂时没有热点」 / 「还没有说法」.
@@ -78,8 +78,15 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
     「N 积分 · 状态」, 「查看全部悬赏」. A failure there shows one line and never hides the claim list.
   - Each result kind returns its two columns from the same place in the tree in every state, so the side column is
     not remounted when an answer arrives (a remount would drop a click on 「发起核实」 made during loading).
-  - Not built, not in the contract (CI-C-010): the state filter 全部 / 尚无定论 / 暂定 / 定论, and 「关联网页 N 个 ·
-    今日新增 N 人参与、新证据 N 条」 per row. The prototype's header links 社区规则, 评审, 通知, 我的主页 come with their pages.
+  - State filter 「全部 / 尚无定论 / 暂定 / 定论」 (CI-C-010 (1)) above the list, while browsing and on a keyword
+    search: sends `verdict_filter` (none, `open`, `provisional`, `final`) to `getHotClaims` and `searchClaims`, kept
+    in `?filter=` (an unknown value is 全部), and every change (filter, sort, new keyword) returns to page 1; the
+    sort and the keyword are kept, a URL query drops it (`lookupClaims` has no such parameter, so the row is hidden
+    there). An empty first page under a filter reads 「当前筛选下没有说法，换一个状态试试。」 (on a search the guide box
+    is then not outlined: matches in other states are not known).
+  - Row line (CI-C-010 (2)(3)): 「领域 · 关联网页 N 个 · 今日新增 N 人参与、新证据 N 条」 when `sources_count`,
+    `recent_participants` and `recent_evidence` are all present (the last 24 hours); otherwise
+    「领域 · 证据 N 条 · 评论 N 条」. The prototype's header links 社区规则, 评审, 通知, 我的主页 come with their pages.
 - `/search?…` redirects to `/` with the same query (old links keep working); the top navigation has no 搜索 item.
 - `/claims/new` (login only, trigger `create_claim`; reached from the top navigation, the hot list and search):
   title, domain, optional URL. While the user types, after a 400 ms pause, the page runs the existing lookups

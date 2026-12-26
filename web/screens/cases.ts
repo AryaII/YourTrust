@@ -38,17 +38,30 @@ export const NOW = new Date('2026-12-24T02:00:00Z');
 const REFRESH = { 'POST /api/v1/auth/refresh': { body: tokenPair(2) } };
 const ALL_CLAIM_ACTIONS = ['vote', 'comment', 'add_evidence', 'create_bounty'];
 
+/** `sources_count`, `recent_participants`, `recent_evidence` (CI-C-010 (2)(3)): the row line of the home page. */
+const counts = (pages: number, people: number, fresh: number) => ({
+  sources_count: pages,
+  recent_participants: people,
+  recent_evidence: fresh,
+});
 const HOT = [
-  claim(1, { title: '喝咖啡会导致骨质疏松', vote_count: 128, evidence_count: 6, comment_count: 14 }),
+  claim(1, {
+    title: '喝咖啡会导致骨质疏松',
+    vote_count: 128,
+    evidence_count: 6,
+    comment_count: 14,
+    ...counts(14, 37, 3),
+  }),
   claim(2, {
     title: '隔夜菜致癌，一口都不能吃',
     domain: 'health',
     verdict_state: 'final',
     verdict: 'refuted',
+    ...counts(6, 12, 1),
   }),
-  claim(3, { title: '某市明年起全面取消限行', domain: 'livelihood' }),
-  claim(4, { title: '手机充电到 100% 会伤电池', domain: 'technology' }),
-  claim(5, { title: '多喝热水能预防感冒', domain: 'health' }),
+  claim(3, { title: '某市明年起全面取消限行', domain: 'livelihood', ...counts(3, 25, 2) }),
+  claim(4, { title: '手机充电到 100% 会伤电池', domain: 'technology', ...counts(2, 4, 0) }),
+  claim(5, { title: '多喝热水能预防感冒', domain: 'health', ...counts(1, 0, 0) }),
 ];
 
 const EVIDENCES = page(
@@ -212,6 +225,33 @@ const web: ScreenCase[] = [
     path: '/',
     routes: { 'GET /api/v1/claims/hot': { body: page([]) }, 'GET /api/v1/bounties': { body: page([]) } },
     ready: '暂时没有热点',
+  },
+  {
+    file: 'web-home-filter',
+    app: 'web',
+    path: '/?filter=final',
+    routes: {
+      'GET /api/v1/claims/hot': (r) => ({
+        body:
+          r.query.get('verdict_filter') === 'final'
+            ? page([HOT[1]!], 1, false, 1)
+            : page(HOT, 1, false, HOT.length),
+      }),
+      ...HOME_BOUNTIES,
+    },
+    ready: '隔夜菜致癌，一口都不能吃',
+  },
+  {
+    file: 'web-home-filter-empty',
+    app: 'web',
+    path: '/?filter=provisional',
+    routes: {
+      'GET /api/v1/claims/hot': (r) => ({
+        body: r.query.get('verdict_filter') ? page([], 1, false, 0) : page(HOT, 1, false, HOT.length),
+      }),
+      ...HOME_BOUNTIES,
+    },
+    ready: '当前筛选下没有说法，换一个状态试试。',
   },
   {
     file: 'web-search',
