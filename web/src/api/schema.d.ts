@@ -369,6 +369,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/claims/{claim_id}/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 说法的评审记录（已结束的评审团，理由署名公开）
+         * @description FR-RV-2 (CI-B-017 (2)). Closed panels of the claim only, newest round first; the votes of an open panel are never returned, so reviewers vote independently. Each vote carries the reviewer (id, nickname), the decision, the signed reason and the vote time; a reviewer who was replaced without voting is not listed. Guests may read it. A folded claim answers 404 like getClaim.
+         */
+        get: operations["listClaimReviews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/claims/{claim_id}/ai-summary": {
         parameters: {
             query?: never;
@@ -2070,7 +2090,7 @@ export interface components {
             /** Format: date-time */
             created_at: string;
         };
-        /** @description Viewer-specific (spec 8.1). Only poster and taker see submissions and reject_reason; others get empty arrays/null. A taker sees only its own submissions and their pre-check reasons, also after a reopen (B8) brought a new taker (CI-A-012 (1)); the poster sees all of them, in created_at order. Requires login (guests see cards only). */
+        /** @description Viewer-specific (spec 8.1). Only poster and taker see submissions and reject_reason; others get empty arrays/null. A taker sees only its own submissions and their pre-check reasons, also after a reopen (B8) brought a new taker (CI-A-012 (1)); the poster sees all of them, in created_at order. Requires login (guests see cards only). FR-BT-9 (P2, not built; rule changed by CI-C-012 (3)): once a bounty is completed, every signed-in reader gets the accepted submission with, per evidence item, only stance and source_url (the conclusion and the key sources); from result_public_at on (bounty.result_public_days after completion) the accepted submission is returned in full (body, note, materials). Earlier submissions and pre-check reasons stay with the parties. */
         BountyDetail: {
             bounty: components["schemas"]["BountySummary"];
             /** @enum {string} */
@@ -2179,6 +2199,33 @@ export interface components {
             vote: "taker" | "poster" | "uphold" | "dismiss";
             /** @description signed and public */
             reason: string;
+        };
+        ClaimReviews: {
+            items: components["schemas"]["ClaimReviewPanel"][];
+        };
+        /** @description One closed review panel of a claim (FR-RV-2). */
+        ClaimReviewPanel: {
+            panel_id: components["schemas"]["Ulid"];
+            /** @description 1 for the first panel of the claim, counted in the order the panels were opened. */
+            round: number;
+            /** @description The verdict the panel reached (C2); null when it reached none (C3). */
+            result: ("supported" | "refuted") | null;
+            /** Format: date-time */
+            closed_at: string;
+            votes: components["schemas"]["ClaimReviewVote"][];
+        };
+        ClaimReviewVote: {
+            /** @description Public user reference */
+            reviewer: {
+                id: components["schemas"]["Ulid"];
+                nickname: string;
+            };
+            /** @enum {string} */
+            decision: "supported" | "refuted" | "insufficient";
+            /** @description The signed reason, 10 to 500 characters. */
+            reason: string;
+            /** Format: date-time */
+            voted_at: string;
         };
         /** @description status=open lists panels waiting for my vote; status=closed lists panels I voted on that closed in the last 7 days */
         ReviewTask: {
@@ -3480,6 +3527,32 @@ export interface operations {
             422: components["responses"]["Unprocessable"];
         };
     };
+    listClaimReviews: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                claim_id: components["schemas"]["Ulid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClaimReviews"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooMany"];
+        };
+    };
     getAiSummary: {
         parameters: {
             query?: never;
@@ -3593,7 +3666,7 @@ export interface operations {
             query?: {
                 status?: "open" | "in_progress" | "ai_precheck" | "pending_acceptance" | "rejected" | "arbitrating" | "completed" | "refunded" | "cancelled";
                 domain?: components["schemas"]["Domain"];
-                /** @description Optional (CI-O-004): only the bounties the caller published (posted) or took (taken), for the profile page (我发起的悬赏, 我接的悬赏). Needs a login: a guest who sends it gets 401 UNAUTHORIZED. Combines with status, domain, mode and sort; total and the pages are those of the filtered list. Absent = the public hall. */
+                /** @description Optional (CI-O-004): only the bounties the caller published (posted) or took (taken), for the profile page (我发起的悬赏, 我接的悬赏). Needs a login: a guest who sends it gets 401 LOGIN_REQUIRED (an invalid token is 401 UNAUTHENTICATED as everywhere, CI-A-021 (3)). Combines with status, domain, mode and sort; total and the pages are those of the filtered list. Absent = the public hall. */
                 mine?: "posted" | "taken";
                 /** @description Optional (CI-C-011 (1)): only bounties of this mode (真人核实 / UTrust AI). Absent = both. */
                 mode?: "human" | "ai";

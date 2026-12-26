@@ -33,7 +33,7 @@
       </sc-for>
     </main>
     <aside style="width:340px;flex:none;display:flex;flex-direction:column;gap:20px">
-      <section style="{{guideStyle}}"><b>{{guideTitle}}</b><div>{{guideText}}</div><button style="height:44px;border:0;border-radius:8px;background:#17324d;color:#fff">发起核实</button></section>
+      <section style="{{guideStyle}}"><b>{{guideTitle}}</b><div>{{guideText}}</div><a href="Create.dc.html" style="height:44px;display:flex;align-items:center;justify-content:center;border-radius:8px;background:#17324d;color:#fff;text-decoration:none;font-weight:700">发起核实</a></section>
       <section style="background:#eef4f8;border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:8px"><b>悬赏广场</b>
         <div>停水的具体范围和时间是什么？<br><span style="color:#5b6873">200 积分 · 待验收</span></div>
         <div>奶粉批次是否在召回名单内？<br><span style="color:#5b6873">150 积分 · 待接单</span></div>
@@ -86,7 +86,8 @@ class Component extends DCLogic {
     const noMatch=(mode==='kwFuzzy'&&!list.length)||mode==='urlFuzzy';
     const heat=r=>r.grow+r.ev*5;
     // search results keep the server's relevance order; 热度 / 最新 applies to the hot list only
-    const filtered=list.filter(r=>s.f==='all'||r.k===s.f);
+    const byUrl=mode==='url'||mode==='urlFuzzy';   // a lookup by web address has no state filter (CI-C-013)
+    const filtered=byUrl?list:list.filter(r=>s.f==='all'||r.k===s.f);
     const shown=mode==='browse'?filtered.slice().sort((a,b)=>s.sort==='hot'?heat(b)-heat(a):a.i-b.i):filtered;
     const titles={
       browse:'热点说法（按近期参与增长和新证据排序）',
@@ -102,7 +103,7 @@ class Component extends DCLogic {
       goKw:()=>this.setState({active:'kw'}), goUrl:()=>this.setState({active:'url'}),
       showSort:mode==='browse', sortLabel:s.sort==='hot'?'热度':'最新',
       toggleSort:()=>this.setState({sort:s.sort==='hot'?'new':'hot'}),
-      filters:[['all','全部'],['none','尚无定论'],['tent','暂定'],['done','定论']].map(([id,label])=>({label,pick:()=>this.setState({f:id}),
+      filters:(byUrl?[]:[['all','全部'],['none','尚无定论'],['tent','暂定'],['done','定论']]).map(([id,label])=>({label,pick:()=>this.setState({f:id}),
         style:'height:44px;padding:0 16px;border-radius:8px;border:1px solid #17324d;'+(s.f===id?'background:#17324d;color:#fff':'background:#fff;color:#17324d')})),
       resultTitle:titles[mode],
       empty:shown.length===0,

@@ -21,7 +21,7 @@ Source of spec numbers: PRD v1.4 (frozen; v1.3 plus the owner's second round of 
 
 - All stored times are `timestamptz` in **UTC**. API uses RFC 3339 with `Z`, e.g. `2026-12-17T09:30:00Z`. Pages convert to the user's time zone.
 - The **server clock is the only clock** for deadlines (spec E53). Code takes a `Clock` interface from `platform` (real in prod, fake in tests). Tests must not `sleep`.
-- Durations come from `config_params` (seconds or hours, see §10), never literals. Defaults: acceptance timeout 48 h, taker response 48 h, arbitration step 48 h, provisional observation 48 h, bounty result public after 30 days, topup order closes after 30 min.
+- Durations come from `config_params` (seconds or hours, see §10), never literals. Defaults: acceptance timeout 48 h, taker response 48 h, arbitration step 48 h, provisional observation 48 h, bounty full report public after 30 days (conclusion and key sources at once, CI-C-012 (3)), topup order closes after 30 min.
 - Due times are stored in the row (`due_at` / `deadline`); a worker scans by `(status, due_at)` partial index with `FOR UPDATE SKIP LOCKED` and calls the **same transition function a human action calls** (architecture 9.4). No delayed messages.
 - **Business day.** Daily limits (for example 20 bounties per poster per day, E47) count the calendar day in **Asia/Shanghai** (UTC+8, no daylight saving); stored times stay UTC. `Retry-After` on a daily limit is the number of seconds to the next Beijing midnight, rounded up (CI-041).
 

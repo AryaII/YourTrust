@@ -132,7 +132,7 @@ for p, meth, o in ops:
     if "security" in o and {} in o["security"]: guest.append(oid)
     if "security" in o and o["security"] == []: guest.append(oid)
 # guests: the exact allowed list (PRD FR-AC-8 + public auth/telemetry)
-allowed_guest = {"register", "login", "refreshToken", "searchClaims", "lookupClaims", "postEvents", "getHotClaims", "getClaim", "listEvidences", "listComments",
+allowed_guest = {"register", "login", "refreshToken", "searchClaims", "lookupClaims", "postEvents", "getHotClaims", "getClaim", "listEvidences", "listComments", "listClaimReviews",
                  "listBounties", "getUserProfile", "topupCallback", "adminLogin", "adminVerify2fa"}
 if set(guest) != allowed_guest: fail(f"openapi guest-callable operations differ from the FR-AC-8 list: extra {sorted(set(guest) - allowed_guest)} missing {sorted(allowed_guest - set(guest))}")
 # every PRD 8 path/method is present

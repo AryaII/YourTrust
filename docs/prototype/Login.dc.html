@@ -19,22 +19,21 @@
       <div>有据是众包事实核查社区：每个说法都有来源、证据和评审，不靠转发数量定对错。</div>
       <div style="background:#eef4f8;border-radius:10px;padding:14px">不登录也能浏览说法。投票、提交证据、发起悬赏、举报需要登录。</div>
       <div style="color:#5b6873">实名认证和领域认证在登录后的「认证申请」页办理，不是注册的必填项。</div>
-      <a href="AdminTickets.dc.html">管理后台入口（演示）</a>
     </section>
     <section style="width:460px;display:flex;flex-direction:column;gap:14px">
       <div style="display:flex;gap:8px"><sc-for list="{{tabs}}" as="t"><button onClick="{{t.pick}}" style="{{t.style}}">{{t.label}}</button></sc-for></div>
       <sc-if value="{{done}}">
-        <div role="status" style="background:#dff0e6;border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:8px"><b>{{doneTitle}}</b><div>{{doneText}}</div><div style="display:flex;gap:16px"><a href="Home.dc.html">去热点首页</a><a href="Profile.dc.html">去个人主页</a><a href="Certify.dc.html">去办理认证</a></div></div>
+        <div role="status" style="background:#dff0e6;border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:8px"><b>{{doneTitle}}</b><div>{{doneText}}</div><div><a href="Home.dc.html">继续</a></div></div>
       </sc-if>
       <sc-if value="{{notDone}}">
-        <sc-if value="{{reg}}"><label>昵称<input aria-label="昵称" value="{{nick}}" onChange="{{setNick}}"></label></sc-if>
-        <label>邮箱或手机号<input aria-label="邮箱或手机号" value="{{acct}}" onChange="{{setAcct}}"></label>
-        <label>密码（至少 8 位）<input aria-label="密码" type="password" value="{{pw}}" onChange="{{setPw}}"></label>
-        <sc-if value="{{reg}}"><label>验证码<div style="display:flex;gap:8px"><input aria-label="验证码" style="flex:1" value="{{code}}" onChange="{{setCode}}" placeholder="示例验证码：123456"><button onClick="{{sendCode}}" style="height:44px;padding:0 14px;border:1px solid #17324d;border-radius:8px;background:#fff;color:#17324d">{{codeLabel}}</button></div></label>
-          <button role="checkbox" aria-checked="{{agreeAria}}" onClick="{{toggleAgree}}" style="text-align:left;min-height:44px;border:0;background:none;color:#17232e;padding:0"><span style="{{boxStyle}}">{{boxMark}}</span>　我同意用户协议和隐私政策；积分不可提现，信誉分不能购买</button></sc-if>
+        <sc-if value="{{reg}}"><label>昵称<input aria-label="昵称" value="{{nick}}" onChange="{{setNick}}"><span style="font-weight:400;color:#5b6873">2 到 20 个字，中文、字母、数字或下划线</span></label>
+          <label>邮箱<input aria-label="邮箱" value="{{email}}" onChange="{{setEmail}}"></label>
+          <label>手机号<input aria-label="手机号" value="{{phone}}" onChange="{{setPhone}}"><span style="font-weight:400;color:#5b6873">邮箱和手机号至少填一个</span></label></sc-if>
+        <sc-if value="{{login}}"><label>邮箱或手机号<input aria-label="邮箱或手机号" value="{{acct}}" onChange="{{setAcct}}"></label></sc-if>
+        <label>密码<input aria-label="密码" type="password" value="{{pw}}" onChange="{{setPw}}"><sc-if value="{{reg}}"><span style="font-weight:400;color:#5b6873">8 到 64 个字符，须同时包含字母和数字</span></sc-if></label>
         <button onClick="{{submit}}" style="height:48px;border:0;border-radius:8px;background:#17324d;color:#fff;font-weight:700">{{submitLabel}}</button>
         <div role="status" style="color:#a3342a;font-weight:700">{{err}}</div>
-        <sc-if value="{{login}}"><div style="color:#5b6873">忘记密码？通过邮箱验证码重置（示例，未实现）</div></sc-if>
+        <sc-if value="{{reg}}"><div style="color:#5b6873">积分不可提现，信誉分不能购买。</div></sc-if>
       </sc-if>
     </section>
   </div>
@@ -42,16 +41,17 @@
 </x-dc>
 <script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":820}}'>
 class Component extends DCLogic {
-  constructor(props){ super(props); this.state={mode:'login',nick:'',acct:'',pw:'',code:'',agree:false,sent:false,err:'',done:false}; }
+  constructor(props){ super(props); this.state={mode:'login',nick:'',acct:'',email:'',phone:'',pw:'',err:'',done:false}; }
   renderVals(){
     const s=this.state, reg=s.mode==='reg';
     const bad=()=>{
-      if(reg&&s.nick.trim().length<2) return '昵称至少 2 个字';
-      if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.acct.trim())&&!/^1\d{10}$/.test(s.acct.trim())) return '请输入正确的邮箱或 11 位手机号';
-      if(s.pw.length<8) return '密码至少 8 位';
-      if(reg&&!s.sent) return '请先获取验证码';
-      if(reg&&s.code.trim()!=='123456') return '验证码不对（示例验证码是 123456）';
-      if(reg&&!s.agree) return '请先同意用户协议和隐私政策';
+      if(!reg) return (!s.acct.trim()||!s.pw)?'请填写账号和密码':'';
+      const nick=s.nick.trim(), email=s.email.trim(), phone=s.phone.trim();
+      if(!/^[\u4e00-\u9fa5A-Za-z0-9_]{2,20}$/.test(nick)) return '昵称需为 2 到 20 个字，中文、字母、数字或下划线';
+      if(!email&&!phone) return '邮箱和手机号至少填一个';
+      if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return '请输入正确的邮箱';
+      if(phone&&!/^1\d{10}$/.test(phone)) return '请输入 11 位手机号';
+      if(s.pw.length<8||s.pw.length>64||!/[A-Za-z]/.test(s.pw)||!/\d/.test(s.pw)) return '密码需为 8 到 64 个字符，并同时包含字母和数字';
       return '';
     };
     return {
@@ -59,15 +59,10 @@ class Component extends DCLogic {
         style:'height:44px;padding:0 24px;border:1px solid #17324d;border-radius:8px;'+(s.mode===id?'background:#17324d;color:#fff':'background:#fff;color:#17324d')})),
       reg,login:!reg,done:s.done,notDone:!s.done,
       doneTitle:reg?'注册成功，欢迎 '+s.nick.trim():'登录成功',
-      doneText:reg?'新账号初始信誉为 0，各领域从零开始积累。完成实名认证后可以参与评审申请。':'已回到你上次的位置（示例）。',
-      nick:s.nick,acct:s.acct,pw:s.pw,code:s.code,
+      doneText:reg?'新账号初始信誉为 0，各领域从零开始积累。接下来回到你注册前所在的页面。':'接下来回到你登录前所在的页面。',
+      nick:s.nick,acct:s.acct,email:s.email,phone:s.phone,pw:s.pw,
       setNick:e=>this.setState({nick:e.target.value,err:''}),setAcct:e=>this.setState({acct:e.target.value,err:''}),
-      setPw:e=>this.setState({pw:e.target.value,err:''}),setCode:e=>this.setState({code:e.target.value,err:''}),
-      sendCode:()=>{ if(!s.acct.trim()) return this.setState({err:'请先填写邮箱或手机号'}); this.setState({sent:true,err:''}); },
-      codeLabel:s.sent?'已发送':'获取验证码',
-      agreeAria:s.agree?'true':'false',toggleAgree:()=>this.setState({agree:!s.agree,err:''}),
-      boxStyle:'display:inline-block;width:20px;height:20px;line-height:20px;text-align:center;border:2px solid #17324d;border-radius:4px;vertical-align:middle;'+(s.agree?'background:#17324d;color:#fff':'background:#fff'),
-      boxMark:s.agree?'✓':'',
+      setPw:e=>this.setState({pw:e.target.value,err:''}),setEmail:e=>this.setState({email:e.target.value,err:''}),setPhone:e=>this.setState({phone:e.target.value,err:''}),
       submitLabel:reg?'注册':'登录',err:s.err,
       submit:()=>{ const m=bad(); if(m) return this.setState({err:m}); this.setState({done:true,err:''}); }
     };

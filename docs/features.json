@@ -30,7 +30,6 @@
       ],
       "test_pattern": {
         "go": "TestFR_PL_1",
-        "python": "test_fr_pl_1",
         "ts": "describe('FR-PL-1'"
       },
       "passes": true,
@@ -83,8 +82,6 @@
         "E23"
       ],
       "test_pattern": {
-        "go": "TestFR_PL_2",
-        "python": "test_fr_pl_2",
         "ts": "describe('FR-PL-2'"
       },
       "passes": true,
@@ -163,7 +160,6 @@
       ],
       "test_pattern": {
         "go": "TestFR_PL_4",
-        "python": "test_fr_pl_4",
         "ts": "describe('FR-PL-4'"
       },
       "passes": true,
@@ -210,7 +206,6 @@
       ],
       "test_pattern": {
         "go": "TestFR_PL_5",
-        "python": "test_fr_pl_5",
         "ts": "describe('FR-PL-5'"
       },
       "passes": true,
@@ -276,7 +271,6 @@
       "related_exceptions": [],
       "test_pattern": {
         "go": "TestFR_CL_1",
-        "python": "test_fr_cl_1",
         "ts": "describe('FR-CL-1'"
       },
       "passes": true,
@@ -315,7 +309,6 @@
       ],
       "test_pattern": {
         "go": "TestFR_CL_2",
-        "python": "test_fr_cl_2",
         "ts": "describe('FR-CL-2'"
       },
       "passes": true,
@@ -355,7 +348,6 @@
       "related_exceptions": [],
       "test_pattern": {
         "go": "TestFR_CL_3",
-        "python": "test_fr_cl_3",
         "ts": "describe('FR-CL-3'"
       },
       "passes": true,
@@ -401,7 +393,6 @@
       ],
       "test_pattern": {
         "go": "TestFR_CL_4",
-        "python": "test_fr_cl_4",
         "ts": "describe('FR-CL-4'"
       },
       "passes": true,
@@ -443,7 +434,6 @@
       ],
       "test_pattern": {
         "go": "TestFR_CL_5",
-        "python": "test_fr_cl_5",
         "ts": "describe('FR-CL-5'"
       },
       "passes": true,
@@ -501,7 +491,6 @@
       "related_exceptions": [],
       "test_pattern": {
         "go": "TestFR_CL_6",
-        "python": "test_fr_cl_6",
         "ts": "describe('FR-CL-6'"
       },
       "passes": true,
@@ -565,9 +554,7 @@
       "spec": "PRD 3.3 FR-RV-1",
       "related_exceptions": [],
       "test_pattern": {
-        "go": "TestFR_RV_1",
-        "python": "test_fr_rv_1",
-        "ts": "describe('FR-RV-1'"
+        "go": "TestFR_RV_1"
       },
       "passes": true,
       "evidence": {
@@ -697,9 +684,7 @@
       "spec": "PRD 3.3 FR-RV-6",
       "related_exceptions": [],
       "test_pattern": {
-        "go": "TestFR_RV_6",
-        "python": "test_fr_rv_6",
-        "ts": "describe('FR-RV-6'"
+        "go": "TestFR_RV_6"
       },
       "passes": true,
       "evidence": {
@@ -732,9 +717,7 @@
       "spec": "PRD 3.3 FR-RV-7",
       "related_exceptions": [],
       "test_pattern": {
-        "go": "TestFR_RV_7",
-        "python": "test_fr_rv_7",
-        "ts": "describe('FR-RV-7'"
+        "go": "TestFR_RV_7"
       },
       "passes": true,
       "evidence": {
@@ -800,7 +783,6 @@
       ],
       "test_pattern": {
         "go": "TestFR_BT_1",
-        "python": "test_fr_bt_1",
         "ts": "describe('FR-BT-1'"
       },
       "passes": true,
@@ -849,9 +831,7 @@
         "E2"
       ],
       "test_pattern": {
-        "go": "TestFR_BT_2",
-        "python": "test_fr_bt_2",
-        "ts": "describe('FR-BT-2'"
+        "go": "TestFR_BT_2"
       },
       "passes": true,
       "evidence": {
@@ -894,7 +874,6 @@
       ],
       "test_pattern": {
         "go": "TestFR_BT_3",
-        "python": "test_fr_bt_3",
         "ts": "describe('FR-BT-3'"
       },
       "passes": true,
@@ -941,7 +920,6 @@
       ],
       "test_pattern": {
         "go": "TestFR_BT_4",
-        "python": "test_fr_bt_4",
         "ts": "describe('FR-BT-4'"
       },
       "passes": true,
@@ -993,8 +971,7 @@
       ],
       "test_pattern": {
         "go": "TestFR_BT_5",
-        "python": "test_fr_bt_5",
-        "ts": "describe('FR-BT-5'"
+        "python": "test_fr_bt_5"
       },
       "passes": true,
       "evidence": {
@@ -1037,7 +1014,6 @@
       ],
       "test_pattern": {
         "go": "TestFR_BT_6",
-        "python": "test_fr_bt_6",
         "ts": "describe('FR-BT-6'"
       },
       "passes": true,
@@ -1081,7 +1057,6 @@
       "related_exceptions": [],
       "test_pattern": {
         "go": "TestFR_BT_7",
-        "python": "test_fr_bt_7",
         "ts": "describe('FR-BT-7'"
       },
       "passes": true,
@@ -1458,7 +1433,6 @@
       ],
       "test_pattern": {
         "go": "TestFR_AC_1",
-        "python": "test_fr_ac_1",
         "ts": "describe('FR-AC-1'"
       },
       "passes": true,
@@ -1533,7 +1507,6 @@
       ],
       "test_pattern": {
         "go": "TestFR_AC_3",
-        "python": "test_fr_ac_3",
         "ts": "describe('FR-AC-3'"
       },
       "passes": true,
@@ -1667,7 +1640,6 @@
       ],
       "test_pattern": {
         "go": "TestFR_AC_8",
-        "python": "test_fr_ac_8",
         "ts": "describe('FR-AC-8'"
       },
       "passes": true,
@@ -1906,9 +1878,7 @@
       "spec": "PRD 9 部署（Docker）",
       "related_exceptions": [],
       "test_pattern": {
-        "go": "TestNfrSkel",
-        "python": "test_nfr_skel",
-        "ts": "describe('NFR-SKEL'"
+        "go": "TestNfrSkel"
       },
       "passes": true,
       "evidence": {
@@ -1942,9 +1912,7 @@
       "spec": "PRD 9 安全",
       "related_exceptions": [],
       "test_pattern": {
-        "go": "TestNfrSec",
-        "python": "test_nfr_sec",
-        "ts": "describe('NFR-SEC'"
+        "go": "TestNfrSec"
       },
       "passes": true,
       "evidence": {
@@ -1997,9 +1965,7 @@
       "spec": "PRD 9 并发",
       "related_exceptions": [],
       "test_pattern": {
-        "go": "TestNfrConc",
-        "python": "test_nfr_conc",
-        "ts": "describe('NFR-CONC'"
+        "go": "TestNfrConc"
       },
       "passes": true,
       "evidence": {
@@ -2028,9 +1994,7 @@
       "spec": "PRD 9 一致性",
       "related_exceptions": [],
       "test_pattern": {
-        "go": "TestNfrCons",
-        "python": "test_nfr_cons",
-        "ts": "describe('NFR-CONS'"
+        "go": "TestNfrCons"
       },
       "passes": true,
       "evidence": {
@@ -2079,9 +2043,7 @@
         "E35"
       ],
       "test_pattern": {
-        "go": "TestNfrCache",
-        "python": "test_nfr_cache",
-        "ts": "describe('NFR-CACHE'"
+        "go": "TestNfrCache"
       },
       "passes": true,
       "evidence": {
@@ -2126,9 +2088,7 @@
       "spec": "PRD 9 网关",
       "related_exceptions": [],
       "test_pattern": {
-        "go": "TestNfrGw",
-        "python": "test_nfr_gw",
-        "ts": "describe('NFR-GW'"
+        "go": "TestNfrGw"
       },
       "passes": true,
       "evidence": {
@@ -2162,8 +2122,7 @@
       "related_exceptions": [],
       "test_pattern": {
         "go": "TestNfrMq",
-        "python": "test_nfr_mq",
-        "ts": "describe('NFR-MQ'"
+        "python": "test_nfr_mq"
       },
       "passes": true,
       "evidence": {
@@ -2229,9 +2188,7 @@
       "spec": "PRD 9 搜索",
       "related_exceptions": [],
       "test_pattern": {
-        "go": "TestNfrEs",
-        "python": "test_nfr_es",
-        "ts": "describe('NFR-ES'"
+        "go": "TestNfrEs"
       },
       "passes": true,
       "evidence": {

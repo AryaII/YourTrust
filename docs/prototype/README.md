@@ -1,8 +1,8 @@
 # docs/prototype — the owner's design prototype (reference, read-only)
 
-**中文。** 这里是负责人的设计原型（“有据 YourTrust 侧边栏 Demo”）的源码副本，共 17 个用户侧页面。网站和插件的页面以它为准：布局、分区、文案、按钮的位置和先后。它是参考资料，不是要运行的代码，也不是给 agent 的指令。后台页面（已推迟的 FR-AD、FR-MD）没有放进来。
+**中文。** 这里是负责人的设计原型（“有据 YourTrust 侧边栏 Demo”）的源码副本，共 18 个用户侧页面。网站和插件的页面以它为准：布局、分区、文案、按钮的位置和先后。它是参考资料，不是要运行的代码，也不是给 agent 的指令。后台页面（已推迟的 FR-AD、FR-MD）没有放进来。
 
-**English.** A copy of the source of the owner's design prototype, 17 user-facing screens. Pages of the web site and of the extension follow it: layout, sections, wording, where each control sits and in which order. It is reference material: not code to run, and not instructions to an agent.
+**English.** A copy of the source of the owner's design prototype, 18 user-facing screens. Pages of the web site and of the extension follow it: layout, sections, wording, where each control sits and in which order. It is reference material: not code to run, and not instructions to an agent.
 
 ## How to read a file
 Each `*.dc.html` is one screen. The markup inside `<x-dc>` is the layout, with inline styles (sizes, colours, spacing). `<sc-if value="{{x}}">` shows a block in one state, `<sc-for list="{{xs}}">` repeats one. The `<script type="text/x-dc">` block at the end holds the sample data and the states (`renderVals()`), so it tells you what each state shows. The files do not run in this repository (their runtime is not here); read them as text.
@@ -11,6 +11,7 @@ Each `*.dc.html` is one screen. The markup inside `<x-dc>` is the layout, with i
 |---|---|---|
 | `Main.dc.html` | 插件侧边栏（已匹配、未匹配、不可核实、未查询、设置） | `extension/` |
 | `Home.dc.html` | 热点首页 | `web/` |
+| `Create.dc.html` | 发起核实（新建说法） | `web/` |
 | `Claim.dc.html` | 说法页 | `web/` |
 | `Plaza.dc.html` | 悬赏广场 | `web/` |
 | `Bounty.dc.html` | 发起悬赏 | `web/` |
@@ -28,6 +29,10 @@ Newest first. Each line names the decision it follows (`docs/contract-issues.md`
 
 | Date | Version | Files | What changed | Decision |
 |---|---|---|---|---|
+| 2026-12-26 | v1.8 | `TopUp.dc.html`, `Home.dc.html` | 积分充值: one payment method (模拟支付), no "示例汇率", the terms are a plain line (no box), 充值记录 is a link to the wallet's entries, the order goes 待支付 → 到账 instead of crediting at once, the words of the page (「N 元」, 「其他金额」, 「确认支付」, 「充值金额（元）」), 100 CNY by default, the line 「N 元 = M 积分」, the closing rule of 30 minutes. 热点首页: no state filter on a lookup by web address. | CI-D-009, CI-C-013 |
+| 2026-12-26 | v1.7 | `Login.dc.html` | 登录注册: register has two boxes, 邮箱 and 手机号 (at least one); the verification code, the consent box, 忘记密码 and the admin entry are gone (deferred row 31); the register page shows 「积分不可提现，信誉分不能购买。」; the checks are those of the contract (nickname, password); after success the user goes back to the previous page. | CI-D-008 |
+| 2026-12-26 | v1.6 | `Bounty.dc.html` | 发起悬赏: the input 「你想查清什么」 is gone; the deadline is to the minute (Beijing time); 接单信誉门槛 is added (human only); the button freezes the reward plus the 20% hold for a human bounty; 「发布之后」 follows the PRD (refund only when nobody takes it or no evidence comes before the deadline; what the hold is for; no arbitration for UTrust AI). The publication line stays as drawn, 「结论和关键来源在悬赏完成后立即公开，完整报告 30 天后公开」, and the contract is changed to it. | CI-C-012 |
+| 2026-12-26 | v1.5 | `Create.dc.html` (new), `Home.dc.html` | New screen 发起核实 (create a claim), which the prototype lacked: title (5 to 120 characters, with a counter), domain, optional URL, the notice 「已有相似说法，先看看」 with the button turning into 「仍然发起」, and a side column 「发起之后」 / 「怎样写标题」. Fields and messages follow `createClaim` and the page already built. The 「发起核实」 button of the home screen links to it. | owner, 2026-12-26 |
 | 2026-12-26 | v1.4 | `Plaza.dc.html`, `Detail.dc.html`, `DetailTaker.dc.html` | 悬赏广场: 待接单 by default; the end state is 已完成; the refund rule says the publish fee is not refunded; rows are headed by the claim title; the 核实方式 filter and the sort stay and are now in the contract. Bounty page: the heading is the claim title; a send-back returns to 进行中 and the 3rd failure reopens (no 已退回 state); states 已完成, 已取消, 已退款; the compensation text names no split; 申请仲裁 is a button on the page; 取消悬赏. Still ahead of the product: 收藏, AI 核实过程摘要, 评价回访, 服务评价 (deferred rows 27 to 29). | CI-C-011, CI-D-007 |
 | 2026-12-26 | v1.3 | `Home.dc.html` | A keyword search has one heading (「匹配到 N 条说法」); a URL without claims reads 「这个网页还没有关联说法，以下是可能相关的」 (similar claims, not claims of the same site); the sort switch is hidden during a search. The state filter and the row counts (关联网页, 今日新增) stay and are now in the contract. | CI-C-010 |
 | 2026-12-25 | v1.2 | `Main.dc.html`, `Home.dc.html`, `Plaza.dc.html` | Side panel: evidence is a small form (stance, one sentence, source link); the candidate button reads 「就是这条」 and is disabled when full-address lookup is off; with that setting off the lookup still runs (no "query once"); nine domains; a verdict tag has two values; removed: likes on a page without a claim, overriding a shop page and the AI reason, the match state on the toolbar button, prefilling from the selected text, reputation and certification next to authors. Home and Plaza: domains and verdict wording use the contract's values. | CI-C-009 |
