@@ -170,10 +170,20 @@ so the value stays as typed and the field rule refuses it.
   is paying in the gateway tab). `paid` → 「已到账 N 积分」 and the wallet is read again; `closed` → 「订单已关闭」,
   nothing credited (E44). The website never calls `topupCallback`: it is signed with the gateway secret, which only
   the server side holds. The gateway page behind `pay_url` does not exist yet (CI-038 (1), CI-C-004).
-- `/bounties` (guests too): 「待接单」 by default, newest first, 20 per page; filter by state (`?status=`, `all` for
-  every state) and domain (`?domain=`). Cards: claim title cut at 40 characters, reward, deadline, domain,
-  threshold, state, mode, poster. A card opens `/bounties/:id` (login only: a guest gets the prompt, trigger
-  `bounty_detail`). No bounty → 「暂无悬赏」 and 「发布悬赏」.
+- `/bounties`, 悬赏广场 (guests too), laid out as the prototype `Plaza.dc.html`: 「待接单」 by default (PRD 13.4),
+  newest first, 20 per page. State buttons 「全部、待接单、进行中、待验收、已完成」 plus a 「其他状态」 picker
+  (`?status=`, `all` for every state) and the domain (`?domain=`); a filter goes back to page 1. Each row: claim
+  title (cut at 40, the link to `/bounties/:id`, login only: a guest gets the prompt, trigger `bounty_detail`), the
+  state, 「领域 · 剩 N 小时截止 · 发起人 X」 (whole days from 48 hours; 「等待发起人验收」 while 待验收), 「由真人核实，需要 X
+  领域信誉 ≥ N」 or 「由 UTrust AI 核实」 with the deadline, the reward, and one button: 「接单」 (open, human; a
+  confirm, then `takeBounty` through `useBountyAction`, so the server's refusal E49 to E51, E59, E60 is shown under
+  the row; a guest gets the prompt, trigger `other`, CI-C-011 (6)), 「AI 自动处理」 (open, UTrust AI: says a person
+  cannot take it, no request), else 「查看详情」; after a take 「去提交证据」. A row that leaves the list when it is
+  read again (taken under 「待接单」, E49) keeps its answer above the list. Answers after a sign-out or an account
+  switch are dropped, and the notes of the old user cleared. Side column: 我的核实信誉 (`UserMe.reputation` of the
+  session, domains with a score, highest first; a guest sees none, FR-AC-8), 接单规则, 「发起悬赏」. No bounty at
+  all → 「暂无悬赏」 and 「发起悬赏」; none under a filter → 「没有符合条件的悬赏。换一个状态或领域试试。」 Not built
+  (CI-C-011): the 核实方式 filter, the sort switch, the poster's service rating.
 - `/bounties/new` (login only): the claim from `?claim_id=` (the claim page's 「发悬赏」, shown when
   `allowed_actions` has `create_bounty`; a guest gets the prompt, trigger `bounty`) or picked by keyword search.
   Acceptance criteria 10 to 500, reward 10 to 10000 (E45), deadline 24 h to 30 days ahead, default 72 h (E46,

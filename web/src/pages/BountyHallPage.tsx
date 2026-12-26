@@ -1,16 +1,34 @@
-import { Button, Card, Empty, List, Select, Space, Spin, Tag, Typography } from 'antd';
+import { useState, type ReactNode } from 'react';
+import {
+  Alert,
+  Button,
+  Col,
+  Empty,
+  Popconfirm,
+  Row,
+  Select,
+  Space,
+  Spin,
+  Tag,
+  Typography,
+  theme,
+} from 'antd';
 import { useQuery } from '@tanstack/react-query';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { api } from '../api/client';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { api, session } from '../api/client';
 import { unwrap } from '../api/query';
 import type { components } from '../api/schema';
-import { useRequireLogin } from '../auth/useSession';
+import { useRequireLogin, useSession } from '../auth/useSession';
 import { QueryError } from '../components/QueryError';
+import { useBountyAction } from '../components/bounty/useBountyAction';
 import {
   BOUNTY_STATUS_COLOR,
   BOUNTY_STATUS_LABEL,
-  MODE_LABEL,
+  HALL_OTHER_STATUSES,
+  HALL_STATUS_CHIPS,
   cardTitle,
+  hallRuleText,
+  hallTimeText,
   type BountyStatus,
 } from '../lib/bountyLabels';
 import { DOMAIN_LABEL, type Domain } from '../lib/claimLabels';
@@ -23,6 +41,10 @@ const PAGE_SIZE = 20;
 /** `?status=all` lists every state; no `status` means the default, 「待接单」 only (spec 13.4 悬赏广场). */
 const ALL = 'all';
 
+export const TAKEN_TEXT = '已接单，请在截止前提交证据';
+export const AI_ONLY_TEXT = '这条悬赏由 UTrust AI 接单，真人不能接';
+export const FILTER_EMPTY_TEXT = '没有符合条件的悬赏。换一个状态或领域试试。';
+
 /** Own keys only: `?status=toString` must not pass through the prototype chain. */
 const own = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 function isStatus(s: string | null): s is BountyStatus {
@@ -32,51 +54,243 @@ function isDomain(s: string | null): s is Domain {
   return s !== null && own(DOMAIN_LABEL, s);
 }
 
-/**
- * One bounty card (spec 13.4 悬赏卡片): claim title (cut at 40 characters), reward, deadline, domain, reputation
- * threshold, state, poster. Guests see the card; opening it asks them to log in (the detail route is login only,
- * trigger `bounty_detail`).
- */
-function BountyCard({ b }: { b: BountySummary }) {
-  const navigate = useNavigate();
+/** The answer to a click on one row: shown under the row, or above the list once the row has left it. */
+interface Note {
+  title: string;
+  text: string;
+  /** Taken by this user: the row's button becomes 「去提交证据」. */
+  taken: boolean;
+}
+
+function NoteText({ note }: { note: Note }) {
   return (
-    <List.Item
-      data-testid="bounty-card"
-      style={{ cursor: 'pointer' }}
-      onClick={() => navigate(`/bounties/${b.id}`)}
-      extra={
-        <Typography.Text strong style={{ fontSize: 18 }} data-testid="bounty-reward">
-          {b.reward} 积分
-        </Typography.Text>
-      }
-    >
-      <List.Item.Meta
-        title={<Typography.Text title={b.claim.title}>{cardTitle(b.claim.title)}</Typography.Text>}
-        description={
-          <Space wrap size={[8, 4]}>
-            <Tag color={BOUNTY_STATUS_COLOR[b.status]}>{BOUNTY_STATUS_LABEL[b.status]}</Tag>
-            <Tag>{DOMAIN_LABEL[b.claim.domain] ?? b.claim.domain}</Tag>
-            <Tag>{MODE_LABEL[b.mode]}</Tag>
-            <Typography.Text type="secondary">信誉门槛 {b.min_reputation}</Typography.Text>
-            <Typography.Text type="secondary">截止 {formatTime(b.deadline)}</Typography.Text>
-            <Typography.Text type="secondary">发起人 {b.poster.nickname}</Typography.Text>
-          </Space>
-        }
-      />
-    </List.Item>
+    <Typography.Text role="status" strong type={note.taken ? 'success' : 'danger'} data-testid="bounty-note">
+      {note.text}
+    </Typography.Text>
   );
 }
 
 /**
- * Route `/bounties` (FR-BT-1 hall, readable by guests: FR-AC-8). By default only 「待接单」, newest first, 20 per
- * page; filter by state (or all states) and by domain. Filters and page live in the address (`?status=`,
- * `?domain=`, `?page=`). No bounty → 「暂无悬赏」 and the publish entry; a guest's publish click opens the login
- * prompt (trigger `bounty`).
+ * One row (prototype `Plaza.dc.html`; spec 13.4 悬赏卡片): claim title (cut at 40 characters) as the link to the
+ * bounty, the state, domain, time left and poster, who verifies and the reputation it needs, the reward, and one
+ * button:
+ * - 待接单 and 真人核实: 「接单」 (FR-BT-3), after a confirm, through `takeBounty`. The server decides: it answers
+ *   E49 to E51, E59, E60, `TAKER_EXCLUDED`, `CANNOT_TAKE_OWN_BOUNTY` with its message, shown under the row; the
+ *   row has no `allowed_actions`, so nothing is guessed in the client (CI-A-012 (2)). A guest gets the login
+ *   prompt and nothing is sent. An answer that arrives after a sign-out or an account switch is dropped.
+ * - 待接单 and UTrust AI: 「AI 自动处理」, which says that a person cannot take it (E60) without a request.
+ * - otherwise 「查看详情」; after this user took it, 「去提交证据」.
+ * Opening a bounty asks a guest to log in (the detail route is login only, trigger `bounty_detail`).
+ */
+function HallRow({
+  b,
+  nowMs,
+  note,
+  onNote,
+}: {
+  b: BountySummary;
+  nowMs: number;
+  note: Note | undefined;
+  onNote: (owner: string | null, note: Note) => void;
+}) {
+  const { token } = theme.useToken();
+  const navigate = useNavigate();
+  const guard = useRequireLogin();
+  const { status } = useSession();
+  const { run, busy } = useBountyAction(b.id);
+  const domain = DOMAIN_LABEL[b.claim.domain] ?? b.claim.domain;
+  const time = hallTimeText(b.status, b.deadline, nowMs);
+  const open = () => navigate(`/bounties/${b.id}`);
+
+  const take = async () => {
+    const sentBy = session.getState().user?.id ?? null;
+    const r = await run({ kind: 'take' });
+    // `onNote` drops the answer when the signed-in user is no longer the one who sent it.
+    if (r.ok) onNote(sentBy, { title: b.claim.title, text: TAKEN_TEXT, taken: true });
+    else if (r.failure.text) onNote(sentBy, { title: b.claim.title, text: r.failure.text, taken: false });
+  };
+
+  const outline = { width: 132 } as const;
+  let button: ReactNode;
+  if (note?.taken) {
+    button = (
+      <Button type="primary" style={outline} onClick={open}>
+        去提交证据
+      </Button>
+    );
+  } else if (b.status === 'open' && b.mode === 'human') {
+    button =
+      status === 'user' ? (
+        <Popconfirm
+          title="接单后请在截止时间前提交证据，确定接单？"
+          okText="确定"
+          cancelText="再想想"
+          disabled={busy !== null}
+          onConfirm={() => void take()}
+        >
+          <Button type="primary" style={outline} loading={busy === 'take'}>
+            接单
+          </Button>
+        </Popconfirm>
+      ) : (
+        <Button type="primary" style={outline} onClick={() => guard('other', () => {})}>
+          接单
+        </Button>
+      );
+  } else if (b.status === 'open' && b.mode === 'ai') {
+    button = (
+      <Button
+        style={outline}
+        onClick={() =>
+          onNote(session.getState().user?.id ?? null, {
+            title: b.claim.title,
+            text: AI_ONLY_TEXT,
+            taken: false,
+          })
+        }
+      >
+        AI 自动处理
+      </Button>
+    );
+  } else {
+    button = (
+      <Button style={outline} onClick={open}>
+        查看详情
+      </Button>
+    );
+  }
+
+  return (
+    <article
+      data-testid="bounty-card"
+      style={{
+        padding: '14px 0',
+        borderBottom: `1px solid ${token.colorBorderSecondary}`,
+        display: 'flex',
+        gap: 20,
+        alignItems: 'center',
+      }}
+    >
+      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <Link
+          to={`/bounties/${b.id}`}
+          title={b.claim.title}
+          style={{ fontSize: 17, fontWeight: 700, color: token.colorText }}
+        >
+          {cardTitle(b.claim.title)}
+        </Link>
+        <Space wrap size={[10, 4]}>
+          <Tag color={BOUNTY_STATUS_COLOR[b.status]} style={{ fontWeight: 700, marginInlineEnd: 0 }}>
+            {BOUNTY_STATUS_LABEL[b.status]}
+          </Tag>
+          <Typography.Text type="secondary" data-testid="bounty-meta">
+            {[domain, time, `发起人 ${b.poster.nickname}`].filter(Boolean).join(' · ')}
+          </Typography.Text>
+        </Space>
+        <Typography.Text type="secondary" data-testid="bounty-rule">
+          {hallRuleText(b.mode, b.min_reputation, domain)}
+          {` · 截止 ${formatTime(b.deadline)}`}
+        </Typography.Text>
+        {note && <NoteText note={note} />}
+      </div>
+      <div style={{ flex: 'none', display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-end' }}>
+        <Typography.Text strong style={{ fontSize: 20 }} data-testid="bounty-reward">
+          {b.reward} 积分
+        </Typography.Text>
+        {button}
+      </div>
+    </article>
+  );
+}
+
+/**
+ * 我的核实信誉: the signed-in user's domains with a score, highest first (`UserMe.reputation`, read at sign-in).
+ * A guest sees no reputation (FR-AC-8), only the rule.
+ */
+function ReputationBox() {
+  const { token } = theme.useToken();
+  const { status, user } = useSession();
+  const scored = (user?.reputation ?? []).filter((r) => r.score > 0).sort((a, b) => b.score - a.score);
+  return (
+    <section
+      data-testid="hall-reputation"
+      style={{
+        background: token.colorFillAlter,
+        borderRadius: 10,
+        padding: 16,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 6,
+      }}
+    >
+      <Typography.Text strong>我的核实信誉</Typography.Text>
+      {status === 'user' ? (
+        <Typography.Text>
+          {scored.length
+            ? scored.map((r) => `${DOMAIN_LABEL[r.domain] ?? r.domain} ${r.score}`).join(' · ')
+            : '还没有领域信誉'}
+        </Typography.Text>
+      ) : (
+        <Typography.Text>登录后查看你的领域信誉</Typography.Text>
+      )}
+      <Typography.Text type="secondary">接单要达到悬赏要求的领域信誉，信誉不能购买。</Typography.Text>
+    </section>
+  );
+}
+
+/** 接单规则 (FR-BT-3, FR-BT-4, FR-BT-5, E60). */
+function RulesBox() {
+  const { token } = theme.useToken();
+  return (
+    <section
+      data-testid="hall-rules"
+      style={{
+        border: `1px solid ${token.colorBorder}`,
+        borderRadius: 10,
+        padding: 16,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 6,
+      }}
+    >
+      <Typography.Text strong>接单规则</Typography.Text>
+      <span>接单后要在截止前提交证据。</span>
+      <span>AI 初审最多退回 2 次，之后重新开放接单。</span>
+      <span>截止没人接或没交证据，赏金自动退还发起人（发布费不退）。</span>
+      <span>选“UTrust AI”的悬赏由 AI 账号处理，真人不能接。</span>
+    </section>
+  );
+}
+
+/**
+ * Route `/bounties`, 悬赏广场 (FR-BT-1 hall, readable by guests: FR-AC-8), laid out as the prototype
+ * `Plaza.dc.html`. By default only 「待接单」 (spec 13.4), in the server's order (newest first), 20 per page;
+ * state chips 全部 / 待接单 / 进行中 / 待验收 / 已完成, a 「其他状态」 picker for the rest, and the domain. Filters
+ * and page live in the address (`?status=`, `?domain=`, `?page=`). No bounty at all → 「暂无悬赏」 and the publish
+ * entry; none under a filter → 「没有符合条件的悬赏……」. A guest's publish click opens the login prompt (trigger
+ * `bounty`).
+ *
+ * Not built, since the contract lacks them (CI-C-011): the 核实方式 filter, the sort switch, and the poster's
+ * service rating.
  */
 export default function BountyHallPage() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const guard = useRequireLogin();
+  const { user } = useSession();
+  const owner = user?.id ?? null;
+  const [notes, setNotes] = useState<{ owner: string | null; byId: Record<string, Note> }>({
+    owner,
+    byId: {},
+  });
+  // Notes belong to the user who clicked: a sign-out or an account switch clears them.
+  const byId = notes.owner === owner ? notes.byId : {};
+  const onNote = (by: string | null, id: string, note: Note) =>
+    setNotes((prev) => {
+      if (by !== (session.getState().user?.id ?? null)) return prev;
+      return { owner: by, byId: { ...(prev.owner === by ? prev.byId : {}), [id]: note } };
+    });
+
   const rawStatus = params.get('status');
   const status: BountyStatus | undefined =
     rawStatus === ALL ? undefined : isStatus(rawStatus) ? rawStatus : 'open';
@@ -111,54 +325,75 @@ export default function BountyHallPage() {
     setParams(p);
   };
   const publish = () => guard('bounty', () => navigate('/bounties/new?from=hall'));
-
-  return (
-    <Card
-      title="悬赏大厅"
-      extra={
-        <Button type="primary" onClick={publish}>
-          发布悬赏
-        </Button>
-      }
+  const chosen = status ?? ALL;
+  const chip = (value: string, label: string) => (
+    <Button
+      key={value}
+      type={chosen === value ? 'primary' : 'default'}
+      aria-pressed={chosen === value}
+      onClick={() => update({ status: value })}
     >
-      <Space wrap style={{ marginBottom: 16 }}>
-        <Select
-          aria-label="状态"
-          style={{ width: 140 }}
-          value={rawStatus === ALL ? ALL : (status ?? 'open')}
-          onChange={(v: string) => update({ status: v })}
-          options={[
-            { value: ALL, label: '全部状态' },
-            ...(Object.keys(BOUNTY_STATUS_LABEL) as BountyStatus[]).map((s) => ({
-              value: s,
-              label: BOUNTY_STATUS_LABEL[s],
-            })),
-          ]}
-        />
-        <Select
-          aria-label="领域"
-          style={{ width: 140 }}
-          value={domain ?? ''}
-          onChange={(v: string) => update({ domain: v })}
-          options={[
-            { value: '', label: '全部领域' },
-            ...(Object.keys(DOMAIN_LABEL) as Domain[]).map((d) => ({ value: d, label: DOMAIN_LABEL[d] })),
-          ]}
-        />
-      </Space>
-      {q.isPending ? (
-        <Spin />
-      ) : q.isError ? (
-        <QueryError error={q.error} onRetry={() => void q.refetch()} />
-      ) : q.data.items.length === 0 && page === 1 ? (
-        <Empty description="暂无悬赏">
-          <Button type="primary" onClick={publish}>
-            发布悬赏
-          </Button>
-        </Empty>
-      ) : (
+      {label}
+    </Button>
+  );
+  const label = (text: string) => <span style={{ width: 72, flex: 'none', fontWeight: 700 }}>{text}</span>;
+  const nowMs = Date.now();
+
+  let list: ReactNode;
+  if (q.isPending) list = <Spin />;
+  else if (q.isError) list = <QueryError error={q.error} onRetry={() => void q.refetch()} />;
+  else {
+    const shown = new Set(q.data.items.map((b) => b.id));
+    // A row the user acted on can leave the list when it is read again (taken under 「待接单」, or E49).
+    const gone = Object.entries(byId).filter(([id]) => !shown.has(id));
+    const banner = gone.map(([id, n]) => (
+      <Alert
+        key={id}
+        type={n.taken ? 'success' : 'error'}
+        role="status"
+        data-testid="bounty-note"
+        message={`「${cardTitle(n.title)}」${n.text}`}
+        action={
+          n.taken ? (
+            <Button size="small" type="primary" onClick={() => navigate(`/bounties/${id}`)}>
+              去提交证据
+            </Button>
+          ) : undefined
+        }
+        style={{ marginBottom: 12 }}
+      />
+    ));
+    if (q.data.items.length === 0 && page === 1) {
+      const unfiltered = !domain && (status === undefined || status === 'open');
+      list = (
         <>
-          <List dataSource={q.data.items} rowKey="id" renderItem={(b) => <BountyCard b={b} />} />
+          {banner}
+          {unfiltered ? (
+            <Empty description="暂无悬赏">
+              <Button type="primary" onClick={publish}>
+                发起悬赏
+              </Button>
+            </Empty>
+          ) : (
+            <Typography.Paragraph type="secondary" style={{ padding: '20px 0' }}>
+              {FILTER_EMPTY_TEXT}
+            </Typography.Paragraph>
+          )}
+        </>
+      );
+    } else {
+      list = (
+        <>
+          {banner}
+          {q.data.items.map((b) => (
+            <HallRow
+              key={b.id}
+              b={b}
+              nowMs={nowMs}
+              note={byId[b.id]}
+              onNote={(by, n) => onNote(by, b.id, n)}
+            />
+          ))}
           <Space style={{ marginTop: 16 }}>
             <Button disabled={page <= 1} onClick={() => update({ page: page - 1 })}>
               上一页
@@ -169,7 +404,64 @@ export default function BountyHallPage() {
             </Button>
           </Space>
         </>
-      )}
-    </Card>
+      );
+    }
+  }
+
+  return (
+    <Space direction="vertical" size={12} style={{ width: '100%' }}>
+      <Typography.Title level={1} style={{ margin: 0, fontSize: 28 }}>
+        悬赏广场
+      </Typography.Title>
+      <div
+        style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}
+        data-testid="status-chips"
+      >
+        {label('状态')}
+        {chip(ALL, '全部')}
+        {HALL_STATUS_CHIPS.map((s) => chip(s, BOUNTY_STATUS_LABEL[s]))}
+        <Select
+          aria-label="其他状态"
+          placeholder="其他状态"
+          style={{ width: 140 }}
+          value={status && HALL_OTHER_STATUSES.includes(status) ? status : undefined}
+          onChange={(v: string) => update({ status: v })}
+          options={HALL_OTHER_STATUSES.map((s) => ({ value: s, label: BOUNTY_STATUS_LABEL[s] }))}
+        />
+      </div>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        {label('领域')}
+        <Select
+          aria-label="领域"
+          style={{ width: 140 }}
+          value={domain ?? ''}
+          onChange={(v: string) => update({ domain: v })}
+          options={[
+            { value: '', label: '不限' },
+            ...(Object.keys(DOMAIN_LABEL) as Domain[]).map((d) => ({ value: d, label: DOMAIN_LABEL[d] })),
+          ]}
+        />
+      </div>
+      <Row gutter={[48, 20]} style={{ marginTop: 4 }}>
+        <Col xs={24} lg={16} style={{ minWidth: 0 }} data-testid="hall-list">
+          {list}
+        </Col>
+        <Col xs={24} lg={8}>
+          <Space direction="vertical" size={20} style={{ width: '100%' }}>
+            <ReputationBox />
+            <RulesBox />
+            <Button
+              type="primary"
+              size="large"
+              block
+              onClick={publish}
+              style={{ height: 48, fontWeight: 700 }}
+            >
+              发起悬赏
+            </Button>
+          </Space>
+        </Col>
+      </Row>
+    </Space>
   );
 }

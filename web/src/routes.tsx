@@ -54,7 +54,7 @@ export const routes: AppRoute[] = [
   {
     path: '/bounties',
     name: 'BountyHallPage',
-    title: '悬赏大厅',
+    title: '悬赏广场',
     area: 'site',
     access: 'public',
     component: lazy(() => import('./pages/BountyHallPage')),
