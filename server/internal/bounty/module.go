@@ -26,6 +26,8 @@ type Deps struct {
 	Log       *slog.Logger
 	Directory Directory
 	Materials Materials // submission materials (CI-C-005 (1)); nil means NoMaterials: every material is refused
+	// Arbitrations gives getBounty the arbitration id of a bounty (FR-AR-1); nil means arbitration_id stays null.
+	Arbitrations Arbitrations
 }
 
 // NewService builds the bounty service from deps.
@@ -38,7 +40,7 @@ func NewService(d Deps) *Service {
 	}
 	return &Service{
 		Materials: mats, Log: d.Log, Poster: ledger.NewPoster(d.Clock, outbox.ProducerServer), Params: params.New(d.Pool, d.Clock), Clock: d.Clock,
-		Out: outbox.Writer{Producer: outbox.ProducerServer, Clock: d.Clock}, Dir: d.Directory,
+		Out: outbox.Writer{Producer: outbox.ProducerServer, Clock: d.Clock}, Dir: d.Directory, Arbs: d.Arbitrations,
 	}
 }
 

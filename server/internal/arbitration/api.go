@@ -1,0 +1,85 @@
+package arbitration
+
+// api.go is the only part of this package other modules may use (make lint-deps). It also declares what this module
+// needs from others (Bounties, Users, Tickets): cmd/api fills them, so arbitration never imports another module's
+// package and never reads or writes another module's tables (AGENTS.md §3, the CI-040 pattern).
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/AryaII/yourtrust/server/internal/arbitration/arbitrationdb"
+	"github.com/AryaII/yourtrust/server/internal/platform/ids"
+)
+
+// ForBounty returns the id of the arbitration of bountyID, "" when it has none (BountyDetail.arbitration_id; module
+// bounty reads it through its own Arbitrations interface, which cmd/api fills with this function). Read-only, on the
+// caller's transaction tx: it never takes a second pool connection (AGENTS.md §8).
+func ForBounty(ctx context.Context, tx pgx.Tx, bountyID string) (string, error) {
+	if !ids.ValidULID(bountyID) {
+		return "", nil
+	}
+	id, err := arbitrationdb.New(tx).ArbitrationIDForBounty(ctx, bountyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("arbitration for bounty: %w", err)
+	}
+	return id, nil
+}
+
+// BountyParties is what this module knows about the bounty of a kind=bounty arbitration.
+type BountyParties struct {
+	BountyID         string
+	PosterID         string // the respondent
+	TakerID          string // the applicant
+	CompensationHold int64  // frozen at publish (B1); copied into arbitrations.compensation_hold at A1
+}
+
+// ErrBountyNotFound: Bounties.Parties was given an id that names no bounty, or a bounty without a taker.
+var ErrBountyNotFound = errors.New("bounty not found")
+
+// Bounties is the bounty state machine as this module drives it (module bounty's ArbitrationSide, adapted in
+// cmd/api). Both methods run on the caller's transaction and never take a second pool connection (AGENTS.md §8).
+type Bounties interface {
+	// RequestArbitration is B13: it locks the bounty row until tx ends, checks that callerID is the taker of a
+	// mode=human bounty (else 403 FORBIDDEN; unknown id 404 NOT_FOUND) and moves it rejected → arbitrating (else 409
+	// ILLEGAL_STATE_TRANSITION) with its bounty_events row and its outbox row. No points move. Errors are the
+	// platform errors of those answers, returned as they are.
+	RequestArbitration(ctx context.Context, tx pgx.Tx, callerID, bountyID string, now time.Time) (BountyParties, error)
+	// Parties reads the poster, the taker and the hold of bountyID without a lock (ErrBountyNotFound when absent).
+	Parties(ctx context.Context, tx pgx.Tx, bountyID string) (BountyParties, error)
+}
+
+// Users reads public user data owned by module B (account). It runs on the caller's transaction.
+type Users interface {
+	// Nicknames returns the public nickname of each id that names a user; absent ids are left out of the map.
+	Nicknames(ctx context.Context, tx pgx.Tx, userIDs []string) (map[string]string, error)
+}
+
+// TicketRequest is the back-office ticket that B13 and R2 open with the arbitration (docs/state-machines.md §1 B13:
+// "ticket kind arbitration_request"; §2.1 R2: target arbitration).
+type TicketRequest struct {
+	ArbitrationID string    // tickets.target_type = 'arbitration', target_id = this id
+	CreatorID     string    // the applicant: the taker (kind bounty) or the dissenter (kind review)
+	Now           time.Time // created_at; the SLA (ticket.sla_hours.arbitration_request) is the ticket module's
+}
+
+// Tickets opens the arbitration_request ticket. tickets and ticket_logs belong to module B, so B implements it
+// (docs/contract-issues.md CI-A-022); this module calls it inside the transaction that creates the arbitration, so it
+// must write on tx only and never take a second pool connection (AGENTS.md §8). An error rolls the request back.
+type Tickets interface {
+	OpenArbitrationRequest(ctx context.Context, tx pgx.Tx, r TicketRequest) error
+}
+
+// NoTickets is the Tickets used until module B builds its ticket writer (CI-A-022, owner decision 2026-12-26): it
+// opens no ticket. Nothing in Phase 1 reads arbitration_request tickets yet (the admin console, FR-AD, is postponed).
+type NoTickets struct{}
+
+// OpenArbitrationRequest writes nothing.
+func (NoTickets) OpenArbitrationRequest(context.Context, pgx.Tx, TicketRequest) error { return nil }

@@ -3,6 +3,7 @@ package bounty
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,6 +14,11 @@ import (
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
+
+// errResponseWindowClosed: a request for arbitration (B13) that arrives once due_at of a rejected bounty has passed.
+// The taker has not answered the rejection within 48 h, so the rejection is deemed accepted (FR-BT-7) and the no-reply
+// scan refunds the bounty; the request is refused and writes nothing (docs/contract-issues.md CI-A-022 (3)).
+var errResponseWindowClosed = yterr.New(http.StatusConflict, oapi.ILLEGALSTATETRANSITION, "答复期已过，系统已视为接受验收结果")
 
 // AcceptResult is B12 by the taker (FR-BT-7): the taker accepts the poster's rejection. One transaction (the
 // idempotency one): lock the bounty row (unknown or malformed id → 404) → caller is not the taker (the poster, a

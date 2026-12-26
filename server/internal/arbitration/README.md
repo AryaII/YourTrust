@@ -1,0 +1,93 @@
+# internal/arbitration — bounty and review arbitration (agent A)
+
+Contracts: `docs/state-machines.md` §1 (B13–B16), §2 (A1–A8), §2.1 (R1–R5), §7 (`P-MEDIATE`, `P-COMPENSATE`,
+`P-RELEASE`); `api/openapi.yaml` tag `arbitration` and `requestArbitration`; events `arbitration.*` on `bounty.events`
+(`review.arbitration_*` on `claim.events` for kind `review`); PRD 3.5, E6–E10, E63, E64.
+
+Tables (owner A): `arbitrations`, `arbitration_members`, `arbitration_rounds`, `arbitration_statements`. Queries in
+`queries/arbitration.sql`, generated into `arbitrationdb` by `make gen-sqlc` (never edited by hand). There is no
+arbitration event table: B13 writes its `bounty_events` row, and every arbitration change goes to the outbox.
+
+Built so far: FR-AR-1. Next (one PR each): FR-AR-2 (A2 assignment, A7 vote), FR-AR-4 (statements and the 48 h scans),
+FR-AR-3 (mediation, `P-MEDIATE`), FR-AR-5 (outcome `taker`, `P-COMPENSATE`), FR-AR-6 (recusal), FR-RV-8 (kind `review`).
+
+## Request arbitration, B13 + A1 (FR-AR-1, E6) — `POST /api/v1/bounties/{bounty_id}/arbitration`
+
+`Gates.Active()` (a banned account gets 403 `ACCOUNT_BANNED` first), then `platform/idempotency` (the key is required;
+the same key replays the stored 201). One transaction, `Service.Request`:
+
+1. B13 through `Bounties.RequestArbitration` (module bounty's `ArbitrationSide`, adapted in `cmd/api/arbitration.go`):
+   lock the bounty row (404) → not the taker, or not `mode=human` → 403 `FORBIDDEN` → `rejected` at or after `due_at`
+   → 409 `ILLEGAL_STATE_TRANSITION` (the no-reply scan owns it, CI-A-022 (3)) → rejected → `arbitrating` (409 from any
+   other state) with `bounty_events` (`arbitration_requested`, actor the taker) and `bounty.status_changed`. **No
+   points move and the poster's balance is never read**: the reward and the 20 % hold were frozen at publish (B1,
+   CI-022) and stay frozen.
+2. E6: on that 409 the bounty row is now locked by this transaction, so an arbitration created by an earlier request
+   has committed and is visible (READ COMMITTED). If there is one the answer is 409 `ARBITRATION_ALREADY_REQUESTED`
+   "每个悬赏只能申请一次仲裁", otherwise the 409 stays. The unique key `arbitrations.bounty_id` answers E6 as well.
+3. A1: `arbitrations` row: kind `bounty`, status `accepted`, `requested_by` = taker, `compensation_hold` = the
+   bounty's hold, round 0, `due_at` null (A2 sets it).
+4. The `arbitration_request` ticket through `Tickets.OpenArbitrationRequest` (tables of module B). Until a2 implements
+   it, `cmd/api` wires `NoTickets`, which writes nothing (owner decision 2026-12-26, CI-A-022 (1)).
+5. `arbitration.opened` (`{arbitration_id, bounty_id, compensation_hold}`, aggregate and partition key the bounty).
+
+201 with the `ArbitrationView` of the taker. No `config_params` are read, so the transaction uses only its own
+connection (AGENTS.md §8). A concurrent second request waits on the row lock, then gets E6.
+
+## Read an arbitration — `GET /api/v1/arbitrations/{arbitration_id}`
+
+Login required. One read-only `REPEATABLE READ` transaction; `Bounties.Parties` and `Users.Nicknames` run on it.
+Readers: the parties (kind `bounty`: poster → `my_role=poster`, taker → `taker`; kind `review`: the dissenter) and the
+**active** arbitrators (`arbitrator`). Anyone else, a recused arbitrator included (A8: permanent), gets 403
+`FORBIDDEN`; an unknown or malformed id 404.
+
+- `members`: nickname, `active`/`recused`, `voted`; never the vote itself.
+- `rounds`: `my_response` / `other_response` from the reader's side; an arbitrator or a dissenter sees neither.
+- Statements: the applicant's (`requested_by`) and the respondent's (the poster). A reader always sees their own; the
+  other party's, and both for an arbitrator, only after the case has left `accepted` and `awaiting_statements`
+  (CI-A-022 (4)).
+- `allowed_actions`: `[]` for now. Statement, mediation, recusal and vote endpoints ship with FR-AR-2 to FR-AR-6, and
+  an action whose endpoint does not exist is never offered (CI-A-012 (2)).
+- `dissent_decision`: null until FR-RV-8.
+
+## Offered to other modules (`api.go`)
+
+`ForBounty(ctx, tx, bountyID) (string, error)`: the arbitration id of a bounty, `""` when none; read-only, on the
+caller's transaction. Module bounty uses it for `BountyDetail.arbitration_id` (through its own `Arbitrations`
+interface, filled in `cmd/api`).
+
+## Needed from other modules (`api.go`, filled in `cmd/api`)
+
+| Interface | Implementation today | What |
+|---|---|---|
+| `Bounties` | `arbitrationBounties{bounty.NewArbitrationSide(...)}` | B13 and the parties of a bounty, on the caller's transaction |
+| `Users` | `account.Directory{}` | nicknames of the arbitrators |
+| `Tickets` | `NoTickets{}` (a2 implements it, CI-A-022) | the `arbitration_request` ticket, on the caller's transaction |
+
+None of them may take a second pool connection inside the transaction (AGENTS.md §8).
+
+## Tests
+
+`cmd/api/fr_ar_1_integration_test.go` mounts module bounty and module arbitration with the production wiring
+(`withArbitration`) and drives each bounty through the real endpoints (publish, take, submit, B9, reject):
+
+- `TestFR_AR_1_RequestArbitration_Integration`: the poster's available balance is 0 and the request still succeeds; no
+  balance moves and no ledger txn is written; the case row, the bounty event and both outbox payloads exactly; the
+  bounty detail shows `arbitration_id` to poster, taker and another user and no longer offers the action; both parties
+  read the case. Every body is checked against `ArbitrationView` in `api/openapi.yaml`.
+- `TestFR_AR_1_E6_SecondRequestRefused_Integration`: the same key replays the 201; a new key gets E6; nothing written.
+- `TestFR_AR_1_E6_ConcurrentRequests_Integration`: 12 requests with 12 keys on a 2-connection pool: one 201, eleven
+  E6, one case and one event of each kind.
+- `TestFR_AR_1_OnlyTheTaker_Integration`: poster and another user 403, guest 401, no key 400, banned taker 403
+  `ACCOUNT_BANNED`; nothing written; then the control succeeds.
+- `TestFR_AR_1_IllegalStates_Integration`: 404 for unknown and malformed ids; 409 from `in_progress`,
+  `pending_acceptance` and `refunded` (B12), not E6, nothing written.
+- `TestFR_AR_1_ResponseWindow_Integration`: at `due_at` the request is 409, not offered, and the scan refunds; one
+  second before, it succeeds and the scan leaves the arbitrating bounty alone.
+- `TestFR_AR_1_AIBountyForbidden_Integration`: a `mode=ai` bounty (inserted in a rolled-back transaction, as
+  `mode=ai` publishing is not built) is 403 for its AI taker.
+- `TestFR_AR_1_GetArbitration_Integration`: who may read (stranger, recused arbitrator, guest, unknown, malformed),
+  members with nicknames, statement visibility in `awaiting_statements` and in `mediating`, round answers per role.
+
+Unit (`service_test.go`): malformed ids answer without a query; `NoTickets` is the default; round answers by role.
+Mutation check: removing the E6 lookup of step 2 fails both E6 tests (409 `ILLEGAL_STATE_TRANSITION` instead).

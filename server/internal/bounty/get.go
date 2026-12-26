@@ -77,6 +77,17 @@ func (s *Service) Get(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, callerID
 		d.Taker.Id, d.Taker.Nickname = *b.TakerID, nicks[*b.TakerID]
 	}
 	d.AllowedActions = viewerActions(b, d.MyRole, callerID, cfg, now)
+	// arbitration_id: shown to every logged-in viewer (an id only; getArbitration lets in the parties and the
+	// arbitrators, nobody else). Only a bounty that reached arbitrating can have one (B13).
+	if s.Arbs != nil && hadArbitration(Status(b.Status)) {
+		arb, err := s.Arbs.ForBounty(ctx, tx, b.ID)
+		if err != nil {
+			return oapi.BountyDetail{}, fmt.Errorf("bounty %s: arbitration: %w", b.ID, err)
+		}
+		if arb != "" {
+			d.ArbitrationId = &arb
+		}
+	}
 
 	if d.MyRole == oapi.BountyDetailMyRoleOther {
 		d.RejectReason = nil
@@ -167,7 +178,10 @@ func (s *Service) submissionOf(ctx context.Context, row bountydb.BountySubmissio
 //     left to the take endpoint;
 //   - submit: not after the deadline (E53) and below the submission limit (B5);
 //   - reject: before due_at (the reject endpoint refuses at or after it; accept stays allowed until the scan runs);
-//   - request_arbitration and rate are not offered: their endpoints ship with arbitration (M7) and ratings (M5).
+//   - request_arbitration: only on a mode=human bounty and only before due_at (B13, FR-AR-1: once the taker's 48 h
+//     have passed the no-reply scan owns the bounty, CI-A-022 (3)); accept_result stays offered after due_at, as its
+//     money result is the scan's;
+//   - rate is not offered: its endpoint ships with ratings (FR-BT-8).
 func viewerActions(b bountydb.Bounty, role oapi.BountyDetailMyRole, callerID string, cfg SubmitConfig, now time.Time) []oapi.BountyDetailAllowedActions {
 	out := []oapi.BountyDetailAllowedActions{}
 	for _, a := range AllowedActions(Status(b.Status), role) {
@@ -179,7 +193,9 @@ func viewerActions(b bountydb.Bounty, role oapi.BountyDetailMyRole, callerID str
 			ok = !now.After(b.Deadline) && int64(b.SubmissionCount) < cfg.maxSubmissions
 		case oapi.BountyDetailAllowedActionsReject:
 			ok = b.DueAt != nil && now.Before(*b.DueAt)
-		case oapi.BountyDetailAllowedActionsRequestArbitration, oapi.BountyDetailAllowedActionsRate:
+		case oapi.BountyDetailAllowedActionsRequestArbitration:
+			ok = b.Mode == ModeHuman && b.DueAt != nil && now.Before(*b.DueAt)
+		case oapi.BountyDetailAllowedActionsRate:
 			ok = false
 		}
 		if ok {
@@ -187,4 +203,10 @@ func viewerActions(b bountydb.Bounty, role oapi.BountyDetailMyRole, callerID str
 		}
 	}
 	return out
+}
+
+// hadArbitration reports whether a bounty in status s may have an arbitration: B13 leads to arbitrating, and B14 to
+// B16 leave it for completed or refunded. Other states never had one, so getBounty does not ask.
+func hadArbitration(s Status) bool {
+	return s == StatusArbitrating || s == StatusCompleted || s == StatusRefunded
 }

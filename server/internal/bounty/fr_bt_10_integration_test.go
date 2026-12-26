@@ -197,7 +197,8 @@ func TestFR_BT_10_ViewsByRole_Integration(t *testing.T) {
 		assert.Equal(t, validRejectReason, *d.RejectReason)
 	}
 	assert.Empty(t, p.AllowedActions, "the poster has nothing to do once rejected")
-	assert.Equal(t, []oapi.BountyDetailAllowedActions{oapi.BountyDetailAllowedActionsAcceptResult}, tk.AllowedActions)
+	assert.Equal(t, []oapi.BountyDetailAllowedActions{oapi.BountyDetailAllowedActionsAcceptResult,
+		oapi.BountyDetailAllowedActionsRequestArbitration}, tk.AllowedActions, "request_arbitration since FR-AR-1")
 
 	assert.Equal(t, []oapi.Submission{}, o.Submissions)
 	assert.Nil(t, o.RejectReason)
