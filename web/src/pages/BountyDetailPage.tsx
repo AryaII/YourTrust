@@ -1,4 +1,4 @@
-import { Alert, Card, Descriptions, Empty, Result, Space, Spin, Tag, Timeline, Typography } from 'antd';
+import { Alert, Card, Result, Space, Spin, Steps, Tag, Typography, theme as antTheme } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api/client';
@@ -7,8 +7,16 @@ import type { components } from '../api/schema';
 import { ExternalLink, MaterialLinks } from '../components/ExternalLink';
 import { QueryError } from '../components/QueryError';
 import { BountyActions } from '../components/bounty/BountyActions';
+import {
+  isTerminal,
+  pointState,
+  progressPath,
+  roleBanner,
+  stateText,
+  waitText,
+} from '../components/bounty/bountyProgress';
 import { bountyKey } from '../components/bounty/useBountyAction';
-import { BOUNTY_STATUS_COLOR, BOUNTY_STATUS_LABEL, MODE_LABEL } from '../lib/bountyLabels';
+import { BOUNTY_STATUS_LABEL, MODE_LABEL } from '../lib/bountyLabels';
 import {
   HOLD_STATE_LABEL,
   PRECHECK_LABEL,
@@ -22,7 +30,7 @@ import { formatTime } from '../lib/time';
 type BountyDetail = components['schemas']['BountyDetail'];
 type Submission = components['schemas']['Submission'];
 
-const ROLE_LABEL: Record<BountyDetail['my_role'], string> = {
+const ROLE_NOTE: Record<BountyDetail['my_role'], string> = {
   poster: '你是发起人',
   taker: '你是接单人',
   other: '',
@@ -96,14 +104,34 @@ function SubmissionItem({ s }: { s: Submission }) {
   );
 }
 
+/** The prototype's 悬赏进度 bar: the steps already passed, the current one, the ones still ahead. */
+function ProgressSteps({ d }: { d: BountyDetail }) {
+  const status = d.bounty.status;
+  const path = progressPath(status, d.timeline);
+  return (
+    <div role="group" aria-label="悬赏进度" data-testid="bounty-steps">
+      <Steps
+        size="small"
+        current={path.indexOf(status)}
+        status={isTerminal(status) ? 'finish' : 'process'}
+        items={path.map((s) => ({ title: s === 'end' ? '结束' : BOUNTY_STATUS_LABEL[s] }))}
+      />
+    </div>
+  );
+}
+
 /**
- * Route `/bounties/:bountyId` (login only; FR-BT-3, FR-BT-4, FR-BT-6, FR-BT-7). The card, the acceptance criteria
- * and the viewer's own actions (`BountyActions`, from `allowed_actions`). The poster and the taker also see the
- * submissions with the AI precheck result, the reject reason and the timeline; anyone else gets only what the
- * server sends (spec 13.4: card information outside 待接单). All user and AI text is plain text.
+ * Route `/bounties/:bountyId` (login only; FR-BT-3, FR-BT-4, FR-BT-6, FR-BT-7), laid out as the owner's prototype
+ * `docs/prototype/Detail.dc.html` (poster) and `DetailTaker.dc.html` (taker): the role banner, a header (the claim
+ * title, 「悬赏 N 积分（已冻结）· 关联说法」, the acceptance criteria, the viewer's role and the card facts), the
+ * progress bar, one panel for the current state (its name, a sentence for the viewer's side, the submitted
+ * evidence, the reasons, the viewer's own actions from `allowed_actions`, or whose turn it is), then 操作记录 from
+ * the timeline. Anyone else gets only what the server sends (spec 13.4: card information outside 待接单). All user
+ * and AI text is plain text. What the prototype shows and the contract lacks is not built (CI-D-007).
  */
 export default function BountyDetailPage() {
   const { bountyId = '' } = useParams();
+  const { token } = antTheme.useToken();
   const q = useQuery({
     queryKey: bountyKey(bountyId),
     queryFn: () =>
@@ -120,128 +148,162 @@ export default function BountyDetailPage() {
   const d = q.data;
   const b = d.bounty;
   const party = d.my_role !== 'other';
+  const banner = roleBanner(d.my_role);
+  const text = stateText(d);
+  const wait = waitText(d);
   const failed =
     d.my_role === 'taker' && b.status === 'in_progress' ? lastFailedSubmission(d.submissions) : null;
   // 「还可提交 n 次」 only when the server says a submit would succeed now (CI-A-012 (2)): after the deadline or at
   // the limit it is not offered, and the page does not guess from the deadline or the count itself.
   const canSubmit = d.allowed_actions.includes('submit');
+  const box = {
+    background: token.colorBgContainer,
+    borderRadius: token.borderRadiusLG,
+    padding: `${token.paddingSM}px ${token.padding}px`,
+  };
 
   return (
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <Card
+      {banner && <Alert type="info" message={banner} data-testid="role-banner" />}
+
+      <div
         data-testid="bounty-detail"
-        title={
-          <Space wrap>
-            <Link to={`/claims/${b.claim.id}`}>{b.claim.title}</Link>
-          </Space>
-        }
-        extra={
-          <Typography.Text strong style={{ fontSize: 18 }} data-testid="bounty-reward">
+        style={{ display: 'flex', flexDirection: 'column', gap: token.marginXS }}
+      >
+        <Typography.Title level={1} style={{ margin: 0, fontSize: token.fontSizeHeading2 }}>
+          {b.claim.title}
+        </Typography.Title>
+        <Typography.Text type="secondary">
+          悬赏{' '}
+          <Typography.Text strong data-testid="bounty-reward">
             {b.reward} 积分
           </Typography.Text>
-        }
-      >
-        <Space wrap style={{ marginBottom: 12 }}>
-          <Tag color={BOUNTY_STATUS_COLOR[b.status]} data-testid="bounty-status">
-            {BOUNTY_STATUS_LABEL[b.status]}
-          </Tag>
-          <Tag>{MODE_LABEL[b.mode]}</Tag>
-          <Tag>{DOMAIN_LABEL[b.claim.domain] ?? b.claim.domain}</Tag>
-          {d.ai_precheck_skipped && <Tag color="warning">AI 初审未完成</Tag>}
-          {ROLE_LABEL[d.my_role] && <Tag color="blue">{ROLE_LABEL[d.my_role]}</Tag>}
-        </Space>
-        <Descriptions size="small" column={{ xs: 1, sm: 2 }}>
-          <Descriptions.Item label="发起人">{b.poster.nickname}</Descriptions.Item>
-          <Descriptions.Item label="接单人">{d.taker?.nickname ?? '暂无'}</Descriptions.Item>
-          <Descriptions.Item label="截止时间">{formatTime(b.deadline)}</Descriptions.Item>
-          <Descriptions.Item label="信誉门槛">{b.min_reputation} 分</Descriptions.Item>
-          <Descriptions.Item label="发布时间">{formatTime(b.created_at)}</Descriptions.Item>
+          （{pointState(b.status)}）· 关联说法：<Link to={`/claims/${b.claim.id}`}>{b.claim.title}</Link>
+        </Typography.Text>
+        <div>
+          验收标准：
+          <span style={{ whiteSpace: 'pre-wrap' }} data-testid="acceptance-criteria">
+            {d.acceptance_criteria}
+          </span>
+        </div>
+        {ROLE_NOTE[d.my_role] && (
+          <Typography.Text type="secondary" data-testid="role-note">
+            {ROLE_NOTE[d.my_role]}
+          </Typography.Text>
+        )}
+        <Space wrap split="·" size={token.marginXS} data-testid="bounty-facts">
+          <Typography.Text type="secondary">{DOMAIN_LABEL[b.claim.domain] ?? b.claim.domain}</Typography.Text>
+          <Typography.Text type="secondary">{MODE_LABEL[b.mode]}</Typography.Text>
+          <Typography.Text type="secondary">发起人 {b.poster.nickname}</Typography.Text>
+          <Typography.Text type="secondary">接单人 {d.taker?.nickname ?? '暂无'}</Typography.Text>
+          <Typography.Text type="secondary">截止 {formatTime(b.deadline)}</Typography.Text>
+          <Typography.Text type="secondary">信誉门槛 {b.min_reputation} 分</Typography.Text>
+          <Typography.Text type="secondary">发布于 {formatTime(b.created_at)}</Typography.Text>
           {party && b.mode === 'human' && (
-            <Descriptions.Item label="补偿金">
+            <Typography.Text type="secondary">
+              补偿金{' '}
               <span data-testid="compensation-hold">
                 {d.compensation_hold} 积分（{HOLD_STATE_LABEL[d.hold_state]}）
               </span>
-            </Descriptions.Item>
+            </Typography.Text>
           )}
-        </Descriptions>
-        <Typography.Title level={5}>验收标准</Typography.Title>
-        <Typography.Paragraph style={{ whiteSpace: 'pre-wrap' }} data-testid="acceptance-criteria">
-          {d.acceptance_criteria}
-        </Typography.Paragraph>
+          {d.ai_precheck_skipped && <Tag color="warning">AI 初审未完成</Tag>}
+        </Space>
+      </div>
+
+      <ProgressSteps d={d} />
+
+      <section
+        data-testid="bounty-state"
+        style={{
+          background: token.colorFillAlter,
+          borderRadius: token.borderRadiusLG,
+          padding: token.paddingLG,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: token.marginSM,
+        }}
+      >
+        <Typography.Title level={4} style={{ margin: 0 }} data-testid="bounty-status">
+          {BOUNTY_STATUS_LABEL[b.status]}
+        </Typography.Title>
+        {text && <div data-testid="state-text">{text}</div>}
+
+        {failed && (
+          <Alert
+            type="warning"
+            showIcon
+            data-testid="precheck-failed"
+            message={`第 ${failed.seq} 次提交被 AI 初审退回${canSubmit ? `，还可提交 ${submissionsLeft(d)} 次` : ''}`}
+            description={
+              failed.precheck_reasons.length ? (
+                <ul style={{ margin: 0 }}>
+                  {failed.precheck_reasons.map((r, i) => (
+                    <li key={i} style={{ whiteSpace: 'pre-wrap' }}>
+                      {r}
+                    </li>
+                  ))}
+                </ul>
+              ) : undefined
+            }
+          />
+        )}
+
+        {party && d.submissions.length > 0 && (
+          <div
+            data-testid="submissions"
+            style={{ display: 'flex', flexDirection: 'column', gap: token.marginXS }}
+          >
+            <Typography.Text strong>提交的证据（{d.submissions.length} 次）</Typography.Text>
+            {[...d.submissions]
+              .sort((x, y) => y.seq - x.seq)
+              .map((s) => (
+                <SubmissionItem key={s.id} s={s} />
+              ))}
+          </div>
+        )}
+
+        {party && d.submissions.length === 0 && (
+          <Typography.Text type="secondary" data-testid="no-submissions">
+            还没有提交
+          </Typography.Text>
+        )}
+
+        {d.reject_reason && (
+          <div style={box} data-testid="reject-reason">
+            发起人不通过的原因：<span style={{ whiteSpace: 'pre-wrap' }}>{d.reject_reason}</span>
+          </div>
+        )}
+
+        <BountyActions detail={d} />
+
+        {wait && (
+          <Typography.Text type="secondary" data-testid="wait-text">
+            {wait}
+          </Typography.Text>
+        )}
         {d.arbitration_id && (
           <Link to={`/arbitrations/${d.arbitration_id}`} data-testid="arbitration-link">
-            查看仲裁
+            {b.status === 'arbitrating' ? '去仲裁页陈述或查看调解方案' : '查看仲裁'}
           </Link>
         )}
-      </Card>
-
-      {failed && (
-        <Alert
-          type="warning"
-          showIcon
-          data-testid="precheck-failed"
-          message={`第 ${failed.seq} 次提交被 AI 初审退回${canSubmit ? `，还可提交 ${submissionsLeft(d)} 次` : ''}`}
-          description={
-            failed.precheck_reasons.length ? (
-              <ul style={{ margin: 0 }}>
-                {failed.precheck_reasons.map((r, i) => (
-                  <li key={i} style={{ whiteSpace: 'pre-wrap' }}>
-                    {r}
-                  </li>
-                ))}
-              </ul>
-            ) : undefined
-          }
-        />
-      )}
-      {d.reject_reason && (
-        <Alert
-          type="error"
-          showIcon
-          data-testid="reject-reason"
-          message="验收不通过的原因"
-          description={<span style={{ whiteSpace: 'pre-wrap' }}>{d.reject_reason}</span>}
-        />
-      )}
-
-      <BountyActions detail={d} />
-
-      {!party && b.status !== 'open' && (
-        <Typography.Text type="secondary" data-testid="card-only">
-          提交记录和验收结果只有发起人和接单人能看到。
-        </Typography.Text>
-      )}
-
-      {party && (
-        <Card title={`提交记录（${d.submissions.length}）`} size="small">
-          {d.submissions.length === 0 ? (
-            <Empty description="还没有提交" />
-          ) : (
-            <Space direction="vertical" style={{ width: '100%' }}>
-              {[...d.submissions]
-                .sort((x, y) => y.seq - x.seq)
-                .map((s) => (
-                  <SubmissionItem key={s.id} s={s} />
-                ))}
-            </Space>
-          )}
-        </Card>
-      )}
+        {!party && b.status !== 'open' && (
+          <Typography.Text type="secondary" data-testid="card-only">
+            提交记录和验收结果只有发起人和接单人能看到。
+          </Typography.Text>
+        )}
+      </section>
 
       {d.timeline.length > 0 && (
-        <Card title="进度" size="small" data-testid="bounty-timeline">
-          <Timeline
-            items={d.timeline.map((t) => ({
-              children: (
-                <Space wrap>
-                  <Typography.Text>{BOUNTY_STATUS_LABEL[t.to_status]}</Typography.Text>
-                  <Typography.Text type="secondary">{timelineReason(t)}</Typography.Text>
-                  <Typography.Text type="secondary">{formatTime(t.created_at)}</Typography.Text>
-                </Space>
-              ),
-            }))}
-          />
-        </Card>
+        <section data-testid="bounty-timeline">
+          <Typography.Text strong>操作记录</Typography.Text>
+          {d.timeline.map((t, i) => (
+            <div key={i} data-testid="timeline-item">
+              {timelineReason(t)}，进入「{BOUNTY_STATUS_LABEL[t.to_status]}」{' '}
+              <Typography.Text type="secondary">{formatTime(t.created_at)}</Typography.Text>
+            </div>
+          ))}
+        </section>
       )}
     </Space>
   );

@@ -123,6 +123,24 @@ const WALLET: Wallet = {
 const BOUNTY = `GET /api/v1/bounties/${BOUNTY_ID}`;
 const DEADLINE = '2026-12-27T08:00:00Z';
 
+type BountyStep = components['schemas']['BountyTimelineItem'];
+const step = (
+  reason: string,
+  from_status: BountyStep['from_status'],
+  to_status: BountyStep['to_status'],
+  created_at: string,
+  actor_type: BountyStep['actor_type'] = 'user',
+): BountyStep => ({ reason, from_status, to_status, actor_type, created_at });
+
+/** 操作记录 of a bounty that was taken, submitted, passed the precheck and was rejected. */
+const BOUNTY_TIMELINE: BountyStep[] = [
+  step('published', null, 'open', '2026-12-22T08:00:00Z'),
+  step('taken', 'open', 'in_progress', '2026-12-22T10:00:00Z'),
+  step('submitted', 'in_progress', 'ai_precheck', '2026-12-23T03:00:00Z'),
+  step('precheck_passed', 'ai_precheck', 'pending_acceptance', '2026-12-23T03:05:00Z', 'system'),
+  step('rejected', 'pending_acceptance', 'rejected', '2026-12-23T09:00:00Z'),
+];
+
 /** 悬赏广场 for a signed-in user: domains with a score (the prototype's 我的核实信誉) and an open bounty to take. */
 const REPUTATION: components['schemas']['Reputation'][] = [
   { domain: 'livelihood', score: 82 },
@@ -450,6 +468,76 @@ const web: ScreenCase[] = [
       },
     },
     ready: '验收标准',
+  },
+  // Detail.dc.html / DetailTaker.dc.html: waiting for the other side, a rejection, an ended bounty with 操作记录.
+  {
+    file: 'web-bounty-poster-ai-precheck',
+    app: 'web',
+    path: `/bounties/${BOUNTY_ID}`,
+    signedIn: true,
+    routes: {
+      [BOUNTY]: {
+        body: viewOf(
+          'ai_precheck',
+          'poster',
+          [],
+          { submissions: [submission(1)], submission_count: 1, timeline: BOUNTY_TIMELINE.slice(0, 3) },
+          { deadline: DEADLINE },
+        ),
+      },
+    },
+    ready: '现在轮到系统，你暂时没有可执行的动作',
+  },
+  {
+    file: 'web-bounty-taker-rejected',
+    app: 'web',
+    path: `/bounties/${BOUNTY_ID}`,
+    signedIn: true,
+    routes: {
+      [BOUNTY]: {
+        body: viewOf(
+          'rejected',
+          'taker',
+          ['accept_result', 'request_arbitration'],
+          {
+            submissions: [submission(1, { precheck_status: 'pass' })],
+            submission_count: 1,
+            reject_reason: '证据没有写明样本量，不满足验收标准。',
+            due_at: '2026-12-26T02:00:00Z',
+            timeline: BOUNTY_TIMELINE,
+          },
+          { deadline: DEADLINE },
+        ),
+      },
+    },
+    ready: '发起人不通过的原因',
+  },
+  {
+    file: 'web-bounty-poster-refunded',
+    app: 'web',
+    path: `/bounties/${BOUNTY_ID}`,
+    signedIn: true,
+    routes: {
+      [BOUNTY]: {
+        body: viewOf(
+          'refunded',
+          'poster',
+          [],
+          {
+            submissions: [submission(1, { precheck_status: 'pass' })],
+            submission_count: 1,
+            reject_reason: '证据没有写明样本量，不满足验收标准。',
+            hold_state: 'released',
+            timeline: [
+              ...BOUNTY_TIMELINE,
+              step('result_accepted', 'rejected', 'refunded', '2026-12-24T01:00:00Z'),
+            ],
+          },
+          { deadline: DEADLINE },
+        ),
+      },
+    },
+    ready: '接单人接受了验收结果，赏金已退还。',
   },
   {
     file: 'web-wallet',

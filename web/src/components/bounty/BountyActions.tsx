@@ -139,13 +139,13 @@ export function BountyActions({ detail }: { detail: BountyDetail }) {
       {hasButtons && buttons}
       {/* Gone once the server no longer allows it (E55: the 48-hour job came first). */}
       {rejecting && can('reject') && (
-        <Card size="small" title="验收不通过" data-testid="reject-form">
+        <Card size="small" title="如果验收不通过，请写明原因（接单人会看到）" data-testid="reject-form">
           <Input.TextArea
             aria-label="不通过原因"
             autoSize={{ minRows: 3 }}
             count={{ max: REJECT_REASON_MAX, strategy: charLength }}
             value={reason}
-            placeholder={`写明证据哪里不符合验收标准（${REJECT_REASON_MIN} 到 ${REJECT_REASON_MAX} 字）`}
+            placeholder={`说明证据哪里不满足验收标准，${REJECT_REASON_MIN} 到 ${REJECT_REASON_MAX} 个字`}
             onChange={(e) => setReason(e.target.value)}
           />
           <Typography.Text type={reasonError ? 'danger' : 'secondary'} data-testid="reason-count">
