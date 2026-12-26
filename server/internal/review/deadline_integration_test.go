@@ -193,6 +193,46 @@ func TestFR_RV_1_VoteDeadline_NoCandidate_Integration(t *testing.T) {
 	assert.Len(t, res.Replacements, 2)
 }
 
+// TestFR_RV_1_VoteDeadline_TwoLateOneCandidate_Integration: two late reviewers and exactly one eligible candidate
+// (a threshold no other user reaches): nothing is written (all or nothing, CI-B-019), so no panel is left with a
+// recused seat and nobody to fill it; with a second candidate the next attempt replaces both.
+func TestFR_RV_1_VoteDeadline_TwoLateOneCandidate_Integration(t *testing.T) {
+	h := newHarness(t, 0)
+	c, tasks := h.openPanel()
+	panelID, due, version := h.panelOf(c)
+	reviewers := keys(tasks)
+	sortStrings(reviewers)
+	require.Equal(t, http.StatusOK, h.vote(reviewers[0], tasks[reviewers[0]], "supported", "").Code)
+	h.clk.Set(due.Add(time.Second))
+
+	const threshold = math.MaxInt32 - 2
+	first := h.reviewer("health", threshold)
+	created := []string{first}
+	t.Cleanup(func() { // keep the shared database free of users above the threshold
+		_, _ = h.pool.Exec(context.Background(), `UPDATE users SET is_reviewer = false WHERE id = ANY($1::bpchar[])`, created)
+	})
+	high := h.withParams(map[string]int64{KeyMinReputation: threshold})
+	res, err := high.ReplaceLate(context.Background(), panelID)
+	require.NoError(t, err)
+	assert.Equal(t, LateSkipFewReviewers, res.Skip)
+	assert.Equal(t, 1, res.Candidates)
+	assert.Equal(t, 2, res.Late)
+	assert.Empty(t, res.Recused)
+	st := h.taskStatus(panelID)
+	assert.Equal(t, map[string]string{reviewers[0]: "voted", reviewers[1]: "assigned", reviewers[2]: "assigned"}, st)
+	_, sameDue, sameVersion := h.panelOf(c)
+	assert.True(t, sameDue.Equal(*due))
+	assert.Equal(t, version, sameVersion)
+
+	second := h.reviewer("health", threshold)
+	created = append(created, second)
+	res, err = high.ReplaceLate(context.Background(), panelID)
+	require.NoError(t, err)
+	require.Empty(t, res.Skip)
+	assert.Equal(t, reviewers[1:], res.Recused)
+	assert.ElementsMatch(t, []string{first, second}, res.Replacements)
+}
+
 // TestFR_RV_1_VoteDeadline_RecusedNeverOnLaterPanel_Integration: a reviewer recused at the deadline is excluded from
 // the claim's later panels. Made deterministic: a threshold no other user reaches, the recused reviewer and two new
 // users above it; the next C1 finds only the two (it would find three without the exclusion) and opens nothing.
@@ -332,7 +372,9 @@ func TestFR_RV_1_VoteDeadline_TwelveScannersPoolOfTwo_Integration(t *testing.T) 
 
 // TestFR_RV_1_VoteDeadline_Scan_Integration: the worker's scan finds a due panel (and one opened before migration
 // 0011, due_at NULL, by created_at + vote_hours) and replaces its late reviewers; just before the deadline it leaves
-// the panel alone. The clock runs 30 days in the past so panels of tests running at the same time are never due.
+// the panel alone. The clock runs 30 days in the past so panels of tests running at the same time are never due. The
+// scan also replaces late reviewers on open panels that earlier runs left behind with older deadlines (finished
+// tests' data); the assertions read only this test's two panels.
 func TestFR_RV_1_VoteDeadline_Scan_Integration(t *testing.T) {
 	h := newHarness(t, 0)
 	h.clk.Set(time.Now().UTC().Add(-30 * 24 * time.Hour).Truncate(time.Millisecond))

@@ -49,7 +49,7 @@ Contract: `docs/state-machines.md` §3 (C1, C2, C3) and §2.1 (R1); open questio
   replacements by the C1 draw (same eligibility; excluded: the claim's interested parties, everyone who recused on
   the claim, the panel's members), insert their tasks, `due_at = now + review.vote_hours`, `version + 1`. Lock order
   panel → claim, as in `Vote`. **All or nothing**: with fewer eligible replacements than late reviewers nothing is
-  written, the late reviewers keep their tasks (and may still vote), and the next scan tries again; a partial
+  written, the late reviewers keep their tasks (and may still vote), and the next scan tries again (open question CI-B-019); a partial
   replacement would need a deadline per task, and there is one `due_at` per panel. No event (CI-B-017 (4)); no cache to
   drop (the claim page does not show the panel). A vote and the scan on one panel are serialised by the panel lock:
   one wins, the other sees the result (closed panel, or 409 for a recused task). A recused reviewer is never drawn
@@ -88,7 +88,8 @@ creator of a folded claim 200, 400, 401, 12 concurrent reads on 2 connections; t
 guest (`cmd/api`). Voting deadline (`deadline_integration_test.go`, `TestFR_RV_1_VoteDeadline_*`, fake clock): `due_at`
 set at C1 and listed; 1 ms before the deadline nothing changes, 1 ms after two late reviewers are recused at once and
 replaced by eligible non-members, new deadline, no event, recused 409 and unlisted, replacements close the panel; no
-candidate → nothing written, the late reviewer may still vote, the next attempt replaces; a recused reviewer is
+candidate → nothing written, the late reviewer may still vote, the next attempt replaces; two late and one
+candidate → nothing written, a second candidate → both replaced (all or nothing, CI-B-019); a recused reviewer is
 excluded from the next panel (deterministic threshold); a vote racing the scan on 2 connections → exactly one wins
 (6 rounds); 12 concurrent scanners on 2 connections → replaced once; the scan (one with `due_at` NULL) before and
 after the deadline; the worker registers `review-deadline-scan` (`cmd/worker`).
