@@ -1133,9 +1133,7 @@
       "spec": "PRD 3.4 FR-BT-10",
       "related_exceptions": [],
       "test_pattern": {
-        "go": "TestFR_BT_10",
-        "python": "test_fr_bt_10",
-        "ts": "describe('FR-BT-10'"
+        "go": "TestFR_BT_10"
       },
       "passes": true,
       "evidence": {
