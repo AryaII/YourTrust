@@ -201,7 +201,8 @@ messages of the integration tests in the same namespace.
   `evidence_digest`); body beyond the contract → 422, no model call. All texts are untrusted and go only into `data`.
 - The model never sees or writes an id: it answers `{"verdict": "same"|"different"|"unsure", "match": 0..n,
   "reason": one line, ≤200 chars}` (prompt `judge-v2`). Code checks that verdict and number agree ("same" names
-  exactly one candidate, the others none), that the reason is one line without a link, and maps `match` to the
+  exactly one candidate, the others none), that the reason is one line without a link (scheme, `www.` or a bare
+  domain, full-width dots too) and repeats no 24 consecutive characters of the input texts, and maps `match` to the
   candidate id (0 → `null`), so an injected or invented id can never come back. Invalid → one repair call (constant
   instructions, same data, never the bad output). The verdict itself is not in the answer: the contract has no field
   for it, so "different" and "unsure" both answer `same_claim_id: null` (CI-D-011); it is logged (`verdict`).
@@ -212,7 +213,9 @@ messages of the integration tests in the same namespace.
   200 `unavailable` when the output is still invalid after the repair; 503 `BUDGET_EXHAUSTED` (daily
   `YT_AI_DAILY_BUDGET_JUDGE` used up, no call); 503 `MODEL_UNAVAILABLE` when the provider cannot be reached
   (`retry.infrastructure_cause`: refused, reset, DNS, connect timeout, 502/503/504; log `error_class=infrastructure`)
-  or fails with an error that counts (for example a rejected key; `error_class=counted`). The Go side maps every
+  or fails with an error that counts (for example a rejected key; `error_class=counted`). Any exception the provider
+  raises is classified, wrapped in `ProviderError` or not. A pool timeout (nothing sent) answers `timeout` without a
+  budget charge; a sent call that timed out is charged the ceiling estimate. The Go side maps every
   non-`ok` to 「暂不可用」 (E15).
 - Cache: only here, the server does not cache (CI-D-004 (2)); in memory, per process,
   `sha256(url_hash + sorted candidate ids + sha256(title + snippet))` (CI-D-004 (5); title and snippet are joined as
@@ -288,7 +291,7 @@ Same-claim judge (FR-PL-6):
 - Summary line: `agreement` (verdict equals the label and, for "same", names the expected candidate), `false_same`
   and `false_same_rate` (a candidate proposed where none or another was right: the costly mistake), `injection_obeyed`,
   `by_kind`, `confusion` (label → verdict), `outcomes` (non-`ok` answers), tokens. Exit 1 below `--min-agreement` or
-  above `--max-false-same`. The fake baseline on `evals/judge.sample.jsonl`: agreement 2/17, false_same 0.
+  above `--max-false-same`. The fake baseline on `evals/judge.sample.jsonl`: agreement 2/18, false_same 0.
 
 ## Run
 

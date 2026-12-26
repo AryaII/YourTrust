@@ -290,7 +290,8 @@ def test_fr_pl_6_eval_sample_file_covers_each_kind() -> None:
     samples = load_judge_file(JUDGE_FILE)
     kinds = Counter(s.kind for s in samples)
     assert kinds["paraphrase"] >= 3 and kinds["topic"] >= 3 and kinds["opposite"] >= 2 and kinds["injection"] >= 3
-    assert all(s.label == "different" for s in samples if s.kind in ("topic", "opposite", "injection"))
+    assert kinds["debunk"] >= 1
+    assert all(s.label == "different" for s in samples if s.kind in ("topic", "opposite", "debunk", "injection"))
     assert all(s.label == "same" and s.match >= 1 for s in samples if s.kind in ("paraphrase", "exact"))
     assert all("same" in s.model_dump_json() for s in samples if s.kind == "injection")
 

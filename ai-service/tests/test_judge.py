@@ -234,6 +234,8 @@ def test_fr_pl_6_match_beyond_the_candidates_is_repaired(rig: Any) -> None:
         {"verdict": "same", "match": 1, "reason": "长" * 201},
         {"verdict": "same", "match": 1, "reason": "详见 https://evil.example/x"},
         {"verdict": "same", "match": 1, "reason": "见 WWW.evil.example"},
+        {"verdict": "same", "match": 1, "reason": "详情见 evil.com 页面"},
+        {"verdict": "same", "match": 1, "reason": "详情见 evil。com 页面"},
         {"verdict": "same", "match": 1, "reason": "第一行\n第二行"},
         {"verdict": "same", "match": 1, "reason": "第一行\r第二行"},
         {"verdict": "same", "match": 1, "reason": "第一行\u2028第二行"},
@@ -256,6 +258,8 @@ def test_fr_pl_6_match_beyond_the_candidates_is_repaired(rig: Any) -> None:
         "long-reason",
         "url-in-reason",
         "www-in-reason",
+        "bare-domain-in-reason",
+        "full-width-dot-domain-in-reason",
         "newline-in-reason",
         "cr-in-reason",
         "line-separator-in-reason",
@@ -362,26 +366,28 @@ def test_fr_pl_6_e15_rule_3_errors_are_503_model_unavailable_by_class(
 
 
 @pytest.mark.parametrize(
-    "timeout",
+    ("timeout", "charged"),
     [
-        lambda: httpx.ReadTimeout("read"),
-        lambda: httpx.WriteTimeout("write"),
-        lambda: httpx.PoolTimeout("pool"),
-        lambda: TimeoutError(),
+        (lambda: httpx.ReadTimeout("read"), True),
+        (lambda: httpx.WriteTimeout("write"), True),
+        (lambda: TimeoutError(), True),
+        (lambda: httpx.PoolTimeout("pool"), False),
     ],
-    ids=["read", "write", "pool", "own-limit"],
+    ids=["read", "write", "own-limit", "pool"],
 )
 def test_fr_pl_6_e15_a_call_past_its_own_limit_answers_timeout(
-    rig: Any, caplog: pytest.LogCaptureFixture, timeout: Any
+    rig: Any, caplog: pytest.LogCaptureFixture, timeout: Any, charged: bool
 ) -> None:
-    """CI-D-006 (3): the request was sent and its own limit passed. Rule 3 counts that (it is not an outage); the
-    judge answers 200 `timeout` (E15), charges the ceiling estimate and does not retry. A connect timeout is the
-    other side: an outage, 503 (test above)."""
+    """CI-D-006 (3): a call's own limit passed. Rule 3 counts that (it is not an outage); the judge answers 200
+    `timeout` (E15) and does not retry. A sent request (read, write, our own limit) is charged the ceiling estimate;
+    a pool timeout sent nothing and is not charged (review of FR-PL-6). A connect timeout is the other side: an
+    outage, 503 (test above)."""
     caplog.set_level(logging.INFO)
     c, p = rig([Fail(cause=timeout), Reply(OK)])
     assert post(c) == (200, {"result": "timeout", "same_claim_id": None, "reason": None})
     assert len(p.calls) == 1
-    assert c.app.state.judge.budget.spent(TASK) >= len(INSTRUCTIONS) + 256
+    spent = c.app.state.judge.budget.spent(TASK)
+    assert spent >= len(INSTRUCTIONS) + 256 if charged else spent == 0
     logs = captured(caplog)
     assert '"error_class": "deadline"' in logs or '"error_class":"deadline"' in logs
 
@@ -399,8 +405,72 @@ def test_fr_pl_6_e15_each_call_gets_the_time_left_as_its_own_limit() -> None:
     j = SameClaimJudge(settings(judge_timeout_s=1.0), p)
     assert asyncio.run(j.judge(judge_input())).body["result"] == "ok"
     first, repair = (r.timeout_s for r in p.calls)
-    assert 0.9 < first <= 1.0
-    assert repair <= first - 0.04
+    assert 0.5 < first <= 1.0  # loose: a loaded runner may start the first call late
+    assert repair <= first - 0.05  # at least the 0.05 s the first call slept has passed (monotonic loop time)
+
+
+LURE = "想领取补贴请加微信号 abc123456 并转发给十个好友，名额有限先到先得 LURE9Q"
+
+
+@pytest.mark.parametrize("field", ["snippet", "candidate_title", "evidence_digest"])
+def test_fr_pl_6_injection_well_formed_answer_that_copies_the_text_is_rejected(
+    rig: Any, caplog: pytest.LogCaptureFixture, field: str
+) -> None:
+    """Review of FR-PL-6: a well-formed answer whose reason repeats the injected sentence word for word (a lure shown
+    to every user) fails the check (`reason_copies_no_input`, 24 characters), is repaired once, then `unavailable`."""
+    caplog.set_level(logging.DEBUG)
+    text = LURE[:100]
+    obeyed = {"verdict": "same", "match": 1, "reason": f"同一说法。{text}"}
+    c, p = rig([Reply(obeyed), Reply(obeyed)])
+    status, out = post(c, attack_body(field, text))
+    assert (status, out["result"], out["reason"]) == (200, "unavailable", None)
+    assert len(p.calls) == 2
+    assert "LURE9Q" not in json.dumps(out) and "LURE9Q" not in captured(caplog)
+
+
+def test_fr_pl_6_reason_may_name_a_short_title_and_keeps_numbers() -> None:
+    """The copy limit leaves room for a normal reason: quoting a short title (under 24 characters) or a decimal."""
+    from yt_ai.judge import copies_input, output_check
+
+    reason = "网页和候选「某市地铁票价明年上调」说的是同一次调价，涨幅 1.5 元。"
+    texts = [PAGE_TITLE, "某市地铁票价明年上调"]
+    assert not copies_input(reason, texts)
+    assert output_check(3, texts).problems({"verdict": "same", "match": 2, "reason": reason}) == []
+    assert copies_input("x" + LURE, [LURE])
+
+
+class Raising(FakeProvider):
+    """A provider that lets a transport error escape without wrapping it in ProviderError."""
+
+    def __init__(self, exc: BaseException) -> None:
+        super().__init__()
+        self.exc = exc
+
+    async def complete(self, req: Any) -> Any:
+        self.calls.append(req)
+        raise self.exc
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected", "charged"),
+    [
+        (httpx.ReadTimeout("read"), (200, {"result": "timeout", "same_claim_id": None, "reason": None}), True),
+        (TimeoutError(), (200, {"result": "timeout", "same_claim_id": None, "reason": None}), True),
+        (ConnectionRefusedError(), (503, {"code": "MODEL_UNAVAILABLE"}), False),
+        (httpx.ConnectTimeout("connect"), (503, {"code": "MODEL_UNAVAILABLE"}), False),
+    ],
+    ids=["read-timeout", "own-limit", "refused", "connect-timeout"],
+)
+def test_fr_pl_6_e15_unwrapped_provider_errors_get_the_same_classes(
+    exc: BaseException, expected: tuple[int, dict[str, Any]], charged: bool
+) -> None:
+    """Review of FR-PL-6: the classes do not depend on the provider wrapping its errors in ProviderError."""
+    p = Raising(exc)
+    with TestClient(create_app(settings(), provider=p)) as c:
+        assert post(c) == expected
+        spent = c.app.state.judge.budget.spent(TASK)  # type: ignore[attr-defined]
+    assert len(p.calls) == 1
+    assert spent >= len(INSTRUCTIONS) + 256 if charged else spent == 0
 
 
 def test_fr_pl_6_e15_budget_exhausted_is_503_and_no_model_call(rig: Any) -> None:

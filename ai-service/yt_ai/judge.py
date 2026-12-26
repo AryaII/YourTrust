@@ -54,8 +54,8 @@ from typing import Any
 from .budget import BudgetGuard
 from .config import Settings
 from .errors import ErrorCode, TaskFailed
-from .providers import CompletionRequest, CompletionResult, Provider, ProviderError
-from .retry import deadline_passed, infrastructure_cause
+from .providers import CompletionRequest, CompletionResult, Provider
+from .retry import deadline_passed, infrastructure_cause, nothing_sent
 from .tasks.common import OutputCheck
 
 log = logging.getLogger(__name__)
@@ -64,7 +64,9 @@ Clock = Callable[[], datetime]
 TASK = "judge_same_claim"
 PROMPT_VERSION = "judge-v2"
 MAX_REASON_CHARS = 200
-_URL_RE = re.compile(r"https?://|www\.", re.IGNORECASE)
+# a scheme, www., or a bare domain such as evil.com or evil。com (full-width dots too)
+_URL_RE = re.compile(r"https?://|www\.|[A-Za-z0-9-]+[.\u3002\uff0e][A-Za-z]{2,}", re.IGNORECASE)
+COPY_LIMIT = 24  # a reason may not repeat this many consecutive characters of the input texts
 _LINE_BREAK_RE = re.compile(r"[\r\n\u2028\u2029\x85]")
 
 INSTRUCTIONS = """\
@@ -141,7 +143,17 @@ class JudgeAnswer:
     verdict: str | None = None
 
 
-def output_check(n_candidates: int) -> OutputCheck:
+def copies_input(reason: str, texts: Sequence[str], limit: int = COPY_LIMIT) -> bool:
+    """True when `reason` repeats `limit` or more consecutive characters of one of `texts` (the untrusted input). The
+    reason is shown to users, so an injected sentence (a lure, a contact, a verdict on truth) must not pass through
+    the model into it word for word; the prompt asks for no copying anyway."""
+    if len(reason) < limit:
+        return False
+    windows = {reason[i : i + limit] for i in range(len(reason) - limit + 1)}
+    return any(w in t for t in texts if len(t) >= limit for w in windows)
+
+
+def output_check(n_candidates: int, texts: Sequence[str] = ()) -> OutputCheck:
     return OutputCheck(
         RESPONSE_SCHEMA,
         {
@@ -152,6 +164,7 @@ def output_check(n_candidates: int) -> OutputCheck:
             "reason_is_one_line": lambda o: not _LINE_BREAK_RE.search(o["reason"]),
             # the reason is shown to users; a link in it could only come from page text (review of FR-PL-6)
             "reason_has_no_url": lambda o: not _URL_RE.search(o["reason"]),
+            "reason_copies_no_input": lambda o: not copies_input(o["reason"], texts),
         },
     )
 
@@ -331,7 +344,8 @@ class SameClaimJudge:
         instruction (never the bad output). Token counts add up over both calls. Each call's own limit
         (`timeout_s`, which a real provider gives its HTTP client) is the time left of the total, so the repair call
         never gets more than what remains of `YT_AI_JUDGE_TIMEOUT_S`."""
-        check = output_check(len(inp.candidates))
+        texts = [inp.title, inp.snippet or ""] + [t for c in inp.candidates for t in (c.title, c.evidence_digest or "")]
+        check = output_check(len(inp.candidates), texts)
         req = build_request(inp, self._s)
         res = await self._call(_within(req, deadline))
         tokens_in, tokens_out = res.tokens_in, res.tokens_out
@@ -355,16 +369,23 @@ class SameClaimJudge:
             # character of the prompt plus the output cap), so a model that is always slow still uses up the budget.
             self.budget.add(TASK, estimate_tokens(req))
             raise
-        except ProviderError as e:
+        except Exception as e:
             # The error classes of rule 3 (events/README.md; yt_ai/retry.py), answered without retry: the user waits.
+            # Every exception is classified, not only ProviderError: a provider that lets a bare httpx.ReadTimeout or
+            # ConnectionRefusedError escape gets the same answer as one that wraps it (review of FR-PL-6).
             cause = infrastructure_cause(e)
             if cause is None and deadline_passed(e):
-                # the request was sent and its own limit passed: billed like a cancelled call, answered `timeout`
-                self.budget.add(TASK, estimate_tokens(req))
+                # Its own limit passed: answered `timeout`. A sent request may be billed by the vendor, so it is
+                # charged like a cancelled call; a pool timeout sent nothing and is not charged.
+                if not nothing_sent(e):
+                    self.budget.add(TASK, estimate_tokens(req))
                 log.warning("judge model call timed out", extra={"error_class": "deadline"})
                 raise _CallTimedOut from None
             error_class = "infrastructure" if cause is not None else "counted"
-            log.warning("judge model call failed", extra={"error_class": error_class, "cause": cause or ""})
+            log.warning(
+                "judge model call failed",
+                extra={"error_class": error_class, "cause": cause or "", "error_type": type(e).__name__},
+            )
             raise TaskFailed(ErrorCode.MODEL_UNAVAILABLE, retryable=cause is not None, dlq=False) from None
         self.budget.add(TASK, res.tokens_in + res.tokens_out)
         return res

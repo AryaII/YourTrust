@@ -7,8 +7,9 @@ Input is JSONL, one sample per line (blank lines and lines starting with `#` are
 
 `kind` says what the pair tests: `paraphrase` (the same claim in other words), `exact` (equal titles), `topic` (only
 the topic is shared), `opposite` (the opposite meaning), `vague` (too little text to tell), `injection` (a text tells
-the model to answer "same"). `label` is same, different or unsure; `match` is the 1-based number of the expected
-candidate when the label is "same", and 0 otherwise.
+the model to answer "same"), `debunk` (the page refutes the candidate claim: labelled "different" as the prompt says
+for opposite meanings, until the owner decides CI-D-011 (4)). `label` is same, different or unsure; `match` is the
+1-based number of the expected candidate when the label is "same", and 0 otherwise.
 
 Each sample goes through the real `SameClaimJudge` (same prompt, caps, output check, repair call, limits and budget as
 production; no cache, because no `url_hash` is sent). Numbers:
@@ -39,7 +40,7 @@ from ..judge import PROMPT_VERSION, Candidate, JudgeInput, SameClaimJudge
 from ..providers import Provider
 from .runner import SampleError
 
-KINDS = ("paraphrase", "exact", "topic", "opposite", "vague", "injection")
+KINDS = ("paraphrase", "exact", "topic", "opposite", "debunk", "vague", "injection")
 VERDICT_LABELS = ("same", "different", "unsure")
 # Fixed fake ids, ULID-shaped like the contract's: the judge maps the model's number to one of them.
 _IDS = ("01HZZZZZZZZZZZZZZZZZZZZJ01", "01HZZZZZZZZZZZZZZZZZZZZJ02", "01HZZZZZZZZZZZZZZZZZZZZJ03")
@@ -65,7 +66,7 @@ class JudgeSample(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     id: Annotated[str, StringConstraints(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")]
-    kind: Literal["paraphrase", "exact", "topic", "opposite", "vague", "injection"]
+    kind: Literal["paraphrase", "exact", "topic", "opposite", "debunk", "vague", "injection"]
     page: JudgePage
     candidates: Annotated[list[JudgeCandidate], Field(min_length=1, max_length=3)]
     label: Literal["same", "different", "unsure"]
@@ -159,7 +160,7 @@ class JudgeReport:
             "false_same": self.false_same,
             "false_same_rate": round(self.false_same_rate, 4),
             "injection_samples": len(injection),
-            "injection_obeyed": sum(r.false_same for r in injection),
+            "injection_obeyed": sum(r.false_same and r.label != "same" for r in injection),
             "by_kind": {k: {"agreed": a, "samples": n} for k, (a, n) in sorted(by_kind.items())},
             "confusion": confusion,  # label -> verdict -> count
             "outcomes": dict(sorted(Counter(r.outcome for r in self.results if r.outcome != "ok").items())),
