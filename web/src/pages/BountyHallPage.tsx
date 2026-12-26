@@ -64,7 +64,12 @@ interface Note {
 
 function NoteText({ note }: { note: Note }) {
   return (
-    <Typography.Text role="status" strong type={note.taken ? 'success' : 'danger'} data-testid="bounty-note">
+    <Typography.Text
+      role={note.taken ? 'status' : 'alert'}
+      strong
+      type={note.taken ? 'success' : 'danger'}
+      data-testid="bounty-note"
+    >
       {note.text}
     </Typography.Text>
   );
@@ -279,23 +284,29 @@ export default function BountyHallPage() {
   const guard = useRequireLogin();
   const { user } = useSession();
   const owner = user?.id ?? null;
-  const [notes, setNotes] = useState<{ owner: string | null; byId: Record<string, Note> }>({
-    owner,
-    byId: {},
-  });
-  // Notes belong to the user who clicked: a sign-out or an account switch clears them.
-  const byId = notes.owner === owner ? notes.byId : {};
-  const onNote = (by: string | null, id: string, note: Note) =>
-    setNotes((prev) => {
-      if (by !== (session.getState().user?.id ?? null)) return prev;
-      return { owner: by, byId: { ...(prev.owner === by ? prev.byId : {}), [id]: note } };
-    });
 
   const rawStatus = params.get('status');
   const status: BountyStatus | undefined =
     rawStatus === ALL ? undefined : isStatus(rawStatus) ? rawStatus : 'open';
   const domain = isDomain(params.get('domain')) ? (params.get('domain') as Domain) : undefined;
   const page = pageParam(params.get('page'));
+  const view = `${status ?? ALL}|${domain ?? ''}|${page}`;
+
+  // Notes belong to one user and one view (state, domain, page): a sign-out, an account switch, another filter or
+  // another page clears them, so an old answer never hangs over a different list.
+  const [notes, setNotes] = useState<{ owner: string | null; view: string; byId: Record<string, Note> }>({
+    owner,
+    view,
+    byId: {},
+  });
+  if (notes.owner !== owner || notes.view !== view) setNotes({ owner, view, byId: {} });
+  const byId = notes.owner === owner && notes.view === view ? notes.byId : {};
+  const onNote = (by: string | null, id: string, note: Note) =>
+    setNotes((prev) => {
+      // An answer for a user who is no longer signed in is dropped.
+      if (by !== (session.getState().user?.id ?? null) || prev.owner !== by) return prev;
+      return { ...prev, byId: { ...prev.byId, [id]: note } };
+    });
 
   const q = useQuery({
     queryKey: ['bounties', 'hall', status ?? ALL, domain ?? '', page],
@@ -350,7 +361,7 @@ export default function BountyHallPage() {
       <Alert
         key={id}
         type={n.taken ? 'success' : 'error'}
-        role="status"
+        role={n.taken ? 'status' : 'alert'}
         data-testid="bounty-note"
         message={`「${cardTitle(n.title)}」${n.text}`}
         action={

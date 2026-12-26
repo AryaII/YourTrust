@@ -355,7 +355,34 @@ describe('FR-BT-3 take a bounty from 悬赏广场', { timeout: 20_000 }, () => {
     await waitFor(() => expect(screen.getByTestId('location').textContent).toBe(`/bounties/${B1.id}`));
   });
 
-  it('E51 the server refuses for reputation: how many points are missing, under the row', async () => {
+  it('E51 three unfinished bounties already: the server message under the row; the button stays', async () => {
+    signedIn({
+      [LIST]: () => json(200, page([B1])),
+      [TAKE]: () => apiError(409, 'TAKER_LIMIT_REACHED', '你已有 3 单未结束，请先完成'),
+    });
+    renderApp('/bounties');
+    await screen.findByTestId('user-entry');
+    const [row] = await rows();
+    await take(row!);
+    const note = await within(row!).findByTestId('bounty-note');
+    expect(note).toHaveTextContent('你已有 3 单未结束，请先完成');
+    expect(note).toHaveAttribute('role', 'alert');
+    expect(within(row!).getByRole('button', { name: name('接单') })).toBeInTheDocument();
+  });
+
+  it('E60 the server refuses a person on a UTrust AI bounty: its message under the row', async () => {
+    signedIn({
+      [LIST]: () => json(200, page([B1])),
+      [TAKE]: () => apiError(403, 'AI_ONLY_BOUNTY', '该悬赏只有 UTrust AI 能接'),
+    });
+    renderApp('/bounties');
+    await screen.findByTestId('user-entry');
+    const [row] = await rows();
+    await take(row!);
+    expect(await within(row!).findByTestId('bounty-note')).toHaveTextContent('该悬赏只有 UTrust AI 能接');
+  });
+
+  it('E50 the server refuses for reputation: how many points are missing, under the row', async () => {
     signedIn({
       [LIST]: () => json(200, page([B1])),
       [TAKE]: () =>
@@ -400,6 +427,8 @@ describe('FR-BT-3 take a bounty from 悬赏广场', { timeout: 20_000 }, () => {
     await screen.findByText('暂无悬赏');
     const note = screen.getByTestId('bounty-note');
     expect(note).toHaveTextContent('「悬赏说法第 1 条」悬赏已被接走');
+    // A refusal is announced at once.
+    expect(note).toHaveAttribute('role', 'alert');
     expect(within(note).queryByRole('button', { name: '去提交证据' })).toBeNull();
     expect(screen.getByText('暂无悬赏')).toBeInTheDocument();
   });
@@ -445,5 +474,52 @@ describe('FR-BT-3 take a bounty from 悬赏广场', { timeout: 20_000 }, () => {
     expect(screen.queryByTestId('bounty-note')).toBeNull();
     expect(screen.queryByText(TAKEN_TEXT)).toBeNull();
     expect(screen.queryByRole('button', { name: '去提交证据' })).toBeNull();
+    // Signing in again as the same user does not bring the old notes back.
+    act(() => session.signIn(tokenPair(3)));
+    await screen.findByTestId('user-entry');
+    expect(screen.queryByTestId('bounty-note')).toBeNull();
+  });
+
+  it('an answer that arrives after an account switch is dropped; the first user’s notes are gone', async () => {
+    const hold = deferred<Response>();
+    const other = { ...USER, id: '01HZ8K3M5Q7R9T1V3X5Z7B9D3G', nickname: '小红' };
+    signedIn({
+      [LIST]: () => json(200, page([B1, bounty(2, { mode: 'ai' })])),
+      [TAKE]: () => hold.promise,
+    });
+    renderApp('/bounties');
+    await screen.findByTestId('user-entry');
+    const [row, ai] = (await rows()) as [HTMLElement, HTMLElement];
+    fireEvent.click(within(ai).getByRole('button', { name: 'AI 自动处理' }));
+    await take(row);
+    act(() => session.signIn(tokenPair(3, other)));
+    await waitFor(() => expect(screen.queryByTestId('bounty-note')).toBeNull());
+    hold.resolve(json(200, { bounty_id: B1.id, status: 'in_progress', version: 2 }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByTestId('bounty-note')).toBeNull();
+    expect(screen.queryByRole('button', { name: '去提交证据' })).toBeNull();
+  });
+
+  it('an answer above the list belongs to its view: another filter or page clears it', async () => {
+    signedIn({
+      [LIST]: [
+        () => json(200, page([B1, bounty(2)], 1, true)),
+        () => json(200, page([bounty(2)], 1, true)),
+        () => json(200, page([bounty(3)], 2, false)),
+      ],
+      [TAKE]: () => json(200, { bounty_id: B1.id, status: 'in_progress', version: 2 }),
+    });
+    renderApp('/bounties');
+    await screen.findByTestId('user-entry');
+    const [row] = await rows();
+    await take(row!);
+    await waitFor(() => expect(screen.getByTestId('bounty-note')).toHaveTextContent(TAKEN_TEXT));
+    fireEvent.click(screen.getByRole('button', { name: /下\s*一\s*页/ }));
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/bounties?page=2'));
+    await screen.findByText('悬赏说法第 3 条');
+    expect(screen.queryByTestId('bounty-note')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /上\s*一\s*页/ }));
+    await screen.findByText('悬赏说法第 2 条');
+    expect(screen.queryByTestId('bounty-note')).toBeNull();
   });
 });

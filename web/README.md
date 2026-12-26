@@ -179,8 +179,9 @@ so the value stays as typed and the field rule refuses it.
   confirm, then `takeBounty` through `useBountyAction`, so the server's refusal E49 to E51, E59, E60 is shown under
   the row; a guest gets the prompt, trigger `other`, CI-C-011 (6)), 「AI 自动处理」 (open, UTrust AI: says a person
   cannot take it, no request), else 「查看详情」; after a take 「去提交证据」. A row that leaves the list when it is
-  read again (taken under 「待接单」, E49) keeps its answer above the list. Answers after a sign-out or an account
-  switch are dropped, and the notes of the old user cleared. Side column: 我的核实信誉 (`UserMe.reputation` of the
+  read again (taken under 「待接单」, E49) keeps its answer above the list. Answers belong to one user and one view:
+  another filter or page, a sign-out or an account switch clears them, and an answer that arrives after a sign-out
+  or an account switch is dropped. Refusals are `role="alert"`, a take `role="status"`. Side column: 我的核实信誉 (`UserMe.reputation` of the
   session, domains with a score, highest first; a guest sees none, FR-AC-8), 接单规则, 「发起悬赏」. No bounty at
   all → 「暂无悬赏」 and 「发起悬赏」; none under a filter → 「没有符合条件的悬赏。换一个状态或领域试试。」 Not built
   (CI-C-011): the 核实方式 filter, the sort switch, the poster's service rating.
