@@ -648,6 +648,19 @@ const (
 	ListBountiesParamsStatusRejected          ListBountiesParamsStatus = "rejected"
 )
 
+// Defines values for ListBountiesParamsMode.
+const (
+	Ai    ListBountiesParamsMode = "ai"
+	Human ListBountiesParamsMode = "human"
+)
+
+// Defines values for ListBountiesParamsSort.
+const (
+	DeadlineAsc ListBountiesParamsSort = "deadline_asc"
+	Newest      ListBountiesParamsSort = "newest"
+	RewardDesc  ListBountiesParamsSort = "reward_desc"
+)
+
 // Defines values for SearchClaimsParamsVerdictFilter.
 const (
 	SearchClaimsParamsVerdictFilterFinal       SearchClaimsParamsVerdictFilter = "final"
@@ -2450,14 +2463,26 @@ type VoteArbitrationParams struct {
 
 // ListBountiesParams defines parameters for ListBounties.
 type ListBountiesParams struct {
-	Status   *ListBountiesParamsStatus `form:"status,omitempty" json:"status,omitempty"`
-	Domain   *Domain                   `form:"domain,omitempty" json:"domain,omitempty"`
-	Page     *Page                     `form:"page,omitempty" json:"page,omitempty"`
-	PageSize *PageSize                 `form:"page_size,omitempty" json:"page_size,omitempty"`
+	Status *ListBountiesParamsStatus `form:"status,omitempty" json:"status,omitempty"`
+	Domain *Domain                   `form:"domain,omitempty" json:"domain,omitempty"`
+
+	// Mode Optional (CI-C-011 (1)): only bounties of this mode (真人核实 / UTrust AI). Absent = both.
+	Mode *ListBountiesParamsMode `form:"mode,omitempty" json:"mode,omitempty"`
+
+	// Sort Optional (CI-C-011 (2)). newest = created_at descending, then id descending (the default). reward_desc = reward descending, then newest. deadline_asc = deadline ascending, then id ascending (the nearest deadline first; meant for status=open).
+	Sort     *ListBountiesParamsSort `form:"sort,omitempty" json:"sort,omitempty"`
+	Page     *Page                   `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *PageSize               `form:"page_size,omitempty" json:"page_size,omitempty"`
 }
 
 // ListBountiesParamsStatus defines parameters for ListBounties.
 type ListBountiesParamsStatus string
+
+// ListBountiesParamsMode defines parameters for ListBounties.
+type ListBountiesParamsMode string
+
+// ListBountiesParamsSort defines parameters for ListBounties.
+type ListBountiesParamsSort string
 
 // CreateBountyParams defines parameters for CreateBounty.
 type CreateBountyParams struct {

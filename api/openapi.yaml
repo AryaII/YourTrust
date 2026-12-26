@@ -1207,7 +1207,7 @@ paths:
       tags:
       - bounties
       summary: 悬赏广场（悬赏大厅）
-      description: 'Guests may read this list (FR-AC-8). Card fields only; details need login. Ordered by created_at descending, then id descending. Without the status parameter every status is returned (CI-C-004 (2)(5)).'
+      description: 'Guests may read this list (FR-AC-8). Card fields only; details need login. Without the status parameter every status is returned (CI-C-004 (2)(5)). The order is set by sort; total and the pages are those of the filtered list (CI-C-011).'
       security:
       - {}
       - bearerAuth: []
@@ -1230,6 +1230,24 @@ paths:
         in: query
         schema:
           $ref: '#/components/schemas/Domain'
+      - name: mode
+        in: query
+        schema:
+          type: string
+          enum:
+          - human
+          - ai
+        description: 'Optional (CI-C-011 (1)): only bounties of this mode (真人核实 / UTrust AI). Absent = both.'
+      - name: sort
+        in: query
+        schema:
+          type: string
+          enum:
+          - newest
+          - reward_desc
+          - deadline_asc
+          default: newest
+        description: 'Optional (CI-C-011 (2)). newest = created_at descending, then id descending (the default). reward_desc = reward descending, then newest. deadline_asc = deadline ascending, then id ascending (the nearest deadline first; meant for status=open).'
       - $ref: '#/components/parameters/Page'
       - $ref: '#/components/parameters/PageSize'
       responses:
