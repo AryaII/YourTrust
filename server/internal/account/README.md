@@ -1,9 +1,10 @@
-# internal/account — register, login, tokens, profile, settings (agent B)
+# internal/account — register, login, tokens, profile, settings, reputation (agent B)
 
 Contracts: PRD 3.7 / 13.3 (FR-AC-1, E37–E41), PRD 3.1 FR-PL-4 / 13.1 (settings), `docs/conventions.md` §7,
 `api/openapi.yaml` tags `auth`, `account` and `settings`, the token contract in `docs/phase1-a2-brief.md` (update of
-2026-12-20). Tables owned here: `users`, `user_domain_reputation`, `certifications` (read only so far),
-`user_settings`. Queries: `queries/account.sql` → `accountdb` (sqlc); the settings queries are hand-written pgx in
+2026-12-20), `docs/state-machines.md` §8 (reputation). Tables owned here: `users`, `user_domain_reputation`,
+`reputation_events`, `certifications` (read only so far), `user_settings`. Queries: `queries/account.sql` and
+`queries/reputation.sql` → `accountdb` (sqlc); the settings queries are hand-written pgx in
 `settings.go` (no sqlc in the sandbox; they move to `queries/account.sql` later).
 
 Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module only **issues** and **revokes** tokens.
@@ -73,13 +74,43 @@ Then duplicates are removed (the first keeps its
   lock, so concurrent updates of different fields all survive (`TestFR_PL_4_SettingsConcurrentPartialUpdates_Integration`,
   pool of 2, 12 requests). A body with no field is a read and writes nothing. `updated_at` is set by the table's
   `touch_updated_at` trigger. No cache: the extension reads the settings once per panel session.
+- **Reputation** (`reputation.go`, the API in `api.go`; FR-RV-6, FR-RV-7, `docs/state-machines.md` §8): per
+  `(user, domain)`, never below 0, changed only by the fixed steps in `config_params` `reputation.delta.<reason>`
+  (`LoadSteps` reads all twelve before the transaction). `ApplyReputation(ctx, tx, steps, now, changes)` runs on the
+  caller's transaction (the verdict, the closed panel, the consumer's `processed_events` row): it creates and locks the
+  `(user, domain)` rows in ascending order (no deadlock between callers), appends one `reputation_events` row per change
+  and sets the score. The event records the change **that was applied**: a step that would go below 0 is cut (−3 at
+  score 1 is stored as −1, at 0 as 0, CI-B-016 (5)), so `score = Σ delta` always holds and the floor is 0. A change is
+  identified by `(user, domain, reason, ref_type, ref_id, verdict_seq)` (`uq_reputation_events_dedupe`): applying it
+  again writes nothing and returns `Applied=false` with the current score, so a redelivered event or a resumed
+  recompute counts once; a new `verdict_seq` (§3 C6) is a new event, and old events are never edited (the table is
+  append-only by trigger). An unknown reason, domain or id is an error and nothing is written; only the twelve §8 reasons pass, even when a
+  caller builds its own `Steps`, and no step may exceed ±`MaxReputationStep` (1000). No endpoint writes
+  reputation: nothing buys, transfers or exchanges it (`TestFR_RV_6_*` walks the API and the sources).
+- **`bounty_accepted`** (`bounty_reputation.go`): `BountyAcceptedHandler` gives the taker +5 when
+  `bounty.status_changed` goes to `completed` with `reason` `accepted`, `auto_accepted` (B10) or `arbitrated` (B14),
+  not `mediated` or `forced`; the `processed_events` row and the change commit together. **Not registered in the worker
+  yet**: there is no consumer group in `events/topics.yaml` and no way to read the taker (CI-B-016 (1)(2)).
+- **`make seed-reviewers [DOMAIN=technology]`** (`cmd/worker/seed_reviewers.go`, development only, refused unless
+  `YT_ENV` is `dev` or `ci`): 6 users `rv_<domain>_<n>` / `seed.reviewer<n>.<domain>@yourtrust.test` with both
+  switches on, reputation 85 in the domain (reason `dev_seed` through `ApplyDevSeedReputation`, which is not in
+  `api.go` and refuses production; `ApplyReputation` refuses that reason, CI-B-016 (6)) and 5 votes on closed panels
+  of one folded seed claim, inserted as fixtures without event or outbox rows; prints their logins. Repeatable: same users, new passwords, only what is
+  missing is added.
 
 ## Not here yet
 
+- The `reputation-bounty` consumer in the worker (CI-B-016). Certification (P2) must not call `ApplyReputation`.
 - Refresh-token reuse detection (revoke the whole family when a rotated token comes back).
 - Telemetry `user_registered` (`channel`): `channel` is validated but has no path to `telemetry.events` yet (CI-043 (6)).
 
 ## Tests
+
+`make test-fr FR=FR-RV-6` and `FR=FR-RV-7`: `reputation_test.go` (steps from config, floor, lock order, refused
+changes, the handler's filter, the walk over the API and the sources) and `reputation_integration_test.go` (seeded
+steps, per-domain score = Σ events, append-only, replay, 12 concurrent requests on a pool of 2 with one winner and no
+deadlock, the handler run twice); `cmd/worker/seed_reviewers*_test.go` (eligible users, repeatable, refused in
+production).
 
 `make test-fr FR=FR-PL-4` — settings: `settings_test.go` (normalisation, partial-update parsing) and
 `settings_integration_test.go` (defaults, partial update, invalid body, auth and ban, concurrency on a pool of 2).
