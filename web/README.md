@@ -259,6 +259,11 @@ reasons, the reject reason and the timeline. All user and AI text is plain text.
   decided at payout and not computed here). The contract wins over the prototype (no separate 「已退回」 state, a
   reopen after the third failed precheck, the state names of `bountyLabels.ts`); what the prototype shows and the
   contract lacks is not built (CI-D-007). Tests: `src/pages/bountyDetailPrototype.test.tsx`.
+- The poster's and the taker's views (FR-BT-10): the page offers only what `allowed_actions` lists, so each side
+  sees its own actions and never the other's. `src/pages/bountyRoleViews.test.tsx` (`describe('FR-BT-10 …')`) renders
+  every state × role (9 × 3) with what the GET sends today (`AllowedActions` narrowed by `viewerActions`), plus cases
+  the server narrowed (after the deadline, after `due_at`, an excluded taker), checks the exact set of controls, the banner, and
+  that a third user gets no party data; a guest gets the login prompt and no control at all.
 - 「接单条件：<领域>信誉 N，门槛 M，满足 / 不满足」 (CI-D-007 (4)) under the header, before taking: a signed-in reader
   who is neither poster nor taker, an `open` `mode=human` bounty, `min_reputation` above 0. N is the reader's score
   in the claim's domain from the session's `UserMe.reputation` (read at sign-in, no extra request; a missing domain
@@ -298,6 +303,8 @@ reasons, the reject reason and the timeline. All user and AI text is plain text.
 and the tab row in the prototype's order. The own page (signed-in user = `:userId`) has all seven tabs; another
 user's page and a guest see only 「公开主页」, and `?tab=` is ignored there. Tab and page live in the address
 (`?tab=created|records|favs|notice|mine|shop`, `?page=`). Helpers in `src/lib/profileLabels.ts`.
+The own page also has 「设置」 right of the name (a real link to `/settings`: a plain click stays in the app, a
+ctrl- or middle-click is left to the browser); of the prototype's header links only this one is built (CI-D-010).
 
 - 公开主页 (`getUserProfile`): 分领域核实信誉, one bar per domain with a score above 0, highest first; the counts
   `claims_count`, `evidences_count`. A 404 is the 404 page.

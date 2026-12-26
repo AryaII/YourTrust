@@ -1,7 +1,7 @@
-import type { ReactNode } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
 import { Button, Col, Row, Space, Spin, Typography, theme } from 'antd';
 import { useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useHref, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { asUiError, unwrap } from '../api/query';
 import type { components } from '../api/schema';
@@ -277,13 +277,44 @@ function AccountTab() {
   );
 }
 
+/** The existing settings route that 「设置」 opens. */
+const SETTINGS_PATH = '/settings';
+
+/**
+ * 「设置」 in the header, right of the name, as the prototype draws it (an outlined link at button height). A real
+ * link (`<a href>`), so it can be opened in a new tab; a plain click stays inside the app. Own page only.
+ */
+function SettingsLink() {
+  const navigate = useNavigate();
+  const href = useHref(SETTINGS_PATH);
+  const { token } = theme.useToken();
+  const onClick = (e: MouseEvent<HTMLElement>) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    navigate(SETTINGS_PATH);
+  };
+  return (
+    <Button
+      size="large"
+      href={href}
+      onClick={onClick}
+      autoInsertSpace={false}
+      data-testid="profile-settings"
+      style={{ fontWeight: token.fontWeightStrong }}
+    >
+      设置
+    </Button>
+  );
+}
+
 /**
  * Route `/users/:userId`, 个人主页 (FR-AC-7; guests may read it, FR-AC-8), laid out as the prototype
  * `docs/prototype/Profile.dc.html` (CI-O-004). The header (nickname, certifications) and the tab row; the tab and
  * the page of a list live in the address (`?tab=`, `?page=`). Another user's page, and every page for a guest,
  * shows only 「公开主页」. Built: 公开主页 (reputation per domain, counts), 我发起的悬赏, 我的悬赏接单, 我的账户. Every
  * other tab or section shows 「即将开放」; what each needs from the contract is in CI-D-010. A user who does not
- * exist: the 404 page.
+ * exist: the 404 page. Of the prototype's header links only 「设置」 is built, on the own page (CI-D-010); 认证申请,
+ * 仲裁 and 联系审核团队 come with their features.
  */
 export default function UserProfilePage() {
   const { userId = '' } = useParams();
@@ -353,13 +384,19 @@ export default function UserProfilePage() {
 
   return (
     <Space direction="vertical" size={22} style={{ width: '100%' }}>
-      <div>
-        <Typography.Title level={1} style={{ margin: 0, fontSize: 28 }}>
-          {p.nickname}
-        </Typography.Title>
-        <Typography.Text type="secondary" data-testid="profile-certifications">
-          {`认证：${p.certifications.length ? p.certifications.join(' · ') : '暂无'}`}
-        </Typography.Text>
+      <div
+        style={{ display: 'flex', alignItems: 'center', gap: token.marginSM }}
+        data-testid="profile-header"
+      >
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <Typography.Title level={1} style={{ margin: 0, fontSize: 28 }}>
+            {p.nickname}
+          </Typography.Title>
+          <Typography.Text type="secondary" data-testid="profile-certifications">
+            {`认证：${p.certifications.length ? p.certifications.join(' · ') : '暂无'}`}
+          </Typography.Text>
+        </div>
+        {own && <SettingsLink />}
       </div>
       <div style={{ display: 'flex', gap: token.marginXS, flexWrap: 'wrap' }} data-testid="profile-tabs">
         {tabs.map((t) => (

@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { components } from '../api/schema';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
@@ -152,6 +152,68 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
     renderApp(`/users/${OTHER_ID}`);
     expect(await screen.findByText('页面不存在')).toBeInTheDocument();
     expect(screen.queryByTestId('profile-tabs')).toBeNull();
+  });
+
+  it('own page: 「设置」 sits in the header right of the name, before the tabs, a link to /settings', async () => {
+    signedIn();
+    renderApp(OWN_PATH);
+    const h1 = await header();
+    const link = await screen.findByRole('link', { name: '设置' });
+    expect(link).toHaveAttribute('href', '/settings');
+    expect(screen.getByTestId('profile-header')).toContainElement(link);
+    expect(follows(h1, link)).toBe(true);
+    expect(follows(link, screen.getByTestId('profile-tabs'))).toBe(true);
+    // Only 设置 of the prototype's header links is built (CI-D-010).
+    for (const name of ['认证申请', '仲裁', '联系审核团队']) expect(screen.queryByText(name)).toBeNull();
+  });
+
+  it('own page: a click on 「设置」 opens the settings page inside the app', async () => {
+    signedIn();
+    renderApp(OWN_PATH);
+    await header();
+    fireEvent.click(await screen.findByRole('link', { name: '设置' }), { button: 0 });
+    await waitFor(() => expect(location()).toBe('/settings'));
+  });
+
+  it('own page: a ctrl-click on 「设置」 is left to the browser (new tab), the app does not move', async () => {
+    signedIn();
+    renderApp(OWN_PATH);
+    await header();
+    const link = await screen.findByRole('link', { name: '设置' });
+    // Record whether the app prevented the default, then stop jsdom's own navigation (it is not implemented and
+    // would log into a later test).
+    let preventedByApp: boolean | null = null;
+    const probe = (e: Event) => {
+      preventedByApp = e.defaultPrevented;
+      e.preventDefault();
+    };
+    window.addEventListener('click', probe);
+    try {
+      fireEvent.click(link, { button: 0, ctrlKey: true });
+    } finally {
+      window.removeEventListener('click', probe);
+    }
+    expect(preventedByApp).toBe(false);
+    expect(location()).toBe(OWN_PATH);
+  });
+
+  it("another user's page and a guest have no 「设置」", async () => {
+    signedIn();
+    renderApp(`/users/${OTHER_ID}`);
+    await header('林同学');
+    expect(screen.queryByRole('link', { name: '设置' })).toBeNull();
+    expect(screen.queryByTestId('profile-settings')).toBeNull();
+    cleanup();
+
+    resetAll();
+    mockFetch({
+      'POST /api/v1/events': () => json(202, { accepted: 1 }),
+      [PROFILE]: () => json(200, profile()),
+    });
+    renderApp(OWN_PATH);
+    await header();
+    expect(screen.queryByRole('link', { name: '设置' })).toBeNull();
+    expect(screen.queryByTestId('profile-settings')).toBeNull();
   });
 
   it('another failure is an error with 重试, not the 404 page', async () => {
