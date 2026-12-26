@@ -32,6 +32,8 @@ type Deps struct {
 	Uploads Uploader
 	// Tips gives Evidence.tips_total (ledger.TipTotals through cmd/api); nil = NoTips (every total 0).
 	Tips Tips
+	// Reviews opens a review panel after new evidence (C1, module review through cmd/api); nil = NoReviews.
+	Reviews ReviewEntry
 }
 
 // NewService builds the claim service from deps.
@@ -44,6 +46,7 @@ func NewService(d Deps) *Service {
 		Materials: materials(d.Materials),
 		Uploads:   d.Uploads,
 		Tips:      tips(d.Tips),
+		Reviews:   reviews(d.Reviews),
 		Redis:     d.Redis,
 		NS:        d.NS,
 	}
@@ -54,6 +57,13 @@ func tips(t Tips) Tips {
 		return NoTips{}
 	}
 	return t
+}
+
+func reviews(r ReviewEntry) ReviewEntry {
+	if r == nil {
+		return NoReviews{}
+	}
+	return r
 }
 
 func materials(m MaterialVerifier) MaterialVerifier {

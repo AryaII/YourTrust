@@ -1,0 +1,57 @@
+# internal/review — review panels and reviewer votes (agent B, FR-RV-1, FR-RV-2)
+
+Tables: `review_panels`, `review_votes` (this module); it changes `claims.verdict_state` only through `claim.Verdicts`
+(`claim/api.go`) and reads reviewer eligibility through `account.EligibleReviewers` (`account/api.go`).
+Contract: `docs/state-machines.md` §3 (C1, C2, C3) and §2.1 (R1); open questions in `docs/contract-issues.md` CI-B-017.
+
+## Endpoints
+
+| operationId | route | gate | notes |
+|---|---|---|---|
+| `listAssignedReviews` | `GET /api/v1/reviews/assigned?status=open\|closed` | Required | open: tasks waiting for my vote (oldest first); closed: panels I voted on that closed in the last 7 days. Only `my_decision`; never another reviewer's vote or reason. `dissent_until` and `can_request_arbitration` only for the dissenter. `arbitration_id` is null until a1's interface exists (CI-B-017 (5)). |
+| `voteReview` | `POST /api/v1/reviews/{review_id}/vote` | Active, `Idempotency-Key` | `review_id` = `ReviewTask.id` (a `review_votes` row). Not your task 403; AI account 403; unknown 404; voted already or panel closed 409 `ILLEGAL_STATE_TRANSITION`; replay → the first answer. |
+
+## How it works
+
+- **C1 (open a panel).** `Service.Open(claimID)` in one transaction: lock the claim (`claim.Verdicts.Lock`, `FOR NO KEY
+  UPDATE`), check the entry condition (no_verdict, not folded, ≥ `review.min_evidence` active evidence; for the scan
+  also evidence created after the newest panel's `created_at`, both app-clock times; `updated_at` is a DB-trigger
+  clock and is not used), exclude interested parties (`Conflicts`: creator, every evidence author, earlier
+  recusals), read eligible reviewers (human, normal, switch on, reputation ≥ `review.min_reputation` in the domain),
+  draw 3, move the claim to `in_review`, insert the panel and 3 tasks, write `claim.status_changed` and
+  `review.panel_opened`. Not meeting the condition is a skip, not an error.
+- **When C1 runs.** Right after the `createEvidence` commit (`claim.ReviewEntry`, wired in `cmd/api`), never inside the
+  evidence transaction: that transaction holds the claim's `FOR SHARE` lock and two of them upgrading to update the claim
+  deadlock (40P01). That attempt skips the "newer than the last panel" check (a just-committed item may carry an older
+  timestamp). The worker job `review-entry-scan` (`cmd/worker/review_entry_job.go`, every minute, 100 claims, newest
+  evidence first, a keyset cursor `(latest, id)` carried between runs so always-skipped claims cannot starve others)
+  catches a missed attempt and claims that had fewer than 3 eligible reviewers. Concurrent
+  attempts on one claim are serialised by the claim lock; one panel opens (`uq_review_panels_open` backs it up).
+- **Weighted draw.** `Draw`: weight `1/(1+open tasks)` (PRD 「待办越少权重越高」), Efraimidis–Spirakis (`u^(1+p)`, the 3
+  largest keys win), result in id order so rows and events do not reveal the draw order. The random source is
+  injectable (`Deps.Rand`) for tests.
+- **Votes (C2, C3, R1).** `Service.Vote` locks the panel row first (`FOR UPDATE OF p`), so the 3 votes of a panel are
+  serialised and the third closes it exactly once. A task is voted once (`status = assigned` in `WHERE`); the reason is
+  stored signed (10–500 characters, trimmed). `Decide`: two identical non-`insufficient` decisions → C2 (`provisional`,
+  `verdict`, `due_at = now + review.provisional_observation_hours`), else C3 (`no_verdict`). R1: exactly 2 of one pole
+  and 1 of the other → `dissent_reviewer_id`, `dissent_decision`, `dissent_until = now +
+  arbitration.dissent_window_hours`, also in `review.panel_closed`. Lock order panel → claim; C1 takes only the claim.
+- **Hidden votes.** No answer of this module contains another reviewer's decision or reason; `review.vote_cast` carries
+  only who voted. Public reasons need a contract operation (CI-B-017 (2)).
+- **Caches.** After a commit that changed `verdict_state`, the claim page cache is dropped (`claim.PageCache.Forget`);
+  ES follows `claim.status_changed` and the `version` bump. Hot list and search read `verdict_state` from PostgreSQL.
+- Parameters are read before any transaction (AGENTS.md §8); `review.panel_size` must be 3 (event contract).
+
+## Not built (CI-B-017)
+
+Voting deadline and replacement of a reviewer, a recusal operation, public reasons (FR-RV-2 stays `passes: false`),
+`arbitration_id` and the full R2 check (a1's interface).
+
+## Tests
+
+`go test ./internal/review/` (unit: `Decide`, `Draw`, `Conflicts`, `ParseVote`) and
+`go test -tags integration ./internal/review/ ./cmd/api/ -run 'TestFR_RV_1|TestFR_RV_2'` (real PostgreSQL): entry
+condition, eligibility and exclusions, too few reviewers, 12 concurrent C1 on 2 connections → one panel, C2, C3 and
+no reopen without new evidence, R1 both directions, 12 concurrent votes on 2 connections → closes once, negative
+paths (401, 403, 403 ACCOUNT_BANNED, 404, 400, 409, replay), votes hidden until cast, signed reason, the entry scan,
+and the production wiring (second evidence → panel → 3 votes → getClaim shows provisional).

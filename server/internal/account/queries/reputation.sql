@@ -25,3 +25,14 @@ WHERE user_id = @user_id AND domain = @domain::text;
 -- A consumer's processed_events row, on the transaction of its effect; 0 rows = the event was handled before.
 INSERT INTO processed_events (consumer_group, event_id, processed_at) VALUES (@consumer_group, @event_id, @now)
 ON CONFLICT DO NOTHING;
+
+-- name: EligibleReviewers :many
+-- Review panel candidates (FR-RV-1, docs/state-machines.md §3 C1): human accounts in good standing with the reviewer
+-- switch on and a reputation of at least @min_score in @domain, minus @exclude (the claim's interested parties and
+-- earlier recusals). Ascending id, so the result does not depend on the plan.
+SELECT u.id
+FROM users u
+JOIN user_domain_reputation r ON r.user_id = u.id AND r.domain = @domain::text
+WHERE u.kind = 'human' AND u.status = 'normal' AND u.is_reviewer AND r.score >= @min_score::integer
+  AND NOT (u.id = ANY(@exclude::bpchar[]))
+ORDER BY u.id;

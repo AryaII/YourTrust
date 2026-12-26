@@ -144,3 +144,21 @@ var ErrUnknownReputationReason = errors.New("unknown reputation reason")
 func ApplyReputation(ctx context.Context, tx pgx.Tx, steps Steps, now time.Time, changes []ReputationChange) ([]AppliedReputation, error) {
 	return applyReputation(ctx, accountdb.New(tx), steps, now, changes)
 }
+
+// EligibleReviewers returns, in ascending id order, the users who may sit on a review panel of a claim in domain
+// (FR-RV-1, docs/state-machines.md §3 C1): human accounts whose status is normal (not banned, restricted or muted),
+// with the reviewer switch on (users.is_reviewer, switchReviewer) and a reputation of at least minScore in domain
+// (config_params review.min_reputation). Ids in exclude are left out (the claim's interested parties and earlier
+// recusals, chosen by the caller). It runs on the caller's transaction (no second pool connection, AGENTS.md §8).
+func EligibleReviewers(ctx context.Context, tx pgx.Tx, domain string, minScore int32, exclude []string) ([]string, error) {
+	if exclude == nil {
+		exclude = []string{}
+	}
+	ids, err := accountdb.New(tx).EligibleReviewers(ctx, accountdb.EligibleReviewersParams{
+		Domain: domain, MinScore: minScore, Exclude: exclude,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("eligible reviewers in %s: %w", domain, err)
+	}
+	return ids, nil
+}

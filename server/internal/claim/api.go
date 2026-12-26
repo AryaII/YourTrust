@@ -16,6 +16,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/claim/claimdb"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
+	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
 )
 
 // UserDirectory gives the public nickname of a user (module account owns the users table). It runs on the caller's
@@ -165,3 +166,185 @@ func (Directory) Claim(ctx context.Context, tx pgx.Tx, id string) (Info, error) 
 	}
 	return Info{ID: row.ID, CreatorID: row.CreatorID, Domain: row.Domain, Folded: row.Status == "folded"}, nil
 }
+
+// ── Verdict state (docs/state-machines.md §3), for module review (FR-RV-1) ──
+//
+// Module review owns review_panels and review_votes; this module owns claims and evidences. Review changes a claim's
+// verdict state only through Verdicts, on its own transaction, after Verdicts.Lock: the claim row is locked FOR NO KEY
+// UPDATE first, so the state read and the update cannot be split by another transition.
+
+// Verdict states of claims.verdict_state (docs/state-machines.md §3).
+const (
+	VerdictNone        = "no_verdict"
+	VerdictInReview    = "in_review"
+	VerdictProvisional = "provisional"
+	VerdictFinal       = "final"
+)
+
+// ErrVerdictConflict is returned by Verdicts.Transition when the claim is no longer in the state (or version) the
+// caller read: an illegal or lost transition (409 ILLEGAL_STATE_TRANSITION, docs/state-machines.md §0 rule 1). Nothing
+// was written.
+var ErrVerdictConflict = errors.New("claim verdict state changed")
+
+// ReviewClaim is what module review needs to know about a claim, read under the claim lock.
+type ReviewClaim struct {
+	ID           string
+	CreatorID    string
+	Domain       string // yt_domain code
+	Folded       bool
+	VerdictState string
+	Verdict      *string // supported | refuted; nil without a verdict
+	VerdictSeq   int32
+	Version      int32
+	// ActiveEvidence is the number of active evidence items; LatestEvidenceAt the creation time of the newest one
+	// (the zero time when there is none).
+	ActiveEvidence   int64
+	LatestEvidenceAt time.Time
+	// EvidenceAuthors are the authors of every evidence item, folded or not (an interest in the claim, CI-B-017).
+	EvidenceAuthors []string
+}
+
+// VerdictChange is one transition of §3 on a claim locked by Verdicts.Lock.
+type VerdictChange struct {
+	ClaimID    string
+	From, To   string     // verdict_state codes
+	Verdict    *string    // the new claims.verdict (nil clears it)
+	DueAt      *time.Time // the new claims.due_at (nil clears it): now + observation hours on C2
+	Version    int32      // claims.version as read by Lock
+	VerdictSeq int32      // claims.verdict_seq, unchanged by C1–C3; carried in claim.status_changed
+	Now        time.Time
+}
+
+// Verdicts reads and changes claims.verdict_state on the caller's transaction (no second pool connection, AGENTS.md
+// §8).
+type Verdicts struct {
+	Out outbox.Writer // claim.status_changed
+}
+
+// Lock reads claimID with its evidence facts and locks the claim row FOR NO KEY UPDATE until tx ends. Unknown id →
+// ErrNotFound. Call it in a transaction that does not hold Directory.Claim's FOR SHARE lock on the same claim.
+func (Verdicts) Lock(ctx context.Context, tx pgx.Tx, claimID string) (ReviewClaim, error) {
+	db := claimdb.New(tx)
+	row, err := db.LockClaimForReview(ctx, claimID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ReviewClaim{}, ErrNotFound
+	}
+	if err != nil {
+		return ReviewClaim{}, fmt.Errorf("lock claim %s: %w", claimID, err)
+	}
+	ev, err := db.ClaimActiveEvidence(ctx, claimID)
+	if err != nil {
+		return ReviewClaim{}, fmt.Errorf("claim %s active evidence: %w", claimID, err)
+	}
+	authors, err := db.ClaimEvidenceAuthors(ctx, claimID)
+	if err != nil {
+		return ReviewClaim{}, fmt.Errorf("claim %s evidence authors: %w", claimID, err)
+	}
+	latest := ev.Latest
+	if ev.N == 0 {
+		latest = time.Time{}
+	}
+	return ReviewClaim{
+		ID: row.ID, CreatorID: row.CreatorID, Domain: row.Domain, Folded: row.Status == "folded",
+		VerdictState: row.VerdictState, Verdict: row.Verdict, VerdictSeq: row.VerdictSeq, Version: row.Version,
+		ActiveEvidence: ev.N, LatestEvidenceAt: latest, EvidenceAuthors: authors,
+	}, nil
+}
+
+// claimStatusChanged is the payload of claim.status_changed (events/schemas/domain-events.v1.json).
+type claimStatusChanged struct {
+	ClaimID    string  `json:"claim_id"`
+	FromStatus string  `json:"from_status"`
+	ToStatus   string  `json:"to_status"`
+	Verdict    *string `json:"verdict"`
+	VerdictSeq int32   `json:"verdict_seq"`
+}
+
+// Transition applies ch in tx: the claims row (state and version in WHERE, version + 1) and the claim.status_changed
+// outbox row, in the caller's transaction (§0 rule 2). 0 rows → ErrVerdictConflict and nothing is written. The caller
+// drops the cached claim page (PageCache.Forget) after the commit.
+func (v Verdicts) Transition(ctx context.Context, tx pgx.Tx, ch VerdictChange) error {
+	n, err := claimdb.New(tx).UpdateVerdictState(ctx, claimdb.UpdateVerdictStateParams{
+		ToState: ch.To, Verdict: ch.Verdict, DueAt: ch.DueAt, Now: ch.Now, ID: ch.ClaimID, FromState: ch.From,
+		Version: ch.Version,
+	})
+	if err != nil {
+		return fmt.Errorf("claim %s %s -> %s: %w", ch.ClaimID, ch.From, ch.To, err)
+	}
+	if n == 0 {
+		return ErrVerdictConflict
+	}
+	if _, err := v.Out.Write(ctx, tx, outbox.Event{
+		Topic: TopicClaim, EventType: "claim.status_changed", Version: 1, AggregateType: "claim", AggregateID: ch.ClaimID,
+		PartitionKey: ch.ClaimID,
+		Payload: claimStatusChanged{
+			ClaimID: ch.ClaimID, FromStatus: ch.From, ToStatus: ch.To, Verdict: ch.Verdict, VerdictSeq: ch.VerdictSeq,
+		},
+	}); err != nil {
+		return fmt.Errorf("outbox claim.status_changed: %w", err)
+	}
+	return nil
+}
+
+// EntryCursor is the position of the review entry scan: the (newest evidence time, claim id) of the last claim it
+// checked. The zero value starts from the newest.
+type EntryCursor struct {
+	Latest time.Time
+	ID     string
+}
+
+// ReviewEntryCandidates lists up to limit normal claims without a verdict that have at least minEvidence active
+// evidence items, newest evidence first, after cursor: the claims the review entry scan (C1) checks. It returns the
+// cursor for the next call, which is the zero cursor (start again) when fewer than limit claims were left. q is the
+// pool or a transaction.
+func ReviewEntryCandidates(ctx context.Context, q claimdb.DBTX, minEvidence int64, limit int32, cursor EntryCursor) ([]string, EntryCursor, error) {
+	p := claimdb.ReviewEntryCandidatesParams{MinEvidence: minEvidence, Lim: limit}
+	if cursor.ID != "" {
+		p.AfterLatest, p.AfterID = &cursor.Latest, &cursor.ID
+	}
+	rows, err := claimdb.New(q).ReviewEntryCandidates(ctx, p)
+	if err != nil {
+		return nil, EntryCursor{}, fmt.Errorf("review entry candidates: %w", err)
+	}
+	ids := make([]string, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, r.ID)
+	}
+	next := EntryCursor{}
+	if len(rows) == int(limit) && len(rows) > 0 {
+		last := rows[len(rows)-1]
+		next = EntryCursor{Latest: last.Latest, ID: last.ID}
+	}
+	return ids, next, nil
+}
+
+// ActiveEvidenceCounts returns the number of active evidence items per claim id, for all ids in one query; a claim
+// without any is absent. q is the pool or a transaction.
+func ActiveEvidenceCounts(ctx context.Context, q claimdb.DBTX, claimIDs []string) (map[string]int64, error) {
+	out := make(map[string]int64, len(claimIDs))
+	if len(claimIDs) == 0 {
+		return out, nil
+	}
+	rows, err := claimdb.New(q).ActiveEvidenceCounts(ctx, claimIDs)
+	if err != nil {
+		return nil, fmt.Errorf("active evidence counts: %w", err)
+	}
+	for _, r := range rows {
+		out[r.ClaimID] = r.N
+	}
+	return out, nil
+}
+
+// ReviewEntry opens a review panel when a claim meets the entry condition (C1). Module review implements it;
+// cmd/api passes it as Deps.Reviews. createEvidence calls AfterEvidence after its transaction commits, never inside
+// it: the evidence transaction holds the claim's FOR SHARE lock, and C1 must update the claim row (40P01 otherwise).
+// AfterEvidence never fails the request: a problem is logged and the review entry scan retries.
+type ReviewEntry interface {
+	AfterEvidence(ctx context.Context, claimID string)
+}
+
+// NoReviews is ReviewEntry when no review module is wired (module tests): nothing happens.
+type NoReviews struct{}
+
+// AfterEvidence does nothing.
+func (NoReviews) AfterEvidence(context.Context, string) {}

@@ -290,3 +290,51 @@ UNION
 SELECT e.claim_id, e.author_id
 FROM evidences e
 WHERE e.claim_id = ANY(@claim_ids::bpchar[]) AND e.status = 'active' AND e.created_at >= @since::timestamptz;
+
+
+-- name: LockClaimForReview :one
+-- Verdicts.Lock (api.go): FOR NO KEY UPDATE, because the caller then changes verdict_state (C1, C2, C3). It is taken
+-- in its own transaction, never in one that already holds the FOR SHARE lock of Directory.Claim (40P01).
+SELECT id, creator_id, domain::text AS domain, status, verdict_state, verdict, verdict_seq, version
+FROM claims WHERE id = @id FOR NO KEY UPDATE;
+
+-- name: ClaimEvidenceAuthors :many
+-- The authors of every evidence item of the claim, folded or not: they have an interest in the claim and are never
+-- its reviewers (PRD FR-RV-1, CI-B-017).
+SELECT DISTINCT author_id FROM evidences WHERE claim_id = @claim_id ORDER BY author_id;
+
+-- name: ClaimActiveEvidence :one
+-- The entry condition of C1: the number of active evidence items and the time of the newest one (zero time when none).
+SELECT count(*)::bigint AS n,
+       COALESCE(max(created_at), 'epoch'::timestamptz)::timestamptz AS latest
+FROM evidences WHERE claim_id = @claim_id AND status = 'active';
+
+-- name: UpdateVerdictState :execrows
+-- One transition of docs/state-machines.md §3: the state condition and the version read under the lock are in WHERE
+-- (rule 2); 0 rows = an illegal or lost transition, nothing written. version + 1 tells es-indexer-claims to reindex.
+UPDATE claims
+SET verdict_state = @to_state, verdict = sqlc.narg('verdict'), due_at = sqlc.narg('due_at'),
+    version = version + 1, updated_at = @now
+WHERE id = @id AND verdict_state = @from_state AND version = @version;
+
+-- name: ReviewEntryCandidates :many
+-- The review entry scan (C1): normal claims without a verdict that have at least @min_evidence active evidence items,
+-- the newest evidence first. The review module still checks each under the claim lock (Verdicts.Lock) and skips one
+-- whose evidence is not newer than its last closed panel. Keyset paging on (latest, id) descending: a run continues
+-- after the cursor of the previous one, so claims that are always skipped cannot starve the others.
+SELECT c.id, ev.latest::timestamptz AS latest
+FROM claims c
+JOIN LATERAL (SELECT count(*) AS n, max(e.created_at) AS latest
+              FROM evidences e WHERE e.claim_id = c.id AND e.status = 'active') ev ON true
+WHERE c.status = 'normal' AND c.verdict_state = 'no_verdict' AND ev.n >= @min_evidence::bigint
+  AND (sqlc.narg('after_latest')::timestamptz IS NULL
+       OR (ev.latest, c.id) < (sqlc.narg('after_latest')::timestamptz, sqlc.narg('after_id')::bpchar))
+ORDER BY ev.latest DESC, c.id DESC
+LIMIT @lim;
+
+-- name: ActiveEvidenceCounts :many
+-- ReviewTask.evidence_count of a whole page in one query: active evidence per claim. A claim without any is absent.
+SELECT claim_id, count(*)::bigint AS n
+FROM evidences
+WHERE claim_id = ANY(@claim_ids::bpchar[]) AND status = 'active'
+GROUP BY claim_id;

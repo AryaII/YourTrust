@@ -12,6 +12,44 @@ import (
 	"github.com/google/uuid"
 )
 
+const eligibleReviewers = `-- name: EligibleReviewers :many
+SELECT u.id
+FROM users u
+JOIN user_domain_reputation r ON r.user_id = u.id AND r.domain = $1::text
+WHERE u.kind = 'human' AND u.status = 'normal' AND u.is_reviewer AND r.score >= $2::integer
+  AND NOT (u.id = ANY($3::bpchar[]))
+ORDER BY u.id
+`
+
+type EligibleReviewersParams struct {
+	Domain   string
+	MinScore int32
+	Exclude  []string
+}
+
+// Review panel candidates (FR-RV-1, docs/state-machines.md §3 C1): human accounts in good standing with the reviewer
+// switch on and a reputation of at least @min_score in @domain, minus @exclude (the claim's interested parties and
+// earlier recusals). Ascending id, so the result does not depend on the plan.
+func (q *Queries) EligibleReviewers(ctx context.Context, arg EligibleReviewersParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, eligibleReviewers, arg.Domain, arg.MinScore, arg.Exclude)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const ensureReputationRow = `-- name: EnsureReputationRow :exec
 
 INSERT INTO user_domain_reputation (id, user_id, domain, score, created_at, updated_at)

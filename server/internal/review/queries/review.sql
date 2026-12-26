@@ -1,0 +1,87 @@
+-- Queries of the review module (review_panels, review_votes; docs/state-machines.md §3, FR-RV-1, FR-RV-2).
+-- Generated into internal/review/reviewdb by `make gen`.
+
+-- name: LastPanel :one
+-- The claim's newest panel round and the time its newest panel opened (epoch when none): the entry scan opens a new
+-- panel only for evidence created after that, so a panel that closed without a verdict (C3) is not reopened on the
+-- evidence it was given. created_at, not updated_at: the touch trigger sets updated_at from the database clock, while
+-- evidences.created_at and review_panels.created_at both come from the application clock.
+SELECT COALESCE(max(round), 0)::integer AS round,
+       COALESCE(max(created_at), 'epoch'::timestamptz)::timestamptz AS opened_at
+FROM review_panels WHERE claim_id = @claim_id;
+
+-- name: RecusedOnClaim :many
+-- Reviewers who recused on any panel of the claim: never assigned to it again (PRD FR-RV-1 已回避者).
+SELECT DISTINCT v.reviewer_id
+FROM review_votes v JOIN review_panels p ON p.id = v.panel_id
+WHERE p.claim_id = @claim_id AND v.status = 'recused'
+ORDER BY v.reviewer_id;
+
+-- name: PendingCounts :many
+-- The open review tasks of each candidate (待办): fewer open tasks, more weight in the random draw.
+SELECT v.reviewer_id, count(*)::bigint AS n
+FROM review_votes v JOIN review_panels p ON p.id = v.panel_id
+WHERE v.reviewer_id = ANY(@reviewer_ids::bpchar[]) AND v.status = 'assigned' AND p.status = 'open'
+GROUP BY v.reviewer_id;
+
+-- name: InsertPanel :exec
+INSERT INTO review_panels (id, claim_id, status, round, created_at, updated_at)
+VALUES (@id, @claim_id, 'open', @round, @now, @now);
+
+-- name: InsertAssignment :exec
+INSERT INTO review_votes (id, panel_id, reviewer_id, status, created_at, updated_at)
+VALUES (@id, @panel_id, @reviewer_id, 'assigned', @now, @now);
+
+-- name: LockVotePanel :one
+-- voteReview: the task and its panel, the panel row locked FOR UPDATE, so the votes of one panel are serialised and
+-- the panel closes exactly once. The task columns may be older than the lock; CastVote's state condition decides.
+SELECT v.id, v.panel_id, v.reviewer_id, v.status, p.claim_id, p.status AS panel_status, p.version AS panel_version
+FROM review_votes v JOIN review_panels p ON p.id = v.panel_id
+WHERE v.id = @id
+FOR UPDATE OF p;
+
+-- name: CastVote :execrows
+-- One vote per task, never edited: 0 rows = the task is not open any more (409).
+UPDATE review_votes
+SET status = 'voted', decision = @decision::text, reason = @reason::text, voted_at = @now::timestamptz,
+    updated_at = @now::timestamptz
+WHERE id = @id AND status = 'assigned';
+
+-- name: PanelVotes :many
+SELECT reviewer_id, status, decision FROM review_votes WHERE panel_id = @panel_id ORDER BY reviewer_id;
+
+-- name: ClosePanel :execrows
+-- C2 or C3 with R1: state and version in WHERE (docs/state-machines.md §0 rule 2).
+UPDATE review_panels
+SET status = 'closed', dissent_reviewer_id = sqlc.narg('dissent_reviewer_id'),
+    dissent_decision = sqlc.narg('dissent_decision'), dissent_until = sqlc.narg('dissent_until'),
+    version = version + 1, updated_at = @now
+WHERE id = @id AND status = 'open' AND version = @version;
+
+-- name: ListOpenTasks :many
+-- listAssignedReviews status=open: the panels waiting for my vote, oldest first.
+SELECT v.id, v.panel_id, p.claim_id, p.status AS panel_status, p.due_at, v.decision,
+       p.dissent_reviewer_id, p.dissent_until
+FROM review_votes v JOIN review_panels p ON p.id = v.panel_id
+WHERE v.reviewer_id = @reviewer_id AND v.status = 'assigned' AND p.status = 'open'
+ORDER BY v.created_at, v.id
+LIMIT @lim OFFSET @off;
+
+-- name: CountOpenTasks :one
+SELECT count(*)::bigint
+FROM review_votes v JOIN review_panels p ON p.id = v.panel_id
+WHERE v.reviewer_id = @reviewer_id AND v.status = 'assigned' AND p.status = 'open';
+
+-- name: ListClosedTasks :many
+-- listAssignedReviews status=closed: the panels I voted on that closed at or after @since (now − 7 days), newest first.
+SELECT v.id, v.panel_id, p.claim_id, p.status AS panel_status, p.due_at, v.decision,
+       p.dissent_reviewer_id, p.dissent_until
+FROM review_votes v JOIN review_panels p ON p.id = v.panel_id
+WHERE v.reviewer_id = @reviewer_id AND v.status = 'voted' AND p.status = 'closed' AND p.updated_at >= @since
+ORDER BY p.updated_at DESC, v.id DESC
+LIMIT @lim OFFSET @off;
+
+-- name: CountClosedTasks :one
+SELECT count(*)::bigint
+FROM review_votes v JOIN review_panels p ON p.id = v.panel_id
+WHERE v.reviewer_id = @reviewer_id AND v.status = 'voted' AND p.status = 'closed' AND p.updated_at >= @since;
