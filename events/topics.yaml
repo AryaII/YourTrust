@@ -43,6 +43,8 @@ topics:
         events: [bounty.taken, bounty.status_changed, arbitration.opened, arbitration.status_changed, arbitration.closed]
       - group: telemetry-bridge      # turns bounty.published and state changes into server telemetry events (bounty_published, bounty_status_changed, arbitration_*); owner A (CI-042)
         events: [bounty.published, bounty.status_changed, arbitration.opened, arbitration.closed]
+      - group: reputation-bounty     # P1, docs/state-machines.md §8 bounty_accepted: +5 for the taker; owner B (CI-B-016)
+        events: [bounty.status_changed]
   - name: ledger.events
     partition_key: ref_id          # the business object (bounty id, order id) so postings for one bounty stay ordered
     producers: [server, worker]
