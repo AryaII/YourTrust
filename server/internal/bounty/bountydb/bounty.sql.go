@@ -13,18 +13,31 @@ import (
 const countBounties = `-- name: CountBounties :one
 SELECT count(*) FROM bounties
 WHERE ($1::text IS NULL OR status = $1::text)
-  AND (NOT $2::bool OR claim_id = ANY($3::bpchar[]))
+  AND ($2::text IS NULL OR mode = $2::text)
+  AND ($3::bpchar IS NULL OR poster_id = $3::bpchar)
+  AND ($4::bpchar IS NULL OR taker_id = $4::bpchar)
+  AND (NOT $5::bool OR claim_id = ANY($6::bpchar[]))
 `
 
 type CountBountiesParams struct {
 	Status   *string
+	Mode     *string
+	PosterID *string
+	TakerID  *string
 	ByClaim  bool
 	ClaimIds []string
 }
 
-// Same filters as ListBounties (BountyPage.total).
+// Same filters as the ListBounties* queries (BountyPage.total).
 func (q *Queries) CountBounties(ctx context.Context, arg CountBountiesParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countBounties, arg.Status, arg.ByClaim, arg.ClaimIds)
+	row := q.db.QueryRow(ctx, countBounties,
+		arg.Status,
+		arg.Mode,
+		arg.PosterID,
+		arg.TakerID,
+		arg.ByClaim,
+		arg.ClaimIds,
+	)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -127,6 +140,23 @@ func (q *Queries) GetBounty(ctx context.Context, id string) (Bounty, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
+	return i, err
+}
+
+const getBountyTaker = `-- name: GetBountyTaker :one
+SELECT taker_id, claim_id FROM bounties WHERE id = $1
+`
+
+type GetBountyTakerRow struct {
+	TakerID *string
+	ClaimID string
+}
+
+// TakerOf (bounty/api.go, CI-B-016 (2) option (a)): the taker and the claim of one bounty, without a lock.
+func (q *Queries) GetBountyTaker(ctx context.Context, id string) (GetBountyTakerRow, error) {
+	row := q.db.QueryRow(ctx, getBountyTaker, id)
+	var i GetBountyTakerRow
+	err := row.Scan(&i.TakerID, &i.ClaimID)
 	return i, err
 }
 
@@ -383,23 +413,29 @@ func (q *Queries) ListAcceptanceDue(ctx context.Context, arg ListAcceptanceDuePa
 	return items, nil
 }
 
-const listBounties = `-- name: ListBounties :many
+const listBountiesDeadlineAsc = `-- name: ListBountiesDeadlineAsc :many
 SELECT id, claim_id, poster_id, mode, reward, status, deadline, min_reputation, created_at FROM bounties
 WHERE ($1::text IS NULL OR status = $1::text)
-  AND (NOT $2::bool OR claim_id = ANY($3::bpchar[]))
-ORDER BY created_at DESC, id DESC
-LIMIT $5::int OFFSET $4::int
+  AND ($2::text IS NULL OR mode = $2::text)
+  AND ($3::bpchar IS NULL OR poster_id = $3::bpchar)
+  AND ($4::bpchar IS NULL OR taker_id = $4::bpchar)
+  AND (NOT $5::bool OR claim_id = ANY($6::bpchar[]))
+ORDER BY deadline ASC, id ASC
+LIMIT $8::int OFFSET $7::int
 `
 
-type ListBountiesParams struct {
+type ListBountiesDeadlineAscParams struct {
 	Status   *string
+	Mode     *string
+	PosterID *string
+	TakerID  *string
 	ByClaim  bool
 	ClaimIds []string
 	Off      int32
 	Lim      int32
 }
 
-type ListBountiesRow struct {
+type ListBountiesDeadlineAscRow struct {
 	ID            string
 	ClaimID       string
 	PosterID      string
@@ -411,13 +447,13 @@ type ListBountiesRow struct {
 	CreatedAt     time.Time
 }
 
-// The bounty hall (listBounties, CI-C-004 (2)(5)): newest first, then id descending so that two bounties created in
-// the same instant keep their order across pages. A NULL status means every status. by_claim restricts the list to
-// claim_ids (the domain filter: the claim ids come from the Directory, this module never reads the claims table).
-// Uses idx_bounties_list when a status is given.
-func (q *Queries) ListBounties(ctx context.Context, arg ListBountiesParams) ([]ListBountiesRow, error) {
-	rows, err := q.db.Query(ctx, listBounties,
+// sort=deadline_asc: deadline ascending (the nearest first), then id ascending.
+func (q *Queries) ListBountiesDeadlineAsc(ctx context.Context, arg ListBountiesDeadlineAscParams) ([]ListBountiesDeadlineAscRow, error) {
+	rows, err := q.db.Query(ctx, listBountiesDeadlineAsc,
 		arg.Status,
+		arg.Mode,
+		arg.PosterID,
+		arg.TakerID,
 		arg.ByClaim,
 		arg.ClaimIds,
 		arg.Off,
@@ -427,9 +463,165 @@ func (q *Queries) ListBounties(ctx context.Context, arg ListBountiesParams) ([]L
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListBountiesRow
+	var items []ListBountiesDeadlineAscRow
 	for rows.Next() {
-		var i ListBountiesRow
+		var i ListBountiesDeadlineAscRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ClaimID,
+			&i.PosterID,
+			&i.Mode,
+			&i.Reward,
+			&i.Status,
+			&i.Deadline,
+			&i.MinReputation,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listBountiesNewest = `-- name: ListBountiesNewest :many
+
+SELECT id, claim_id, poster_id, mode, reward, status, deadline, min_reputation, created_at FROM bounties
+WHERE ($1::text IS NULL OR status = $1::text)
+  AND ($2::text IS NULL OR mode = $2::text)
+  AND ($3::bpchar IS NULL OR poster_id = $3::bpchar)
+  AND ($4::bpchar IS NULL OR taker_id = $4::bpchar)
+  AND (NOT $5::bool OR claim_id = ANY($6::bpchar[]))
+ORDER BY created_at DESC, id DESC
+LIMIT $8::int OFFSET $7::int
+`
+
+type ListBountiesNewestParams struct {
+	Status   *string
+	Mode     *string
+	PosterID *string
+	TakerID  *string
+	ByClaim  bool
+	ClaimIds []string
+	Off      int32
+	Lim      int32
+}
+
+type ListBountiesNewestRow struct {
+	ID            string
+	ClaimID       string
+	PosterID      string
+	Mode          string
+	Reward        int64
+	Status        string
+	Deadline      time.Time
+	MinReputation int16
+	CreatedAt     time.Time
+}
+
+// The bounty hall (listBounties). Every filter is optional (NULL = no filter): status; mode (CI-C-011 (1));
+// poster_id or taker_id (mine=posted, mine=taken, CI-O-004); by_claim with claim_ids (the domain filter: the claim ids
+// come from the Directory, this module never reads the claims table). One query per sort order (CI-C-011 (2)), so
+// that each order can walk an index instead of sorting the filtered set; the three share the WHERE clause, and
+// CountBounties counts the same filters. Ids are compared as bpchar, the column type, so the poster and taker indexes
+// stay usable.
+// sort=newest (the default, CI-C-004 (2)): created_at descending, then id descending, so that two bounties created in
+// the same instant keep their order across pages.
+func (q *Queries) ListBountiesNewest(ctx context.Context, arg ListBountiesNewestParams) ([]ListBountiesNewestRow, error) {
+	rows, err := q.db.Query(ctx, listBountiesNewest,
+		arg.Status,
+		arg.Mode,
+		arg.PosterID,
+		arg.TakerID,
+		arg.ByClaim,
+		arg.ClaimIds,
+		arg.Off,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListBountiesNewestRow
+	for rows.Next() {
+		var i ListBountiesNewestRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ClaimID,
+			&i.PosterID,
+			&i.Mode,
+			&i.Reward,
+			&i.Status,
+			&i.Deadline,
+			&i.MinReputation,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listBountiesRewardDesc = `-- name: ListBountiesRewardDesc :many
+SELECT id, claim_id, poster_id, mode, reward, status, deadline, min_reputation, created_at FROM bounties
+WHERE ($1::text IS NULL OR status = $1::text)
+  AND ($2::text IS NULL OR mode = $2::text)
+  AND ($3::bpchar IS NULL OR poster_id = $3::bpchar)
+  AND ($4::bpchar IS NULL OR taker_id = $4::bpchar)
+  AND (NOT $5::bool OR claim_id = ANY($6::bpchar[]))
+ORDER BY reward DESC, created_at DESC, id DESC
+LIMIT $8::int OFFSET $7::int
+`
+
+type ListBountiesRewardDescParams struct {
+	Status   *string
+	Mode     *string
+	PosterID *string
+	TakerID  *string
+	ByClaim  bool
+	ClaimIds []string
+	Off      int32
+	Lim      int32
+}
+
+type ListBountiesRewardDescRow struct {
+	ID            string
+	ClaimID       string
+	PosterID      string
+	Mode          string
+	Reward        int64
+	Status        string
+	Deadline      time.Time
+	MinReputation int16
+	CreatedAt     time.Time
+}
+
+// sort=reward_desc: reward descending, then newest (created_at, id descending).
+func (q *Queries) ListBountiesRewardDesc(ctx context.Context, arg ListBountiesRewardDescParams) ([]ListBountiesRewardDescRow, error) {
+	rows, err := q.db.Query(ctx, listBountiesRewardDesc,
+		arg.Status,
+		arg.Mode,
+		arg.PosterID,
+		arg.TakerID,
+		arg.ByClaim,
+		arg.ClaimIds,
+		arg.Off,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListBountiesRewardDescRow
+	for rows.Next() {
+		var i ListBountiesRewardDescRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.ClaimID,

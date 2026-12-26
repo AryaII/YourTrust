@@ -47,6 +47,42 @@ func ClaimBountyIDs(ctx context.Context, tx pgx.Tx, claimID string, now time.Tim
 	return append(out, rows...), nil
 }
 
+var (
+	// ErrBountyNotFound: TakerOf was given an id that names no bounty (a malformed id included).
+	ErrBountyNotFound = errors.New("bounty not found")
+	// ErrNoTaker: the bounty exists but has no taker (open, cancelled, refunded before a take, or reopened by B8).
+	ErrNoTaker = errors.New("bounty has no taker")
+)
+
+// TakerRef is the taker of a bounty and the claim the bounty is about.
+type TakerRef struct {
+	TakerID string // users.id of the current taker
+	ClaimID string // claims.id; the domain is read from module claim (CI-B-016 (2))
+}
+
+// TakerOf returns the current taker and the claim of bountyID, for the reputation consumer of module B on
+// bounty.status_changed (docs/state-machines.md §8 bounty_accepted; CI-B-016 (2), option (a)). Errors: ErrBountyNotFound
+// when no bounty has that id, ErrNoTaker when it has no taker; test them with errors.Is. A completed bounty keeps its
+// taker for good, so the answer for one is final.
+//
+// Read-only and without a lock, on the caller's transaction tx: it never takes a second pool connection (AGENTS.md §8).
+func TakerOf(ctx context.Context, tx pgx.Tx, bountyID string) (TakerRef, error) {
+	if !ids.ValidULID(bountyID) {
+		return TakerRef{}, ErrBountyNotFound
+	}
+	r, err := bountydb.New(tx).GetBountyTaker(ctx, bountyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return TakerRef{}, ErrBountyNotFound
+	}
+	if err != nil {
+		return TakerRef{}, fmt.Errorf("bounty taker: %w", err)
+	}
+	if r.TakerID == nil {
+		return TakerRef{}, ErrNoTaker
+	}
+	return TakerRef{TakerID: *r.TakerID, ClaimID: r.ClaimID}, nil
+}
+
 // RecordPrecheckTask remembers, on the caller's transaction, that taskID is the ai.precheck_requested task of
 // submissionID, so that an ai.task_failed (which carries only the task_id) finds its submission (B9b, E54). The
 // ai-task-dispatcher calls it in the transaction that writes the task (docs/contract-issues.md CI-A-013 (1)). It

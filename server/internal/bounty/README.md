@@ -265,12 +265,27 @@ other events skipped, the handler end to end with `processed_events`) and in `cm
 ## Bounty hall (FR-BT-1, FR-AC-8) — `GET /api/v1/bounties` (`list.go`)
 
 Guest-callable (`Gates.Optional()`: no `Authorization` header is a guest; a header with a bad token is 401
-`UNAUTHENTICATED`, CI-044). Card fields only (`BountySummary`); guests and logged-in callers see the same cards.
+`UNAUTHENTICATED`, CI-044). Card fields only (`BountySummary`); without `mine`, guests and logged-in callers see the
+same cards.
 
-- Order: `created_at` descending, then `id` descending, so pages are stable when two bounties share a timestamp
-  (CI-C-004 (2), owner decision 2026-12-23).
-- No `status` parameter: every status, terminal ones included (CI-C-004 (5)). `status` and `domain` must be enum
-  values; `page` 1–10000, `page_size` 1–50 (default 20); anything else is 400 `VALIDATION_FAILED`, one field error each.
+- Filters, all optional and combinable; `total` and the pages are those of the filtered list: `status` (none = every
+  status, terminal ones included, CI-C-004 (5)); `domain`; `mode` = `human` | `ai` (CI-C-011 (1)); `mine` = `posted`
+  (the caller is the poster) | `taken` (the caller is the **current** taker: a taker that B8 excluded loses the bounty
+  from its list; B3/B6 keep `taker_id`, so a refunded bounty stays) (CI-O-004).
+- `mine` needs a login: a guest gets 401 `LOGIN_REQUIRED` (conventions §7; the contract text says `UNAUTHORIZED`, which
+  is no error code: CI-A-021 (3)). A malformed value of any parameter is 400 first.
+- `sort` (CI-C-011 (2)): `newest` (default) = `created_at` desc, `id` desc (stable pages when two bounties share a
+  timestamp, CI-C-004 (2)); `reward_desc` = `reward` desc, then newest; `deadline_asc` = `deadline` asc, `id` asc. One
+  sqlc query per order (`ListBountiesNewest`, `…RewardDesc`, `…DeadlineAsc`, same `WHERE`), so each order can use its
+  own index instead of a `CASE` sort key no index matches.
+- Enum values are case-sensitive; `page` 1–10000, `page_size` 1–50 (default 20); anything else is 400
+  `VALIDATION_FAILED`, one field error each.
+- Indexes (EXPLAIN on ~45 000 bounties, 5 222 `open`, CI-A-021): `status=open` + `newest` → `idx_bounties_list`
+  (incremental sort for the `id` tie-break); `+ deadline_asc` → `idx_bounties_scan_deadline` (partial on `open`,
+  `in_progress`); `+ reward_desc` → **no index**: bitmap scan of every `open` row and a top-N sort (CI-A-021 (1));
+  `mine=posted` → `idx_bounties_poster`; `mine=taken` with an active `status` → `idx_bounties_taker_active`, without a
+  status or with an ended one → **sequential scan** or a scan of the whole status (CI-A-021 (2)). The `$n IS NULL OR …`
+  filters are planned per call: PostgreSQL keeps the custom plan, the generic one (seq scan) costs far more.
 - One read-only `REPEATABLE READ` transaction: `total` and `items` come from one snapshot, and the Directory reads
   (claim title and domain, poster nicknames, one query each per page) run on it, never on a second connection.
 - `domain` filter: the claim ids of that domain come from `Directory.DomainClaimIDs` (this module never reads the
@@ -278,7 +293,11 @@ Guest-callable (`Gates.Optional()`: no `Authorization` header is a guest; a head
 
 Tests: `TestFR_BT_1_ListBounties*_Integration` (newest first and every status for a guest and a user, status filter,
 the id tie-break across pages, validation, 401 on a bad token, a domain without claims, 12 lists on a 2-connection
-pool) and `TestFR_BT_1_SQLDirectoryHall_Integration` (the production adapter in a read-only transaction).
+pool; `mode`, each `sort` with its tie-break, every combination of `status` × `mode` × `sort` against the full list
+with `total` and paging, `mine` per value, a user without bounties, other users' bounties never shown, the B8-excluded
+and the refunded taker, a guest with `mine`), `TestFR_BT_1_ParseListQueryModeSortMine`,
+`TestFR_BT_1_ListMineNeedsLogin` (unit) and `TestFR_BT_1_SQLDirectoryHall_Integration` (the production adapter in a
+read-only transaction).
 
 ## Auth
 
@@ -297,6 +316,13 @@ written with the domain clock, not `updated_at` (set by a trigger from the datab
 transaction (never a second pool connection); unknown or malformed ids give `[]`. Tests: `TestCI_B_004_*` (states,
 the 30-day edge, newest first, other claims, empty results, a 1-connection pool) and `TestCI_A_006_*` (every
 in-flight status listed, the id tie-break, the 50 cap after the filter).
+
+`TakerOf(ctx, tx, bountyID) (TakerRef, error)` for B's reputation consumer on `bounty.status_changed`
+(§8 `bounty_accepted`; CI-B-016 (2), option (a), owner decision 2026-12-26): `TakerRef{TakerID, ClaimID}` of the
+bounty's current taker; the domain comes from module claim, composed in `cmd/worker`. Errors to test with `errors.Is`:
+`ErrBountyNotFound` (no such bounty, malformed id included) and `ErrNoTaker` (never taken, or reopened by B8). A
+completed bounty keeps its taker, so the answer for one is final. Read-only, no lock, on the caller's transaction.
+Tests: `TestCI_B_016_*` (a completed bounty, an open one, missing and malformed ids, B8-reopened, a 1-connection pool).
 
 `UserSums(ctx, tx, userIDs)` for the ledger reconciliation (NFR-CONS, CI-A-008 (2)): per user, as poster Σ `fee`
 (consumption), Σ `reward + compensation_hold` of bounties that have not ended (frozen), Σ `reward` of completed bounties

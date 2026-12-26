@@ -161,6 +161,13 @@ func TestFR_BT_1_ListBountiesValidation_Integration(t *testing.T) {
 		{"/api/v1/bounties?page=10001", "page"},
 		{"/api/v1/bounties?page_size=0", "page_size"},
 		{"/api/v1/bounties?page_size=51", "page_size"},
+		{"/api/v1/bounties?mode=robot", "mode"},
+		{"/api/v1/bounties?mode=", "mode"},
+		{"/api/v1/bounties?mode=HUMAN", "mode"},
+		{"/api/v1/bounties?sort=oldest", "sort"},
+		{"/api/v1/bounties?sort=", "sort"},
+		{"/api/v1/bounties?mine=all", "mine"},
+		{"/api/v1/bounties?mine=", "mine"},
 	} {
 		w := h.call(context.Background(), http.MethodGet, tc.query, "", "", nil)
 		require.Equal(t, http.StatusBadRequest, w.Code, tc.query)

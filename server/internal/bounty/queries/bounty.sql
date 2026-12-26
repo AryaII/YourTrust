@@ -129,22 +129,59 @@ WHERE b.claim_id = @claim_id
 ORDER BY b.created_at DESC, b.id DESC
 LIMIT @max_ids::int;
 
--- name: ListBounties :many
--- The bounty hall (listBounties, CI-C-004 (2)(5)): newest first, then id descending so that two bounties created in
--- the same instant keep their order across pages. A NULL status means every status. by_claim restricts the list to
--- claim_ids (the domain filter: the claim ids come from the Directory, this module never reads the claims table).
--- Uses idx_bounties_list when a status is given.
+-- The bounty hall (listBounties). Every filter is optional (NULL = no filter): status; mode (CI-C-011 (1));
+-- poster_id or taker_id (mine=posted, mine=taken, CI-O-004); by_claim with claim_ids (the domain filter: the claim ids
+-- come from the Directory, this module never reads the claims table). One query per sort order (CI-C-011 (2)), so
+-- that each order can walk an index instead of sorting the filtered set; the three share the WHERE clause, and
+-- CountBounties counts the same filters. Ids are compared as bpchar, the column type, so the poster and taker indexes
+-- stay usable.
+
+-- name: ListBountiesNewest :many
+-- sort=newest (the default, CI-C-004 (2)): created_at descending, then id descending, so that two bounties created in
+-- the same instant keep their order across pages.
 SELECT id, claim_id, poster_id, mode, reward, status, deadline, min_reputation, created_at FROM bounties
 WHERE (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
+  AND (sqlc.narg(mode)::text IS NULL OR mode = sqlc.narg(mode)::text)
+  AND (sqlc.narg(poster_id)::bpchar IS NULL OR poster_id = sqlc.narg(poster_id)::bpchar)
+  AND (sqlc.narg(taker_id)::bpchar IS NULL OR taker_id = sqlc.narg(taker_id)::bpchar)
   AND (NOT @by_claim::bool OR claim_id = ANY(@claim_ids::bpchar[]))
 ORDER BY created_at DESC, id DESC
 LIMIT @lim::int OFFSET @off::int;
 
+-- name: ListBountiesRewardDesc :many
+-- sort=reward_desc: reward descending, then newest (created_at, id descending).
+SELECT id, claim_id, poster_id, mode, reward, status, deadline, min_reputation, created_at FROM bounties
+WHERE (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
+  AND (sqlc.narg(mode)::text IS NULL OR mode = sqlc.narg(mode)::text)
+  AND (sqlc.narg(poster_id)::bpchar IS NULL OR poster_id = sqlc.narg(poster_id)::bpchar)
+  AND (sqlc.narg(taker_id)::bpchar IS NULL OR taker_id = sqlc.narg(taker_id)::bpchar)
+  AND (NOT @by_claim::bool OR claim_id = ANY(@claim_ids::bpchar[]))
+ORDER BY reward DESC, created_at DESC, id DESC
+LIMIT @lim::int OFFSET @off::int;
+
+-- name: ListBountiesDeadlineAsc :many
+-- sort=deadline_asc: deadline ascending (the nearest first), then id ascending.
+SELECT id, claim_id, poster_id, mode, reward, status, deadline, min_reputation, created_at FROM bounties
+WHERE (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
+  AND (sqlc.narg(mode)::text IS NULL OR mode = sqlc.narg(mode)::text)
+  AND (sqlc.narg(poster_id)::bpchar IS NULL OR poster_id = sqlc.narg(poster_id)::bpchar)
+  AND (sqlc.narg(taker_id)::bpchar IS NULL OR taker_id = sqlc.narg(taker_id)::bpchar)
+  AND (NOT @by_claim::bool OR claim_id = ANY(@claim_ids::bpchar[]))
+ORDER BY deadline ASC, id ASC
+LIMIT @lim::int OFFSET @off::int;
+
 -- name: CountBounties :one
--- Same filters as ListBounties (BountyPage.total).
+-- Same filters as the ListBounties* queries (BountyPage.total).
 SELECT count(*) FROM bounties
 WHERE (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
+  AND (sqlc.narg(mode)::text IS NULL OR mode = sqlc.narg(mode)::text)
+  AND (sqlc.narg(poster_id)::bpchar IS NULL OR poster_id = sqlc.narg(poster_id)::bpchar)
+  AND (sqlc.narg(taker_id)::bpchar IS NULL OR taker_id = sqlc.narg(taker_id)::bpchar)
   AND (NOT @by_claim::bool OR claim_id = ANY(@claim_ids::bpchar[]));
+
+-- name: GetBountyTaker :one
+-- TakerOf (bounty/api.go, CI-B-016 (2) option (a)): the taker and the claim of one bounty, without a lock.
+SELECT taker_id, claim_id FROM bounties WHERE id = @id;
 
 -- name: GetBounty :one
 -- getBounty: the bounty row without a lock (a read-only transaction).
