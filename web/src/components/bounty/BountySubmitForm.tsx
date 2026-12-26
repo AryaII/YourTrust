@@ -175,6 +175,7 @@ export function BountySubmitForm({
                   >
                     <Input.TextArea
                       autoSize={{ minRows: 2 }}
+                      placeholder="说明这条证据如何满足验收标准"
                       count={{ show: true, max: EVIDENCE_BODY_MAX, strategy: charLength }}
                     />
                   </Form.Item>

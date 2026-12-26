@@ -1,0 +1,10 @@
+# 悬赏详情按原型重排，原型的状态机与契约不同时以契约为准 / Bounty page laid out as the prototype; where its state machine differs, the contract wins
+- agent: d-ai
+- feature: FR-BT-3 至 FR-BT-7 的页面（集成发现 5，页面 PR 1）/ page of FR-BT-3 to FR-BT-7 (integration finding 5, page PR 1)
+- type: trade-off
+- context: 中文：把 `BountyDetailPage` 改成 `Detail.dc.html` / `DetailTaker.dc.html` 的布局（视角横幅、标题区、进度条、当前状态面板、操作记录），行为不变。English: re-laid `BountyDetailPage` as `Detail.dc.html` / `DetailTaker.dc.html` (role banner, header, progress bar, one panel for the current state, 操作记录); behaviour unchanged.
+- problem / decision: 中文：原型的进度条按它自己的演示状态机画（单独的「已退回」、第 2 次退回就重新开放、「已到期」），并按固定路径画已结束的悬赏；契约里退回回到「进行中」，第 3 次才重新开放，结束态只有 已完成 / 已退款 / 已取消。English: the prototype draws its progress bar from its own demo state machine (a separate 「已退回」, reopen after the 2nd send-back, 「已到期」) and a fixed path for ended bounties; in the contract a send-back returns to 进行中, only the 3rd failure reopens, and the end states are 已完成 / 已退款 / 已取消.
+- how found: 中文：逐个状态对照 `docs/state-machines.md` §1 和原型的 `renderVals()`。English: state by state against `docs/state-machines.md` §1 and the prototype's `renderVals()`.
+- fix / choice: 中文：进度条只用契约状态；已结束的悬赏用时间线中进入结束态那一条的 `from_status` 画出真实走过的路径（被取消的悬赏不会显示没走过的步骤）。没有采用原型的固定路径。补偿金的分配不在页面计算（按赔付时参数，conventions §3），只显示冻结额。其余差异记入 CI-D-007。English: the bar uses contract states only; an ended bounty shows the path it really took, from the `from_status` of the timeline item that ended it (a cancelled bounty does not show steps it never reached). The prototype's fixed path was not used. The hold's split is not computed on the page (parameters at payout, conventions §3); only the frozen amount shows. Other differences are CI-D-007.
+- result: 中文：页面原有 38 个测试不改即通过；新增 `bountyDetailPrototype.test.tsx` 14 个测试；`web` 全部测试、lint、typecheck 通过。English: the page's 38 existing tests pass unchanged; 14 new tests in `bountyDetailPrototype.test.tsx`; all `web` tests, lint and typecheck pass.
+- follow-up: 中文：CI-D-007；截图由负责人在合并后运行。English: CI-D-007; the owner runs the screenshots after the merge.

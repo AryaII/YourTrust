@@ -194,6 +194,20 @@ the compensation hold and its state (to the two parties), the submissions with t
 reasons, the reject reason and the timeline. All user and AI text is plain text. Components in
 `src/components/bounty/`, rules in `src/lib/bountyRules.ts`.
 
+- Laid out as the owner's prototype `docs/prototype/Detail.dc.html` (poster) and `DetailTaker.dc.html` (taker):
+  the role banner 「你正在以【发起人】视角查看，只能执行发起人自己的动作」 (poster and taker only), a header (the
+  claim title as the `h1`, 「悬赏 N 积分（已冻结 / 已处理）· 关联说法：…」, 验收标准, 「你是发起人 / 接单人」, then the
+  card facts: domain, mode, poster, taker, deadline, threshold, publish time, the hold), the progress bar (待接单 →
+  进行中 → AI 初审 → 待验收 → 已完成; 验收不通过 and 仲裁中 inserted once reached; an ended bounty shows the path to
+  the state it ended from, read from the timeline, then the end state), one panel for the current state (its
+  name, one sentence for the viewer's side, the submitted evidence, 「发起人不通过的原因：…」, the viewer's actions,
+  or 「现在轮到接单人 / 发起人 / 系统，你暂时没有可执行的动作」 when the server allows nothing and it is not the
+  viewer's turn; 「去仲裁页陈述或查看调解方案」 in arbitration), then 操作记录 from the timeline. The per-state rules
+  are in `src/components/bounty/bountyProgress.ts`; numbers come from the contract only (the hold's split is
+  decided at payout and not computed here). The contract wins over the prototype (no separate 「已退回」 state, a
+  reopen after the third failed precheck, the state names of `bountyLabels.ts`); what the prototype shows and the
+  contract lacks is not built (CI-D-007). Tests: `src/pages/bountyDetailPrototype.test.tsx`.
+
 - `allowed_actions` means "would succeed if called now" (CI-A-012 (2)): the server applies the state, the role,
   the deadline and `due_at`, and leaves out actions without an endpoint, so the page adds no guesses of its own.
 - Only the actions in `allowed_actions` are shown, so each side sees only its own buttons (the server still
