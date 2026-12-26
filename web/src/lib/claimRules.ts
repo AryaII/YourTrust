@@ -99,11 +99,12 @@ export function firstChars(s: string, max: number): string {
 export const TITLE_MIN = 5;
 export const TITLE_MAX = 120;
 
-/** Spec 13.2 说法标题: 5 to 120 characters after trimming. */
+/** Spec 13.2 说法标题: 5 to 120 characters (code points, as the server counts) after trimming. */
 export function titleError(raw: string): string | null {
   const t = raw.trim();
   if (!t) return '请填写说法标题';
-  if (t.length < TITLE_MIN || t.length > TITLE_MAX) return `标题需要 ${TITLE_MIN} 到 ${TITLE_MAX} 个字`;
+  const n = charLength(t);
+  if (n < TITLE_MIN || n > TITLE_MAX) return `标题需要 ${TITLE_MIN} 到 ${TITLE_MAX} 个字`;
   return null;
 }
 

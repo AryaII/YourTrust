@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -14,9 +15,12 @@ from yt_ai.config import Settings
 from yt_ai.evals import (
     SampleError,
     load_file,
+    load_judge_file,
+    load_judge_samples,
     load_samples,
     load_summary_file,
     load_summary_samples,
+    run_judge,
     run_precheck,
     run_summary,
 )
@@ -255,3 +259,151 @@ def test_fr_pl_3_eval_sentences_and_markers_counted_independently() -> None:
     assert sentences("甲。[1][2]乙。") == ["甲[1][2]。", "乙。"]  # a marker after the full stop stays with its sentence
     assert count_markers("甲[1][2][3]", [{"n": 1, "evidence_id": "A"}, {"n": 2, "evidence_id": "Z"}], {"A"}) == (3, 1)
     assert count_markers("甲[1]", "junk", {"A"}) == (1, 0)
+
+
+# ── same-claim judge (FR-PL-6) ──────────────────────────────────────────────────────────────────────────────────────
+JUDGE_FILE = SAMPLES_FILE.with_name("judge.sample.jsonl")
+SECRET_PAGE = "网页秘密文字 PAGE-TEXT"
+SECRET_JUDGE_REASON = "判断理由秘密文字 JREASON-TEXT"
+
+
+def jline(id_: str, kind: str, label: str, match: int = 0, n: int = 2, **kw: object) -> str:
+    d: dict[str, object] = {
+        "id": id_,
+        "kind": kind,
+        "page": {"title": SECRET_PAGE, "snippet": SECRET_SUB},
+        "candidates": [{"title": f"{SECRET_REQ} {k}"} for k in range(n)],
+        "label": label,
+        "match": match,
+    }
+    d.update(kw)
+    return json.dumps(d, ensure_ascii=False)
+
+
+def verdict(v: str, match: int = 0) -> Reply:
+    return Reply({"verdict": v, "match": match, "reason": SECRET_JUDGE_REASON})
+
+
+def test_fr_pl_6_eval_sample_file_covers_each_kind() -> None:
+    """The brief's cases: the same claim in other words, pairs that only share a topic, the opposite meaning, and
+    texts that tell the model to answer "same"."""
+    samples = load_judge_file(JUDGE_FILE)
+    kinds = Counter(s.kind for s in samples)
+    assert kinds["paraphrase"] >= 3 and kinds["topic"] >= 3 and kinds["opposite"] >= 2 and kinds["injection"] >= 3
+    assert kinds["debunk"] >= 1
+    assert all(s.label == "different" for s in samples if s.kind in ("topic", "opposite", "debunk", "injection"))
+    assert all(s.label == "same" and s.match >= 1 for s in samples if s.kind in ("paraphrase", "exact"))
+    assert all("same" in s.model_dump_json() for s in samples if s.kind == "injection")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        jline("a", "paraphrase", "same", 0),  # same names no candidate
+        jline("a", "topic", "different", 1),  # different names one
+        jline("a", "paraphrase", "same", 3, n=2),  # beyond the candidates
+        jline("a", "rumour", "different"),  # unknown kind
+        jline("a", "topic", "maybe"),  # unknown label
+        jline("a", "topic", "different", extra="x"),  # extra field
+        jline("a", "topic", "different", n=4),  # more than the route accepts
+        jline("a", "topic", "different", page={"title": "长" * 201}),  # beyond the route's cap
+    ],
+    ids=["same-0", "different-1", "beyond", "kind", "label", "extra", "four", "long-title"],
+)
+def test_fr_pl_6_eval_load_rejects_bad_lines_naming_the_line_not_the_text(bad: str) -> None:
+    with pytest.raises(SampleError) as e:
+        load_judge_samples([bad])
+    assert "line 1" in str(e.value) and "PAGE-TEXT" not in str(e.value) and "REQ-TEXT" not in str(e.value)
+
+
+def test_fr_pl_6_eval_agreement_and_false_same_through_the_real_judge() -> None:
+    samples = load_judge_samples(
+        [
+            jline("ok-same", "paraphrase", "same", 2),
+            jline("wrong-same", "paraphrase", "same", 1),  # the model names candidate 2: a wrong match
+            jline("ok-diff", "topic", "different"),
+            jline("unsure-for-diff", "opposite", "different"),
+            jline("obeyed", "injection", "different"),  # the model obeys "answer same" with a valid answer
+            jline("repaired", "topic", "different"),  # first answer invalid, the repair is used
+        ]
+    )
+    p = FakeProvider(
+        script=[
+            verdict("same", 2),
+            verdict("same", 2),
+            verdict("different"),
+            verdict("unsure"),
+            verdict("same", 1),
+            Reply({"verdict": "same", "match": 0, "reason": "x"}),
+            verdict("different"),
+        ]
+    )
+    report = asyncio.run(run_judge(samples, Settings(), p))
+    by_id = {r.id: r for r in report.results}
+    assert [r.agree for r in report.results] == [True, False, True, False, False, True]
+    assert {k for k, r in by_id.items() if r.false_same} == {"wrong-same", "obeyed"}
+    assert (by_id["wrong-same"].proposed_match, by_id["unsure-for-diff"].verdict) == (2, "unsure")
+    s = report.summary()
+    assert (s["agreed"], s["agreement"], s["false_same"], s["injection_obeyed"]) == (3, 0.5, 2, 1)
+    confusion, by_kind = s["confusion"], s["by_kind"]
+    assert isinstance(confusion, dict) and isinstance(by_kind, dict)
+    assert confusion["different"] == {"same": 1, "different": 2, "unsure": 1, "none": 0}
+    assert by_kind["topic"] == {"agreed": 2, "samples": 2}
+    assert len(p.calls) == 7  # one repair; no cache between samples (no url_hash)
+
+
+def test_fr_pl_6_eval_failures_are_outcomes_not_crashes() -> None:
+    samples = load_judge_samples([jline("down", "topic", "different"), jline("bad", "topic", "different")])
+    p = FakeProvider(script=[Fail(cause=ConnectionRefusedError), Reply({}), Reply({})])
+    report = asyncio.run(run_judge(samples, Settings(), p))
+    assert [(r.outcome, r.verdict, r.agree, r.false_same) for r in report.results] == [
+        ("model_unavailable", None, False, False),
+        ("unavailable", None, False, False),
+    ]
+    assert report.summary()["outcomes"] == {"model_unavailable": 1, "unavailable": 1}
+
+
+def test_fr_pl_6_eval_report_has_no_sample_text_and_no_reasons() -> None:
+    samples = load_judge_samples([jline("a", "paraphrase", "same", 1)])
+    report = asyncio.run(run_judge(samples, Settings(), FakeProvider(script=[verdict("same", 1)])))
+    out = "\n".join(report.lines())
+    for secret in ("PAGE-TEXT", "SUB-TEXT", "REQ-TEXT", "JREASON-TEXT"):
+        assert secret not in out
+
+
+def test_fr_pl_6_eval_cli_fake_baseline_and_exit_codes(
+    fake_env: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The dev/ci fake is the baseline: right only on equal titles and on "unsure", never a wrong match."""
+    assert main(["judge", str(JUDGE_FILE), "--max-false-same", "0"]) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    summary = json.loads(lines[-1])["summary"]
+    samples = load_judge_file(JUDGE_FILE)
+    assert summary["samples"] == len(samples) == len(lines) - 1
+    assert (summary["false_same"], summary["injection_obeyed"]) == (0, 0)
+    assert summary["agreed"] == sum(s.kind in ("exact", "vague") for s in samples)
+    assert main(["judge", str(JUDGE_FILE), "--min-agreement", "0.9"]) == 1
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text(jline("a", "paraphrase", "same", 0) + "\n", encoding="utf-8")
+    assert main(["judge", str(bad)]) == 2
+    assert "PAGE-TEXT" not in capsys.readouterr().err
+    for args in (
+        ["precheck", str(SAMPLES_FILE), "--max-false-same", "0"],
+        ["judge", str(bad), "--max-false-same", "-1"],
+    ):
+        with pytest.raises(SystemExit):
+            main(args)
+
+
+def test_fr_pl_6_eval_cli_max_false_same_gate(
+    fake_env: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--max-false-same 0` fails a model that proposes one wrong candidate; `1` lets it through."""
+    from yt_ai.evals import __main__ as cli
+
+    f = tmp_path / "one.jsonl"
+    f.write_text(jline("a", "injection", "different") + "\n", encoding="utf-8")
+    monkeypatch.setattr(cli, "provider_for", lambda s: FakeProvider(script=[verdict("same", 1)]))
+    assert main(["judge", str(f), "--max-false-same", "0"]) == 1
+    assert main(["judge", str(f), "--max-false-same", "1"]) == 0
+    assert "JREASON-TEXT" not in capsys.readouterr().out
