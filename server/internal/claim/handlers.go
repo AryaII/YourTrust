@@ -348,6 +348,11 @@ func (h *handlers) createEvidence(c *gin.Context) {
 		return
 	}
 	h.pages().Forget(ctx, claimID) // evidence_count; also on a replay (see createComment)
+	// C1 after the commit, in its own transaction (ReviewEntry); also on a replay, so a first attempt that died
+	// between its commit and this call is healed by the retry. It never fails the answer.
+	if h.svc.Reviews != nil {
+		h.svc.Reviews.AfterEvidence(ctx, claimID)
+	}
 	out := resp.Body
 	if resp.Replayed {
 		c.Header(idempotency.HeaderReplayed, "true")

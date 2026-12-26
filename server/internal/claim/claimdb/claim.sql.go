@@ -10,6 +10,39 @@ import (
 	"time"
 )
 
+const activeEvidenceCounts = `-- name: ActiveEvidenceCounts :many
+SELECT claim_id, count(*)::bigint AS n
+FROM evidences
+WHERE claim_id = ANY($1::bpchar[]) AND status = 'active'
+GROUP BY claim_id
+`
+
+type ActiveEvidenceCountsRow struct {
+	ClaimID string
+	N       int64
+}
+
+// ReviewTask.evidence_count of a whole page in one query: active evidence per claim. A claim without any is absent.
+func (q *Queries) ActiveEvidenceCounts(ctx context.Context, claimIds []string) ([]ActiveEvidenceCountsRow, error) {
+	rows, err := q.db.Query(ctx, activeEvidenceCounts, claimIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ActiveEvidenceCountsRow
+	for rows.Next() {
+		var i ActiveEvidenceCountsRow
+		if err := rows.Scan(&i.ClaimID, &i.N); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const boundClaimIDs = `-- name: BoundClaimIDs :many
 SELECT cs.claim_id
 FROM claim_sources cs
@@ -42,6 +75,51 @@ func (q *Queries) BoundClaimIDs(ctx context.Context, arg BoundClaimIDsParams) ([
 			return nil, err
 		}
 		items = append(items, claim_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimActiveEvidence = `-- name: ClaimActiveEvidence :one
+SELECT count(*)::bigint AS n,
+       COALESCE(max(created_at), 'epoch'::timestamptz)::timestamptz AS latest
+FROM evidences WHERE claim_id = $1 AND status = 'active'
+`
+
+type ClaimActiveEvidenceRow struct {
+	N      int64
+	Latest time.Time
+}
+
+// The entry condition of C1: the number of active evidence items and the time of the newest one (zero time when none).
+func (q *Queries) ClaimActiveEvidence(ctx context.Context, claimID string) (ClaimActiveEvidenceRow, error) {
+	row := q.db.QueryRow(ctx, claimActiveEvidence, claimID)
+	var i ClaimActiveEvidenceRow
+	err := row.Scan(&i.N, &i.Latest)
+	return i, err
+}
+
+const claimEvidenceAuthors = `-- name: ClaimEvidenceAuthors :many
+SELECT DISTINCT author_id FROM evidences WHERE claim_id = $1 ORDER BY author_id
+`
+
+// The authors of every evidence item of the claim, folded or not: they have an interest in the claim and are never
+// its reviewers (PRD FR-RV-1, CI-B-017).
+func (q *Queries) ClaimEvidenceAuthors(ctx context.Context, claimID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, claimEvidenceAuthors, claimID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var author_id string
+		if err := rows.Scan(&author_id); err != nil {
+			return nil, err
+		}
+		items = append(items, author_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1021,6 +1099,40 @@ func (q *Queries) ListVisibleComments(ctx context.Context, arg ListVisibleCommen
 	return items, nil
 }
 
+const lockClaimForReview = `-- name: LockClaimForReview :one
+SELECT id, creator_id, domain::text AS domain, status, verdict_state, verdict, verdict_seq, version
+FROM claims WHERE id = $1 FOR NO KEY UPDATE
+`
+
+type LockClaimForReviewRow struct {
+	ID           string
+	CreatorID    string
+	Domain       string
+	Status       string
+	VerdictState string
+	Verdict      *string
+	VerdictSeq   int32
+	Version      int32
+}
+
+// Verdicts.Lock (api.go): FOR NO KEY UPDATE, because the caller then changes verdict_state (C1, C2, C3). It is taken
+// in its own transaction, never in one that already holds the FOR SHARE lock of Directory.Claim (40P01).
+func (q *Queries) LockClaimForReview(ctx context.Context, id string) (LockClaimForReviewRow, error) {
+	row := q.db.QueryRow(ctx, lockClaimForReview, id)
+	var i LockClaimForReviewRow
+	err := row.Scan(
+		&i.ID,
+		&i.CreatorID,
+		&i.Domain,
+		&i.Status,
+		&i.VerdictState,
+		&i.Verdict,
+		&i.VerdictSeq,
+		&i.Version,
+	)
+	return i, err
+}
+
 const recentClaimParticipants = `-- name: RecentClaimParticipants :many
 SELECT k.claim_id, k.user_id
 FROM comments k
@@ -1097,6 +1209,44 @@ func (q *Queries) RecentEvidenceCounts(ctx context.Context, arg RecentEvidenceCo
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const reviewEntryCandidates = `-- name: ReviewEntryCandidates :many
+SELECT c.id
+FROM claims c
+JOIN LATERAL (SELECT count(*) AS n, max(e.created_at) AS latest
+              FROM evidences e WHERE e.claim_id = c.id AND e.status = 'active') ev ON true
+WHERE c.status = 'normal' AND c.verdict_state = 'no_verdict' AND ev.n >= $1::bigint
+ORDER BY ev.latest DESC, c.id
+LIMIT $2
+`
+
+type ReviewEntryCandidatesParams struct {
+	MinEvidence int64
+	Lim         int32
+}
+
+// The review entry scan (C1): normal claims without a verdict that have at least @min_evidence active evidence items,
+// the newest evidence first. The review module still checks each under the claim lock (Verdicts.Lock) and skips one
+// whose evidence is not newer than its last closed panel.
+func (q *Queries) ReviewEntryCandidates(ctx context.Context, arg ReviewEntryCandidatesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, reviewEntryCandidates, arg.MinEvidence, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1342,6 +1492,41 @@ func (q *Queries) UpdateHotColumns(ctx context.Context, arg UpdateHotColumnsPara
 		arg.CommentCounts,
 		arg.EvidenceCounts,
 		arg.LastActivity,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateVerdictState = `-- name: UpdateVerdictState :execrows
+UPDATE claims
+SET verdict_state = $1, verdict = $2, due_at = $3,
+    version = version + 1, updated_at = $4
+WHERE id = $5 AND verdict_state = $6 AND version = $7
+`
+
+type UpdateVerdictStateParams struct {
+	ToState   string
+	Verdict   *string
+	DueAt     *time.Time
+	Now       time.Time
+	ID        string
+	FromState string
+	Version   int32
+}
+
+// One transition of docs/state-machines.md §3: the state condition and the version read under the lock are in WHERE
+// (rule 2); 0 rows = an illegal or lost transition, nothing written. version + 1 tells es-indexer-claims to reindex.
+func (q *Queries) UpdateVerdictState(ctx context.Context, arg UpdateVerdictStateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateVerdictState,
+		arg.ToState,
+		arg.Verdict,
+		arg.DueAt,
+		arg.Now,
+		arg.ID,
+		arg.FromState,
+		arg.Version,
 	)
 	if err != nil {
 		return 0, err

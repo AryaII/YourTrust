@@ -1,0 +1,8 @@
+# 评审团开启放在证据事务提交之后，否则锁升级死锁 / Opening a review panel after the evidence commit, not inside it
+- agent: b-content (a2) · feature: FR-RV-1 (FR-RV-2 partly) · type: trade-off, contract gap (CI-B-017)
+- context / 背景: C1（证据够 2 条就开评审）没有消费者组，只能在提交证据时同步触发。/ C1 (two evidence items open a review) has no consumer group, so it must be triggered when evidence is submitted.
+- problem / 问题: 证据事务已对说法行加 `FOR SHARE`；两个并发的证据事务都想把说法改成 in_review，会互相等待对方的共享锁 → 40P01。/ The evidence transaction holds `FOR SHARE` on the claim; two concurrent ones both upgrading to update it wait on each other → 40P01.
+- choice / 决定: 提交后在独立事务里 `FOR NO KEY UPDATE` 锁说法再做 C1，失败只记日志；worker `review-entry-scan` 每分钟补漏（也处理合格评审员不足 3 人）。没选“证据事务内加 advisory lock”：会让所有证据提交串行。/ After the commit, a separate transaction locks the claim `FOR NO KEY UPDATE` and runs C1; a failure is only logged, and the worker scan catches it every minute (also claims short of 3 reviewers). Not chosen: an advisory lock inside the evidence transaction, which serialises every evidence write.
+- choice 2 / 决定 2: 投票先锁评审团行（`FOR UPDATE OF p`）再锁说法，C1 只锁说法；加权随机用 Efraimidis–Spirakis（key = u^(1+待办数)）。/ A vote locks the panel row, then the claim; C1 locks only the claim. Weighted draw: Efraimidis–Spirakis, key = u^(1+open tasks).
+- result / 结果: 2 个连接 12 个并发 C1 → 1 个评审团；12 个并发投票 → 3×200、9×409、只关闭一次；20 个 `TestFR_RV_1_*`/`TestFR_RV_2_*` 通过，连跑 5 次稳定。/ 12 concurrent C1 on 2 connections → one panel; 12 concurrent votes → 3×200, 9×409, closed once; 20 tests green, 5 runs in a row.
+- follow-up / 后续: CI-B-017（利益关系定义、公开理由接口、投票期限和补派、仲裁编号）。/ CI-B-017 (interest definition, public reasons operation, deadline and replacement, arbitration id).

@@ -83,3 +83,11 @@ sql:
         <<: *gogen
         package: votedb
         out: internal/vote/votedb
+  - engine: postgresql
+    schema: ../db/migrations
+    queries: internal/review/queries
+    gen:
+      go:
+        <<: *gogen
+        package: reviewdb
+        out: internal/review/reviewdb

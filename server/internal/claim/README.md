@@ -20,6 +20,14 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
 
 ## How it works
 
+- **Verdict state for module review** (`api.go`, FR-RV-1): `Verdicts.Lock` reads a claim with its evidence facts
+  (active count, newest active evidence time, every evidence author) and locks the row `FOR NO KEY UPDATE`;
+  `Verdicts.Transition` applies one §3 transition (state and `version` in `WHERE`, `version + 1`) with its
+  `claim.status_changed` outbox row on the caller's transaction, 0 rows → `ErrVerdictConflict`.
+  `ReviewEntryCandidates` and `ActiveEvidenceCounts` serve the review entry scan and `ReviewTask.evidence_count`.
+  `createEvidence` calls `Deps.Reviews.AfterEvidence` (module review, wired in `cmd/api`) **after** its commit, also on
+  a replay; never inside the evidence transaction, which holds the claim's `FOR SHARE` lock (40P01). It never fails the
+  answer. See `internal/review/README.md`.
 - **Search** (`search.go`): `Searcher` interface. `PGSearcher` (the M2 path) matches a title that **contains** the
   keyword (`ILIKE`, with `%`, `_` and `\` escaped) **or** is trigram-similar to it (`title % q`, index
   `idx_claims_title_trgm`). Order: containing titles first, then `similarity`, then `hot_score`, then newest. The

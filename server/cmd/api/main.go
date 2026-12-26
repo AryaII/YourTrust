@@ -47,11 +47,11 @@ import (
 )
 
 // modules is the one list of everything mounted on the API.
-func modules(ad account.Deps, cd claim.Deps, vd vote.Deps, lkd lookup.Deps, ld ledger.Deps, bd bounty.Deps) []httpx.Module {
+func modules(ad account.Deps, cd claim.Deps, vd vote.Deps, lkd lookup.Deps, ld ledger.Deps, bd bounty.Deps, rd review.Deps, rs *review.Service) []httpx.Module {
 	return []httpx.Module{
 		account.Module(ad), claim.Module(cd), vote.Module(vd), lookup.Module(lkd),
 		bounty.Module(bd), ledger.Module(ld), arbitration.Module(),
-		review.Module(), moderation.Module(), admin.Module(), notification.Module(), ai.Module(),
+		review.Module(rd, rs), moderation.Module(), admin.Module(), notification.Module(), ai.Module(),
 	}
 }
 
@@ -66,12 +66,20 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 	gates := newGates(cfg, pool, rdb, nsp, clk, log, limiter)
 	verifier := gates.User
 	mats, uploads := materialStore(nsp, cfg.MinIOPublicURL, log)
+	rd := review.Deps{
+		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log,
+		Pages: claim.PageCache{Redis: rdb, NS: nsp, Log: log},
+		Summaries: reviewSummaries{claim.LookupReader{Pool: pool,
+			Counts: claim.SummaryCounts{Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Votes: claimVotes{}, Log: log}}},
+	}
+	reviews := review.NewService(rd) // also module claim's ReviewEntry: C1 after a createEvidence commit (FR-RV-1)
 	return modules(account.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Gates: gates, Log: log, JWTSecret: []byte(cfg.JWTSecret),
 		IPLimit: limiter,
 	}, claim.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Users: account.Directory{}, Votes: claimVotes{},
 		Materials: mats, Uploads: uploads, Search: claimSearcher(cfg.ESURL, pool, nsp, log), Tips: claimTips{},
+		Reviews: reviews,
 	}, vote.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Claims: voteClaims{},
 		Pages: votePages{claim.PageCache{Redis: rdb, NS: nsp, Log: log}}, Limit: limiter,
@@ -85,7 +93,7 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 	}, bounty.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Directory: sqlDirectory{},
 		Materials: bountyMaterials{mats},
-	})
+	}, rd, reviews)
 }
 
 func main() {
