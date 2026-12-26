@@ -45,6 +45,15 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
   account switch. A plain token rotation by another tab triggers nothing, so two tabs never refresh each other in a
   loop.
 - Login, register and refresh never carry a bearer token. `?redirect=` accepts same-site paths only.
+- `/login` and `/register` are laid out as the owner's prototype `docs/prototype/Login.dc.html`
+  (`src/components/auth/AuthFrame.tsx`): on the left 「先看证据，再下判断」, one line on the community, the box
+  「不登录也能浏览说法。投票、提交证据、发起悬赏、举报需要登录。」 and the note on certification; on the right the
+  登录 / 注册 switch (it changes the route and keeps `?redirect=`), the fields, the button, and an error under the
+  button. The labels read 「邮箱或手机号」 and 「密码（至少 8 位）」. The contract wins over the prototype: register keeps
+  two contact fields (邮箱, 手机号) as `RegisterRequest` has them, and success still goes back to `redirect` instead
+  of a success panel; the verification code, the agreement box, password reset and the admin entry are not in the
+  contract and are not built (CI-D-008). Tests: `src/pages/authPrototype.test.tsx` (layout) and
+  `src/pages/auth.test.tsx` (behaviour).
 
 ## Claims (FR-CL-1, FR-CL-2, FR-CL-3)
 

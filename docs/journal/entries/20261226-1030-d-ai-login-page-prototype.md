@@ -1,0 +1,10 @@
+# 登录注册按原型重排，切换按钮换路由而不是换表单 / Login and register laid out as the prototype; the switch changes the route, not the form
+- agent: d-ai
+- feature: FR-AC-1 的页面（集成发现 5，页面 PR 2）/ pages of FR-AC-1 (integration finding 5, page PR 2)
+- type: trade-off
+- context: 中文：把 `/login`、`/register` 改成 `Login.dc.html` 的两栏布局（左边介绍，右边「登录 / 注册」切换和表单，错误在按钮下面），行为不变。English: re-laid `/login` and `/register` as the two columns of `Login.dc.html` (intro on the left; the 登录 / 注册 switch and the form on the right; the error under the button); behaviour unchanged.
+- problem / decision: 中文：原型在同一页里切换表单，并且注册只有一个「邮箱或手机号」框、有验证码和同意勾选框。切换做成两个路由之间的跳转并保留 `?redirect=`，这样两个地址、登录提示里的链接和现有测试都不变；两个联系方式框按 `RegisterRequest` 保留，因为 E37 的错误按字段返回。English: the prototype switches forms on one page, and its register form has one 「邮箱或手机号」 box, a code and an agreement box. The switch navigates between the two routes and keeps `?redirect=`, so both addresses, the login prompt's links and the existing tests stay; the two contact boxes stay as `RegisterRequest` has them, since E37 errors name a field.
+- how found: 中文：逐项对照原型的 `renderVals()` 与 `api/openapi.yaml`、PRD 13.3。English: item by item against the prototype's `renderVals()`, `api/openapi.yaml` and PRD 13.3.
+- fix / choice: 中文：密码框可见标签用原型的「密码（至少 8 位）」，可访问名称保持「密码」（`aria-label`），现有测试按名称找框不受影响。验证码、勾选框、忘记密码、成功面板、后台入口没有做，记入 CI-D-008。English: the password box shows the prototype's 「密码（至少 8 位）」 but keeps the accessible name 「密码」 (`aria-label`), so tests that find it by name still work. Code, agreement box, password reset, success panel and admin entry are not built; CI-D-008.
+- result: 中文：`auth.test.tsx` 17 个测试不改即通过；新增 `authPrototype.test.tsx` 7 个；`web` 全部 500 个测试、lint、typecheck 通过；新增截图用例 `web-login-error`、`web-register-errors`。English: the 17 tests of `auth.test.tsx` pass unchanged; 7 new in `authPrototype.test.tsx`; all 500 `web` tests, lint and typecheck pass; new screenshot cases `web-login-error`, `web-register-errors`.
+- follow-up: 中文：CI-D-008；截图由负责人在合并后运行。English: CI-D-008; the owner runs the screenshots after the merge.
