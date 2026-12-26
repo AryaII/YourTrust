@@ -209,6 +209,24 @@ every body checked against `BountyDetail` in `api/openapi.yaml`; reject reason b
 exclusion; a new taker after a reopen does not see the earlier taker's submission; 404; `mode=ai`; 12 reads on a
 2-connection pool), unit `TestFR_BT_3_GetBountyViewerActions`. The guest matrix in `cmd/api` checks the 401.
 
+## Poster's view and taker's view (FR-BT-10)
+
+PRD 3.4: the detail is split by role, and a role that calls the other side's action gets 403. Each action has one
+owner (PRD 13.4 状态与权限): the poster cancels, accepts and rejects; the taker submits, accepts the result and (M7)
+requests arbitration; `take` is for anyone else. Every party endpoint checks the caller's role **before** the state
+(`cancel.go`, `submit.go`, `accept.go`, `accept_result.go`), so a wrong role gets 403 `FORBIDDEN` in every state and
+learns nothing about what the other side may do now; the poster on `take` is E59 (403 `CANNOT_TAKE_OWN_BOUNTY`, after
+the open check, as the contract orders the guards). A former taker after a reopen (B8) is "another user": no
+submissions (not even its own), no actions, 403 on the taker's endpoints. `getBounty` follows the same split:
+`AllowedActions` never offers a role an action it does not own.
+
+Tests: unit `TestFR_BT_10_AllowedActionsOwnedByRole` (every state × role); `TestFR_BT_10_WrongRoleGets403_Integration`
+(9 bounties in 8 states, two of them `pending_acceptance`, reached through the real endpoints and transitions, `open` to `cancelled`; the poster, the taker and another
+user each call every action endpoint they do not own: 84 calls, each 403 `FORBIDDEN` with nothing written (bounty, events, outbox, postings,
+submissions, every caller's balances), and the count itself is asserted; `getBounty` per caller
+offers only its own actions; then each owner's own call still succeeds, accept and reject included); `TestFR_BT_10_ViewsByRole_Integration` (a
+rejected bounty seen by poster, taker and another user; a former taker after B8).
+
 ## AI pre-check, Go half (FR-BT-5) — B7, B8, B9, B9b and `GET /internal/ai/precheck-input/{submission_id}`
 
 FR-BT-5 is agent D's feature (ai-service decides pass or fail); this module owns the state changes. AI output is
@@ -280,12 +298,23 @@ same cards.
   own index instead of a `CASE` sort key no index matches.
 - Enum values are case-sensitive; `page` 1–10000, `page_size` 1–50 (default 20); anything else is 400
   `VALIDATION_FAILED`, one field error each.
-- Indexes (EXPLAIN on ~45 000 bounties, 5 222 `open`, CI-A-021): `status=open` + `newest` → `idx_bounties_list`
+- Indexes before migration 0012 (EXPLAIN on ~45 000 bounties, 5 222 `open`, CI-A-021): `status=open` + `newest` → `idx_bounties_list`
   (incremental sort for the `id` tie-break); `+ deadline_asc` → `idx_bounties_scan_deadline` (partial on `open`,
   `in_progress`); `+ reward_desc` → **no index**: bitmap scan of every `open` row and a top-N sort (CI-A-021 (1));
   `mine=posted` → `idx_bounties_poster`; `mine=taken` with an active `status` → `idx_bounties_taker_active`, without a
   status or with an ended one → **sequential scan** or a scan of the whole status (CI-A-021 (2)). The `$n IS NULL OR …`
   filters are planned per call: PostgreSQL keeps the custom plan, the generic one (seq scan) costs far more.
+- **Since migration 0012** (CI-A-021 decided): `status=open` + `reward_desc` → `idx_bounties_list_reward`, and
+  `mine=taken` without a status (or with an ended one) → `idx_bounties_taker`. Measured on 2026-12-26 on the namespace
+  database (43 457 bounties, 2 383 `open`, a taker with 19 ended bounties), `EXPLAIN (ANALYZE, BUFFERS)` of the
+  prepared sqlc query; "before" is the same transaction after `DROP INDEX` of the two new indexes, rolled back. The
+  script is `testdata/explain_list_indexes.sql` (its header has the command); run it **only on your own namespace with
+  no tests running**: the `DROP INDEX` holds an ACCESS EXCLUSIVE lock on `bounties` until the rollback.
+
+  | Query | Before 0012 | After 0012 |
+  |---|---|---|
+  | `status=open&sort=reward_desc`, page 1 | Bitmap Heap Scan via `idx_bounties_scan_deadline` (2 383 rows, filter removed 493) → top-N heapsort; cost 1 960, 4.1 ms, 780 buffers | Index Scan `idx_bounties_list_reward` (21 rows) → incremental sort on `id`; cost 48.6, 0.18 ms, 34 buffers |
+  | `mine=taken` (no status), page 1 | Seq Scan on `bounties` (43 438 rows removed by filter) → sort; cost 2 250, 3.3 ms, 1 707 buffers | Index Scan `idx_bounties_taker` (19 rows) → incremental sort on `id`; cost 40.4, 0.09 ms, 6 buffers |
 - One read-only `REPEATABLE READ` transaction: `total` and `items` come from one snapshot, and the Directory reads
   (claim title and domain, poster nicknames, one query each per page) run on it, never on a second connection.
 - `domain` filter: the claim ids of that domain come from `Directory.DomainClaimIDs` (this module never reads the
@@ -354,6 +383,8 @@ go test -tags integration -race -run FR_BT_4 ./internal/bounty/                 
 make test-fr FR=FR-BT-4
 go test -tags integration -race -run FR_BT_6 ./internal/bounty/                    # accept, reject, auto-accept scan, E55
 make test-fr FR=FR-BT-6
+go test -tags integration -race -run FR_BT_10 ./internal/bounty/                   # poster's and taker's views, 403 matrix
+make test-fr FR=FR-BT-10
 go test -tags integration -race -run FR_BT_5 ./internal/bounty/ ./cmd/worker/ ./cmd/api/  # pre-check results, input API
 go test -tags integration -race -run TestNfrConc ./internal/bounty/                # NFR-CONC suite (not reachable by make test-fr, CI-A-007)
 go test -tags integration -race -run TestNfrCons ./cmd/api/                       # NFR-CONS part (a): reconcile + replay (CI-A-008)
