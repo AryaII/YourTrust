@@ -114,7 +114,7 @@ function ProgressSteps({ d }: { d: BountyDetail }) {
         size="small"
         current={path.indexOf(status)}
         status={isTerminal(status) ? 'finish' : 'process'}
-        items={path.map((s) => ({ title: BOUNTY_STATUS_LABEL[s] }))}
+        items={path.map((s) => ({ title: s === 'end' ? '结束' : BOUNTY_STATUS_LABEL[s] }))}
       />
     </div>
   );
@@ -191,7 +191,7 @@ export default function BountyDetailPage() {
             {ROLE_NOTE[d.my_role]}
           </Typography.Text>
         )}
-        <Space wrap split="·" size={6} data-testid="bounty-facts">
+        <Space wrap split="·" size={token.marginXS} data-testid="bounty-facts">
           <Typography.Text type="secondary">{DOMAIN_LABEL[b.claim.domain] ?? b.claim.domain}</Typography.Text>
           <Typography.Text type="secondary">{MODE_LABEL[b.mode]}</Typography.Text>
           <Typography.Text type="secondary">发起人 {b.poster.nickname}</Typography.Text>
@@ -263,6 +263,12 @@ export default function BountyDetailPage() {
           </div>
         )}
 
+        {party && d.submissions.length === 0 && (
+          <Typography.Text type="secondary" data-testid="no-submissions">
+            还没有提交
+          </Typography.Text>
+        )}
+
         {d.reject_reason && (
           <div style={box} data-testid="reject-reason">
             发起人不通过的原因：<span style={{ whiteSpace: 'pre-wrap' }}>{d.reject_reason}</span>
@@ -278,7 +284,7 @@ export default function BountyDetailPage() {
         )}
         {d.arbitration_id && (
           <Link to={`/arbitrations/${d.arbitration_id}`} data-testid="arbitration-link">
-            去仲裁页陈述或查看调解方案
+            {b.status === 'arbitrating' ? '去仲裁页陈述或查看调解方案' : '查看仲裁'}
           </Link>
         )}
         {!party && b.status !== 'open' && (

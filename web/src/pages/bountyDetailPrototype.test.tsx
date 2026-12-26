@@ -155,7 +155,8 @@ describe(
         '发起人验收不通过。你可以接受结果（赏金退还发起人），或申请仲裁。',
       );
       expect(steps()).toEqual({
-        titles: [...HAPPY.slice(0, 4), '验收不通过', '已完成'],
+        // From here it can still end as 已完成 or 已退款 (B12): the last step reads 结束.
+        titles: [...HAPPY.slice(0, 4), '验收不通过', '结束'],
         current: '验收不通过',
       });
     });
@@ -164,14 +165,32 @@ describe(
       const ARB = '01HZ8K3M5Q7R9T1V3X5Z7B9A01';
       const panel = await show(viewOf('arbitrating', 'poster', [], { arbitration_id: ARB }));
       expect(within(panel).getByTestId('state-text')).toHaveTextContent(
-        '调解最多 3 次，48 小时内未回应视为接受调解，未提交陈述视为败诉。发起人败诉且双方没有接受调解时，冻结的补偿金 20 积分付给接单人、3 位仲裁员和平台。',
+        '调解最多 3 次，48 小时内未回应视为接受调解，未提交陈述视为败诉。发起人败诉且双方没有接受调解时，冻结的补偿金 20 积分按赔付时的规则分给接单人、仲裁员和平台。',
       );
       expect(within(panel).getByRole('link', { name: '去仲裁页陈述或查看调解方案' })).toHaveAttribute(
         'href',
         `/arbitrations/${ARB}`,
       );
       expect(screen.queryByTestId('wait-text')).toBeNull();
-      expect(steps().titles).toEqual([...HAPPY.slice(0, 4), '验收不通过', '仲裁中', '已完成']);
+      expect(steps().titles).toEqual([...HAPPY.slice(0, 4), '验收不通过', '仲裁中', '结束']);
+    });
+
+    it('after the arbitration ended the link reads 「查看仲裁」 (no statements any more)', async () => {
+      const ARB = '01HZ8K3M5Q7R9T1V3X5Z7B9A01';
+      const panel = await show(
+        viewOf('refunded', 'taker', [], { arbitration_id: ARB, hold_state: 'released' }),
+      );
+      expect(within(panel).getByRole('link', { name: '查看仲裁' })).toHaveAttribute(
+        'href',
+        `/arbitrations/${ARB}`,
+      );
+      expect(within(panel).queryByText('去仲裁页陈述或查看调解方案')).toBeNull();
+    });
+
+    it('a party with no submission yet reads 「还没有提交」, as before; a submission replaces it', async () => {
+      const panel = await show(viewOf('in_progress', 'poster', []));
+      expect(within(panel).getByTestId('no-submissions')).toHaveTextContent('还没有提交');
+      expect(within(panel).queryByTestId('submissions')).toBeNull();
     });
 
     it('ended: the steps it went through, then the end state; 「（已处理）」; 操作记录 from the timeline', async () => {
@@ -212,6 +231,13 @@ describe(
         '这条悬赏还没有人接单。接单后需要在截止时间前提交证据。',
       );
       expect(within(panel).getByRole('button', { name: /接\s*单/ })).toBeInTheDocument();
+    });
+
+    it('a former taker after a reopen (B8: `other`, no `take`) is not told they can take it', async () => {
+      const panel = await show(viewOf('open', 'other', []));
+      expect(within(panel).getByTestId('state-text')).toHaveTextContent('这条悬赏正在等待接单人。');
+      expect(within(panel).getByTestId('state-text')).not.toHaveTextContent('接单后');
+      expect(within(panel).queryByRole('button', { name: /接\s*单/ })).toBeNull();
     });
   },
 );
@@ -260,6 +286,34 @@ describe('FR-BT-4 FR-BT-6 FR-BT-7 the per-state rules of the bounty page', () =>
         T('in_progress', 'refunded', 'deadline_missed', '2026-12-24T00:00:00Z'),
       ]),
     ).toEqual(['open', 'in_progress', 'refunded']);
+    // A send-back (B7) then the deadline: AI 初审 was visited although the end came from 进行中.
+    expect(
+      progressPath('refunded', [
+        T(null, 'open', 'published', '2026-12-20T00:00:00Z'),
+        T('open', 'in_progress', 'taken', '2026-12-20T01:00:00Z'),
+        T('in_progress', 'ai_precheck', 'submitted', '2026-12-21T00:00:00Z'),
+        T('ai_precheck', 'in_progress', 'precheck_failed', '2026-12-21T00:05:00Z'),
+        T('in_progress', 'refunded', 'deadline_missed', '2026-12-24T00:00:00Z'),
+      ]),
+    ).toEqual(['open', 'in_progress', 'ai_precheck', 'refunded']);
+    // Reopened (B8), then cancelled: the steps before the reopen stay, once each.
+    expect(
+      progressPath('cancelled', [
+        T(null, 'open', 'published', '2026-12-20T00:00:00Z'),
+        T('open', 'in_progress', 'taken', '2026-12-20T01:00:00Z'),
+        T('in_progress', 'ai_precheck', 'submitted', '2026-12-21T00:00:00Z'),
+        T('ai_precheck', 'open', 'reopened', '2026-12-21T00:05:00Z'),
+        T('open', 'cancelled', 'cancelled', '2026-12-22T00:00:00Z'),
+      ]),
+    ).toEqual(['open', 'in_progress', 'ai_precheck', 'cancelled']);
+    expect(progressPath('rejected', [])).toEqual([
+      'open',
+      'in_progress',
+      'ai_precheck',
+      'pending_acceptance',
+      'rejected',
+      'end',
+    ]);
   });
 
   it("waitText: never on the viewer's own turn (after the deadline nothing is guessed), never for others", () => {
@@ -281,7 +335,14 @@ describe('FR-BT-4 FR-BT-6 FR-BT-7 the per-state rules of the bounty page', () =>
     const refunded = (reason: string, role: 'poster' | 'taker') =>
       stateText(viewOf('refunded', role, [], { timeline: [T('rejected', 'refunded', reason)] }));
     expect(refunded('result_accepted', 'poster')).toBe('接单人接受了验收结果，赏金已退还。');
-    expect(refunded('auto_result_accepted', 'taker')).toBe('已接受验收结果，赏金已退还给发起人。');
+    expect(refunded('result_accepted', 'taker')).toBe('你接受了验收结果，赏金已退还给发起人。');
+    // B12 by the system: the taker did not reply, so nobody "accepted" anything.
+    expect(refunded('auto_result_accepted', 'poster')).toBe(
+      '接单人 48 小时内未回应，视为接受验收结果，赏金已退还。',
+    );
+    expect(refunded('auto_result_accepted', 'taker')).toBe(
+      '你 48 小时内未回应，视为接受验收结果，赏金已退还给发起人。',
+    );
     expect(refunded('arbitrated', 'poster')).toBe('仲裁支持发起人，赏金已退还。');
     expect(refunded('no_taker', 'poster')).toBe('截止时间到，无人接单，赏金已自动退还（发布费不退）。');
     expect(refunded('deadline_missed', 'taker')).toBe('截止时间到，未提交证据，悬赏已结束。');
@@ -313,7 +374,9 @@ describe('FR-BT-4 FR-BT-6 FR-BT-7 the per-state rules of the bounty page', () =>
           timeline: [T('arbitrating', 'completed', 'arbitrated')],
         }),
       ),
-    ).toBe('悬赏已结算，赏金已支付给接单人。仲裁中发起人败诉，补偿金 20 积分已付给接单人、仲裁员和平台。');
+    ).toBe(
+      '悬赏已结算，赏金已支付给接单人。仲裁中发起人败诉，补偿金 20 积分已按规则分给接单人、仲裁员和平台。',
+    );
     expect(stateText(viewOf('in_progress', 'other', []))).toBeNull();
   });
 });

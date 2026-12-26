@@ -31,22 +31,33 @@ export function enteredBy(status: BountyStatus, timeline: readonly TimelineItem[
   return found;
 }
 
+/** A step of the progress bar: a state, or 「结束」 while the end can still be 已完成 or 已退款. */
+export type ProgressStep = BountyStatus | 'end';
+
 /**
- * The steps of the progress bar. Open: 待接单 → 进行中 → AI 初审 → 待验收 → 已完成, with 验收不通过 (and 仲裁中)
- * inserted before the end once the bounty is there. Ended: the path up to the state it ended from (the timeline's
- * `from_status`), then the end state, so a bounty cancelled while 待接单 does not show steps it never went through.
+ * The steps of the progress bar. Open: 待接单 → 进行中 → AI 初审 → 待验收 → 已完成; once 验收不通过 (and 仲裁中) is
+ * reached they are inserted and the last step reads 「结束」, because the bounty can still end as 已完成 (B14, B16)
+ * or 已退款 (B12, B15). Ended: the states up to the one it ended from (the timeline's `from_status`) plus every other
+ * state the timeline shows it went through, in the order of the flow (a send-back B7 or a reopen B8 does not
+ * repeat a step), then the end state. A bounty cancelled while 待接单 shows no step it never reached.
  */
-export function progressPath(status: BountyStatus, timeline: readonly TimelineItem[]): BountyStatus[] {
+export function progressPath(status: BountyStatus, timeline: readonly TimelineItem[]): ProgressStep[] {
   if (!isTerminal(status)) {
-    const path = [...FLOW];
+    const path: ProgressStep[] = [...FLOW];
     if (status === 'rejected' || status === 'arbitrating') path.push('rejected');
     if (status === 'arbitrating') path.push('arbitrating');
-    return [...path, 'completed'];
+    path.push(path.length > FLOW.length ? 'end' : 'completed');
+    return path;
+  }
+  const seen = new Set<BountyStatus>();
+  for (const t of timeline) {
+    seen.add(t.to_status);
+    if (t.from_status) seen.add(t.from_status);
   }
   const from =
     enteredBy(status, timeline)?.from_status ?? (status === 'completed' ? 'pending_acceptance' : 'open');
-  const i = ORDER.indexOf(from);
-  return [...ORDER.slice(0, i < 0 ? 1 : i + 1), status];
+  const upTo = Math.max(0, ORDER.indexOf(from));
+  return [...ORDER.filter((s, i) => i <= upTo || seen.has(s)), status];
 }
 
 const PARTY_LABEL = { poster: '发起人', taker: '接单人' } as const;
@@ -110,13 +121,16 @@ export function stateText(d: BountyDetail): string | null {
   const reason = enteredBy(status, d.timeline)?.reason;
 
   if (role === 'other') {
-    return status === 'open' ? '这条悬赏还没有人接单。接单后需要在截止时间前提交证据。' : null;
+    if (status !== 'open') return null;
+    // A former taker after a reopen (B8) is `other` without `take` (excluded): promise nothing to them.
+    return d.allowed_actions.includes('take')
+      ? '这条悬赏还没有人接单。接单后需要在截止时间前提交证据。'
+      : '这条悬赏正在等待接单人。';
   }
   switch (status) {
     case 'open':
-      return poster
-        ? '悬赏已发布，积分已冻结。截止前无人接单会自动退款。'
-        : 'AI 初审三次未通过，悬赏已重新开放，等待新的接单人。';
+      // A reopen (B8) clears the taker, so only the poster is a party here.
+      return '悬赏已发布，积分已冻结。截止前无人接单会自动退款。';
     case 'in_progress':
       return poster
         ? '接单人正在核实。截止前未提交证据会自动退款。'
@@ -141,14 +155,14 @@ export function stateText(d: BountyDetail): string | null {
       return (
         '调解最多 3 次，48 小时内未回应视为接受调解，未提交陈述视为败诉。' +
         (hold
-          ? `发起人败诉且双方没有接受调解时，冻结的补偿金 ${hold} 积分付给接单人、3 位仲裁员和平台。`
+          ? `发起人败诉且双方没有接受调解时，冻结的补偿金 ${hold} 积分按赔付时的规则分给接单人、仲裁员和平台。`
           : '')
       );
     case 'completed': {
       if (reason === 'mediated') return '调解结案，赏金按调解方案分配，没有额外补偿。';
       const base = poster ? '悬赏已结算，赏金已支付给接单人。' : '悬赏已结算，赏金已到账。';
       return d.hold_state === 'consumed'
-        ? `${base}仲裁中发起人败诉，补偿金 ${d.compensation_hold} 积分已付给接单人、仲裁员和平台。`
+        ? `${base}仲裁中发起人败诉，补偿金 ${d.compensation_hold} 积分已按规则分给接单人、仲裁员和平台。`
         : base;
     }
     case 'cancelled':
@@ -164,8 +178,11 @@ export function stateText(d: BountyDetail): string | null {
             ? '截止时间到，接单人未提交证据，赏金已自动退还（发布费不退）。'
             : '截止时间到，未提交证据，悬赏已结束。';
         case 'result_accepted':
+          return poster ? '接单人接受了验收结果，赏金已退还。' : '你接受了验收结果，赏金已退还给发起人。';
         case 'auto_result_accepted':
-          return poster ? '接单人接受了验收结果，赏金已退还。' : '已接受验收结果，赏金已退还给发起人。';
+          return poster
+            ? '接单人 48 小时内未回应，视为接受验收结果，赏金已退还。'
+            : '你 48 小时内未回应，视为接受验收结果，赏金已退还给发起人。';
         case 'arbitrated':
           return poster ? '仲裁支持发起人，赏金已退还。' : '仲裁支持发起人，赏金已退还给发起人。';
         default:
