@@ -81,41 +81,48 @@ function insufficientText(error: unknown): string | null {
   return null;
 }
 
-/** The mode cards. A radio group, so the keyboard and screen readers treat it as one choice of two. */
+/**
+ * The mode cards: native radios with one `name`, so the arrow keys move between them, inside an element with role
+ * `radiogroup` named 「谁来核实」 (antd's Radio.Group passes no `role` through), so screen readers announce one
+ * choice of two.
+ */
 function ModePicker({ value, onChange }: { value?: BountyMode; onChange?: (v: BountyMode) => void }) {
   const { token } = theme.useToken();
   return (
-    <Radio.Group
-      value={value}
-      onChange={(e) => onChange?.(e.target.value as BountyMode)}
-      style={{ display: 'flex', gap: 12, width: '100%' }}
-      data-testid="mode-picker"
-    >
-      {MODES.map((m) => {
-        const on = value === m.value;
-        return (
-          <Radio.Button
-            key={m.value}
-            value={m.value}
-            style={{
-              flex: 1,
-              height: 'auto',
-              padding: '10px 14px',
-              lineHeight: 1.6,
-              borderRadius: 8,
-              borderWidth: 2,
-              borderColor: on ? token.colorPrimary : token.colorBorder,
-              background: on ? token.colorPrimaryBg : token.colorBgContainer,
-              color: token.colorText,
-            }}
-          >
-            <b>{m.label}</b>
-            <br />
-            <span style={{ color: token.colorTextSecondary }}>{m.hint}</span>
-          </Radio.Button>
-        );
-      })}
-    </Radio.Group>
+    <div role="radiogroup" aria-label="谁来核实">
+      <Radio.Group
+        name="mode"
+        value={value}
+        onChange={(e) => onChange?.(e.target.value as BountyMode)}
+        style={{ display: 'flex', gap: 12, width: '100%' }}
+        data-testid="mode-picker"
+      >
+        {MODES.map((m) => {
+          const on = value === m.value;
+          return (
+            <Radio.Button
+              key={m.value}
+              value={m.value}
+              style={{
+                flex: 1,
+                height: 'auto',
+                padding: '10px 14px',
+                lineHeight: 1.6,
+                borderRadius: 8,
+                borderWidth: 2,
+                borderColor: on ? token.colorPrimary : token.colorBorder,
+                background: on ? token.colorPrimaryBg : token.colorBgContainer,
+                color: token.colorText,
+              }}
+            >
+              <b>{m.label}</b>
+              <br />
+              <span style={{ color: token.colorTextSecondary }}>{m.hint}</span>
+            </Radio.Button>
+          );
+        })}
+      </Radio.Group>
+    </div>
   );
 }
 
@@ -125,7 +132,7 @@ function ModePicker({ value, onChange }: { value?: BountyMode; onChange?: (v: Bo
  * cost line does. The prototype's "the investigating taker gets a share when nobody can prove it" and "the
  * conclusion and key sources are public at once" are not in the PRD: CI-C-012.
  */
-function AfterPublish({ fees }: { fees: BountyFees | null }) {
+function AfterPublish({ fees, mode }: { fees: BountyFees | null; mode: BountyMode }) {
   const { token } = theme.useToken();
   return (
     <aside
@@ -143,7 +150,12 @@ function AfterPublish({ fees }: { fees: BountyFees | null }) {
       <span>1. 接单人提交证据（选 UTrust AI 时只有 UTrust AI 能接单）</span>
       <span>2. AI 初审，不合格最多退回 2 次</span>
       <span>3. 你验收；48 小时未处理视为通过</span>
-      <span>4. 验收不通过时，接单人可以接受结果或申请仲裁</span>
+      {/* A UTrust AI bounty cannot go to arbitration (state machine B13, PRD §6): a rejection refunds it (B12). */}
+      <span>
+        {mode === 'human'
+          ? '4. 验收不通过时，接单人可以接受结果或申请仲裁'
+          : '4. 验收不通过时，赏金退回给你（UTrust AI 核实不进入仲裁）'}
+      </span>
       <span>
         {fees
           ? `每次发布收 ${fees.publish_fee} 积分发布费，无论悬赏结果如何都不退还。`
@@ -153,7 +165,7 @@ function AfterPublish({ fees }: { fees: BountyFees | null }) {
       <span>
         {`真人核实另冻结${fees ? `赏金的 ${fees.compensation_percent}% ` : '赏金的一部分'}作补偿金，悬赏结束时解冻；只有仲裁判你败诉且双方未接受调解时，用来补偿接单人和仲裁员。`}
       </span>
-      <span>悬赏结果 30 天后公开，在此之前只有你和接单人能看到。</span>
+      <span>悬赏结果 30 天后公开，在此之前只有当事人和平台后台能看到。</span>
     </aside>
   );
 }
@@ -521,7 +533,7 @@ export default function BountyPublishPage() {
         </Space>
       </Col>
       <Col xs={24} lg={8}>
-        <AfterPublish fees={wallet.data ? fees : null} />
+        <AfterPublish fees={wallet.data ? fees : null} mode={mode} />
       </Col>
     </Row>
   );

@@ -87,7 +87,7 @@ describe('FR-BT-1 发起悬赏 as the prototype Bounty.dc.html', { timeout: 20_0
       '每次发布收 1 积分发布费，无论悬赏结果如何都不退还。',
       '无人接单或截止前没有提交证据时，赏金退还给你。',
       '真人核实另冻结赏金的 20% 作补偿金，悬赏结束时解冻；只有仲裁判你败诉且双方未接受调解时，用来补偿接单人和仲裁员。',
-      '悬赏结果 30 天后公开，在此之前只有你和接单人能看到。',
+      '悬赏结果 30 天后公开，在此之前只有当事人和平台后台能看到。',
     ])
       expect(within(aside).getByText(text)).toBeInTheDocument();
   });
@@ -96,11 +96,21 @@ describe('FR-BT-1 发起悬赏 as the prototype Bounty.dc.html', { timeout: 20_0
     const m = publishPage({ [CREATE]: () => json(201, bountyDetail(bounty(1, { id: BOUNTY_ID }))) });
     renderApp(PUBLISH);
     const f = await form();
+    // One named group of two native radios with one name: arrow keys move between them, readers say 「谁来核实」.
+    const group = within(f).getByRole('radiogroup', { name: '谁来核实' });
+    expect(within(group).getAllByRole('radio')).toHaveLength(2);
+    expect(radio(f, /^真人核实/)).toHaveAttribute('name', 'mode');
+    expect(radio(f, /^UTrust AI/)).toHaveAttribute('name', 'mode');
     expect(radio(f, /^真人核实/)).toBeChecked();
     expect(radio(f, /^UTrust AI/)).not.toBeChecked();
+    const aside = screen.getByTestId('after-publish');
+    expect(aside).toHaveTextContent('4. 验收不通过时，接单人可以接受结果或申请仲裁');
     fireEvent.click(radio(f, /^UTrust AI/));
     await waitFor(() => expect(radio(f, /^UTrust AI/)).toBeChecked());
     expect(radio(f, /^真人核实/)).not.toBeChecked();
+    // State machine B13: a UTrust AI bounty cannot go to arbitration; a rejection refunds it (B12).
+    expect(aside).toHaveTextContent('4. 验收不通过时，赏金退回给你（UTrust AI 核实不进入仲裁）');
+    expect(aside).not.toHaveTextContent('申请仲裁');
     fillValid(f);
     fireEvent.click(agree(f));
     fireEvent.click(button(f));
