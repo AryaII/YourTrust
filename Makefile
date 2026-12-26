@@ -19,7 +19,7 @@ OAPI_CODEGEN := github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.4.1
 SQLC         := github.com/sqlc-dev/sqlc/cmd/sqlc@v1.27.0
 GOLANGCI     ?= golangci-lint
 
-.PHONY: help up down migrate migrate-down gen lint lint-deps test test-int test-fr smoke mock contract-check db-test \
+.PHONY: help up down migrate migrate-down gen gen-sqlc lint lint-deps test test-int test-fr smoke mock contract-check db-test \
         dlq-replay es-reindex seed-reviewers perf screens infra-up infra-down infra-reset ns-create ns-drop certs deps
 
 help: ## list targets
@@ -128,6 +128,9 @@ gen: ## sqlc + Go types (oapi-codegen) + TypeScript client types (openapi-typesc
 	cd server && $(GOENV) $(GO) run $(SQLC) generate
 	cd web && npm run gen:api
 
+gen-sqlc: ## sqlc only (agents, after every change to a query file; `make gen` also reads api/openapi.yaml)
+	cd server && $(GOENV) $(GO) run $(SQLC) generate
+
 # ── lint ──────────────────────────────────────────────────────────────────────────
 lint: lint-deps ## golangci-lint, ruff+mypy, eslint+tsc, OpenAPI lint, migration pairs
 	cd server && $(GOENV) $(GOLANGCI) run ./...
@@ -153,6 +156,7 @@ test: ## unit tests, all languages
 	for d in $(NPM_DIRS); do (cd $$d && npm test); done
 	bash infra/ns/test_ns.sh
 	bash infra/test_infra_up.sh
+	$(PY) -m unittest discover -s tools -p 'test_test_fr.py'
 
 test-int: ## integration tests (YT_TEST_* when set, Testcontainers otherwise)
 	cd server && $(GOENV) $(GO) test -tags integration -p 1 -run 'Integration|FR_' ./...
@@ -161,8 +165,7 @@ test-int: ## integration tests (YT_TEST_* when set, Testcontainers otherwise)
 screens: ## PNG of every website page and side-panel state against a fetch mock into docs/screens (needs Playwright Chromium)
 	cd web && npm run screens
 
+# reads the feature's test_pattern from docs/features.json; fails when a language with a pattern ran no test (CI-A-018)
 test-fr: ## make test-fr FR=FR-BT-1 — tests named after one feature (AGENTS.md §6)
 	@test -n "$(FR)" || { echo "usage: make test-fr FR=FR-BT-1"; exit 1; }
-	cd server && $(GOENV) $(GO) test -tags integration -run 'Test$(subst -,_,$(FR))_' ./...
-	cd ai-service && .venv/bin/pytest -k "test_$$(echo '$(subst -,_,$(FR))' | tr A-Z a-z)_" || test $$? = 5
-	for d in $(NPM_DIRS); do (cd $$d && npx vitest run -t '$(FR)' --passWithNoTests); done
+	GO="$(GO)" $(PY) tools/test_fr.py "$(FR)"
