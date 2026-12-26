@@ -8,6 +8,9 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-27, 2): take the whole batch
+#171 held one item (the hall filter and sort). The `CreateClaimPage` layout from the same batch is still waiting: take it with the claim-page review panels in one PR. If you take fewer items than the batch lists, give the reason in the PR description.
+
 ## Update (owner, 2026-12-27): batches of up to three
 `/next-feature` now takes a batch of up to three items and opens one pull request for it (read the changed `.claude/commands/next-feature.md` and AGENTS.md §2 rule 6): one item at a time inside the batch, each with its own commit, tests, evidence and journal entry. Your batches, in this order: **(1)** `CreateClaimPage` laid out as `Create.dc.html` + the hall's 核实方式 filter and sort (a1's server side is on main); **(2)** the claim page shows the closed review panels with `listClaimReviews` (a2's server side is on main; FR-RV-2: say in the PR whether the acceptance text is met so the feature can be flipped) + the review page (`Review.dc.html`) with the criterion text of CI-B-018 (3). The arbitration pages wait for a1's batches.
 
