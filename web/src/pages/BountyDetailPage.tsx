@@ -13,8 +13,10 @@ import {
   progressPath,
   roleBanner,
   stateText,
+  takeCondition,
   waitText,
 } from '../components/bounty/bountyProgress';
+import { useSession } from '../auth/useSession';
 import { bountyKey } from '../components/bounty/useBountyAction';
 import { BOUNTY_STATUS_LABEL, MODE_LABEL } from '../lib/bountyLabels';
 import {
@@ -132,6 +134,7 @@ function ProgressSteps({ d }: { d: BountyDetail }) {
 export default function BountyDetailPage() {
   const { bountyId = '' } = useParams();
   const { token } = antTheme.useToken();
+  const session = useSession();
   const q = useQuery({
     queryKey: bountyKey(bountyId),
     queryFn: () =>
@@ -151,6 +154,12 @@ export default function BountyDetailPage() {
   const banner = roleBanner(d.my_role);
   const text = stateText(d);
   const wait = waitText(d);
+  const condition = takeCondition(
+    d,
+    session.status === 'user',
+    session.user?.reputation,
+    `${DOMAIN_LABEL[b.claim.domain] ?? b.claim.domain}领域`,
+  );
   const failed =
     d.my_role === 'taker' && b.status === 'in_progress' ? lastFailedSubmission(d.submissions) : null;
   // 「还可提交 n 次」 only when the server says a submit would succeed now (CI-A-012 (2)): after the deadline or at
@@ -189,6 +198,11 @@ export default function BountyDetailPage() {
         {ROLE_NOTE[d.my_role] && (
           <Typography.Text type="secondary" data-testid="role-note">
             {ROLE_NOTE[d.my_role]}
+          </Typography.Text>
+        )}
+        {condition && (
+          <Typography.Text type="secondary" data-testid="take-condition">
+            {condition}
           </Typography.Text>
         )}
         <Space wrap split="·" size={token.marginXS} data-testid="bounty-facts">

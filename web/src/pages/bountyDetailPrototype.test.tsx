@@ -2,14 +2,16 @@ import { fireEvent, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { components } from '../api/schema';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
-import { progressPath, stateText, waitText } from '../components/bounty/bountyProgress';
+import { progressPath, stateText, takeCondition, waitText } from '../components/bounty/bountyProgress';
 import { BOUNTY_ID, submission, viewOf } from '../test/bounties';
 import { CLAIM_ID } from '../test/claims';
 import { json, mockFetch, tokenPair, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
+import { USER } from '../test/users';
 
 type TimelineItem = components['schemas']['BountyTimelineItem'];
 type BountyDetail = components['schemas']['BountyDetail'];
+type Reputation = components['schemas']['Reputation'];
 
 beforeEach(resetAll);
 
@@ -378,5 +380,67 @@ describe('FR-BT-4 FR-BT-6 FR-BT-7 the per-state rules of the bounty page', () =>
       '悬赏已结算，赏金已支付给接单人。仲裁中发起人败诉，补偿金 20 积分已按规则分给接单人、仲裁员和平台。',
     );
     expect(stateText(viewOf('in_progress', 'other', []))).toBeNull();
+  });
+});
+
+describe('FR-BT-3 接单条件 before taking (CI-D-007 (4), DetailTaker.dc.html)', { timeout: 20_000 }, () => {
+  /** The fixture claim is in 健康 (health); the fixture threshold is 20. */
+  async function showAs(d: BountyDetail, reputation: Reputation[]) {
+    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+    mockFetch({
+      'POST /api/v1/auth/refresh': () => json(200, tokenPair(2, { ...USER, reputation })),
+      'POST /api/v1/events': () => json(202, { accepted: 1 }),
+      [DETAIL]: () => json(200, d),
+    });
+    renderApp(PATH);
+    await screen.findByTestId('bounty-state');
+  }
+
+  const condition = () => screen.queryByTestId('take-condition');
+
+  it('满足: a reader whose score in the domain reaches the threshold (score = threshold counts)', async () => {
+    await showAs(viewOf('open', 'other', ['take']), [
+      { domain: 'health', score: 20 },
+      { domain: 'finance', score: 90 },
+    ]);
+    expect(condition()).toHaveTextContent('接单条件：健康领域信誉 20，门槛 20，满足');
+  });
+
+  it('不满足: below the threshold; the score of another domain does not count, a missing domain is 0', async () => {
+    await showAs(viewOf('open', 'other', ['take']), [{ domain: 'finance', score: 90 }]);
+    expect(condition()).toHaveTextContent('接单条件：健康领域信誉 0，门槛 20，不满足');
+  });
+
+  it('not shown to the poster', async () => {
+    await showAs(viewOf('open', 'poster', ['cancel']), [{ domain: 'health', score: 50 }]);
+    expect(condition()).toBeNull();
+  });
+
+  it('not shown when the threshold is 0', async () => {
+    await showAs(viewOf('open', 'other', ['take'], {}, { min_reputation: 0 }), [
+      { domain: 'health', score: 50 },
+    ]);
+    expect(condition()).toBeNull();
+  });
+
+  it('not shown for a mode=ai bounty', async () => {
+    await showAs(viewOf('open', 'other', [], {}, { mode: 'ai' }), [{ domain: 'health', score: 50 }]);
+    expect(condition()).toBeNull();
+  });
+
+  it('not shown after taking: the taker, or a bounty that is no longer open', async () => {
+    await showAs(viewOf('in_progress', 'taker', ['submit']), [{ domain: 'health', score: 50 }]);
+    expect(condition()).toBeNull();
+    expect(
+      takeCondition(viewOf('in_progress', 'other', []), true, [{ domain: 'health', score: 50 }], '健康领域'),
+    ).toBeNull();
+  });
+
+  it('not shown to a guest: the page is login only, and the rule itself returns nothing without a session', async () => {
+    mockFetch({ 'POST /api/v1/events': () => json(202, { accepted: 1 }) });
+    renderApp(PATH);
+    expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
+    expect(condition()).toBeNull();
+    expect(takeCondition(viewOf('open', 'other', ['take']), false, undefined, '健康领域')).toBeNull();
   });
 });

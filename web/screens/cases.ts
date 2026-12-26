@@ -425,6 +425,22 @@ const web: ScreenCase[] = [
     routes: { [BOUNTY]: { body: viewOf('open', 'other', ['take'], {}, { deadline: DEADLINE }) } },
     ready: '验收标准',
   },
+  // 接单条件 before taking (CI-D-007 (4)): 小明 has 健康 56, the threshold is 60, so 不满足.
+  {
+    file: 'web-bounty-visitor-condition',
+    app: 'web',
+    path: `/bounties/${BOUNTY_ID}`,
+    signedIn: true,
+    routes: {
+      'POST /api/v1/auth/refresh': {
+        body: tokenPair(2, { ...USER, reputation: [{ domain: 'health', score: 56 }] }),
+      },
+      [BOUNTY]: {
+        body: viewOf('open', 'other', ['take'], {}, { deadline: DEADLINE, min_reputation: 60 }),
+      },
+    },
+    ready: '接单条件：健康领域信誉 56，门槛 60，不满足',
+  },
   {
     file: 'web-bounty-poster-open',
     app: 'web',
