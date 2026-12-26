@@ -52,6 +52,28 @@ type handlers struct {
 func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.GET("/reviews/assigned", g.Required(), h.listAssignedReviews)
 	r.API.POST("/reviews/:review_id/vote", g.Active(), h.voteReview)
+	r.API.GET("/claims/:claim_id/reviews", g.Optional(), h.listClaimReviews)
+}
+
+// listClaimReviews: GET /claims/{claim_id}/reviews → 200 ClaimReviews (FR-RV-2). Guests may read it; the closed panels
+// of the claim with their signed reasons, never an open panel's votes (Service.ClaimReviews). A claim the caller may
+// not see by getClaim's rule is 404.
+func (h *handlers) listClaimReviews(c *gin.Context) {
+	claimID := c.Param("claim_id")
+	if !ids.ValidULID(claimID) {
+		httpx.WriteError(c, fieldError("claim_id", "ulid", "说法编号不正确"))
+		return
+	}
+	var viewer string
+	if p, ok := auth.FromContext(c.Request.Context()); ok {
+		viewer = p.UserID
+	}
+	out, err := h.svc.ClaimReviews(c.Request.Context(), claimID, viewer)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 func fieldError(field, rule, msg string) *yterr.Error {

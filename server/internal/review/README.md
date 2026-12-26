@@ -10,6 +10,7 @@ Contract: `docs/state-machines.md` §3 (C1, C2, C3) and §2.1 (R1); open questio
 |---|---|---|---|
 | `listAssignedReviews` | `GET /api/v1/reviews/assigned?status=open\|closed` | Required | open: tasks waiting for my vote (oldest first); closed: panels I voted on that closed in the last 7 days. Only `my_decision`; never another reviewer's vote or reason. `dissent_until` and `can_request_arbitration` only for the dissenter. `arbitration_id` is null until a1's interface exists (CI-B-017 (5)). |
 | `voteReview` | `POST /api/v1/reviews/{review_id}/vote` | Active, `Idempotency-Key` | `review_id` = `ReviewTask.id` (a `review_votes` row). Not your task 403; AI account 403; unknown 404; voted already or panel closed 409 `ILLEGAL_STATE_TRANSITION`; replay → the first answer. |
+| `listClaimReviews` | `GET /api/v1/claims/{claim_id}/reviews` | Optional | FR-RV-2: closed panels only, newest round first; per vote the reviewer `{id, nickname}`, decision, signed reason, `voted_at`. `result` = the panel's own `Decide` outcome (null for C3); `closed_at` = the newest `voted_at` (the closing vote, app clock). A recused reviewer is not listed. Unknown or folded claim 404 by getClaim's rule (`claim.Viewable`: the creator still sees a folded claim); malformed id 400. One read-only REPEATABLE READ transaction, no cache. |
 
 ## How it works
 
@@ -43,14 +44,15 @@ Contract: `docs/state-machines.md` §3 (C1, C2, C3) and §2.1 (R1); open questio
   votes goes back to `no_verdict` with `verdict` and `due_at` NULL. What "independent" means is open (CI-B-018): today
   every active item counts, whoever wrote it and whatever it cites.
 - **Hidden votes.** No answer of this module contains another reviewer's decision or reason; `review.vote_cast` carries
-  only who voted. Public reasons need a contract operation (CI-B-017 (2)).
+  only who voted. The votes of an open panel are never returned to anyone; once the panel closes, `listClaimReviews`
+  makes every vote and signed reason public (CI-B-017 (2)).
 - **Caches.** After a commit that changed `verdict_state`, the claim page cache is dropped (`claim.PageCache.Forget`);
   ES follows `claim.status_changed` and the `version` bump. Hot list and search read `verdict_state` from PostgreSQL.
 - Parameters are read before any transaction (AGENTS.md §8); `review.panel_size` must be 3 (event contract).
 
 ## Not built (CI-B-017, CI-B-018)
 
-Voting deadline and replacement of a reviewer, a recusal operation, public reasons (FR-RV-2 stays `passes: false`),
+Voting deadline and replacement of a reviewer, a recusal operation (FR-RV-2 stays `passes: false` until a4's page shows the reasons),
 `arbitration_id` and the full R2 check (a1's interface). "Independent" evidence (distinct authors and sources) for the
 entry condition waits for the owner's decision on CI-B-018.
 
@@ -65,4 +67,8 @@ and the production wiring (second evidence → panel → 3 votes → getClaim sh
 triples (`verdict_test.go`); evidence and credibility votes alone never decide; every kind of disagreement returns to
 no_verdict without verdict, deadline or dissenter; `review.min_evidence` is the parameter
 (`verdict_integration_test.go`); getClaim shows no_verdict to a guest after a split panel, and credible votes cast through castVote before the
-review and after C3 make no verdict (`cmd/api`).
+review and after C3 make no verdict (`cmd/api`). FR-RV-2 (`public_test.go`, `public_integration_test.go`): an open panel is
+listed to nobody (guest, other user, creator, a reviewer who voted, one who did not), two rounds newest first with C3
+`result` null, a closed round listed while the next is open, a replaced reviewer not listed, folded/unknown 404,
+creator of a folded claim 200, 400, 401, 12 concurrent reads on 2 connections; the production wiring reads it as a
+guest (`cmd/api`).

@@ -347,6 +347,37 @@ const web: ScreenCase[] = [
         .click(),
     afterReady: '可用积分 1234。',
   },
+  // CI-A-016 (4): a refused tip (the author is an AI account or banned): the server's message, the row stays open.
+  {
+    file: 'web-claim-tip-refused',
+    app: 'web',
+    path: `/claims/${CLAIM_ID}`,
+    signedIn: true,
+    routes: {
+      ...claimRoutes(VOTED_DETAIL),
+      [BOUNTY]: { body: viewOf('open', 'other', ['take'], {}, { deadline: DEADLINE }) },
+      'GET /api/v1/wallet': { body: WALLET },
+      'POST /api/v1/evidences/{evidence_id}/tips': {
+        status: 403,
+        body: {
+          code: 'FORBIDDEN',
+          message: '该证据的作者不能接受打赏',
+          details: { reason: 'author_not_tippable' },
+          request_id: 'req-screens',
+        },
+      },
+    },
+    ready: '营养师小李',
+    act: async (p) => {
+      await p
+        .getByRole('button', { name: /^打\s?赏$/ })
+        .first()
+        .click();
+      await p.getByText('可用积分 1234。', { exact: false }).waitFor();
+      await p.getByRole('button', { name: /^确认打赏/ }).click();
+    },
+    afterReady: '该证据的作者不能接受打赏',
+  },
   {
     // A click on the summary's [2]: the page scrolls to 营养师小李's evidence and marks it for 2 seconds.
     file: 'web-claim-reference',
