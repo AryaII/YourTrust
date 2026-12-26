@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Button, Form, Input } from 'antd';
+import { Alert, Button, Form, Input, Typography } from 'antd';
 import type { Rule } from 'antd/es/form';
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, session } from '../api/client';
@@ -121,6 +121,10 @@ export default function RegisterPage() {
         </Button>
       </Form>
       {alert && <Alert type="error" showIcon message={alert} data-testid="form-alert" />}
+      {/* Login.dc.html v1.7 (CI-D-008 (3)): a plain line under the button area, no box. */}
+      <Typography.Text type="secondary" data-testid="register-points-rule">
+        积分不可提现，信誉分不能购买。
+      </Typography.Text>
     </AuthFrame>
   );
 }
