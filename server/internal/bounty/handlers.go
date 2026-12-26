@@ -24,7 +24,12 @@ func (h *handlers) listBounties(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	p, _ := auth.FromContext(ctx) // a guest has no principal: viewer "" (mine then answers 401 LOGIN_REQUIRED)
+	p, _ := auth.FromContext(ctx) // a guest has no principal: viewer ""
+	if f.Mine != nil && p.UserID == "" {
+		// refused before a pool connection is taken; List checks it again
+		httpx.WriteError(c, yterr.ErrLoginRequired)
+		return
+	}
 	var page oapi.BountyPage
 	err = db.InTx(ctx, h.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"); err != nil {

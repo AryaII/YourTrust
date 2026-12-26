@@ -156,54 +156,91 @@ func TestFR_BT_1_ListBountiesSort_Integration(t *testing.T) {
 	assert.Equal(t, []string{b[4], b[5], b[0], b[3]}, got)
 }
 
+// inDomain lists with domain=<domain> (the harness Directory knows only this harness's claims, so the result is
+// isolated from other tests).
+func (h *harness) inDomain(domain, query string) (oapi.BountyPage, []string) {
+	h.t.Helper()
+	w := h.call(context.Background(), http.MethodGet, "/api/v1/bounties?domain="+domain+query, "", "", nil)
+	require.Equal(h.t, http.StatusOK, w.Code, w.Body.String())
+	p := decode[oapi.BountyPage](h.t, w)
+	out := []string{}
+	for _, it := range p.Items {
+		out = append(out, it.Id)
+	}
+	return p, out
+}
+
 // Every combination of status, domain, mode and sort gives the filtered set of the full list in the contract's
-// order, with the filtered total; paging with page_size=2 walks it without gaps or repeats.
+// order, with the filtered total; paging with page_size=2 walks it without gaps or repeats. Two bounties (b2 human
+// cancelled, b4 ai open) are moved to domain finance, so each domain holds both modes.
 func TestFR_BT_1_ListBountiesFilterCombinations_Integration(t *testing.T) {
 	h := newHarness(t)
-	h.filterHall()
-	all, _ := h.listIDs("", "&page_size=50")
-	require.Len(t, all.Items, 7)
+	b := h.filterHall()
+	for _, id := range []string{b[1], b[3]} {
+		var claim string
+		require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT claim_id FROM bounties WHERE id=$1`, id).Scan(&claim))
+		h.dir.mu.Lock()
+		c := h.dir.claims[claim]
+		c.Domain = "finance"
+		h.dir.claims[claim] = c
+		h.dir.mu.Unlock()
+	}
+	health, _ := h.inDomain("health", "&page_size=50")
+	finance, fin := h.inDomain("finance", "&page_size=50")
+	require.Len(t, health.Items, 5)
+	require.ElementsMatch(t, []string{b[1], b[3]}, fin)
+	all := append(append([]oapi.BountySummary{}, health.Items...), finance.Items...)
 
-	for _, status := range []string{"", "open", "in_progress", "cancelled", "completed"} {
-		for _, mode := range []string{"", "human", "ai"} {
-			for _, o := range []string{"", "newest", "reward_desc", "deadline_asc"} {
-				q := ""
-				var want []oapi.BountySummary
-				for _, it := range all.Items {
-					if (status == "" || string(it.Status) == status) && (mode == "" || string(it.Mode) == mode) {
-						want = append(want, it)
-					}
+	for _, domain := range []string{"health", "finance"} {
+		for _, status := range []string{"", "open", "in_progress", "cancelled", "completed"} {
+			for _, mode := range []string{"", "human", "ai"} {
+				for _, o := range []string{"", "newest", "reward_desc", "deadline_asc"} {
+					h.checkCombination(all, domain, status, mode, o)
 				}
-				if status != "" {
-					q += "&status=" + status
-				}
-				if mode != "" {
-					q += "&mode=" + mode
-				}
-				if o != "" {
-					q += "&sort=" + o
-				}
-				p, got := h.listIDs("", q)
-				name := fmt.Sprintf("status=%q mode=%q sort=%q", status, mode, o)
-				assert.Equal(t, expectedOrder(want, o), got, name)
-				assert.Equal(t, len(want), *p.Total, name)
-
-				walked := []string{}
-				for page := 1; page <= 5; page++ {
-					pp, ids := h.listIDs("", fmt.Sprintf("%s&page=%d&page_size=2", q, page))
-					assert.Equal(t, len(want), *pp.Total, name)
-					assert.Equal(t, page*2 < len(want), pp.HasMore, name)
-					walked = append(walked, ids...)
-				}
-				assert.Equal(t, expectedOrder(want, o), walked, name+" paged")
 			}
 		}
 	}
 
-	// another domain: the filter is applied before mode and sort
-	w := h.call(context.Background(), http.MethodGet, "/api/v1/bounties?domain=finance&mode=human&sort=reward_desc", "", "", nil)
+	// a domain without claims: empty with every other filter
+	w := h.call(context.Background(), http.MethodGet, "/api/v1/bounties?domain=education&mode=human&sort=reward_desc", "", "", nil)
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, 0, *decode[oapi.BountyPage](t, w).Total)
+}
+
+// checkCombination compares one filtered list, its total and its pages with the expectation computed from all.
+func (h *harness) checkCombination(all []oapi.BountySummary, domain, status, mode, o string) {
+	t := h.t
+	t.Helper()
+	var want []oapi.BountySummary
+	for _, it := range all {
+		if string(it.Claim.Domain) == domain && (status == "" || string(it.Status) == status) &&
+			(mode == "" || string(it.Mode) == mode) {
+			want = append(want, it)
+		}
+	}
+	q := ""
+	if status != "" {
+		q += "&status=" + status
+	}
+	if mode != "" {
+		q += "&mode=" + mode
+	}
+	if o != "" {
+		q += "&sort=" + o
+	}
+	name := fmt.Sprintf("domain=%q status=%q mode=%q sort=%q", domain, status, mode, o)
+	p, got := h.inDomain(domain, q)
+	assert.Equal(t, expectedOrder(want, o), got, name)
+	assert.Equal(t, len(want), *p.Total, name)
+
+	walked := []string{}
+	for page := 1; page <= 4; page++ {
+		pp, ids := h.inDomain(domain, fmt.Sprintf("%s&page=%d&page_size=2", q, page))
+		assert.Equal(t, len(want), *pp.Total, name)
+		assert.Equal(t, page*2 < len(want), pp.HasMore, name)
+		walked = append(walked, ids...)
+	}
+	assert.Equal(t, expectedOrder(want, o), walked, name+" paged")
 }
 
 // mineIDs lists the caller's own bounties without the domain filter: the users are new, so nothing else matches.
@@ -384,7 +421,7 @@ func (h *harness) bountyTaker(id string) (TakerRef, error) {
 
 // CI-B-016 (2), option (a): TakerOf gives the taker and the claim of a completed bounty, ErrNoTaker for a bounty
 // without a taker, ErrBountyNotFound for an id that names no bounty (malformed included).
-func TestCI_B_016_TakerOf_Integration(t *testing.T) {
+func TestFR_RV_6_TakerOf_Integration(t *testing.T) {
 	h := newHarness(t)
 
 	poster, taker, id := h.awaitingAcceptance(10)
@@ -409,7 +446,7 @@ func TestCI_B_016_TakerOf_Integration(t *testing.T) {
 
 // TakerOf runs on the caller's transaction and takes no second connection: on a pool of 1 connection, called
 // inside an open transaction, it answers (AGENTS.md §8).
-func TestCI_B_016_TakerOfOnCallerTx_Integration(t *testing.T) {
+func TestFR_RV_6_TakerOfOnCallerTx_Integration(t *testing.T) {
 	h := buildHarnessPool(t, true, 1)
 	_, taker, id := h.inProgress(10)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

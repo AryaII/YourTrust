@@ -293,7 +293,7 @@ same cards.
 
 Tests: `TestFR_BT_1_ListBounties*_Integration` (newest first and every status for a guest and a user, status filter,
 the id tie-break across pages, validation, 401 on a bad token, a domain without claims, 12 lists on a 2-connection
-pool; `mode`, each `sort` with its tie-break, every combination of `status` × `mode` × `sort` against the full list
+pool; `mode`, each `sort` with its tie-break, every combination of `domain` × `status` × `mode` × `sort` against the full list
 with `total` and paging, `mine` per value, a user without bounties, other users' bounties never shown, the B8-excluded
 and the refunded taker, a guest with `mine`), `TestFR_BT_1_ParseListQueryModeSortMine`,
 `TestFR_BT_1_ListMineNeedsLogin` (unit) and `TestFR_BT_1_SQLDirectoryHall_Integration` (the production adapter in a
@@ -322,7 +322,7 @@ in-flight status listed, the id tie-break, the 50 cap after the filter).
 bounty's current taker; the domain comes from module claim, composed in `cmd/worker`. Errors to test with `errors.Is`:
 `ErrBountyNotFound` (no such bounty, malformed id included) and `ErrNoTaker` (never taken, or reopened by B8). A
 completed bounty keeps its taker, so the answer for one is final. Read-only, no lock, on the caller's transaction.
-Tests: `TestCI_B_016_*` (a completed bounty, an open one, missing and malformed ids, B8-reopened, a 1-connection pool).
+Tests: `TestFR_RV_6_TakerOf*` (named after the consumer's feature; a completed bounty, an open one, missing and malformed ids, B8-reopened, a 1-connection pool).
 
 `UserSums(ctx, tx, userIDs)` for the ledger reconciliation (NFR-CONS, CI-A-008 (2)): per user, as poster Σ `fee`
 (consumption), Σ `reward + compensation_hold` of bounties that have not ended (frozen), Σ `reward` of completed bounties
