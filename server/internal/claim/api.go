@@ -318,6 +318,20 @@ func ReviewEntryCandidates(ctx context.Context, q claimdb.DBTX, minEvidence int6
 	return ids, next, nil
 }
 
+// Viewable reports whether viewerID ("" = guest) may see claimID by the rule of getClaim: an unknown claim is not
+// viewable, a folded one only to its creator (PRD 13 "已折叠：仅作者和后台"). It takes no lock, so it is safe in a
+// read-only transaction; q is the pool or a transaction.
+func Viewable(ctx context.Context, q claimdb.DBTX, claimID, viewerID string) (bool, error) {
+	row, err := claimdb.New(q).GetClaim(ctx, claimID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("claim %s: %w", claimID, err)
+	}
+	return visible(Viewer{LoggedIn: viewerID != "", UserID: viewerID}, row.Status, row.CreatorID), nil
+}
+
 // ActiveEvidenceCounts returns the number of active evidence items per claim id, for all ids in one query; a claim
 // without any is absent. q is the pool or a transaction.
 func ActiveEvidenceCounts(ctx context.Context, q claimdb.DBTX, claimIDs []string) (map[string]int64, error) {
