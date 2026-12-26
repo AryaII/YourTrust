@@ -1,0 +1,8 @@
+# 个人主页头部的「设置」做成真正的链接；Ant Design 会把两个汉字的按钮写成「设 置」/ The profile header's 「设置」 is a real link; Ant Design turns a two-character button into 「设 置」
+- agent: d-ai · feature: FR-AC-7（CI-D-010，批次 1 (a) / batch 1 (a)）· type: trade-off, bug
+- context / 背景: 原型在名字右边画了「设置」，只在自己的主页出现，打开已有的 `/settings`。/ The prototype draws 「设置」 right of the name, own page only, opening the existing `/settings`.
+- decision / 决定: 用 `Button href` 渲染成 `<a>`，普通点击用 `navigate` 留在应用里，按住 ctrl/⌘/shift/alt 或中键交给浏览器（新标签页）。没有采用：`Button onClick={navigate}`（读屏软件读成按钮，也不能在新标签页打开）；`<Link><Button>`（链接里套按钮，交互元素嵌套）。/ `Button href` renders an `<a>`; a plain click uses `navigate` and stays in the app, a ctrl/⌘/shift/alt or middle click is left to the browser (new tab). Not taken: `Button onClick={navigate}` (read as a button, cannot open in a new tab); `<Link><Button>` (a button inside a link, nested interactive elements).
+- bug / 问题: 第一次测试 `getByRole('link', { name: '设置' })` 三个都失败：Ant Design 默认在两个汉字之间插空格，链接名是「设 置」，和原型不同。/ The first run of `getByRole('link', { name: '设置' })` failed three times: Ant Design inserts a space between two CJK characters by default, so the name was 「设 置」, not the prototype's text.
+- fix / 修复: 这个按钮设 `autoInsertSpace={false}`；全站的设置属于 a4 的主题，不改。变异检查：去掉 `own &&` 后，「别人的主页和游客没有设置」测试失败，然后恢复。/ `autoInsertSpace={false}` on this button; the site-wide setting is a4's theme, untouched. Mutation: removing `own &&` fails the "another user and a guest have no 设置" test; then restored.
+- result / 结果: `profilePrototype.test.tsx` 20 → 24 个测试，全部通过。/ `profilePrototype.test.tsx` 20 → 24 tests, all pass.
+- follow-up / 后续: 无 / none

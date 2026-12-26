@@ -298,6 +298,8 @@ reasons, the reject reason and the timeline. All user and AI text is plain text.
 and the tab row in the prototype's order. The own page (signed-in user = `:userId`) has all seven tabs; another
 user's page and a guest see only 「公开主页」, and `?tab=` is ignored there. Tab and page live in the address
 (`?tab=created|records|favs|notice|mine|shop`, `?page=`). Helpers in `src/lib/profileLabels.ts`.
+The own page also has 「设置」 right of the name (a real link to `/settings`: a plain click stays in the app, a
+ctrl- or middle-click is left to the browser); of the prototype's header links only this one is built (CI-D-010).
 
 - 公开主页 (`getUserProfile`): 分领域核实信誉, one bar per domain with a score above 0, highest first; the counts
   `claims_count`, `evidences_count`. A 404 is the 404 page.
