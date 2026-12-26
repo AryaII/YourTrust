@@ -11,14 +11,6 @@ const STATE_COLOR: Record<ClaimSummary['verdict_state'], string | undefined> = {
   final: 'green',
 };
 
-/**
- * One claim in a list (home page: hot, latest, keyword search, URL lookup), laid out as a row of the prototype
- * `docs/prototype/Home.dc.html`: the title as a link to the claim page (guests included, spec 13.2 交互), then the
- * state badge and one line: 「领域 · 关联网页 N 个 · 今日新增 N 人参与、新证据 N 条」 when the server sends
- * `sources_count`, `recent_participants` and `recent_evidence` (CI-C-010 (2)(3), optional fields; "今日" is the
- * last 24 hours), else 「领域 · 证据 N 条 · 评论 N 条」. No vote numbers: before a credibility vote nobody sees vote
- * statistics (spec 13.2, FR-PL-2). All text is plain text.
- */
 /** The grey line under the title; the three CI-C-010 counts only when all three are present. */
 function metaLine(c: ClaimSummary): string {
   const domain = DOMAIN_LABEL[c.domain] ?? c.domain;
@@ -29,6 +21,14 @@ function metaLine(c: ClaimSummary): string {
   return `${domain} · 证据 ${c.evidence_count} 条 · 评论 ${c.comment_count} 条`;
 }
 
+/**
+ * One claim in a list (home page: hot, latest, keyword search, URL lookup), laid out as a row of the prototype
+ * `docs/prototype/Home.dc.html`: the title as a link to the claim page (guests included, spec 13.2 交互), then the
+ * state badge and one line: 「领域 · 关联网页 N 个 · 今日新增 N 人参与、新证据 N 条」 when the server sends
+ * `sources_count`, `recent_participants` and `recent_evidence` (CI-C-010 (2)(3), optional fields; "今日" is the
+ * last 24 hours), else 「领域 · 证据 N 条 · 评论 N 条」. No vote numbers: before a credibility vote nobody sees vote
+ * statistics (spec 13.2, FR-PL-2). All text is plain text.
+ */
 export function ClaimCard({ claim, extra }: { claim: ClaimSummary; extra?: ReactNode }) {
   const { token } = theme.useToken();
   return (

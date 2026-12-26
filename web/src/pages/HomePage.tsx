@@ -596,7 +596,8 @@ export default function HomePage() {
           </Form>
         </Col>
       </Row>
-      {!url && (
+      {/* A keyword wins over ?url= (see `results`), so the row shows whenever the list is not a URL lookup. */}
+      {(q || !url) && (
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <Space size={8} role="group" aria-label="按状态筛选" wrap>
             {FILTERS.map((f) => (

@@ -204,7 +204,21 @@ describe('FR-CL-2 state filter on a search (CI-C-010)', () => {
     expect(await screen.findByTestId('lookup-none')).toBeInTheDocument();
     expect(location()).toBe(`/?url=${encodeURIComponent('https://news.example.com/a')}`);
     expect(screen.queryByRole('group', { name: '按状态筛选' })).not.toBeInTheDocument();
-    expect(m.to('POST', '/api/v1/claims/lookup')[0]!.query.has('verdict_filter')).toBe(false);
+    expect(Object.keys(m.to('POST', '/api/v1/claims/lookup')[0]!.body as object).sort()).toEqual([
+      'domain_hash',
+      'url',
+    ]);
+  });
+
+  it('a keyword wins over ?url=: the filter row stays visible and can be cleared', async () => {
+    const m = mockFetch({ [SEARCH]: byFilter({ none: [claim(1)], final: [claim(2)] }), [EVENTS]: accepted });
+    renderApp(`/?q=%E5%92%96%E5%95%A1&url=${encodeURIComponent('https://news.example.com/a')}&filter=final`);
+    expect(await screen.findByText('说法标题第 2 条')).toBeInTheDocument();
+    expect(filterButton('定论')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(filterButton('全部'));
+    expect(await screen.findByText('说法标题第 1 条')).toBeInTheDocument();
+    expect(location()).toBe('/?q=%E5%92%96%E5%95%A1');
+    expect(m.to('GET', '/api/v1/claims').at(-1)!.query.has('verdict_filter')).toBe(false);
   });
 });
 
