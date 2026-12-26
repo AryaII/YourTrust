@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test';
 import type { components } from '../src/api/schema';
 import { CLAIM_ID, claim, comment, detail, evidence, page } from '../src/test/claims';
 import { BOUNTY_ID, bounty, ledgerEntry, submission, viewOf } from '../src/test/bounties';
-import { tokenPair } from '../src/test/users';
+import { USER, tokenPair } from '../src/test/users';
 import type { ChromeStubInit } from './chromeStub';
 import type { Routes } from './router';
 
@@ -122,6 +122,20 @@ const WALLET: Wallet = {
 
 const BOUNTY = `GET /api/v1/bounties/${BOUNTY_ID}`;
 const DEADLINE = '2026-12-27T08:00:00Z';
+
+/** 悬赏广场 for a signed-in user: domains with a score (the prototype's 我的核实信誉) and an open bounty to take. */
+const REPUTATION: components['schemas']['Reputation'][] = [
+  { domain: 'livelihood', score: 82 },
+  { domain: 'health', score: 56 },
+  { domain: 'technology', score: 40 },
+  { domain: 'finance', score: 0 },
+];
+const HALL_OPEN = bounty(1, {
+  claim: { id: CLAIM_ID, title: '某品牌奶粉批次是否在召回名单内', domain: 'health' },
+  reward: 150,
+  min_reputation: 60,
+  deadline: DEADLINE,
+});
 
 /** A signed-in reader who voted, with one bounty on the claim (the prototype's 悬赏核实 box). */
 const VOTED_DETAIL = detail({
@@ -308,7 +322,7 @@ const web: ScreenCase[] = [
   {
     file: 'web-bounties',
     app: 'web',
-    path: '/bounties',
+    path: '/bounties?status=all',
     routes: {
       'GET /api/v1/bounties': {
         body: page(
@@ -317,17 +331,61 @@ const web: ScreenCase[] = [
               claim: { id: CLAIM_ID, title: '喝咖啡会导致骨质疏松', domain: 'health' },
               deadline: DEADLINE,
             }),
-            bounty(2, { status: 'in_progress', deadline: DEADLINE }),
-            bounty(3, { mode: 'ai', status: 'pending_acceptance', deadline: DEADLINE }),
-            bounty(4, { status: 'completed', deadline: '2026-12-22T08:00:00Z' }),
+            bounty(2, { mode: 'ai', min_reputation: 0, deadline: DEADLINE }),
+            bounty(3, { status: 'in_progress', deadline: DEADLINE }),
+            bounty(4, { mode: 'ai', status: 'pending_acceptance', deadline: DEADLINE }),
+            bounty(5, { status: 'completed', deadline: '2026-12-22T08:00:00Z' }),
           ],
           1,
           false,
-          4,
+          5,
         ),
       },
     },
     ready: '喝咖啡会导致骨质疏松',
+  },
+  {
+    file: 'web-bounties-signed-in',
+    app: 'web',
+    path: '/bounties',
+    signedIn: true,
+    routes: {
+      'POST /api/v1/auth/refresh': { body: tokenPair(2, { ...USER, reputation: REPUTATION }) },
+      'GET /api/v1/bounties': { body: page([HALL_OPEN, bounty(2, { deadline: DEADLINE })]) },
+    },
+    ready: '民生 82 · 健康 56 · 科技 40',
+  },
+  {
+    file: 'web-bounties-taken',
+    app: 'web',
+    path: '/bounties?status=all',
+    signedIn: true,
+    routes: {
+      'POST /api/v1/auth/refresh': { body: tokenPair(2, { ...USER, reputation: REPUTATION }) },
+      'GET /api/v1/bounties': { body: page([HALL_OPEN, bounty(2, { deadline: DEADLINE })]) },
+      [`POST /api/v1/bounties/${HALL_OPEN.id}/take`]: {
+        body: { bounty_id: HALL_OPEN.id, status: 'in_progress', version: 2 },
+      },
+    },
+    ready: '民生 82 · 健康 56 · 科技 40',
+    act: async (p) => {
+      await p
+        .getByRole('button', { name: /^接\s?单$/ })
+        .first()
+        .click();
+      await p
+        .getByRole('tooltip')
+        .getByRole('button', { name: /^确\s?定$/ })
+        .click();
+    },
+    afterReady: '已接单，请在截止前提交证据',
+  },
+  {
+    file: 'web-bounties-filter-empty',
+    app: 'web',
+    path: '/bounties?status=arbitrating&domain=finance',
+    routes: { 'GET /api/v1/bounties': { body: page([]) } },
+    ready: '没有符合条件的悬赏。换一个状态或领域试试。',
   },
   {
     file: 'web-bounty-new',

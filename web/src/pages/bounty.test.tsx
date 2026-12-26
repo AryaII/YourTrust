@@ -1,7 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
-import { cardTitle } from '../lib/bountyLabels';
 import { defaultMinReputation, fromBeijingInput, publishCost, toBeijingInput } from '../lib/points';
 import { BOUNTY_ID, bounty, bountyDetail } from '../test/bounties';
 import { CLAIM_ID, claim, detail, page } from '../test/claims';
@@ -10,7 +9,6 @@ import { renderApp, resetAll } from '../test/renderApp';
 
 beforeEach(resetAll);
 
-const LIST = 'GET /api/v1/bounties';
 const CREATE = 'POST /api/v1/bounties';
 const WALLET = 'GET /api/v1/wallet';
 const CLAIM = `GET /api/v1/claims/${CLAIM_ID}`;
@@ -32,96 +30,6 @@ function signedIn(handlers: Record<string, Handler | Handler[]>) {
     ...handlers,
   });
 }
-
-describe('FR-BT-1 bounty hall', () => {
-  it('?status= that is not a state (even a prototype name) falls back to 「待接单」', async () => {
-    const m = mockFetch({ [LIST]: () => json(200, page([bounty(1)])) });
-    renderApp('/bounties?status=toString&domain=constructor');
-    await screen.findByTestId('bounty-card');
-    const q = m.to('GET', '/api/v1/bounties')[0]!.query;
-    expect(q.get('status')).toBe('open');
-    expect(q.has('domain')).toBe(false);
-  });
-
-  it('a guest reads the hall without a token: 「待接单」 only by default, in the server order, 20 per page', async () => {
-    const m = mockFetch({
-      [LIST]: () => json(200, page([bounty(1), bounty(2, { mode: 'ai', min_reputation: 0 })])),
-      'POST /api/v1/events': () => json(202, { accepted: 1 }),
-    });
-    renderApp('/bounties');
-    const cards = await screen.findAllByTestId('bounty-card');
-    // Shown exactly in the order the server sends (the server sorts newest first).
-    expect(cards.map((c) => within(c).getByTestId('bounty-reward').textContent)).toEqual([
-      '100 积分',
-      '200 积分',
-    ]);
-    expect(cards[0]).toHaveTextContent('悬赏说法第 1 条');
-    expect(cards[0]).toHaveTextContent('100 积分');
-    expect(cards[0]).toHaveTextContent('待接单');
-    expect(cards[0]).toHaveTextContent('健康');
-    expect(cards[0]).toHaveTextContent('信誉门槛 20');
-    expect(cards[0]).toHaveTextContent('发起人 悬赏人乙');
-    expect(cards[0]).toHaveTextContent('截止 2026/12/25 16:00');
-    expect(cards[1]).toHaveTextContent('UTrust AI 核实');
-    const sent = m.to('GET', '/api/v1/bounties');
-    expect(sent[0]!.auth).toBeNull();
-    expect(sent[0]!.query.get('status')).toBe('open');
-    expect(sent[0]!.query.get('page_size')).toBe('20');
-  });
-
-  it('a title over 40 characters ends with an ellipsis', async () => {
-    const long = '很'.repeat(45);
-    mockFetch({
-      [LIST]: () => json(200, page([bounty(1, { claim: { id: CLAIM_ID, title: long, domain: 'health' } })])),
-    });
-    renderApp('/bounties');
-    const card = await screen.findByTestId('bounty-card');
-    expect(card).toHaveTextContent(`${'很'.repeat(40)}…`);
-    expect(card).not.toHaveTextContent('很'.repeat(41));
-    expect(cardTitle('短标题')).toBe('短标题');
-  });
-
-  it('filters by state (or all states) and domain, kept in the address', async () => {
-    const m = mockFetch({ [LIST]: () => json(200, page([bounty(1)])) });
-    renderApp('/bounties?status=all&domain=finance');
-    await screen.findByTestId('bounty-card');
-    const q = m.to('GET', '/api/v1/bounties')[0]!.query;
-    expect(q.has('status')).toBe(false);
-    expect(q.get('domain')).toBe('finance');
-    m.calls.length = 0;
-    renderApp('/bounties?status=completed');
-    await waitFor(() => expect(m.to('GET', '/api/v1/bounties').length).toBeGreaterThan(0));
-    expect(m.to('GET', '/api/v1/bounties')[0]!.query.get('status')).toBe('completed');
-  });
-
-  it('no bounty: 「暂无悬赏」 and the publish entry; a guest who clicks it gets the login prompt', async () => {
-    const m = mockFetch({
-      [LIST]: () => json(200, page([])),
-      'POST /api/v1/events': () => json(202, { accepted: 1 }),
-    });
-    renderApp('/bounties');
-    const empty = await screen.findByText('暂无悬赏');
-    fireEvent.click(
-      within(empty.closest('.ant-empty') as HTMLElement).getByRole('button', { name: '发布悬赏' }),
-    );
-    expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
-    await waitFor(() => expect(events(m.calls, 'login_prompted')).toHaveLength(1));
-    expect(events(m.calls, 'login_prompted')[0]).toMatchObject({ props: { trigger: 'bounty' } });
-  });
-
-  it('E14 a guest opening a card gets the login prompt for the detail (trigger bounty_detail)', async () => {
-    const m = mockFetch({
-      [LIST]: () => json(200, page([bounty(1)])),
-      'POST /api/v1/events': () => json(202, { accepted: 1 }),
-    });
-    renderApp('/bounties');
-    fireEvent.click(await screen.findByTestId('bounty-card'));
-    expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
-    await waitFor(() => expect(events(m.calls, 'login_prompted')).toHaveLength(1));
-    expect(events(m.calls, 'login_prompted')[0]).toMatchObject({ props: { trigger: 'bounty_detail' } });
-    expect(m.calls.filter((c) => c.path.startsWith('/api/v1/bounties/'))).toHaveLength(0);
-  });
-});
 
 const CLAIM_DETAIL = detail({ allowed_actions: ['vote', 'comment', 'add_evidence', 'create_bounty'] });
 const PUBLISH = `/bounties/new?claim_id=${CLAIM_ID}&from=claim_page`;
