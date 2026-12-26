@@ -293,6 +293,101 @@ describe('FR-CL-6 tipping evidence on the claim page', { timeout: 20_000 }, () =
     expect(m.to('POST', `/api/v1/evidences/${THEIRS.id}/tips`)).toHaveLength(1);
   });
 
+  /** The tip calls, and every read after the page settled: a refusal must not read the claim, list or wallet again. */
+  function readsAfter(m: ReturnType<typeof signedIn>, from: number) {
+    return m.calls
+      .slice(from)
+      .filter((c) => c.method === 'GET')
+      .map((c) => c.path);
+  }
+
+  it('CI-A-016 (4) a 409 CLAIM_FOLDED: the server message in the tip box, the row stays open, nothing is read again', async () => {
+    const m = signedIn(
+      claimPage(detail({ allowed_actions: ALL }), {
+        [WALLET]: () => json(200, wallet(500)),
+        [TIP]: [
+          () => apiError(409, 'CLAIM_FOLDED', '该证据已折叠'),
+          () => apiError(409, 'CLAIM_FOLDED', '该说法已折叠'),
+        ],
+      }),
+    );
+    renderApp(PATH);
+    const { box, row } = await openTipRow();
+    await within(row).findByText(/可用积分 500。/);
+    const before = m.calls.length;
+    fireEvent.click(confirmButton(row));
+    expect(await within(box).findByTestId('tip-note')).toHaveTextContent('该证据已折叠');
+    expect(within(box).getByTestId('tip-row')).toBeInTheDocument();
+    expect(box).toHaveTextContent('已收到打赏 30 积分');
+    // A refusal moved nothing: the amounts stay free and the next try is a new intent with a new key.
+    expect(within(row).getByRole('button', { name: '50' })).not.toBeDisabled();
+    fireEvent.click(confirmButton(row));
+    await waitFor(() => expect(within(box).getByTestId('tip-note')).toHaveTextContent('该说法已折叠'));
+    expect(within(box).getByTestId('tip-row')).toBeInTheDocument();
+    const keys = m
+      .to('POST', `/api/v1/evidences/${THEIRS.id}/tips`)
+      .map((c) => c.headers.get('Idempotency-Key'));
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toMatch(KEY);
+    expect(keys[1]).not.toBe(keys[0]);
+    expect(readsAfter(m, before)).toEqual([]);
+  });
+
+  it('CI-A-016 (4) a 403 author_not_tippable: the server message, the row stays open, the button was not hidden', async () => {
+    const m = signedIn(
+      claimPage(detail({ allowed_actions: ALL }), {
+        [WALLET]: () => json(200, wallet(500)),
+        [TIP]: () =>
+          apiError(403, 'FORBIDDEN', '该证据的作者不能接受打赏', {
+            details: { reason: 'author_not_tippable' },
+          }),
+      }),
+    );
+    renderApp(PATH);
+    const { box, row } = await openTipRow();
+    await within(row).findByText(/可用积分 500。/);
+    const before = m.calls.length;
+    fireEvent.click(confirmButton(row));
+    const note = await within(box).findByTestId('tip-note');
+    expect(note).toHaveTextContent('该证据的作者不能接受打赏');
+    expect(note).not.toHaveTextContent('没有权限');
+    expect(within(box).getByTestId('tip-row')).toBeInTheDocument();
+    expect(within(box).getByRole('button', { name: /^打\s*赏$/ })).toBeInTheDocument();
+    // A 403 on a tip is not a ban of the caller: still signed in, nothing read again.
+    expect(screen.getByTestId('user-entry')).toBeInTheDocument();
+    expect(readsAfter(m, before)).toEqual([]);
+  });
+
+  it('CI-A-016 (4) a 403 author_not_tippable without a message says why, not 「没有权限」', async () => {
+    signedIn(
+      claimPage(detail({ allowed_actions: ALL }), {
+        [WALLET]: () => json(200, wallet(500)),
+        [TIP]: () => apiError(403, 'FORBIDDEN', '', { details: { reason: 'author_not_tippable' } }),
+      }),
+    );
+    renderApp(PATH);
+    const { box, row } = await openTipRow();
+    await within(row).findByText(/可用积分 500。/);
+    fireEvent.click(confirmButton(row));
+    expect(await within(box).findByTestId('tip-note')).toHaveTextContent('该证据的作者不能接受打赏');
+    expect(within(box).getByTestId('tip-row')).toBeInTheDocument();
+  });
+
+  it('a 403 FORBIDDEN with another reason shows the server message as is', async () => {
+    signedIn(
+      claimPage(detail({ allowed_actions: ALL }), {
+        [WALLET]: () => json(200, wallet(500)),
+        [TIP]: () => apiError(403, 'FORBIDDEN', '不能打赏自己的证据'),
+      }),
+    );
+    renderApp(PATH);
+    const { box, row } = await openTipRow();
+    await within(row).findByText(/可用积分 500。/);
+    fireEvent.click(confirmButton(row));
+    expect(await within(box).findByTestId('tip-note')).toHaveTextContent('不能打赏自己的证据');
+    expect(within(box).getByTestId('tip-row')).toBeInTheDocument();
+  });
+
   it('a folded evidence item has no 打赏', async () => {
     signedIn(
       claimPage(detail({ allowed_actions: ALL }), {
