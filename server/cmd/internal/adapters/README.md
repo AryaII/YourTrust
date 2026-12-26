@@ -7,6 +7,7 @@ function of B's `api.go` once B exports one.
 
 | Type | Implements | Used by | Reads |
 |---|---|---|---|
+| `BountyTakers` (agent B) | `account.BountyTakers` | the `reputation-bounty` consumer (`cmd/worker/reputation_bounty_job.go`) | `bounty.TakerOf` (module bounty's function) and `claim.Directory` (module claim's), no table of its own |
 | `Evidences` | `ledger.Evidences` | `tipEvidence` (`cmd/api`), the daily reconciliation (`cmd/worker/reconcile`) | `evidences`, `claims`, `users` |
 
 `Evidences.ForTip` returns the author and the four refusal facts of CI-A-016 (4) (evidence folded, claim folded,
@@ -19,3 +20,9 @@ transaction, never on a second pool connection (AGENTS.md §8).
 
 Tests: `TestFR_CL_6_AdapterEvidences_Integration` and `TestFR_CL_6_TipProductionWiring_Integration` (`cmd/api`),
 `TestNfrCons_ReconcileTipReceiver_Integration` (`cmd/worker`).
+
+`BountyTakers.AcceptedTaker` (CI-B-016 (2)) composes two exported functions, so it reads no other module's table
+itself: the taker and the claim id from `bounty.TakerOf`, the claim's domain from `claim.Directory.Claim` (which locks
+the claim row `FOR SHARE`; the reputation transaction never updates `claims`). Unknown bounty →
+`account.ErrBountyNotFound`; no taker → `""`. Tests: `TestFR_RV_7_BountyTakersAdapter_Integration`,
+`TestFR_RV_7_BountyAccepted*_Integration` (`cmd/worker`).

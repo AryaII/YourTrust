@@ -15,7 +15,9 @@ Contract: `docs/state-machines.md` §3 (C1, C2, C3) and §2.1 (R1); open questio
 ## How it works
 
 - **C1 (open a panel).** `Service.Open(claimID)` in one transaction: lock the claim (`claim.Verdicts.Lock`, `FOR NO KEY
-  UPDATE`), check the entry condition (no_verdict, not folded, ≥ `review.min_evidence` active evidence; for the scan
+  UPDATE`), check the entry condition (no_verdict, not folded, independent evidence: among the active items ≥
+  `review.min_evidence` distinct authors **and** ≥ `review.min_evidence` distinct sources, `claim.Verdicts.Independent`,
+  CI-B-018; for the scan
   also evidence created after the newest panel's `created_at`, both app-clock times; `updated_at` is a DB-trigger
   clock and is not used), exclude interested parties (`Conflicts`: creator, every evidence author, earlier
   recusals), read eligible reviewers (human, normal, switch on, reputation ≥ `review.min_reputation` in the domain),
@@ -41,8 +43,15 @@ Contract: `docs/state-machines.md` §3 (C1, C2, C3) and §2.1 (R1); open questio
   in the contract (§3, CI-001, CI-002): the evidence half opens a review (C1, ≥ `review.min_evidence` active items;
   "authoritative first-hand source" is the reviewers' judgement), and a verdict comes only from C2. Evidence, community
   credibility votes and two votes of three never set `verdict`; a panel without two identical non-`insufficient`
-  votes goes back to `no_verdict` with `verdict` and `due_at` NULL. What "independent" means is open (CI-B-018): today
-  every active item counts, whoever wrote it and whatever it cites.
+  votes goes back to `no_verdict` with `verdict` and `due_at` NULL.
+- **Independent evidence (CI-B-018, decided 2026-12-26).** A source is the link normalised by `lookup.NormalizeURL`
+  with `lookup.strip_params` (read before the transaction; a link the normaliser refuses is compared as stored); an
+  item with materials and no link is a source of its own; folded items do not count. The rule runs in
+  `Service.open`, under the claim lock, so the after-commit attempt (`AfterEvidence`) and the scan (`Scan` → `Open`)
+  apply the same rule. The scan's SQL (`ReviewEntryCandidates`) pre-filters on distinct authors and distinct
+  **stored** links (a necessary condition: normalisation can only merge links); a claim whose links merge only after
+  normalisation is listed and then skipped (`too_few_evidence`), and the keyset cursor keeps it from starving others.
+  Claims already `in_review` when the rule changed keep their panel: C1 starts only from `no_verdict`.
 - **Voting deadline (CI-B-017 (4)).** C1 sets `review_panels.due_at = opened + review.vote_hours` (72 h; it is the
   `due_at` of `ReviewTask`). `Service.ReplaceLate(panelID)`, in one transaction: lock the panel (`FOR UPDATE`, the lock
   `Vote` takes first), check it is open and `due_at <= now`, mark every reviewer without a vote `recused`, draw as many
@@ -64,11 +73,10 @@ Contract: `docs/state-machines.md` §3 (C1, C2, C3) and §2.1 (R1); open questio
   ES follows `claim.status_changed` and the `version` bump. Hot list and search read `verdict_state` from PostgreSQL.
 - Parameters are read before any transaction (AGENTS.md §8); `review.panel_size` must be 3 (event contract).
 
-## Not built (CI-B-017, CI-B-018)
+## Not built (CI-B-017)
 
 A recusal operation by the reviewer (FR-RV-2 stays `passes: false` until a4's page shows the reasons), a notification to
-a replacement reviewer (notifications are not built), `arbitration_id` and the full R2 check (a1's interface). "Independent" evidence (distinct authors and sources) for the
-entry condition waits for the owner's decision on CI-B-018.
+a replacement reviewer (notifications are not built), `arbitration_id` and the full R2 check (a1's interface).
 
 ## Tests
 
@@ -80,7 +88,9 @@ paths (401, 403, 403 ACCOUNT_BANNED, 404, 400, 409, replay), votes hidden until 
 and the production wiring (second evidence → panel → 3 votes → getClaim shows provisional). FR-RV-3: all 27 vote
 triples (`verdict_test.go`); evidence and credibility votes alone never decide; every kind of disagreement returns to
 no_verdict without verdict, deadline or dissenter; `review.min_evidence` is the parameter
-(`verdict_integration_test.go`); getClaim shows no_verdict to a guest after a split panel, and credible votes cast through castVote before the
+(`verdict_integration_test.go`); independent evidence (`TestFR_RV_3_CountIndependent` in `claim`,
+`independent_integration_test.go`): two items by one author, two items with one link, links that differ only by
+normalisation, a folded item, materials only, a claim already in review keeps its panel, each on both C1 paths; getClaim shows no_verdict to a guest after a split panel, and credible votes cast through castVote before the
 review and after C3 make no verdict (`cmd/api`). FR-RV-2 (`public_test.go`, `public_integration_test.go`): an open panel is
 listed to nobody (guest, other user, creator, a reviewer who voted, one who did not), two rounds newest first with C3
 `result` null, a closed round listed while the next is open, a replaced reviewer not listed, folded/unknown 404,

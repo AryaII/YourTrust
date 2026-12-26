@@ -38,9 +38,10 @@ var (
 	errIllegal   = yterr.ErrIllegalState
 )
 
-// intParams reads an integer config_params value (params.Reader).
+// intParams reads config_params values (params.Reader): integers, and the JSON list lookup.strip_params.
 type intParams interface {
 	Int(ctx context.Context, key string) (int64, error)
+	JSON(ctx context.Context, key string, v any) error
 }
 
 // Service holds the review state machine (docs/state-machines.md §3 C1, C2, C3 and §2.1 R1).
@@ -62,6 +63,7 @@ type Config struct {
 	Observation   time.Duration // review.provisional_observation_hours
 	DissentWindow time.Duration // arbitration.dissent_window_hours
 	VoteWindow    time.Duration // review.vote_hours: a reviewer's time to vote (CI-B-017 (4))
+	StripParams   []string      // lookup.strip_params: normalises evidence links for the independence rule (CI-B-018)
 }
 
 // LoadConfig reads the review parameters. review.panel_size must be 3 (the event contract); anything else is an
@@ -100,10 +102,15 @@ func (s *Service) LoadConfig(ctx context.Context) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	// JSON null leaves strip nil, which NormalizeURL reads as DefaultStripParams: the same as module lookup.
+	var strip []string
+	if err := s.Params.JSON(ctx, KeyStripParams, &strip); err != nil {
+		return Config{}, fmt.Errorf("config %s: %w", KeyStripParams, err)
+	}
 	return Config{
 		MinReputation: int32(rep), MinEvidence: ev, //nolint:gosec // bounded above
 		Observation: time.Duration(obs) * time.Hour, DissentWindow: time.Duration(win) * time.Hour,
-		VoteWindow: time.Duration(vote) * time.Hour,
+		VoteWindow: time.Duration(vote) * time.Hour, StripParams: strip,
 	}, nil
 }
 
@@ -115,7 +122,7 @@ const (
 	SkipNotFound       = "claim_not_found"
 	SkipFolded         = "claim_folded"
 	SkipState          = "verdict_state"     // not no_verdict (a panel is open, or a verdict exists)
-	SkipFewEvidence    = "too_few_evidence"  // fewer than review.min_evidence active items
+	SkipFewEvidence    = "too_few_evidence"  // fewer than review.min_evidence distinct authors or sources (CI-B-018)
 	SkipNoNewEvidence  = "no_new_evidence"   // nothing created after the last panel opened (after C3; scan only)
 	SkipFewCandidates  = "too_few_reviewers" // fewer than 3 eligible reviewers
 	SkipLostTransition = "lost_transition"   // the claim changed under the lock (cannot happen while it is held)
@@ -144,8 +151,8 @@ func (s *Service) AfterEvidence(ctx context.Context, claimID string) {
 	}
 }
 
-// Open applies C1 to claimID when the entry condition holds: no_verdict, not folded, at least review.min_evidence
-// active evidence items, evidence created after the last panel opened, no open panel, and 3 eligible reviewers. In
+// Open applies C1 to claimID when the entry condition holds: no_verdict, not folded, independent evidence (among the
+// active items at least review.min_evidence distinct authors and as many distinct sources, CI-B-018), evidence created after the last panel opened, no open panel, and 3 eligible reviewers. In
 // one transaction it locks the claim (FOR NO KEY UPDATE), moves it to in_review, creates the panel (voting deadline
 // due_at = now + review.vote_hours) and its 3 tasks and
 // writes claim.status_changed and review.panel_opened. Concurrent calls for one claim are serialised by the claim
@@ -186,6 +193,14 @@ func (s *Service) open(ctx context.Context, claimID string, fresh bool) (OpenRes
 			res.Skip = SkipState
 			return nil
 		case c.ActiveEvidence < cfg.MinEvidence:
+			res.Skip = SkipFewEvidence
+			return nil
+		}
+		ind, err := s.Claims.Independent(ctx, tx, claimID, cfg.StripParams)
+		if err != nil {
+			return err
+		}
+		if ind.Authors < cfg.MinEvidence || ind.Sources < cfg.MinEvidence {
 			res.Skip = SkipFewEvidence
 			return nil
 		}

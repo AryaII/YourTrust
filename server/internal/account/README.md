@@ -89,8 +89,10 @@ Then duplicates are removed (the first keeps its
   reputation: nothing buys, transfers or exchanges it (`TestFR_RV_6_*` walks the API and the sources).
 - **`bounty_accepted`** (`bounty_reputation.go`): `BountyAcceptedHandler` gives the taker +5 when
   `bounty.status_changed` goes to `completed` with `reason` `accepted`, `auto_accepted` (B10) or `arbitrated` (B14),
-  not `mediated` or `forced`; the `processed_events` row and the change commit together. **Not registered in the worker
-  yet**: there is no consumer group in `events/topics.yaml` and no way to read the taker (CI-B-016 (1)(2)).
+  not `mediated` or `forced`; the `processed_events` row and the change commit together. Registered in the worker as
+  group `reputation-bounty` of `bounty.events` (`cmd/worker/reputation_bounty_job.go`); the taker and the claim's
+  domain come from `cmd/internal/adapters.BountyTakers` (`bounty.TakerOf` + `claim.Directory`, CI-B-016 (2)). An AI
+  taker gets it too (CI-B-016 (4)). Unknown bounty or no taker: dead-lettered.
 - **`make seed-reviewers [DOMAIN=technology]`** (`cmd/worker/seed_reviewers.go`, development only, refused unless
   `YT_ENV` is `dev` or `ci`): 6 users `rv_<domain>_<n>` / `seed.reviewer<n>.<domain>@yourtrust.test` with both
   switches on, reputation 85 in the domain (reason `dev_seed` through `ApplyDevSeedReputation`, which is not in
@@ -100,7 +102,7 @@ Then duplicates are removed (the first keeps its
 
 ## Not here yet
 
-- The `reputation-bounty` consumer in the worker (CI-B-016). Certification (P2) must not call `ApplyReputation`.
+- Certification (P2) must not call `ApplyReputation`.
 - Refresh-token reuse detection (revoke the whole family when a rotated token comes back).
 - Telemetry `user_registered` (`channel`): `channel` is validated but has no path to `telemetry.events` yet (CI-043 (6)).
 
