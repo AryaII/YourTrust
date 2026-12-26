@@ -190,3 +190,27 @@ export function stateText(d: BountyDetail): string | null {
       }
   }
 }
+
+type Reputation = components['schemas']['Reputation'];
+
+/**
+ * The prototype's 「接单条件：<领域>信誉 N，门槛 M，满足 / 不满足」 (CI-D-007 (4), owner 2026-12-26): shown to a
+ * signed-in reader who could take the bounty, before taking (`open`, neither poster nor taker), for `mode=human`
+ * with a threshold above 0. N is the reader's score in the claim's domain from the profile read at sign-in
+ * (`UserMe.reputation`; a domain without an entry counts as 0). 满足 means N ≥ M, the rule of E50 (below the
+ * threshold is refused). It is a hint: the server decides when the reader takes (E50), so a stale score only
+ * changes the hint. Returns null when the line is not shown.
+ */
+export function takeCondition(
+  d: BountyDetail,
+  signedIn: boolean,
+  reputation: readonly Reputation[] | undefined,
+  domainLabel: string,
+): string | null {
+  const b = d.bounty;
+  if (!signedIn || d.my_role !== 'other' || b.status !== 'open' || b.mode !== 'human') return null;
+  if (b.min_reputation <= 0) return null;
+  const score = reputation?.find((r) => r.domain === b.claim.domain)?.score ?? 0;
+  const ok = score >= b.min_reputation;
+  return `接单条件：${domainLabel}信誉 ${score}，门槛 ${b.min_reputation}，${ok ? '满足' : '不满足'}`;
+}

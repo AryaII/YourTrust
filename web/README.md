@@ -45,6 +45,17 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
   account switch. A plain token rotation by another tab triggers nothing, so two tabs never refresh each other in a
   loop.
 - Login, register and refresh never carry a bearer token. `?redirect=` accepts same-site paths only.
+- `/login` and `/register` are laid out as the owner's prototype `docs/prototype/Login.dc.html`
+  (`src/components/auth/AuthFrame.tsx`): on the left 「先看证据，再下判断」, one line on the community, the box
+  「不登录也能浏览说法。投票、提交证据、发起悬赏、举报需要登录。」 and the note on certification; on the right the
+  登录 / 注册 switch (two links in a `nav`; they change the route, keep `?redirect=`, and open in a new tab on a
+  modified click), the fields, the button, and an error under the button. The form column is a region named by a
+  heading read only by screen readers. The password label is 「密码」 with the prototype's 「至少 8 位」 as help text
+  (so the accessible name equals the visible label). The contract wins over the prototype: register keeps
+  two contact fields (邮箱, 手机号) as `RegisterRequest` has them, and success still goes back to `redirect` instead
+  of a success panel; the verification code, the agreement box, password reset and the admin entry are not in the
+  contract and are not built (CI-D-008). Tests: `src/pages/authPrototype.test.tsx` (layout) and
+  `src/pages/auth.test.tsx` (behaviour).
 
 ## Claims (FR-CL-1, FR-CL-2, FR-CL-3)
 
@@ -225,6 +236,11 @@ reasons, the reject reason and the timeline. All user and AI text is plain text.
   decided at payout and not computed here). The contract wins over the prototype (no separate 「已退回」 state, a
   reopen after the third failed precheck, the state names of `bountyLabels.ts`); what the prototype shows and the
   contract lacks is not built (CI-D-007). Tests: `src/pages/bountyDetailPrototype.test.tsx`.
+- 「接单条件：<领域>信誉 N，门槛 M，满足 / 不满足」 (CI-D-007 (4)) under the header, before taking: a signed-in reader
+  who is neither poster nor taker, an `open` `mode=human` bounty, `min_reputation` above 0. N is the reader's score
+  in the claim's domain from the session's `UserMe.reputation` (read at sign-in, no extra request; a missing domain
+  is 0); 满足 means N ≥ M, as E50. It is a hint: the server still decides on 接单 (E50). Rule: `takeCondition` in
+  `src/components/bounty/bountyProgress.ts`.
 
 - `allowed_actions` means "would succeed if called now" (CI-A-012 (2)): the server applies the state, the role,
   the deadline and `due_at`, and leaves out actions without an endpoint, so the page adds no guesses of its own.

@@ -455,6 +455,22 @@ const web: ScreenCase[] = [
     routes: { [BOUNTY]: { body: viewOf('open', 'other', ['take'], {}, { deadline: DEADLINE }) } },
     ready: '验收标准',
   },
+  // 接单条件 before taking (CI-D-007 (4)): 小明 has 健康 56, the threshold is 60, so 不满足.
+  {
+    file: 'web-bounty-visitor-condition',
+    app: 'web',
+    path: `/bounties/${BOUNTY_ID}`,
+    signedIn: true,
+    routes: {
+      'POST /api/v1/auth/refresh': {
+        body: tokenPair(2, { ...USER, reputation: [{ domain: 'health', score: 56 }] }),
+      },
+      [BOUNTY]: {
+        body: viewOf('open', 'other', ['take'], {}, { deadline: DEADLINE, min_reputation: 60 }),
+      },
+    },
+    ready: '接单条件：健康领域信誉 56，门槛 60，不满足',
+  },
   {
     file: 'web-bounty-poster-open',
     app: 'web',
@@ -611,6 +627,41 @@ const web: ScreenCase[] = [
   },
   { file: 'web-login', app: 'web', path: '/login', routes: {}, ready: '邮箱或手机号' },
   { file: 'web-register', app: 'web', path: '/register', routes: {}, ready: '注册' },
+  // Login.dc.html: the error under the 登录 button, and the field errors of 注册 before anything is sent (E39).
+  {
+    file: 'web-login-error',
+    app: 'web',
+    path: '/login',
+    routes: {
+      'POST /api/v1/auth/login': {
+        status: 401,
+        body: { code: 'INVALID_CREDENTIALS', message: '账号或密码错误', request_id: 'req-screens' },
+      },
+    },
+    ready: '先看证据，再下判断',
+    act: async (p) => {
+      await p.getByLabel('邮箱或手机号').fill('a@example.com');
+      await p.getByLabel('密码', { exact: true }).fill('wrong-pass1'); // gitleaks:allow
+      await p
+        .getByRole('button', { name: /^登\s*录$/ })
+        .last()
+        .click();
+    },
+    afterReady: '账号或密码错误',
+  },
+  {
+    file: 'web-register-errors',
+    app: 'web',
+    path: '/register',
+    routes: {},
+    ready: '先看证据，再下判断',
+    act: (p) =>
+      p
+        .getByRole('button', { name: /^注\s*册$/ })
+        .last()
+        .click(),
+    afterReady: '请输入昵称',
+  },
   { file: 'web-login-prompt', app: 'web', path: '/wallet', routes: {}, ready: '完整功能请登录' },
   { file: 'web-not-found', app: 'web', path: '/no-such-page', routes: {}, ready: '页面不存在' },
 ];

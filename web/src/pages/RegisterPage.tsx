@@ -1,13 +1,14 @@
 import { useState } from 'react';
-import { Alert, Button, Card, Form, Input, Typography } from 'antd';
+import { Alert, Button, Form, Input } from 'antd';
 import type { Rule } from 'antd/es/form';
-import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, session } from '../api/client';
 import { networkError, toUiError } from '../api/errors';
 import { applyFieldErrors } from '../auth/formErrors';
-import { authHref, safeRedirect } from '../auth/redirect';
+import { safeRedirect } from '../auth/redirect';
 import { contactError, emailError, nicknameError, passwordError, phoneError } from '../auth/registerRules';
 import { useSession } from '../auth/useSession';
+import AuthFrame from '../components/auth/AuthFrame';
 
 interface RegisterForm {
   nickname: string;
@@ -32,6 +33,8 @@ function rule(check: (v: string) => string | null, trim = true): Rule {
  * Route `/register` (FR-AC-1): nickname, email or phone, password. Rules are checked next to each field before
  * sending (E39); the server's EMAIL_TAKEN / PHONE_TAKEN (E37), NICKNAME_TAKEN (E38) and VALIDATION_FAILED
  * field errors are shown on their fields. Success signs the user in and goes back to `redirect` (spec 13.3).
+ * Laid out as the prototype `Login.dc.html` (注册 tab). The contract has email and phone as two fields, so they stay
+ * two; the prototype's verification code and agreement box are not in the contract (CI-D-008).
  */
 export default function RegisterPage() {
   const [form] = Form.useForm<RegisterForm>();
@@ -83,12 +86,8 @@ export default function RegisterPage() {
   };
 
   return (
-    <Card style={{ maxWidth: 420, margin: '48px auto' }}>
-      <Typography.Title level={3}>注册</Typography.Title>
-      {alert && (
-        <Alert type="error" showIcon message={alert} style={{ marginBottom: 16 }} data-testid="form-alert" />
-      )}
-      <Form form={form} layout="vertical" onFinish={onFinish} requiredMark={false}>
+    <AuthFrame page="register" target={target}>
+      <Form form={form} layout="vertical" onFinish={onFinish} requiredMark={false} size="large">
         <Form.Item name="nickname" label="昵称" rules={[rule(nicknameError)]}>
           <Input autoComplete="nickname" maxLength={20} />
         </Form.Item>
@@ -121,9 +120,7 @@ export default function RegisterPage() {
           注册
         </Button>
       </Form>
-      <Typography.Paragraph style={{ marginTop: 16 }}>
-        已有账号？<Link to={authHref('login', target)}>登录</Link>
-      </Typography.Paragraph>
-    </Card>
+      {alert && <Alert type="error" showIcon message={alert} data-testid="form-alert" />}
+    </AuthFrame>
   );
 }
