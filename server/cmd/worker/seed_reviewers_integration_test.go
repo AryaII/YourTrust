@@ -38,8 +38,11 @@ func TestFR_RV_6_SeedReviewers_EligibleAndRepeatable_Integration(t *testing.T) {
 	for i, l := range first {
 		userIDs[i] = l.UserID
 	}
-	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), `UPDATE users SET is_arbitrator = false, is_reviewer = false WHERE id = ANY($1::bpchar[])`, userIDs)
+	t.Cleanup(func() { // both switches in one statement: ck_users_arbitrator_is_reviewer allows it; a failure fails the test
+		tag, err := pool.Exec(context.Background(), `UPDATE users SET is_arbitrator = false, is_reviewer = false WHERE id = ANY($1::bpchar[])`, userIDs)
+		if err != nil || tag.RowsAffected() != int64(len(userIDs)) {
+			t.Errorf("switch the seeded reviewers off: %v (rows %d of %d)", err, tag.RowsAffected(), len(userIDs))
+		}
 	})
 	counts := func() (events, votes int64) {
 		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM reputation_events WHERE user_id = ANY($1::bpchar[])`, userIDs).Scan(&events))

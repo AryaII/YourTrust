@@ -25,7 +25,11 @@ func TestFR_CL_1_WorkerVoteAdapter_Integration(t *testing.T) {
 	clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
 	creator := testenv.NewUser(t, pool, "human")
 	c := testenv.NewClaim(t, pool, creator, false)
-	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `UPDATE claims SET hot_score = 0 WHERE id = $1`, c.ID) })
+	t.Cleanup(func() {
+		if _, err := pool.Exec(context.Background(), `UPDATE claims SET hot_score = 0 WHERE id = $1`, c.ID); err != nil {
+			t.Errorf("reset hot_score: %v", err)
+		}
+	})
 	now := clk.Now()
 	for i, kind := range []string{"like", "like", "credibility"} {
 		value, at := "like", now

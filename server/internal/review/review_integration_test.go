@@ -33,7 +33,6 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
-	"github.com/AryaII/yourtrust/server/internal/platform/params"
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
 	"github.com/AryaII/yourtrust/server/internal/review/reviewdb"
 )
@@ -369,33 +368,24 @@ func TestFR_RV_1_EligibleReviewersExcludes_Integration(t *testing.T) {
 }
 
 // TestFR_RV_1_TooFewReviewers_Integration: with fewer than 3 eligible reviewers nothing is opened and the claim stays
-// no_verdict (the entry scan retries later).
+// no_verdict (the entry scan retries later). It does not depend on what other tests left in the shared database: the
+// threshold is above every score there now, exactly two users of its own are raised to it (and restored afterwards),
+// and the threshold reaches the service through withParams, not through the shared config_params table (which other
+// packages read while this runs).
 func TestFR_RV_1_TooFewReviewers_Integration(t *testing.T) {
 	h := newHarness(t, 0)
 	c, _ := h.claim()
 	h.evidence(c, testenv.NewUser(t, h.pool, "human"))
 	h.evidence(c, testenv.NewUser(t, h.pool, "human"))
-	h.exec(`UPDATE config_params SET value = '100000'::jsonb WHERE key = $1`, KeyMinReputation)
-	t.Cleanup(func() { h.exec(`UPDATE config_params SET value = '60'::jsonb WHERE key = $1`, KeyMinReputation) })
-	h.svc.Params = noCacheParams{h.pool} // see the new value at once
-	res := h.open(c)
+	threshold := h.aboveEveryone("health")
+	h.raise("health", threshold, h.reviewer("health", 60), h.reviewer("health", 60))
+	res, err := h.withParams(map[string]int64{KeyMinReputation: threshold}).Open(context.Background(), c)
+	require.NoError(t, err)
 	assert.Equal(t, SkipFewCandidates, res.Skip)
+	assert.Equal(t, 2, res.Candidates, "exactly the two users raised by this test")
 	st, _, _ := h.state(c)
 	assert.Equal(t, "no_verdict", st)
 	assert.Zero(t, h.count(`SELECT count(*) FROM review_panels WHERE claim_id = $1`, c))
-}
-
-// noCacheParams reads config_params without the reader's cache (TestFR_RV_1_TooFewReviewers changes a value).
-type noCacheParams struct{ pool *pgxpool.Pool }
-
-func (p noCacheParams) Int(ctx context.Context, key string) (int64, error) {
-	var v int64
-	err := p.pool.QueryRow(ctx, `SELECT (value #>> '{}')::bigint FROM config_params WHERE key = $1`, key).Scan(&v)
-	return v, err
-}
-
-func (p noCacheParams) JSON(ctx context.Context, key string, v any) error {
-	return params.New(p.pool, clock.Real{}).JSON(ctx, key, v)
 }
 
 // TestFR_RV_1_ConcurrentOpen_OnePanel_Integration: 12 C1 attempts on one claim at the same instant, on a pool of 2
