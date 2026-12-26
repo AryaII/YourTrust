@@ -79,12 +79,14 @@ func TestFR_RV_2_OpenPanelIsNeverListed_Integration(t *testing.T) {
 func TestFR_RV_2_TwoRoundsNewestFirst_Integration(t *testing.T) {
 	h := newHarness(t, 0)
 	c, tasks1 := h.openPanel()
-	round1 := h.voteAll(tasks1, "supported", "refuted")
+	votes1 := []string{"supported", "refuted", "insufficient"}
+	round1 := h.voteAll(tasks1, votes1[0], votes1[1])
 	h.clk.Advance(time.Minute)
 	closed1 := h.clk.Now()
-	for r, d := range h.voteAll3Map(tasks1, "insufficient") {
-		round1[r] = d
-	}
+	h.voteAll3(tasks1, votes1)
+	r1 := keys(tasks1)
+	sortStrings(r1)
+	round1[r1[2]] = votes1[2] // voteAll3 votes as the third reviewer in id order
 	st, _, _ := h.state(c)
 	require.Equal(t, "no_verdict", st)
 
@@ -132,19 +134,6 @@ func TestFR_RV_2_TwoRoundsNewestFirst_Integration(t *testing.T) {
 	assert.NotContains(t, string(body), "dissent")
 }
 
-// voteAll3Map casts the third vote (reviewer ids ascending, as voteAll) and returns reviewer → decision.
-func (h *harness) voteAll3Map(tasks map[string]string, decision string) map[string]string {
-	h.t.Helper()
-	reviewers := make([]string, 0, len(tasks))
-	for r := range tasks {
-		reviewers = append(reviewers, r)
-	}
-	sortStrings(reviewers)
-	w := h.vote(reviewers[2], tasks[reviewers[2]], decision, "")
-	require.Equal(h.t, http.StatusOK, w.Code, w.Body.String())
-	return map[string]string{reviewers[2]: decision}
-}
-
 // TestFR_RV_2_ClosedRoundListedWhileNextIsOpen_Integration: round 1 is closed and round 2 is open: only round 1 is
 // listed, to everyone, including the reviewers of round 2 after they voted.
 func TestFR_RV_2_ClosedRoundListedWhileNextIsOpen_Integration(t *testing.T) {
@@ -165,13 +154,12 @@ func TestFR_RV_2_ClosedRoundListedWhileNextIsOpen_Integration(t *testing.T) {
 		require.Len(t, got.Items, 1)
 		assert.Equal(t, 1, got.Items[0].Round)
 		assert.NotEqual(t, res.PanelID, got.Items[0].PanelId)
+		require.Len(t, got.Items[0].Votes, 3, "round 1's three votes, none missing or doubled")
+		listed := []string{}
 		for _, v := range got.Items[0].Votes {
-			_, inRound2 := tasks2[v.Reviewer.Id]
-			if inRound2 {
-				_, sameRound1 := tasks1[v.Reviewer.Id]
-				assert.True(t, sameRound1, "a round-2 reviewer appears only with a round-1 vote")
-			}
+			listed = append(listed, v.Reviewer.Id)
 		}
+		assert.ElementsMatch(t, keys(tasks1), listed, "exactly round 1's reviewers")
 	}
 }
 
