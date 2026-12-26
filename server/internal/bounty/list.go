@@ -22,10 +22,13 @@ const (
 
 // ListFilter is a validated listBounties query.
 type ListFilter struct {
-	Status   *Status // nil: every status (CI-C-004 (5))
-	Domain   *string // nil: every domain; otherwise a yt_domain code
-	Page     int     // 1-based
-	PageSize int     // 1–50
+	Status   *Status                      // nil: every status (CI-C-004 (5))
+	Domain   *string                      // nil: every domain; otherwise a yt_domain code
+	Mode     *string                      // nil: both modes; otherwise "human" or "ai" (CI-C-011 (1))
+	Mine     *oapi.ListBountiesParamsMine // nil: the public hall; posted or taken: the caller's own (CI-O-004)
+	Sort     oapi.ListBountiesParamsSort  // newest (the default), reward_desc or deadline_asc (CI-C-011 (2))
+	Page     int                          // 1-based
+	PageSize int                          // 1–50
 }
 
 // domains are the yt_domain codes (api/openapi.yaml Domain).
@@ -38,7 +41,7 @@ var domains = map[oapi.Domain]bool{
 // ParseListQuery validates the listBounties query parameters. Anything malformed is 400 VALIDATION_FAILED with one
 // field error per bad parameter.
 func ParseListQuery(c *gin.Context) (ListFilter, error) {
-	f := ListFilter{Page: 1, PageSize: listDefaultSize}
+	f := ListFilter{Sort: oapi.Newest, Page: 1, PageSize: listDefaultSize}
 	var fields []yterr.FieldError
 	if v, ok := c.GetQuery("status"); ok {
 		s, valid := Status(v), false
@@ -56,6 +59,27 @@ func ParseListQuery(c *gin.Context) (ListFilter, error) {
 			f.Domain = &v
 		} else {
 			fields = append(fields, yterr.FieldError{Field: "domain", Rule: "enum", Message: "领域不正确"})
+		}
+	}
+	if v, ok := c.GetQuery("mode"); ok {
+		if m := oapi.ListBountiesParamsMode(v); m == oapi.Human || m == oapi.Ai {
+			f.Mode = &v
+		} else {
+			fields = append(fields, yterr.FieldError{Field: "mode", Rule: "enum", Message: "核实方式不正确"})
+		}
+	}
+	if v, ok := c.GetQuery("mine"); ok {
+		if m := oapi.ListBountiesParamsMine(v); m == oapi.Posted || m == oapi.Taken {
+			f.Mine = &m
+		} else {
+			fields = append(fields, yterr.FieldError{Field: "mine", Rule: "enum", Message: "筛选条件不正确"})
+		}
+	}
+	if v, ok := c.GetQuery("sort"); ok {
+		if o := oapi.ListBountiesParamsSort(v); o == oapi.Newest || o == oapi.RewardDesc || o == oapi.DeadlineAsc {
+			f.Sort = o
+		} else {
+			fields = append(fields, yterr.FieldError{Field: "sort", Rule: "enum", Message: "排序方式不正确"})
 		}
 	}
 	if v, ok := c.GetQuery("page"); ok {
@@ -78,22 +102,40 @@ func ParseListQuery(c *gin.Context) (ListFilter, error) {
 	return f, nil
 }
 
-// List is the bounty hall (listBounties): bounty cards, newest first (created_at, then id, descending; CI-C-004 (2)),
-// every status when f.Status is nil (CI-C-004 (5)). Guests and logged-in callers see the same cards.
+// List is the bounty hall (listBounties): bounty cards filtered by status, domain, mode and mine, in the order of
+// f.Sort (CI-C-011, CI-O-004); every status when f.Status is nil (CI-C-004 (5)). total and the pages are those of the
+// filtered list. Without f.Mine, guests and logged-in callers see the same cards. f.Mine needs a caller: viewerID ""
+// (a guest) gets 401 LOGIN_REQUIRED (docs/conventions.md §7). posted lists the bounties viewerID published, taken
+// those whose current taker is viewerID (a taker that B8 excluded no longer sees that bounty).
 //
 // tx should be a read-only REPEATABLE READ transaction, so that total and the page come from one snapshot. Every read
 // runs on tx, the Directory's included: no second pool connection (AGENTS.md §8).
-func (s *Service) List(ctx context.Context, tx pgx.Tx, f ListFilter) (oapi.BountyPage, error) {
+func (s *Service) List(ctx context.Context, tx pgx.Tx, viewerID string, f ListFilter) (oapi.BountyPage, error) {
 	if f.Page < 1 || f.Page > listMaxPage || f.PageSize < 1 || f.PageSize > listMaxPageSize {
 		return oapi.BountyPage{}, fmt.Errorf("paging out of range: page %d size %d", f.Page, f.PageSize)
 	}
-	out := oapi.BountyPage{Items: []oapi.BountySummary{}, Page: f.Page, PageSize: f.PageSize}
-	var status *string
+	p := bountydb.ListBountiesNewestParams{
+		Mode: f.Mode, ByClaim: f.Domain != nil,
+		Lim: int32(f.PageSize), Off: int32((f.Page - 1) * f.PageSize), //nolint:gosec // bounded by the checks above
+	}
 	if f.Status != nil {
 		v := string(*f.Status)
-		status = &v
+		p.Status = &v
 	}
-	var claimIDs []string
+	if f.Mine != nil {
+		if viewerID == "" {
+			return oapi.BountyPage{}, yterr.ErrLoginRequired
+		}
+		switch *f.Mine {
+		case oapi.Posted:
+			p.PosterID = &viewerID
+		case oapi.Taken:
+			p.TakerID = &viewerID
+		default:
+			return oapi.BountyPage{}, fmt.Errorf("unknown mine %q", *f.Mine)
+		}
+	}
+	out := oapi.BountyPage{Items: []oapi.BountySummary{}, Page: f.Page, PageSize: f.PageSize}
 	if f.Domain != nil {
 		ids, err := s.Dir.DomainClaimIDs(ctx, tx, *f.Domain)
 		if err != nil {
@@ -104,17 +146,36 @@ func (s *Service) List(ctx context.Context, tx pgx.Tx, f ListFilter) (oapi.Bount
 			out.Total = &zero
 			return out, nil
 		}
-		claimIDs = ids
+		p.ClaimIds = ids
 	}
 	q := bountydb.New(tx)
-	total, err := q.CountBounties(ctx, bountydb.CountBountiesParams{Status: status, ByClaim: f.Domain != nil, ClaimIds: claimIDs})
+	total, err := q.CountBounties(ctx, bountydb.CountBountiesParams{
+		Status: p.Status, Mode: p.Mode, PosterID: p.PosterID, TakerID: p.TakerID, ByClaim: p.ByClaim, ClaimIds: p.ClaimIds,
+	})
 	if err != nil {
 		return oapi.BountyPage{}, fmt.Errorf("count bounties: %w", err)
 	}
-	rows, err := q.ListBounties(ctx, bountydb.ListBountiesParams{
-		Status: status, ByClaim: f.Domain != nil, ClaimIds: claimIDs,
-		Lim: int32(f.PageSize), Off: int32((f.Page - 1) * f.PageSize), //nolint:gosec // bounded by the checks above
-	})
+	// One query per order, so each can use its own index; the three take the same parameters and return the same
+	// columns.
+	var rows []bountydb.ListBountiesNewestRow
+	switch f.Sort {
+	case oapi.Newest, "":
+		rows, err = q.ListBountiesNewest(ctx, p)
+	case oapi.RewardDesc:
+		var rs []bountydb.ListBountiesRewardDescRow
+		rs, err = q.ListBountiesRewardDesc(ctx, bountydb.ListBountiesRewardDescParams(p))
+		for _, r := range rs {
+			rows = append(rows, bountydb.ListBountiesNewestRow(r))
+		}
+	case oapi.DeadlineAsc:
+		var rs []bountydb.ListBountiesDeadlineAscRow
+		rs, err = q.ListBountiesDeadlineAsc(ctx, bountydb.ListBountiesDeadlineAscParams(p))
+		for _, r := range rs {
+			rows = append(rows, bountydb.ListBountiesNewestRow(r))
+		}
+	default:
+		return oapi.BountyPage{}, fmt.Errorf("unknown sort %q", f.Sort)
+	}
 	if err != nil {
 		return oapi.BountyPage{}, fmt.Errorf("list bounties: %w", err)
 	}

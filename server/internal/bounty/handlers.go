@@ -15,7 +15,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
 
-// listBounties: GET /bounties, the bounty hall (guest-callable). One read-only REPEATABLE READ transaction, so that
+// listBounties: GET /bounties, the bounty hall (guest-callable; the mine filter needs a login). One read-only REPEATABLE READ transaction, so that
 // total and items come from one snapshot; the Directory reads run on it too.
 func (h *handlers) listBounties(c *gin.Context) {
 	f, err := ParseListQuery(c)
@@ -24,13 +24,19 @@ func (h *handlers) listBounties(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
+	p, _ := auth.FromContext(ctx) // a guest has no principal: viewer ""
+	if f.Mine != nil && p.UserID == "" {
+		// refused before a pool connection is taken; List checks it again
+		httpx.WriteError(c, yterr.ErrLoginRequired)
+		return
+	}
 	var page oapi.BountyPage
 	err = db.InTx(ctx, h.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"); err != nil {
 			return err
 		}
 		var err error
-		page, err = h.svc.List(ctx, tx, f)
+		page, err = h.svc.List(ctx, tx, p.UserID, f)
 		return err
 	})
 	if err != nil {
