@@ -33,6 +33,7 @@ const (
 	KeyPanelSize     = "review.panel_size"
 	KeyMinReputation = "review.min_reputation"
 	KeyMinEvidence   = "review.min_evidence"
+	KeyStripParams   = "lookup.strip_params" // normalises evidence links for the independence rule (CI-B-018)
 	KeyObservation   = "review.provisional_observation_hours"
 	KeyDissentWindow = "arbitration.dissent_window_hours"
 	KeyVoteHours     = "review.vote_hours" // migration 0011, CI-B-017 (4)
