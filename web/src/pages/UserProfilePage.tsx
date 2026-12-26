@@ -29,22 +29,33 @@ type BountySummary = components['schemas']['BountySummary'];
 const PAGE_SIZE = 20;
 /** The ideographic space (U+3000) between the state and the reward in the prototype's 「当前：…」 line. */
 const WIDE_SPACE = '\u3000';
+/** Bar heights drawn in the prototype; the theme has no token for a bar's thickness. */
+const REPUTATION_BAR_PX = 10;
+const PROGRESS_STEP_PX = 8;
 
 /** The plain line under 去充值 (prototype `Profile.dc.html`, the same rule as the register page). */
 export const POINTS_RULE_TEXT = '积分不可提现，信誉分不能购买。';
 
+/** A vertical stack whose gap is a theme token. */
+function column(gap: number) {
+  return { display: 'flex', flexDirection: 'column', gap } as const;
+}
+
+/** A section heading (h2, so a screen reader can jump between sections), at the prototype's 16 px weight. */
 function SectionTitle({ children }: { children: ReactNode }) {
+  const { token } = theme.useToken();
   return (
-    <Typography.Text strong style={{ fontSize: 16 }}>
+    <Typography.Title level={2} style={{ margin: 0, fontSize: token.fontSizeLG }}>
       {children}
-    </Typography.Text>
+    </Typography.Title>
   );
 }
 
 /** A section that is not built yet: its heading and one line, so the layout is final (CI-O-004). */
 function Soon({ title, testId }: { title?: string; testId: string }) {
+  const { token } = theme.useToken();
   return (
-    <section data-testid={testId} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <section data-testid={testId} style={column(token.marginXS)}>
       {title && <SectionTitle>{title}</SectionTitle>}
       <Typography.Text type="secondary">{SOON_TEXT}</Typography.Text>
     </section>
@@ -58,11 +69,8 @@ function PublicTab({ p }: { p: PublicProfile }) {
   return (
     <Row gutter={[48, 22]}>
       <Col xs={24} lg={10}>
-        <section
-          data-testid="profile-reputation"
-          style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
-        >
-          <Typography.Text strong>分领域核实信誉</Typography.Text>
+        <section data-testid="profile-reputation" style={column(token.marginSM)}>
+          <SectionTitle>分领域核实信誉</SectionTitle>
           {domains.length === 0 ? (
             <Typography.Text type="secondary">还没有领域信誉</Typography.Text>
           ) : (
@@ -72,14 +80,19 @@ function PublicTab({ p }: { p: PublicProfile }) {
                   <span>{DOMAIN_LABEL[r.domain] ?? r.domain}</span>
                   <Typography.Text strong>{r.score}</Typography.Text>
                 </div>
+                {/* The bar is the prototype's 10 px track; its length is the score in %. */}
                 <div
                   aria-hidden="true"
-                  style={{ height: 10, borderRadius: 5, background: token.colorFillSecondary }}
+                  style={{
+                    height: REPUTATION_BAR_PX,
+                    borderRadius: token.borderRadiusSM,
+                    background: token.colorFillSecondary,
+                  }}
                 >
                   <div
                     style={{
-                      height: 10,
-                      borderRadius: 5,
+                      height: REPUTATION_BAR_PX,
+                      borderRadius: token.borderRadiusSM,
                       background: token.colorPrimary,
                       width: `${Math.min(100, Math.max(0, r.score))}%`,
                     }}
@@ -113,26 +126,30 @@ function BountyRow({ b, flowLine }: { b: BountySummary; flowLine: boolean }) {
     <article
       data-testid="profile-bounty"
       style={{
-        border: `1px solid ${token.colorBorder}`,
-        borderRadius: 10,
-        padding: 14,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 6,
+        border: `${token.lineWidth}px ${token.lineType} ${token.colorBorder}`,
+        borderRadius: token.borderRadiusLG,
+        padding: token.padding,
+        ...column(token.marginXS),
       }}
     >
       <Link to={`/bounties/${b.id}`} title={b.claim.title} style={{ fontWeight: 700 }}>
         {cardTitle(b.claim.title)}
       </Link>
-      <div aria-hidden="true" data-testid="bounty-progress" style={{ display: 'flex', gap: 4 }}>
+      {/* The prototype's five 8 px steps; muted when the bounty ended without 已完成. */}
+      <div
+        aria-hidden="true"
+        data-testid="bounty-progress"
+        data-muted={muted}
+        style={{ display: 'flex', gap: token.marginXXS }}
+      >
         {PROFILE_FLOW.map((s, i) => (
           <div
             key={s}
             data-filled={i < filled}
             style={{
               flex: 1,
-              height: 8,
-              borderRadius: 4,
+              height: PROGRESS_STEP_PX,
+              borderRadius: token.borderRadiusXS,
               background: i < filled ? on : token.colorFillSecondary,
             }}
           />
@@ -167,6 +184,7 @@ function MyBounties({
     queryFn: () =>
       unwrap(api.GET('/api/v1/bounties', { params: { query: { mine, page, page_size: PAGE_SIZE } } })),
   });
+  const { token } = theme.useToken();
   const title = mine === 'posted' ? '我发起的悬赏' : '我的悬赏接单';
   let body: ReactNode;
   if (q.isPending) body = <Spin />;
@@ -195,7 +213,7 @@ function MyBounties({
       </>
     );
   return (
-    <section data-testid={`profile-${mine}`} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <section data-testid={`profile-${mine}`} style={column(token.marginSM)}>
       <SectionTitle>{title}</SectionTitle>
       {body}
     </section>
@@ -217,11 +235,9 @@ function AccountTab() {
           data-testid="profile-account"
           style={{
             background: token.colorFillAlter,
-            borderRadius: 10,
-            padding: 20,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 8,
+            borderRadius: token.borderRadiusLG,
+            padding: token.paddingLG,
+            ...column(token.marginXS),
           }}
         >
           {wallet.isPending ? (
@@ -251,8 +267,8 @@ function AccountTab() {
         </section>
       </Col>
       <Col xs={24} lg={14}>
-        <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <Typography.Text strong>积分流水</Typography.Text>
+        <section style={column(token.marginSM)}>
+          <SectionTitle>积分流水</SectionTitle>
           <Link to="/wallet">在我的积分页查看积分流水</Link>
           <Typography.Text type="secondary">我发起的悬赏在「我发起的」标签页查看。</Typography.Text>
         </section>
@@ -273,6 +289,7 @@ export default function UserProfilePage() {
   const { userId = '' } = useParams();
   const [params, setParams] = useSearchParams();
   const session = useSession();
+  const { token } = theme.useToken();
   const q = useQuery({
     queryKey: ['users', userId, 'profile'],
     queryFn: () => unwrap(api.GET('/api/v1/users/{user_id}', { params: { path: { user_id: userId } } })),
@@ -344,7 +361,7 @@ export default function UserProfilePage() {
           {`认证：${p.certifications.length ? p.certifications.join(' · ') : '暂无'}`}
         </Typography.Text>
       </div>
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} data-testid="profile-tabs">
+      <div style={{ display: 'flex', gap: token.marginXS, flexWrap: 'wrap' }} data-testid="profile-tabs">
         {tabs.map((t) => (
           <Button
             key={t.id}

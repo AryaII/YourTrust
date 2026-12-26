@@ -195,17 +195,21 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
     const bar = within(first).getByTestId('bounty-progress');
     expect(bar).toHaveAttribute('aria-hidden', 'true');
     expect(bar.querySelectorAll('[data-filled="true"]')).toHaveLength(4);
+    expect(bar).toHaveAttribute('data-muted', 'false');
     expect(within(rows[1]!).getByTestId('bounty-now').textContent).toBe('当前：已退款　60 积分');
     // An end that is not 已完成 fills the bar muted (the list has no timeline to tell how far it got).
-    expect(
-      within(rows[1]!).getByTestId('bounty-progress').querySelectorAll('[data-filled="true"]'),
-    ).toHaveLength(5);
+    const ended = within(rows[1]!).getByTestId('bounty-progress');
+    expect(ended.querySelectorAll('[data-filled="true"]')).toHaveLength(5);
+    expect(ended).toHaveAttribute('data-muted', 'true');
+    // The section headings are h2, so a screen reader can jump to them.
+    expect(screen.getByRole('heading', { level: 2, name: '我发起的悬赏' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: '我发起的说法' })).toBeInTheDocument();
 
     expect(screen.getByTestId('soon-my-claims')).toHaveTextContent('我发起的说法即将开放');
     expect(screen.getByTestId('soon-rating')).toHaveTextContent('验收后评价回访即将开放');
   });
 
-  it('我发起的 with no bounty says so; paging asks for page 2 and keeps the tab', async () => {
+  it('我发起的 paging asks for page 2 and keeps the tab; another tab starts on page 1', async () => {
     const api = signedIn({
       [BOUNTIES]: (c) =>
         c.query.get('page') === '2'
