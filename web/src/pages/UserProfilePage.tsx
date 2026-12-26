@@ -287,6 +287,7 @@ const SETTINGS_PATH = '/settings';
 function SettingsLink() {
   const navigate = useNavigate();
   const href = useHref(SETTINGS_PATH);
+  const { token } = theme.useToken();
   const onClick = (e: MouseEvent<HTMLElement>) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
@@ -299,7 +300,7 @@ function SettingsLink() {
       onClick={onClick}
       autoInsertSpace={false}
       data-testid="profile-settings"
-      style={{ fontWeight: 700 }}
+      style={{ fontWeight: token.fontWeightStrong }}
     >
       设置
     </Button>

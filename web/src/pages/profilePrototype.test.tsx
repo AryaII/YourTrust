@@ -179,7 +179,21 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
     signedIn();
     renderApp(OWN_PATH);
     await header();
-    fireEvent.click(await screen.findByRole('link', { name: '设置' }), { button: 0, ctrlKey: true });
+    const link = await screen.findByRole('link', { name: '设置' });
+    // Record whether the app prevented the default, then stop jsdom's own navigation (it is not implemented and
+    // would log into a later test).
+    let preventedByApp: boolean | null = null;
+    const probe = (e: Event) => {
+      preventedByApp = e.defaultPrevented;
+      e.preventDefault();
+    };
+    window.addEventListener('click', probe);
+    try {
+      fireEvent.click(link, { button: 0, ctrlKey: true });
+    } finally {
+      window.removeEventListener('click', probe);
+    }
+    expect(preventedByApp).toBe(false);
     expect(location()).toBe(OWN_PATH);
   });
 

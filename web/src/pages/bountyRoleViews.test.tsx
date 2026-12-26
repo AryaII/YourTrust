@@ -18,21 +18,46 @@ const PATH = `/bounties/${BOUNTY_ID}`;
 const DETAIL = `GET /api/v1/bounties/${BOUNTY_ID}`;
 
 /**
- * What the server lists in `allowed_actions` for each state and role (spec 13.4 状态与权限; the server's
- * `bounty.AllowedActions`, proved by `TestFR_BT_10_AllowedActionsOwnedByRole`): the poster owns cancel, accept and
- * reject, the taker submit, accept_result and request_arbitration, anyone else only take.
+ * What `GET /bounties/{id}` sends in `allowed_actions` today for each state and role, before the deadline and before
+ * `due_at`, on a `mode=human` bounty the reader may take: the state-table × role upper bound `bounty.AllowedActions`
+ * (spec 13.4 状态与权限), narrowed by the server's `viewerActions` (request_arbitration and rate are not offered yet).
  */
 const SERVER: Record<Status, Record<Role, Action[]>> = {
   open: { poster: ['cancel'], taker: [], other: ['take'] },
   in_progress: { poster: [], taker: ['submit'], other: [] },
   ai_precheck: { poster: [], taker: [], other: [] },
   pending_acceptance: { poster: ['accept', 'reject'], taker: [], other: [] },
-  rejected: { poster: [], taker: ['accept_result', 'request_arbitration'], other: [] },
+  rejected: { poster: [], taker: ['accept_result'], other: [] },
   arbitrating: { poster: [], taker: [], other: [] },
   completed: { poster: [], taker: [], other: [] },
   refunded: { poster: [], taker: [], other: [] },
   cancelled: { poster: [], taker: [], other: [] },
 };
+
+/** A `due_at` in the future for the bounty under acceptance, so the server would offer reject. */
+const DUE_AT = '2099-01-01T00:00:00Z';
+
+/**
+ * Cases where the role would allow an action but the server narrowed it away (`viewerActions`): the page must not
+ * offer it either, so it cannot be deriving its buttons from role × state.
+ */
+const NARROWED: [string, Status, Role, Action[]][] = [
+  ['the taker after the deadline (no submit)', 'in_progress', 'taker', []],
+  ['the poster after due_at (no reject)', 'pending_acceptance', 'poster', ['accept']],
+  ['an excluded former taker, or a mode=ai bounty (no take)', 'open', 'other', []],
+  [
+    'the taker of a rejected bounty while arbitration is not built (no 申请仲裁)',
+    'rejected',
+    'taker',
+    ['accept_result'],
+  ],
+  [
+    'the taker of a rejected bounty once the server offers 申请仲裁 (M7)',
+    'rejected',
+    'taker',
+    ['accept_result', 'request_arbitration'],
+  ],
+];
 
 const POSTER_ACTIONS: Action[] = ['cancel', 'accept', 'reject'];
 const TAKER_ACTIONS: Action[] = ['submit', 'accept_result', 'request_arbitration'];
@@ -76,12 +101,16 @@ const CASES = (Object.keys(SERVER) as Status[]).flatMap((s) =>
 );
 
 describe('FR-BT-10 the poster’s and the taker’s views of the bounty page', { timeout: 20_000 }, () => {
-  it('the fixture matches the rule: every action listed for a role is owned by that role', () => {
+  // A self-consistency check of the tables in this file only; the server's rule is proved by
+  // `TestFR_BT_10_AllowedActionsOwnedByRole` (Go).
+  it('the fixture is self-consistent: every action listed for a role is one that role owns', () => {
+    for (const [, , role, actions] of NARROWED) for (const a of actions) expect(OWN[role]).toContain(a);
     for (const [, role, actions] of CASES) for (const a of actions) expect(OWN[role]).toContain(a);
   });
 
   it.each(CASES)('%s as %s: exactly the actions %j, none of another side', async (status, role, actions) => {
-    signedIn(viewOf(status, role, actions));
+    const due = status === 'pending_acceptance' ? { due_at: DUE_AT } : {};
+    signedIn(viewOf(status, role, actions, due));
     renderApp(PATH);
     await screen.findByTestId('bounty-actions');
     expect(shown()).toEqual([...actions].sort());
@@ -100,8 +129,15 @@ describe('FR-BT-10 the poster’s and the taker’s views of the bounty page', {
     }
   });
 
+  it.each(NARROWED)('%s: only what the server sends (%s as %s: %j)', async (_, status, role, actions) => {
+    signedIn(viewOf(status, role, actions));
+    renderApp(PATH);
+    await screen.findByTestId('bounty-actions');
+    expect(shown()).toEqual([...actions].sort());
+  });
+
   it('the poster sees 你是发起人 and the taker 你是接单人; the banner names only their own side', async () => {
-    signedIn(viewOf('pending_acceptance', 'poster', SERVER.pending_acceptance.poster));
+    signedIn(viewOf('pending_acceptance', 'poster', SERVER.pending_acceptance.poster, { due_at: DUE_AT }));
     renderApp(PATH);
     expect(await screen.findByTestId('role-note')).toHaveTextContent('你是发起人');
     expect(screen.getByTestId('role-banner')).toHaveTextContent('【发起人】');
@@ -116,21 +152,21 @@ describe('FR-BT-10 the poster’s and the taker’s views of the bounty page', {
     expect(screen.getByTestId('role-banner')).not.toHaveTextContent('发起人');
   });
 
-  it('a 403 from the server for an action the page offered is shown as the server words it, nothing else changes', async () => {
+  it('a 403 for an action the page offered (a stale view) is shown as the server words it, nothing else changes', async () => {
     const m = mockFetch({
       'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
       'POST /api/v1/events': () => json(202, { accepted: 1 }),
-      [DETAIL]: () => json(200, viewOf('pending_acceptance', 'poster', ['accept', 'reject'])),
-      [`POST /api/v1/bounties/${BOUNTY_ID}/accept`]: () => apiError(403, 'FORBIDDEN', '只有发起人可以验收'),
+      [DETAIL]: () => json(200, viewOf('open', 'other', ['take'])),
+      [`POST /api/v1/bounties/${BOUNTY_ID}/take`]: () => apiError(403, 'FORBIDDEN', '无权执行此操作'),
     });
     localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
     renderApp(PATH);
-    fireEvent.click(await screen.findByRole('button', { name: name('验收通过') }));
+    fireEvent.click(await screen.findByRole('button', { name: name('接单') }));
     const tip = await screen.findByRole('tooltip');
     fireEvent.click(within(tip).getByRole('button', { name: name('确定') }));
-    expect(await screen.findByTestId('action-alert')).toHaveTextContent('只有发起人可以验收');
-    expect(m.to('POST', `/api/v1/bounties/${BOUNTY_ID}/accept`)).toHaveLength(1);
-    expect(screen.getByTestId('bounty-status')).toHaveTextContent('待验收');
+    expect(await screen.findByTestId('action-alert')).toHaveTextContent('无权执行此操作');
+    expect(m.to('POST', `/api/v1/bounties/${BOUNTY_ID}/take`)).toHaveLength(1);
+    expect(screen.getByTestId('bounty-status')).toHaveTextContent('待接单');
   });
 
   it('a guest sees neither side: the login prompt, no bounty read, no action of any role', async () => {
