@@ -1,4 +1,4 @@
-# internal/review — review panels and reviewer votes (agent B, FR-RV-1, FR-RV-2)
+# internal/review — review panels and reviewer votes (agent B, FR-RV-1, FR-RV-2, FR-RV-3)
 
 Tables: `review_panels`, `review_votes` (this module); it changes `claims.verdict_state` only through `claim.Verdicts`
 (`claim/api.go`) and reads reviewer eligibility through `account.EligibleReviewers` (`account/api.go`).
@@ -36,22 +36,32 @@ Contract: `docs/state-machines.md` §3 (C1, C2, C3) and §2.1 (R1); open questio
   `verdict`, `due_at = now + review.provisional_observation_hours`), else C3 (`no_verdict`). R1: exactly 2 of one pole
   and 1 of the other → `dissent_reviewer_id`, `dissent_decision`, `dissent_until = now +
   arbitration.dissent_window_hours`, also in `review.panel_closed`. Lock order panel → claim; C1 takes only the claim.
+- **Verdict conditions (FR-RV-3).** PRD 「有权威一手来源加至少 2 条独立证据，或评审员意见一致；不满足时保持「尚无定论」」 is,
+  in the contract (§3, CI-001, CI-002): the evidence half opens a review (C1, ≥ `review.min_evidence` active items;
+  "authoritative first-hand source" is the reviewers' judgement), and a verdict comes only from C2. Evidence, community
+  credibility votes and two votes of three never set `verdict`; a panel without two identical non-`insufficient`
+  votes goes back to `no_verdict` with `verdict` and `due_at` NULL. What "independent" means is open (CI-B-018): today
+  every active item counts, whoever wrote it and whatever it cites.
 - **Hidden votes.** No answer of this module contains another reviewer's decision or reason; `review.vote_cast` carries
   only who voted. Public reasons need a contract operation (CI-B-017 (2)).
 - **Caches.** After a commit that changed `verdict_state`, the claim page cache is dropped (`claim.PageCache.Forget`);
   ES follows `claim.status_changed` and the `version` bump. Hot list and search read `verdict_state` from PostgreSQL.
 - Parameters are read before any transaction (AGENTS.md §8); `review.panel_size` must be 3 (event contract).
 
-## Not built (CI-B-017)
+## Not built (CI-B-017, CI-B-018)
 
 Voting deadline and replacement of a reviewer, a recusal operation, public reasons (FR-RV-2 stays `passes: false`),
-`arbitration_id` and the full R2 check (a1's interface).
+`arbitration_id` and the full R2 check (a1's interface). "Independent" evidence (distinct authors and sources) for the
+entry condition waits for the owner's decision on CI-B-018.
 
 ## Tests
 
 `go test ./internal/review/` (unit: `Decide`, `Draw`, `Conflicts`, `ParseVote`) and
-`go test -tags integration ./internal/review/ ./cmd/api/ -run 'TestFR_RV_1|TestFR_RV_2'` (real PostgreSQL): entry
+`go test -tags integration ./internal/review/ ./cmd/api/ -run 'TestFR_RV_1|TestFR_RV_2|TestFR_RV_3'` (real PostgreSQL): entry
 condition, eligibility and exclusions, too few reviewers, 12 concurrent C1 on 2 connections → one panel, C2, C3 and
 no reopen without new evidence, R1 both directions, 12 concurrent votes on 2 connections → closes once, negative
 paths (401, 403, 403 ACCOUNT_BANNED, 404, 400, 409, replay), votes hidden until cast, signed reason, the entry scan,
-and the production wiring (second evidence → panel → 3 votes → getClaim shows provisional).
+and the production wiring (second evidence → panel → 3 votes → getClaim shows provisional). FR-RV-3: all 27 vote
+triples (`verdict_test.go`); evidence and credibility votes alone never decide; every kind of disagreement returns to
+no_verdict without verdict, deadline, dissenter or settlement; `review.min_evidence` is the parameter
+(`verdict_integration_test.go`); getClaim shows no_verdict to a guest after a split panel (`cmd/api`).
