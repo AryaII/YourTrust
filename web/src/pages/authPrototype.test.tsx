@@ -188,5 +188,20 @@ describe('FR-AC-1 login and register as the prototype (Login.dc.html)', () => {
     const alert = await screen.findByTestId('form-alert');
     expect(alert).toHaveTextContent('操作太频繁');
     expect(follows(submitButton('注册'), alert)).toBe(true);
+    // The rule line stays below the button area, after the error too.
+    expect(follows(alert, screen.getByTestId('register-points-rule'))).toBe(true);
+  });
+
+  it('register shows the plain line 积分不可提现，信誉分不能购买。 under 注册, no box (CI-D-008 (3)); login does not', async () => {
+    mockFetch({});
+    renderApp('/register');
+    await screen.findByLabelText('昵称');
+    const line = screen.getByTestId('register-points-rule');
+    expect(line).toHaveTextContent(/^积分不可提现，信誉分不能购买。$/);
+    expect(follows(submitButton('注册'), line)).toBe(true);
+    expect(line.closest('.ant-alert')).toBeNull();
+    switchTo('登录');
+    await screen.findByLabelText('邮箱或手机号');
+    expect(screen.queryByText('积分不可提现，信誉分不能购买。')).toBeNull();
   });
 });

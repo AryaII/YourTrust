@@ -144,6 +144,20 @@ const WALLET: Wallet = {
 const BOUNTY = `GET /api/v1/bounties/${BOUNTY_ID}`;
 const DEADLINE = '2026-12-27T08:00:00Z';
 
+/** The profile page (CI-O-004): `USER` (小明) on the own page, and another user for the public one. */
+const OTHER_USER_ID = '01HZ8K3M5Q7R9T1V3X5Z7B9Q01';
+const PROFILE_OWN: components['schemas']['PublicProfile'] = {
+  id: USER.id,
+  nickname: USER.nickname,
+  reputation: [
+    { domain: 'livelihood', score: 82 },
+    { domain: 'health', score: 56 },
+  ],
+  claims_count: 3,
+  evidences_count: 7,
+  certifications: ['实名已认证'],
+};
+
 type BountyStep = components['schemas']['BountyTimelineItem'];
 const step = (
   reason: string,
@@ -698,7 +712,82 @@ const web: ScreenCase[] = [
     ready: '等待支付结果',
   },
   { file: 'web-login', app: 'web', path: '/login', routes: {}, ready: '邮箱或手机号' },
-  { file: 'web-register', app: 'web', path: '/register', routes: {}, ready: '注册' },
+  {
+    file: 'web-register',
+    app: 'web',
+    path: '/register',
+    routes: {},
+    ready: '积分不可提现，信誉分不能购买。',
+  },
+  // Profile.dc.html (CI-O-004): the own page on its three built tabs with lists, and another user's public page.
+  {
+    file: 'web-profile-created',
+    app: 'web',
+    path: `/users/${USER.id}?tab=created`,
+    signedIn: true,
+    routes: {
+      [`GET /api/v1/users/${USER.id}`]: { body: PROFILE_OWN },
+      'GET /api/v1/bounties': {
+        body: page([
+          bounty(1, { status: 'pending_acceptance', reward: 200, deadline: DEADLINE }),
+          bounty(2, { status: 'in_progress', reward: 60, deadline: DEADLINE }),
+          bounty(3, { status: 'completed', reward: 100, deadline: DEADLINE }),
+        ]),
+      },
+    },
+    ready: '我发起的悬赏',
+    afterReady: '当前：',
+  },
+  {
+    file: 'web-profile-records',
+    app: 'web',
+    path: `/users/${USER.id}?tab=records`,
+    signedIn: true,
+    routes: {
+      [`GET /api/v1/users/${USER.id}`]: { body: PROFILE_OWN },
+      'GET /api/v1/bounties': {
+        body: page([
+          bounty(4, { status: 'completed', reward: 80, poster: { id: OTHER_USER_ID, nickname: '林同学' } }),
+          bounty(5, { status: 'in_progress', reward: 90, poster: { id: OTHER_USER_ID, nickname: '林同学' } }),
+        ]),
+      },
+    },
+    ready: '我的悬赏接单',
+    afterReady: '当前：',
+  },
+  {
+    file: 'web-profile-account',
+    app: 'web',
+    path: `/users/${USER.id}?tab=mine`,
+    signedIn: true,
+    routes: {
+      [`GET /api/v1/users/${USER.id}`]: { body: PROFILE_OWN },
+      'GET /api/v1/wallet': { body: WALLET },
+    },
+    ready: '去充值',
+  },
+  {
+    file: 'web-profile-public',
+    app: 'web',
+    path: `/users/${OTHER_USER_ID}`,
+    routes: {
+      [`GET /api/v1/users/${OTHER_USER_ID}`]: {
+        body: {
+          id: OTHER_USER_ID,
+          nickname: '林同学',
+          reputation: [
+            { domain: 'livelihood', score: 82 },
+            { domain: 'health', score: 56 },
+            { domain: 'technology', score: 40 },
+          ],
+          claims_count: 12,
+          evidences_count: 31,
+          certifications: ['实名已认证'],
+        },
+      },
+    },
+    ready: '分领域核实信誉',
+  },
   // Login.dc.html: the error under the 登录 button, and the field errors of 注册 before anything is sent (E39).
   {
     file: 'web-login-error',

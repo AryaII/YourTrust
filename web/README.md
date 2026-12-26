@@ -286,6 +286,23 @@ reasons, the reject reason and the timeline. All user and AI text is plain text.
   accepting; after an arbitration request the page links to `/arbitrations/:id` (its page comes in a later PR).
 - Anyone else sees the card only outside 待接单 (spec 13.4). 404 → 「悬赏不存在」.
 
+## Profile page (FR-AC-7, CI-O-004)
+
+`/users/:userId` (guests may read it) is laid out as `docs/prototype/Profile.dc.html`: the nickname, 「认证：……」
+and the tab row in the prototype's order. The own page (signed-in user = `:userId`) has all seven tabs; another
+user's page and a guest see only 「公开主页」, and `?tab=` is ignored there. Tab and page live in the address
+(`?tab=created|records|favs|notice|mine|shop`, `?page=`). Helpers in `src/lib/profileLabels.ts`.
+
+- 公开主页 (`getUserProfile`): 分领域核实信誉, one bar per domain with a score above 0, highest first; the counts
+  `claims_count`, `evidences_count`. A 404 is the 404 page.
+- 我发起的 → 「我发起的悬赏」 (`listBounties?mine=posted`), 我的记录 → 「我的悬赏接单」 (`mine=taken`): a row is the
+  claim title (link to the bounty), a 5-step bar, the flow line (posted only) and 「当前：<state>　N 积分」; 20 per page.
+  The query key carries the user id.
+- 我的账户 (`getWallet`): available, 冻结中, 去充值 and the rule line; the entries stay on `/wallet`.
+- Everything else (服务评价, 历史贡献, 我发起的说法, 验收后评价回访, 我的评论, 我参与的仲裁, and the tabs 我的收藏, 通知,
+  积分商城) shows its heading and 「即将开放」; what each needs is in CI-D-010.
+- Tests: `src/pages/profilePrototype.test.tsx`; screenshot cases `web-profile-*` in `screens/cases.ts`.
+
 ## Guest gate (FR-AC-8)
 
 A guest reads `/`, `/search`, `/claims/:id`, `/bounties`, `/users/:id` (`/claims/new` is login only). Every other site page shows the login prompt
