@@ -512,7 +512,8 @@ const web: ScreenCase[] = [
         ]),
       },
     },
-    ready: '排序：赏金从高到低',
+    // A row title: the sort button is drawn before the list arrives.
+    ready: '某品牌奶粉批次是否在召回名单内',
   },
   {
     // CI-C-011: nothing under a 核实方式.

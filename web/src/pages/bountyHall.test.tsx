@@ -339,23 +339,38 @@ describe('FR-BT-1 悬赏广场 (prototype Plaza.dc.html)', { timeout: 20_000 }, 
   });
 
   it('CI-C-011 an answer under a row belongs to its 核实方式 and order: changing either clears it', async () => {
-    const m = guest({ [LIST]: () => json(200, page([bounty(1, { mode: 'ai' })])) });
+    // The same bounty (same id, so a note kept by mistake would show on it again), titled after the view, so the
+    // test can wait until the new list is drawn: while it loads there are no rows and no notes at all.
+    guest({
+      [LIST]: (c) =>
+        json(
+          200,
+          page([
+            bounty(1, {
+              mode: 'ai',
+              claim: {
+                id: CLAIM_ID,
+                title: `列表 ${c.query.get('mode') ?? '不限'} ${c.query.get('sort') ?? '默认'}`,
+                domain: 'health',
+              },
+            }),
+          ]),
+        ),
+    });
     renderApp('/bounties');
-    let [row] = await rows();
-    fireEvent.click(within(row!).getByRole('button', { name: 'AI 自动处理' }));
-    expect(within(row!).getByTestId('bounty-note')).toHaveTextContent(AI_ONLY_TEXT);
-    fireEvent.click(within(screen.getByTestId('mode-chips')).getByRole('button', { name: 'UTrust AI' }));
-    await waitFor(() => expect(m.to('GET', '/api/v1/bounties').at(-1)!.query.get('mode')).toBe('ai'));
-    await waitFor(() => expect(screen.queryByTestId('bounty-note')).toBeNull());
+    let row = (await screen.findByText('列表 不限 默认')).closest('article')!;
+    fireEvent.click(within(row).getByRole('button', { name: 'AI 自动处理' }));
+    expect(within(row).getByTestId('bounty-note')).toHaveTextContent(AI_ONLY_TEXT);
 
-    [row] = await rows();
-    fireEvent.click(within(row!).getByRole('button', { name: 'AI 自动处理' }));
-    expect(screen.getByTestId('bounty-note')).toBeInTheDocument();
+    fireEvent.click(within(screen.getByTestId('mode-chips')).getByRole('button', { name: 'UTrust AI' }));
+    row = (await screen.findByText('列表 ai 默认')).closest('article')!;
+    expect(screen.queryByTestId('bounty-note')).toBeNull();
+
+    fireEvent.click(within(row).getByRole('button', { name: 'AI 自动处理' }));
+    expect(within(row).getByTestId('bounty-note')).toHaveTextContent(AI_ONLY_TEXT);
     fireEvent.click(screen.getByTestId('sort-button'));
-    await waitFor(() =>
-      expect(m.to('GET', '/api/v1/bounties').at(-1)!.query.get('sort')).toBe('reward_desc'),
-    );
-    await waitFor(() => expect(screen.queryByTestId('bounty-note')).toBeNull());
+    await screen.findByText('列表 ai reward_desc');
+    expect(screen.queryByTestId('bounty-note')).toBeNull();
   });
 
   it('no bounty at all: 「暂无悬赏」 and the publish entry; a guest who clicks it gets the login prompt', async () => {
