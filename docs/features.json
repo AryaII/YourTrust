@@ -634,8 +634,19 @@
         "python": "test_fr_rv_3",
         "ts": "describe('FR-RV-3'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "47f81bc",
+        "tests": [
+          "TestFR_RV_3_Decide_EveryCombination",
+          "TestFR_RV_3_EvidenceAndVotesAloneNeverDecide_Integration",
+          "TestFR_RV_3_NoAgreementStaysNoVerdict_Integration",
+          "TestFR_RV_3_MinEvidenceIsTheParameter_Integration",
+          "TestFR_RV_3_NoAgreementProductionWiring_Integration"
+        ],
+        "output": "test-fr FR-RV-3: go TestFR_RV_3 passed=5 failed=0 skipped=0 ok",
+        "journal": "docs/journal/entries/20261226-1900-b-content-verdict-conditions.md"
+      }
     },
     {
       "id": "FR-RV-4",
