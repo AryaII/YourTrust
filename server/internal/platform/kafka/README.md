@@ -9,7 +9,8 @@ is unchanged.
 | `message.go` | `Message`, `Record`, the `Producer` and `Fetcher` interfaces, `Permanent`, `RetryDelays` (1 s, 5 s, 30 s), `Sleep` |
 | `client.go` | `Writer` (kafka-go, acks=all, murmur2 = the same partition as aiokafka, no auto-create) and `Reader` (group reader, manual commit, new group starts at the earliest offset) |
 | `relay.go` | `Relay`: `outbox_events` → Kafka |
-| `consumer.go` | `Consumer`: fetch → handler → commit; retry transient errors; dead-letter what still fails, or can never be applied |
+| `consumer.go` | `Consumer`: fetch → handler → commit; wait out infrastructure errors without counting them; retry other errors 3 times, then dead-letter them; dead-letter what can never be applied at once |
+| `infra.go` | `Infrastructure(err)`: the closed list of rule 3 (CI-A-017, CI-D-006 (3)), added by agent A (a1) |
 | `dlq.go` | `DeadLetter` (the `<topic>.dlq` message), `ReplayMessage` and `Replayer` (`make dlq-replay`), added by agent A (a1) for NFR-MQ |
 
 Jobs that use it (`cmd/worker`, registered from `init`): `outbox-relay` (`relay_job.go`) and `ai-task-dispatcher`
@@ -24,11 +25,17 @@ Jobs that use it (`cmd/worker`, registered from `init`): `outbox-relay` (`relay_
   900 KiB, so kafka-go sends one produce request per partition: one key's rows succeed or fail together.
   Kafka down → rows stay `pending` and are sent once Kafka is back (nothing lost). Crash after the broker's ack and
   before the commit → the row is sent again, byte for byte (same `event_id`); consumers dedupe on `event_id`.
-- **Consumer.** One message at a time; the offset is committed only after the handler's transaction committed. A
-  transient error is retried after 1 s, 5 s and 30 s without a commit (nothing lost; the partition waits). With
-  `DLQ` set (every worker consumer: `DLQ: d.DLQ`, NFR-MQ) a message that still fails after the third retry, and a
-  `Permanent(err)` one at once, goes to `<topic>.dlq` with the same key, value and headers plus `x-error`,
-  `x-attempts`, `x-group`, `x-original-topic`, `x-original-partition`, `x-original-offset` (the header names
+- **Consumer.** One message at a time; the offset is committed only after the handler's transaction committed.
+  A handler error is one of three kinds (`events/README.md` rule 3): an **infrastructure** error (`Infrastructure`,
+  below) is retried without limit and not counted, after 1 s, 5 s, 30 s and then every 30 s, with one WARN line
+  `kafka consumer waiting on infrastructure` per minute (group, topic, partition, offset, `dependency`) and one INFO
+  line `kafka dependency reachable again` when it succeeds; a **`Permanent`** error is dead-lettered at once; **any
+  other** error counts and is retried after 1 s, 5 s and 30 s. Infrastructure errors in between neither count nor
+  reset the count, so a bad message cannot hold its partition for ever. Nothing is committed while a message is
+  retried (nothing lost; the partition waits). With `DLQ` set (every worker consumer: `DLQ: d.DLQ`, NFR-MQ) a
+  message whose counted error is still there after the third retry, and a `Permanent(err)` one at once, goes to
+  `<topic>.dlq` with the same key, value and headers plus `x-error`, `x-attempts` (the counted runs),
+  `x-group`, `x-original-topic`, `x-original-partition`, `x-original-offset` (the header names
   ai-service uses too). Its offset is committed only after the dead-letter topic acknowledged it; a failed
   dead-letter publish is retried every 30 s without a commit. It is logged at ERROR with its position, never its
   value. Without `DLQ` (tests, tools) the consumer keeps the pre-M5 behaviour: retry every 30 s, log and skip
@@ -42,9 +49,27 @@ Jobs that use it (`cmd/worker`, registered from `init`): `outbox-relay` (`relay_
   message, and those that had applied it skip it (`processed_events` or version-checked writes). Topic names are
   plain or with the worker's own `YT_NS` prefix (the compose worker has none). Like every worker command it opens
   PostgreSQL first, so PostgreSQL must be up.
-- **After an outage.** A database outage longer than the retries (about 36 s) sends what the consumers read meanwhile
-  to the dead-letter topics, as rule 3 says; they do not catch up by themselves. Run `make dlq-replay` for each
-  topic whose consumers logged `kafka message dead-lettered` (question to the owner: CI-A-017).
+- **After an outage.** An outage of PostgreSQL, Redis, Kafka, Elasticsearch or MinIO, however long, dead-letters
+  nothing: each consumer waits on the message it holds and catches up by itself when the dependency is back
+  (CI-A-017). `make dlq-replay` is needed only after the cause of a dead letter is fixed: a handler bug, or a
+  dependency that accepted connections and then hung (a deadline after the request was sent counts, CI-D-006 (3)).
+- **Infrastructure errors** (`Infrastructure(err) (dependency, ok)`, `infra.go`). The test is: would every message
+  fail the same way right now? The list is closed, checked by type or code through every `%w` wrapping, never by
+  message text:
+
+  | Client | On the list (not counted) | Not on the list (counts) |
+  |---|---|---|
+  | pgx v5 | `*pgconn.ConnectError` (refused, DNS, a timeout while connecting, a refused login, the server starting); `*pgconn.PgError` of class `08`, `57P01` admin_shutdown, `57P02` crash_shutdown, `57P03` cannot_connect_now | `57014` query_canceled (`statement_timeout`), `context.DeadlineExceeded` while the query runs, every other SQLSTATE |
+  | go-redis v9 | `redis.ErrClosed` (client shut down); a `LOADING` reply (Redis error code, read with `redis.HasErrorPrefix`) | the pool timeout (waiting for a free connection of our own pool), every other reply |
+  | kafka-go (not franz-go: the repository uses `segmentio/kafka-go`) | `LeaderNotAvailable`, `NotLeaderForPartition`, `BrokerNotAvailable`, `NetworkException`, `GroupCoordinatorNotAvailable` | `RequestTimedOut` and every other code |
+  | net (every client: Elasticsearch, MinIO, HTTP) | `*net.DNSError`; `*net.OpError` with `Op == "dial"` (refused, unreachable, a timeout while connecting); `ECONNREFUSED`, `ECONNRESET`, `ECONNABORTED`, `EPIPE` | a read or write that times out (`*net.OpError` with another `Op`), `io.EOF` |
+  | HTTP | an error implementing `HTTPStatusError` (`HTTPStatus() int`) with 502, 503 or 504 | every other status |
+  | context | — (the consumer's own shutdown is its `ctx` ending, handled before the check: no commit, no count) | `context.DeadlineExceeded`, `context.Canceled` from the handler's own context |
+
+  A `Permanent` error is never infrastructure. The price of counting a deadline after the request was sent: a
+  dependency that accepts connections and then hangs dead-letters messages after 3 retries, repaired with
+  `make dlq-replay`. `claim.ESError` (agent B's) has no `HTTPStatus()` method yet, so an Elasticsearch 503 answer
+  counts today; Elasticsearch being unreachable is a net error and is on the list.
 - **Order after a dead letter.** A dead-lettered message no longer blocks its partition, so later messages of its
   key can be applied before it is replayed. Handlers read state from PostgreSQL, never from event order (rule 4).
 - **Dispatcher.** `processed_events (ai-task-dispatcher, event_id)` and the task's outbox row are written in one
@@ -80,6 +105,16 @@ Jobs that use it (`cmd/worker`, registered from `init`): `outbox-relay` (`relay_
 `go test ./internal/platform/kafka ./cmd/worker` (unit, fakes) and `make test-int` (PostgreSQL; the
 `RealKafka` and `EndToEnd` cases also use the namespace's Kafka through `YT_TEST_KAFKA_BROKERS`). Every test that
 drives a relay holds a test-only advisory lock, so parallel test packages do not send each other's rows.
+
+Rule 3 (`infra_test.go`, fake clock, no sleeping): `TestNfrMq_InfrastructureList` (every row of the table above,
+both sides), `TestNfrMq_InfrastructureRealClients` (the errors a real pgx pool, pgconn, go-redis and net/http return
+for a closed port, wrapped), `TestNfrMq_InfraOutageLongerThanRetriesDeadLettersNothing` (PostgreSQL down for 5
+minutes: nothing dead-lettered, 3 messages applied once and in order, 1 s, 5 s, 30 s then every 30 s, one WARN line
+per minute), `TestNfrMq_CountedErrorDeadLetteredAfterThreeRetriesDespiteInfraBetween`,
+`TestNfrMq_DeadlineAfterSendCounts`, `TestNfrMq_WrappedConnectionErrorIsRecognised`,
+`TestNfrMq_InfraWaitEndsOnShutdownWithoutCommit`; with `-tags integration`,
+`TestNfrMq_IntegrationDeadlineAfterSendIsNotInfrastructure` (a real `statement_timeout` and a context deadline
+during `pg_sleep` both count).
 
 **Test database must not be a database a real relay serves.** The relay tests' fake producers mark every pending
 row in the database `sent` without publishing it. In the agent sandbox `YT_TEST_PG_DSN` is the namespace's own
