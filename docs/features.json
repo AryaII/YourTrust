@@ -1188,8 +1188,27 @@
         "python": "test_fr_ar_1",
         "ts": "describe('FR-AR-1'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "a5a28bf",
+        "tests": [
+          "TestFR_AR_1_RequestArbitration_Integration",
+          "TestFR_AR_1_E6_SecondRequestRefused_Integration",
+          "TestFR_AR_1_E6_ConcurrentRequests_Integration",
+          "TestFR_AR_1_E6_AfterTheCaseClosed_Integration",
+          "TestFR_AR_1_E6_UniqueKeyIsE6_Integration",
+          "TestFR_AR_1_OnlyTheTaker_Integration",
+          "TestFR_AR_1_IllegalStates_Integration",
+          "TestFR_AR_1_ResponseWindow_Integration",
+          "TestFR_AR_1_AIBountyForbidden_Integration",
+          "TestFR_AR_1_GetArbitration_Integration",
+          "TestFR_AR_1_MalformedIDsNeedNoQuery",
+          "TestFR_AR_1_NoTicketsByDefault",
+          "TestFR_AR_1_RoundViewByRole"
+        ],
+        "output": "go test -tags integration -race -count=2 -v -run 'TestFR_AR_1' ./cmd/api/ ./internal/arbitration/ -> 13 PASS x2, 0 FAIL; ok cmd/api 11.1s, ok internal/arbitration 1.0s (poster's available balance 0 and the request succeeds, no ledger txn and no balance moves; E6 by a new key, after the case closed, and 12 concurrent requests on a 2-connection pool: 1 x 201 + 11 x 409 ARBITRATION_ALREADY_REQUESTED; mutation: removing the E6 lookup fails both E6 tests; clean-context review: no bug, 1 risk + 3 nits, all fixed); make test-fr FR=FR-AR-1: go TestFR_AR_1 ok; python test_fr_ar_1 matched no test (no Python part by design, CI-A-020); ts describe('FR-AR-1') is C's (a4), not part of this flip",
+        "journal": "docs/journal/entries/20261226-2359-a-ledger-arbitration-request.md"
+      }
     },
     {
       "id": "FR-AR-2",
