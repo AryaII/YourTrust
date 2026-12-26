@@ -185,7 +185,7 @@ Invariants (tested; run daily by reconcile job and exposed in `GET /admin/api/v1
 | `evidence_supported_verdict` | author of evidence recognised as supporting the verdict, on C4 | +3 |
 | `review_agreed` | reviewer whose vote matches the final result | +2 |
 | `review_disagreed` | reviewer whose vote differs | −1 |
-| `bounty_accepted` | taker when bounty is accepted (incl. auto-accepted and arbitration won) | +5 |
+| `bounty_accepted` | taker when the bounty changes into `completed` with `reason` `accepted`, `auto_accepted` (B10) or `arbitrated` (B14); not `mediated` (B16) and not `forced` (B17). The AI account gets it as well when it is the taker, so that a poster can compare it with human takers (CI-B-016 (3)(4)) | +5 |
 | `verdict_overturned_author` | author of previously valid evidence when a verdict is overturned | −3 |
 | `verdict_overturned_reviewer` | reviewers who voted for the overturned result | −2 |
 | `overturn_evidence_author` | author of the evidence that overturned it | +3 |
@@ -193,6 +193,8 @@ Invariants (tested; run daily by reconcile job and exposed in `GET /admin/api/v1
 | `penalty_vote_manipulation` | 刷分刷票 | −5 |
 | `penalty_malicious_report` | 恶意举报 | −3 |
 | `penalty_other` | 暴力煽动、广告灰产、其他违规 (penalty kinds `violence_incitement`, `ad_spam`, `other`) | −2 |
+
+Floor 0 and the sum: an event stores the change that **was applied**, not the nominal step (−3 at score 1 is stored as −1, at score 0 as 0, and the row is still written so the rule counts once), so a score always equals the sum of its events (CI-B-016 (5)). Development only: `make seed-reviewers` writes events with the reason `dev_seed`, which `ApplyReputation` refuses and which no production path writes (CI-B-016 (6)).
 
 Recompute (§3 C6) writes **new** events keyed by `(claim_id, verdict_seq)`; old events are never edited (idempotent, resumable, batched per user).
 Reputation cannot be bought, transferred, or exchanged; certification never changes it. Review/arbitration eligibility thresholds are in the AGENTS/spec role table (reviewer ≥ 60 in one domain; arbitrator ≥ 80 and ≥ 5 reviews; bounty take threshold per bounty).
