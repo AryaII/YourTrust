@@ -61,10 +61,11 @@ export default function LoginPage() {
         </Form.Item>
         <Form.Item
           name="password"
-          label="密码（至少 8 位）"
+          label="密码"
           rules={[{ required: true, message: '请输入密码' }]}
+          extra="至少 8 位"
         >
-          <Input.Password aria-label="密码" autoComplete="current-password" maxLength={64} />
+          <Input.Password autoComplete="current-password" maxLength={64} />
         </Form.Item>
         <Button type="primary" htmlType="submit" block loading={submitting}>
           登录

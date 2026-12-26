@@ -110,11 +110,11 @@ export default function RegisterPage() {
         </Form.Item>
         <Form.Item
           name="password"
-          label="密码（至少 8 位）"
+          label="密码"
           rules={[rule(passwordError, false)]}
           extra="8 到 64 个字符，须同时包含字母和数字"
         >
-          <Input.Password aria-label="密码" autoComplete="new-password" maxLength={64} />
+          <Input.Password autoComplete="new-password" maxLength={64} />
         </Form.Item>
         <Button type="primary" htmlType="submit" block loading={submitting}>
           注册

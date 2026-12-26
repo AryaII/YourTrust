@@ -48,8 +48,10 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
 - `/login` and `/register` are laid out as the owner's prototype `docs/prototype/Login.dc.html`
   (`src/components/auth/AuthFrame.tsx`): on the left 「先看证据，再下判断」, one line on the community, the box
   「不登录也能浏览说法。投票、提交证据、发起悬赏、举报需要登录。」 and the note on certification; on the right the
-  登录 / 注册 switch (it changes the route and keeps `?redirect=`), the fields, the button, and an error under the
-  button. The labels read 「邮箱或手机号」 and 「密码（至少 8 位）」. The contract wins over the prototype: register keeps
+  登录 / 注册 switch (two links in a `nav`; they change the route, keep `?redirect=`, and open in a new tab on a
+  modified click), the fields, the button, and an error under the button. The form column is a region named by a
+  heading read only by screen readers. The password label is 「密码」 with the prototype's 「至少 8 位」 as help text
+  (so the accessible name equals the visible label). The contract wins over the prototype: register keeps
   two contact fields (邮箱, 手机号) as `RegisterRequest` has them, and success still goes back to `redirect` instead
   of a success panel; the verification code, the agreement box, password reset and the admin entry are not in the
   contract and are not built (CI-D-008). Tests: `src/pages/authPrototype.test.tsx` (layout) and

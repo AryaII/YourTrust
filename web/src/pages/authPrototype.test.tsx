@@ -14,16 +14,25 @@ function type(label: string, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
 
-/** The 登录 / 注册 switch: its button labels and the one marked as the current page. */
+/** The 登录 / 注册 switch: its link labels and targets, and the one marked as the current page. */
 function switchState() {
-  const group = screen.getByTestId('auth-switch');
-  const buttons = within(group).getAllByRole('button');
+  const group = screen.getByRole('navigation', { name: '登录或注册' });
+  const links = within(group).getAllByRole('link');
   return {
-    labels: buttons.map((b) => b.textContent?.replace(/\s/g, '')),
-    current: buttons
+    labels: links.map((b) => b.textContent?.replace(/\s/g, '')),
+    hrefs: links.map((b) => b.getAttribute('href')),
+    current: links
       .filter((b) => b.getAttribute('aria-current') === 'page')
       .map((b) => b.textContent?.replace(/\s/g, '')),
   };
+}
+
+/** A plain left click on one link of the switch. */
+function switchTo(name: '登录' | '注册') {
+  const link = within(screen.getByTestId('auth-switch')).getByRole('link', {
+    name: new RegExp(name.split('').join('\\s*')),
+  });
+  fireEvent.click(link, { button: 0 });
 }
 
 /** Form labels in document order. */
@@ -69,8 +78,17 @@ describe('FR-AC-1 login and register as the prototype (Login.dc.html)', () => {
     mockFetch({});
     renderApp('/login');
     await expectIntro();
-    expect(switchState()).toEqual({ labels: ['登录', '注册'], current: ['登录'] });
-    expect(fieldLabels()).toEqual(['邮箱或手机号', '密码（至少 8 位）']);
+    expect(switchState()).toEqual({
+      labels: ['登录', '注册'],
+      hrefs: ['/login', '/register'],
+      current: ['登录'],
+    });
+    // The form column is a region named by a heading screen readers can reach (the prototype draws none).
+    expect(screen.getByRole('region', { name: '登录' })).toContainElement(screen.getByLabelText('密码'));
+    expect(screen.getByRole('heading', { level: 2, name: '登录' })).toBeInTheDocument();
+    expect(fieldLabels()).toEqual(['邮箱或手机号', '密码']);
+    // The prototype's 「（至少 8 位）」 is the help text, linked to the box, so the accessible name equals the label.
+    expect(screen.getByText('至少 8 位')).toBeInTheDocument();
     expect(follows(screen.getByLabelText('密码'), submitButton('登录'))).toBe(true);
     expectNotBuilt();
   });
@@ -79,8 +97,13 @@ describe('FR-AC-1 login and register as the prototype (Login.dc.html)', () => {
     mockFetch({});
     renderApp('/register');
     await expectIntro();
-    expect(switchState()).toEqual({ labels: ['登录', '注册'], current: ['注册'] });
-    expect(fieldLabels()).toEqual(['昵称', '邮箱', '手机号', '密码（至少 8 位）']);
+    expect(switchState()).toEqual({
+      labels: ['登录', '注册'],
+      hrefs: ['/login', '/register'],
+      current: ['注册'],
+    });
+    expect(screen.getByRole('region', { name: '注册' })).toContainElement(screen.getByLabelText('昵称'));
+    expect(fieldLabels()).toEqual(['昵称', '邮箱', '手机号', '密码']);
     expect(screen.getByText('8 到 64 个字符，须同时包含字母和数字')).toBeInTheDocument();
     expect(follows(screen.getByLabelText('密码'), submitButton('注册'))).toBe(true);
     expectNotBuilt();
@@ -90,10 +113,11 @@ describe('FR-AC-1 login and register as the prototype (Login.dc.html)', () => {
     mockFetch({});
     renderApp(`/login${Q}`);
     await screen.findByTestId('auth-switch');
-    fireEvent.click(within(screen.getByTestId('auth-switch')).getByRole('button', { name: /注\s*册/ }));
+    expect(switchState().hrefs).toEqual([`/login${Q}`, `/register${Q}`]);
+    switchTo('注册');
     await waitFor(() => expect(location()).toBe(`/register${Q}`));
     expect(await screen.findByLabelText('昵称')).toBeInTheDocument();
-    fireEvent.click(within(screen.getByTestId('auth-switch')).getByRole('button', { name: /登\s*录/ }));
+    switchTo('登录');
     await waitFor(() => expect(location()).toBe(`/login${Q}`));
     expect(screen.queryByLabelText('昵称')).toBeNull();
   });
@@ -102,18 +126,41 @@ describe('FR-AC-1 login and register as the prototype (Login.dc.html)', () => {
     mockFetch({});
     renderApp(`/login?redirect=${encodeURIComponent('https://evil.example/')}`);
     await screen.findByTestId('auth-switch');
-    fireEvent.click(within(screen.getByTestId('auth-switch')).getByRole('button', { name: /注\s*册/ }));
+    expect(switchState().hrefs).toEqual(['/login', '/register']);
+    switchTo('注册');
     await waitFor(() => expect(location()).toBe('/register'));
   });
 
-  it('a click on the current tab keeps the page and what was typed', async () => {
+  it('a click on the current tab adds no history entry and keeps what was typed', async () => {
     mockFetch({});
-    renderApp(`/login${Q}`);
-    await screen.findByLabelText('邮箱或手机号');
+    renderApp(`/register${Q}`);
+    switchTo('登录');
+    await waitFor(() => expect(location()).toBe(`/login${Q}`));
     type('邮箱或手机号', 'a@example.com');
-    fireEvent.click(within(screen.getByTestId('auth-switch')).getByRole('button', { name: /登\s*录/ }));
+    switchTo('登录');
     expect(location()).toBe(`/login${Q}`);
     expect(screen.getByLabelText('邮箱或手机号')).toHaveValue('a@example.com');
+    // One step back is the register page: the click on the current tab pushed nothing.
+    fireEvent.click(screen.getByTestId('history-back'));
+    await waitFor(() => expect(location()).toBe(`/register${Q}`));
+  });
+
+  it('a ctrl-click on the switch is left to the browser (new tab), the page stays', async () => {
+    mockFetch({});
+    renderApp(`/login${Q}`);
+    await screen.findByTestId('auth-switch');
+    const link = within(screen.getByTestId('auth-switch')).getByRole('link', { name: /注\s*册/ });
+    // Record whether the page cancelled the click, then cancel it here (jsdom cannot open a tab).
+    let cancelledByPage: boolean | undefined;
+    const spy = (e: Event) => {
+      cancelledByPage = e.defaultPrevented;
+      e.preventDefault();
+    };
+    window.addEventListener('click', spy);
+    fireEvent.click(link, { button: 0, ctrlKey: true });
+    window.removeEventListener('click', spy);
+    expect(cancelledByPage).toBe(false);
+    expect(location()).toBe(`/login${Q}`);
   });
 
   it('login: the error is shown under the 登录 button, as the prototype', async () => {
