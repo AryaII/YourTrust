@@ -175,3 +175,103 @@ func TestFR_RV_1_ProductionWiring_Integration(t *testing.T) {
 	}
 	require.Equal(t, "provisional", state(), "getClaim shows the verdict at once")
 }
+
+// TestFR_RV_3_NoAgreementProductionWiring_Integration (PRD FR-RV-3 「不满足时保持「尚无定论」」): on the production wiring,
+// credible votes cast through castVote and one evidence item leave the claim at no_verdict; the second item opens
+// the review; three reviewers who do not agree on a pole (supported, refuted, insufficient) send it back to
+// no_verdict, and getClaim shows that to a guest at once, with a null verdict; more credible votes after that still
+// make no verdict.
+func TestFR_RV_3_NoAgreementProductionWiring_Integration(t *testing.T) {
+	withEnv(t, nil)
+	pool := testenv.PG(t)
+	rdb, n := testenv.Redis(t)
+	clk := clock.Real{}
+	e := newEngine(config.Config{JWTSecret: testSecret, GatewaySecret: testSecret}, pool, rdb, n, clk)
+	tok := &account.Tokens{Secret: []byte(testSecret), Clock: clk}
+	ctx := context.Background()
+	bearer := func(u string) string {
+		pair, err := tok.Issue(u, "human", 0, time.Hour)
+		require.NoError(t, err)
+		return "Bearer " + pair.Access
+	}
+	do := func(method, path, body, authz string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "k-"+ids.NewULID())
+		if authz != "" {
+			req.Header.Set("Authorization", authz)
+		}
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, req)
+		return w
+	}
+	for range 3 { // at least 3 eligible reviewers in the domain, whatever the shared database holds
+		u := testenv.NewUser(t, pool, "human")
+		_, err := pool.Exec(ctx, `UPDATE users SET is_reviewer = true WHERE id = $1`, u)
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, `INSERT INTO user_domain_reputation (id, user_id, domain, score) VALUES ($1, $2, 'health', 80)`, ids.NewULID(), u)
+		require.NoError(t, err)
+	}
+	c := testenv.NewClaim(t, pool, testenv.NewUser(t, pool, "human"), false).ID
+	claimOf := func() oapi.ClaimSummary {
+		w := do(http.MethodGet, "/api/v1/claims/"+c, "", "")
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var d oapi.ClaimDetail
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &d))
+		return d.Claim
+	}
+	evidence := func(i int) {
+		w := do(http.MethodPost, "/api/v1/claims/"+c+"/evidences",
+			fmt.Sprintf(`{"stance":"support","body":"官方通报 %d","source_url":"https://www.nhc.gov.cn/n/%d"}`, i, i),
+			bearer(testenv.NewUser(t, pool, "human")))
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	}
+
+	credible := func(n int) { // n new users cast a credibility vote through castVote
+		for range n {
+			w := do(http.MethodPost, "/api/v1/claims/"+c+"/votes", `{"kind":"credibility","value":"credible"}`,
+				bearer(testenv.NewUser(t, pool, "human")))
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		}
+	}
+
+	credible(5)
+	evidence(0)
+	got := claimOf()
+	require.Equal(t, oapi.ClaimSummaryVerdictState("no_verdict"), got.VerdictState, "one evidence item: no review")
+	require.Nil(t, got.Verdict)
+	evidence(1)
+	got = claimOf()
+	require.Equal(t, oapi.ClaimSummaryVerdictState("in_review"), got.VerdictState)
+	require.Nil(t, got.Verdict, "a review in progress has no verdict")
+
+	rows, err := pool.Query(ctx, `SELECT v.reviewer_id, v.id FROM review_votes v JOIN review_panels p ON p.id = v.panel_id
+		WHERE p.claim_id = $1 AND p.status = 'open' ORDER BY v.reviewer_id`, c)
+	require.NoError(t, err)
+	var tasks [][2]string
+	for rows.Next() {
+		var tk [2]string
+		require.NoError(t, rows.Scan(&tk[0], &tk[1]))
+		tasks = append(tasks, tk)
+	}
+	require.NoError(t, rows.Err())
+	require.Len(t, tasks, 3)
+	for i, d := range []string{"supported", "refuted", "insufficient"} {
+		w := do(http.MethodPost, "/api/v1/reviews/"+tasks[i][1]+"/vote",
+			fmt.Sprintf(`{"decision":%q,"reason":"两条来源说法不一，我的判断是 %s"}`, d, d), bearer(tasks[i][0]))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	}
+	got = claimOf()
+	require.Equal(t, oapi.ClaimSummaryVerdictState("no_verdict"), got.VerdictState, "no two reviewers agree: 尚无定论")
+	require.Nil(t, got.Verdict)
+
+	credible(5) // after C3, more credible votes still make no verdict
+	got = claimOf()
+	require.Equal(t, oapi.ClaimSummaryVerdictState("no_verdict"), got.VerdictState, "community votes never decide")
+	require.Nil(t, got.Verdict)
+	var st string
+	var verdict *string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT verdict_state, verdict FROM claims WHERE id = $1`, c).Scan(&st, &verdict))
+	require.Equal(t, "no_verdict", st)
+	require.Nil(t, verdict)
+}
