@@ -433,7 +433,7 @@ export interface paths {
         };
         /**
          * 悬赏广场（悬赏大厅）
-         * @description Guests may read this list (FR-AC-8). Card fields only; details need login. Ordered by created_at descending, then id descending. Without the status parameter every status is returned (CI-C-004 (2)(5)).
+         * @description Guests may read this list (FR-AC-8). Card fields only; details need login. Without the status parameter every status is returned (CI-C-004 (2)(5)). The order is set by sort; total and the pages are those of the filtered list (CI-C-011).
          */
         get: operations["listBounties"];
         put?: never;
@@ -3593,6 +3593,10 @@ export interface operations {
             query?: {
                 status?: "open" | "in_progress" | "ai_precheck" | "pending_acceptance" | "rejected" | "arbitrating" | "completed" | "refunded" | "cancelled";
                 domain?: components["schemas"]["Domain"];
+                /** @description Optional (CI-C-011 (1)): only bounties of this mode (真人核实 / UTrust AI). Absent = both. */
+                mode?: "human" | "ai";
+                /** @description Optional (CI-C-011 (2)). newest = created_at descending, then id descending (the default). reward_desc = reward descending, then newest. deadline_asc = deadline ascending, then id ascending (the nearest deadline first; meant for status=open). */
+                sort?: "newest" | "reward_desc" | "deadline_asc";
                 page?: components["parameters"]["Page"];
                 page_size?: components["parameters"]["PageSize"];
             };

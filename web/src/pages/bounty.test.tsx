@@ -54,17 +54,25 @@ function fill(
   v: { criteria?: string; reward?: string; mode?: 'human' | 'ai'; deadline?: Date },
 ) {
   if (v.criteria !== undefined)
-    fireEvent.change(within(f).getByPlaceholderText(/写清接单人要交付什么/), {
+    fireEvent.change(within(f).getByRole('textbox', { name: '验收标准' }), {
       target: { value: v.criteria },
     });
-  if (v.mode) fireEvent.click(within(f).getByLabelText(v.mode === 'ai' ? 'UTrust AI 核实' : '真人核实'));
+  if (v.mode)
+    fireEvent.click(within(f).getByRole('radio', { name: v.mode === 'ai' ? /^UTrust AI/ : /^真人核实/ }));
   if (v.reward !== undefined)
-    fireEvent.change(within(f).getByLabelText('赏金'), { target: { value: v.reward } });
+    fireEvent.change(within(f).getByLabelText('悬赏积分'), { target: { value: v.reward } });
   if (v.deadline)
     fireEvent.change(within(f).getByLabelText('截止时间'), { target: { value: toBeijingInput(v.deadline) } });
 }
 
-const publish = (f: HTMLElement) => fireEvent.click(within(f).getByRole('button', { name: /^发\s*布$/ }));
+/** The publish button; its text names the frozen points once the cost is known. */
+const publishButton = (f: HTMLElement) => within(f).getByRole('button', { name: /并发布/ });
+/** Ticks the pledge (if not yet) and presses publish. */
+function publish(f: HTMLElement) {
+  const agree = within(f).getByRole('checkbox', { name: /不涉及人肉搜索或他人隐私/ });
+  if (!(agree as HTMLInputElement).checked) fireEvent.click(agree);
+  fireEvent.click(publishButton(f));
+}
 const CRITERIA = '找到原始研究并说明样本量';
 
 describe('FR-BT-1 publish a bounty', { timeout: 20_000 }, () => {
@@ -150,7 +158,8 @@ describe('FR-BT-1 publish a bounty', { timeout: 20_000 }, () => {
     const f = await form();
     const before = Date.now();
     fill(f, { criteria: `  ${CRITERIA}  `, reward: '200' });
-    const button = within(f).getByRole('button', { name: /^发\s*布$/ });
+    fireEvent.click(within(f).getByRole('checkbox', { name: /不涉及人肉搜索或他人隐私/ }));
+    const button = publishButton(f);
     fireEvent.click(button);
     fireEvent.click(button);
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/bounties/${BOUNTY_ID}`));
@@ -246,7 +255,7 @@ describe('FR-BT-1 publish a bounty', { timeout: 20_000 }, () => {
     renderApp(PUBLISH);
     const f = await form();
     fill(f, { criteria: CRITERIA });
-    const input = within(f).getByLabelText('赏金');
+    const input = within(f).getByLabelText('悬赏积分');
     for (const bad of ['9', '10000.5', '10001']) {
       fill(f, { reward: bad });
       fireEvent.blur(input);

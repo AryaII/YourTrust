@@ -1,5 +1,5 @@
 # sqlc config (AGENTS.md §4: pgx v5 + sqlc, no ORM). One block per package with queries under
-# internal/<module>/queries/ (docs/conventions.md §9). Generated code is committed; regenerate with `make gen`.
+# internal/<module>/queries/ (docs/conventions.md §9). Generated code is committed; regenerate with `make gen-sqlc`.
 version: "2"
 overrides:
   go:
