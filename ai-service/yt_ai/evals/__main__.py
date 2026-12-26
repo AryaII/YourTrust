@@ -1,10 +1,14 @@
-"""CLI: `python -m yt_ai.evals precheck <samples.jsonl> [--min-agreement 0.8]` or `... summary <samples.jsonl>`.
+"""CLI: `python -m yt_ai.evals precheck <samples.jsonl> [--min-agreement 0.8]`, `... summary <samples.jsonl>` or
+`... judge <samples.jsonl> [--min-agreement 0.8] [--max-false-same 0]`.
 
 Prints one JSON line per sample and a summary line to stdout; logs go to stderr. Exit codes: 0 done (pre-check:
 agreement at or above `--min-agreement` when given; summary: every published marker points to the snapshot),
-1 below that, 2 bad arguments or sample file. The provider comes from config (`YT_AI_PROVIDER`, `YT_AI_MODEL`, ...).
+1 below that (judge: agreement below `--min-agreement` or more than `--max-false-same` samples with a wrong
+proposed candidate), 2 bad arguments or sample file. The provider comes from config (`YT_AI_PROVIDER`,
+`YT_AI_MODEL`, ...).
 With the fake provider every pre-check answer is "pass" (the always-pass baseline) and every summary cites each
-shown item once (the dev/ci fake, `providers.fake_summary`).
+shown item once (the dev/ci fake, `providers.fake_summary`); the judge answers "same" only for equal titles, otherwise
+"unsure" (`providers.fake_judge`).
 """
 
 from __future__ import annotations
@@ -17,12 +21,17 @@ from pathlib import Path
 
 from .. import config
 from ..jsonlog import JSONFormatter
-from ..providers import FakeProvider, Provider, fake_summary, from_settings
+from ..providers import FakeProvider, Provider, fake_judge, fake_summary, from_settings
 from ..providers.fake import Canned
+from .judge_eval import load_judge_file, run_judge
 from .runner import load_file, run_precheck
 from .summary_eval import load_summary_file, run_summary
 
-BASELINE: dict[str, Canned] = {"precheck": {"result": "pass", "reasons": []}, "summary": fake_summary}
+BASELINE: dict[str, Canned] = {
+    "precheck": {"result": "pass", "reasons": []},
+    "summary": fake_summary,
+    "judge_same_claim": fake_judge,
+}
 
 
 def provider_for(s: config.Settings) -> Provider:
@@ -38,22 +47,35 @@ def setup_logging() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m yt_ai.evals", description="Offline evaluation of an AI task.")
-    ap.add_argument("task", choices=["precheck", "summary"])
+    ap.add_argument("task", choices=["precheck", "summary", "judge"])
     ap.add_argument("samples", type=Path, help="JSONL file of labelled samples")
     ap.add_argument(
-        "--min-agreement", type=float, default=None, help="pre-check: exit 1 when agreement is below this (0..1)"
+        "--min-agreement",
+        type=float,
+        default=None,
+        help="pre-check, judge: exit 1 when agreement is below this (0..1)",
+    )
+    ap.add_argument(
+        "--max-false-same",
+        type=int,
+        default=None,
+        help="judge: exit 1 when more samples than this got a wrong proposed candidate",
     )
     args = ap.parse_args(argv)
     if args.min_agreement is not None and not 0 <= args.min_agreement <= 1:
         ap.error("--min-agreement must be between 0 and 1")
 
     if args.task == "summary" and args.min_agreement is not None:
-        ap.error("--min-agreement applies to precheck only")
+        ap.error("--min-agreement applies to precheck and judge only")
+    if args.max_false_same is not None and (args.task != "judge" or args.max_false_same < 0):
+        ap.error("--max-false-same applies to judge only and must be 0 or more")
 
     try:
         settings = config.load()
         if args.task == "summary":
             summary_samples = load_summary_file(args.samples)
+        elif args.task == "judge":
+            judge_samples = load_judge_file(args.samples)
         else:
             samples = load_file(args.samples)
     except (OSError, ValueError) as e:  # SampleError and pydantic's ValidationError are ValueErrors
@@ -65,6 +87,13 @@ def main(argv: list[str] | None = None) -> int:
             print(line)
         # Gate (CI-C-008 (9)): after the code check every published marker must point to an item of the snapshot.
         return 1 if sreport.marker_validity not in (None, 1.0) else 0
+    if args.task == "judge":
+        jreport = asyncio.run(run_judge(judge_samples, settings, provider_for(settings)))
+        for line in jreport.lines():
+            print(line)
+        too_low = args.min_agreement is not None and jreport.agreement < args.min_agreement
+        too_many = args.max_false_same is not None and jreport.false_same > args.max_false_same
+        return 1 if too_low or too_many else 0
     report = asyncio.run(run_precheck(samples, settings, provider_for(settings)))
     for line in report.lines():
         print(line)

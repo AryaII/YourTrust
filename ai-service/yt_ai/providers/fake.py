@@ -35,7 +35,7 @@ class Fail:
 
     message: str = "fake provider failure"
     status: int | None = None
-    cause: type[BaseException] | None = None
+    cause: Callable[[], BaseException] | None = None  # an exception class or a factory, e.g. lambda: ReadTimeout("x")
 
 
 @dataclass(frozen=True)
