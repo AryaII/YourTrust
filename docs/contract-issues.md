@@ -320,6 +320,14 @@ To add an entry, put it **directly above your own marker line** (`<!-- new entri
 **负责人决定（中文）。** 日期：2026-12-24。(1) 同意三档。迁移 0009 放宽 `ck_votes_value`；`ClaimStats.partly_credible_count` 是新增字段；可信度条分三段，每段 = 该档票数 ÷ 三档票数之和。“投了可信度票才能看统计和 AI 总结”不变，三档中任何一档都算投过。评审、定论、热度的规则都不读可信度票的取值，不受影响。(2) 同意。原型和契约不一致时以契约为准，并登记 `CI-*`。
 **Owner decision (English).** 2026-12-24. (1) Three levels, agreed. Migration 0009 widens `ck_votes_value`; `ClaimStats.partly_credible_count` is a new field; the credibility bar has three parts, each = that count ÷ the sum of the three counts. "Statistics and the AI summary only after a credibility vote" is unchanged, and any of the three values counts as having voted. Review, verdict and hot score do not read the value of a credibility vote and are not affected. (2) Agreed. Where the prototype and the contract disagree the contract wins, and a `CI-*` entry is opened.
 
+### CI-O-004 | decided | owner | `api/openapi.yaml` (`listBounties`), `docs/prototype/Profile.dc.html`, `web/src/pages/UserProfilePage.tsx`, PRD FR-AC-4、FR-AC-5、FR-AC-7、FR-CL-7
+**问题（中文）。** 个人主页还是第 0 阶段的占位页，不在任何 agent 的任务里。原型的个人主页有 7 个标签页，其中四个依赖还没做的 P2 功能（收藏、个人记录、通知、积分商城）。很多页面链接到它，信誉也只在这里展示。
+**建议（中文）。** 按依赖拆开：现在做骨架和后端已有的部分，其余每个功能做的时候再填。「我发起的悬赏」「我接的悬赏」需要悬赏列表能按本人筛选。
+**Problem (English).** The profile page is still the phase 0 placeholder and is in no agent's work. The prototype's profile has 7 tabs, four of which depend on P2 features that are not built (favourites, personal records, notifications, the shop). Many pages link to it, and reputation is shown only there.
+**Proposal (English).** Split by dependency: build the frame and the parts whose server side exists now, fill the rest when each feature is built. 「我发起的悬赏」 and 「我接的悬赏」 need the bounty list filtered by the caller.
+**负责人决定（中文）。** 日期：2026-12-26。同意。`listBounties` 增加可选参数 `mine`（`posted`、`taken`），需要登录。骨架和已有部分由 a3 做（任务在它的 brief 里），服务端参数由 a1 做，和 `mode`、`sort` 放在同一个 PR。其余标签页随各自的功能做。
+**Owner decision (English).** 2026-12-26. Agreed. An optional parameter `mine` (`posted`, `taken`) on `listBounties`, login required. a3 builds the frame and the parts that exist (the task is in its brief); a1 builds the parameter on the server, in the same PR as `mode` and `sort`. The other tabs are filled with their features.
+
 <!-- new entries of the owner go above this line -->
 
 ## Entries - agent A, a1 (CI-A-nnn)

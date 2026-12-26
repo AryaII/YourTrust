@@ -6,6 +6,17 @@ Why you start now: M3 needs only the frozen contracts in `events/` and `api/`, p
 
 Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-3, E4, E54, E57, E58, E61, the §9 AI row), `docs/spec/architecture.md` §10, `docs/spec/milestone-plan.md` (M3), `events/topics.yaml`, `events/schemas/envelope.v1.json`, `events/schemas/domain-events.v1.json`, `events/examples/domain.examples.json`, `api/ai-service.openapi.yaml`, and the existing code: `ai-service/README.md`, `ai-service/yt_ai/consumer.py`, `ai-service/yt_ai/events.py`, `ai-service/yt_ai/config.py`, `ai-service/yt_ai/providers/base.py`, `ai-service/yt_ai/providers/fake.py`, `ai-service/tests/test_consumer.py`.
 
+## Update (owner, 2026-12-26, night): the profile page, frame and the parts that exist (CI-O-004)
+After the 充值 page. One PR, `web/src/pages/UserProfilePage.tsx` (today a placeholder) and the files it needs; shared files stay a4's, ask in the PR if you must change one. Follow `docs/prototype/Profile.dc.html`.
+**Build now**
+1. The frame: the header (nickname, certifications) and the tab row of the prototype, in its order. The page of another user shows only 「公开主页」; on your own page the other tabs are there too (the prototype marks them 「仅自己可见」). A guest can open a public profile (FR-AC-8).
+2. 「公开主页」: 「分领域核实信誉」 from `PublicProfile.reputation` (one row per domain as drawn; a domain without a score is not listed), and the counts the schema has (`claims_count`, `evidences_count`). A user who does not exist: the 404 page.
+3. 「我发起的」: 「我发起的悬赏」 with `listBounties?mine=posted`: each row with the progress line and 「当前：<state>」 as drawn, the state names of `bountyLabels.ts`, linking to the bounty page; paging as elsewhere. Build against the mock until a1's server side is merged.
+4. 「我的记录」: only 「我的悬赏接单」, with `listBounties?mine=taken`, same row.
+5. 「我的账户」: the balance line and 「去充值」 as drawn, and a link to the existing wallet page for the entries; do not build a second ledger list.
+**Not now**: 服务评价 and 验收后评价回访 (FR-BT-8), 历史贡献, 我发起的说法, 最新通知 and the 通知 tab, 我的评论, 我参与的仲裁, 我的收藏 (FR-CL-7), 积分商城, the demo control at the top. A tab or section that is not built is still shown, with one line 「即将开放」, so the layout is final; no empty lists that look like data.
+**Report**: for each section under "Not now", say in a `CI-D-*` entry what it needs that the contract lacks (for example a list of the caller's own claims, or reputation events for 历史贡献), so the owner can plan it; do not build around a gap. Tests: own page, another user's page, a guest, each built section empty and filled, the 404; screenshot cases for the own page (three built tabs) and a public page.
+
 ## Update (owner, 2026-12-26, evening): CI-D-007 is decided
 (1) Option (a): the heading you built stays; the prototype is changed. (5)(6)(7) The prototype now matches the contract (`Detail.dc.html`, `DetailTaker.dc.html`, v1.4): nothing to change on the page, but read the two files again and say in your next PR if a wording still differs. (9) Demo controls are prototype only. (2)(3)(8) are deferred (rows 27 to 29 of `docs/deferred.md`). **(4) One small change, in your next page PR:** the taker's line 「接单条件：<领域>信誉 N，门槛 M，满足 / 不满足」 is shown on the bounty page before taking, with the reader's reputation in the claim's domain read from the profile the page already loads (as the hall does for 我的核实信誉); no new field. Not shown to a guest, to the poster, when `min_reputation` is 0, or for a `mode=ai` bounty. Tests for the four cases and for 满足 / 不满足.
 

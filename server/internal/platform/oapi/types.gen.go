@@ -648,6 +648,12 @@ const (
 	ListBountiesParamsStatusRejected          ListBountiesParamsStatus = "rejected"
 )
 
+// Defines values for ListBountiesParamsMine.
+const (
+	Posted ListBountiesParamsMine = "posted"
+	Taken  ListBountiesParamsMine = "taken"
+)
+
 // Defines values for ListBountiesParamsMode.
 const (
 	Ai    ListBountiesParamsMode = "ai"
@@ -2466,6 +2472,9 @@ type ListBountiesParams struct {
 	Status *ListBountiesParamsStatus `form:"status,omitempty" json:"status,omitempty"`
 	Domain *Domain                   `form:"domain,omitempty" json:"domain,omitempty"`
 
+	// Mine Optional (CI-O-004): only the bounties the caller published (posted) or took (taken), for the profile page (我发起的悬赏, 我接的悬赏). Needs a login: a guest who sends it gets 401 UNAUTHORIZED. Combines with status, domain, mode and sort; total and the pages are those of the filtered list. Absent = the public hall.
+	Mine *ListBountiesParamsMine `form:"mine,omitempty" json:"mine,omitempty"`
+
 	// Mode Optional (CI-C-011 (1)): only bounties of this mode (真人核实 / UTrust AI). Absent = both.
 	Mode *ListBountiesParamsMode `form:"mode,omitempty" json:"mode,omitempty"`
 
@@ -2477,6 +2486,9 @@ type ListBountiesParams struct {
 
 // ListBountiesParamsStatus defines parameters for ListBounties.
 type ListBountiesParamsStatus string
+
+// ListBountiesParamsMine defines parameters for ListBounties.
+type ListBountiesParamsMine string
 
 // ListBountiesParamsMode defines parameters for ListBounties.
 type ListBountiesParamsMode string
