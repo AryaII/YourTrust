@@ -71,6 +71,53 @@ func (q *Queries) ClosePanel(ctx context.Context, arg ClosePanelParams) (int64, 
 	return result.RowsAffected(), nil
 }
 
+const closedPanelVotes = `-- name: ClosedPanelVotes :many
+SELECT p.id AS panel_id, p.round, v.reviewer_id, v.decision::text AS decision, v.reason::text AS reason,
+       v.voted_at::timestamptz AS voted_at
+FROM review_panels p JOIN review_votes v ON v.panel_id = p.id
+WHERE p.claim_id = $1 AND p.status = 'closed' AND v.status = 'voted'
+ORDER BY p.round DESC, p.id, v.voted_at, v.id
+`
+
+type ClosedPanelVotesRow struct {
+	PanelID    string
+	Round      int32
+	ReviewerID string
+	Decision   string
+	Reason     string
+	VotedAt    time.Time
+}
+
+// listClaimReviews (FR-RV-2): the cast votes of the claim's closed panels, newest round first. An open panel is never
+// read here, so no vote is public before its panel closes; a recused task (replaced without voting) has no decision
+// and is left out by status = 'voted'.
+func (q *Queries) ClosedPanelVotes(ctx context.Context, claimID string) ([]ClosedPanelVotesRow, error) {
+	rows, err := q.db.Query(ctx, closedPanelVotes, claimID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ClosedPanelVotesRow
+	for rows.Next() {
+		var i ClosedPanelVotesRow
+		if err := rows.Scan(
+			&i.PanelID,
+			&i.Round,
+			&i.ReviewerID,
+			&i.Decision,
+			&i.Reason,
+			&i.VotedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countClosedTasks = `-- name: CountClosedTasks :one
 SELECT count(*)::bigint
 FROM review_votes v JOIN review_panels p ON p.id = v.panel_id

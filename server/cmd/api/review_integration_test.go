@@ -174,6 +174,17 @@ func TestFR_RV_1_ProductionWiring_Integration(t *testing.T) {
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	}
 	require.Equal(t, "provisional", state(), "getClaim shows the verdict at once")
+
+	// FR-RV-2 on the same wiring: a guest reads the closed panel with its three signed reasons.
+	w = do(http.MethodGet, "/api/v1/claims/"+c+"/reviews", "", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var reviews oapi.ClaimReviews
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &reviews))
+	require.Len(t, reviews.Items, 1)
+	require.Len(t, reviews.Items[0].Votes, 3)
+	require.NotNil(t, reviews.Items[0].Result)
+	require.Equal(t, oapi.ClaimReviewPanelResult("refuted"), *reviews.Items[0].Result)
+	require.Equal(t, "两条官方辟谣相互印证，原说法不实", reviews.Items[0].Votes[0].Reason)
 }
 
 // TestFR_RV_3_NoAgreementProductionWiring_Integration (PRD FR-RV-3 「不满足时保持「尚无定论」」): on the production wiring,

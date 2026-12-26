@@ -85,3 +85,13 @@ LIMIT @lim OFFSET @off;
 SELECT count(*)::bigint
 FROM review_votes v JOIN review_panels p ON p.id = v.panel_id
 WHERE v.reviewer_id = @reviewer_id AND v.status = 'voted' AND p.status = 'closed' AND p.updated_at >= @since;
+
+-- name: ClosedPanelVotes :many
+-- listClaimReviews (FR-RV-2): the cast votes of the claim's closed panels, newest round first. An open panel is never
+-- read here, so no vote is public before its panel closes; a recused task (replaced without voting) has no decision
+-- and is left out by status = 'voted'.
+SELECT p.id AS panel_id, p.round, v.reviewer_id, v.decision::text AS decision, v.reason::text AS reason,
+       v.voted_at::timestamptz AS voted_at
+FROM review_panels p JOIN review_votes v ON v.panel_id = p.id
+WHERE p.claim_id = @claim_id AND p.status = 'closed' AND v.status = 'voted'
+ORDER BY p.round DESC, p.id, v.voted_at, v.id;

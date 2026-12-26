@@ -1,0 +1,7 @@
+# 公开评审理由：结论和结束时间从投票本身推出 / Public review reasons: result and close time derived from the votes
+- agent: b-content (a2) · feature: FR-RV-2 (`listClaimReviews`) · type: trade-off
+- context / 背景: `review_panels` 没有“结论”和“结束时间”列；`updated_at` 由触发器按数据库时钟写，之后任何更新都会改它。/ `review_panels` has no result or closed-at column; `updated_at` is written by a trigger from the database clock and changes on any later update.
+- choice / 决定: `result` = 对本团 3 票重新运行 `Decide`（C3 为 null）；`closed_at` = 本团最新的 `voted_at`（关团就在最后一票的事务里，用应用时钟）。只读 `status='closed'` 的团、`status='voted'` 的票，所以未投票被替换的人不出现。/ `result` = `Decide` re-run on the panel's 3 votes (null for C3); `closed_at` = the newest `voted_at` (the panel closes inside the last vote's transaction, app clock). Only `closed` panels and `voted` rows are read, so a replaced reviewer who never voted is not listed.
+- why / 原因: 说法之后的状态（C4 定论、C9 仲裁翻转）不应改写“这个评审团当时怎么判”；不加列就不用改契约，结果和投票永远一致。/ A later claim state (C4 final, C9 flip) must not rewrite what the panel decided; no new column means no contract change, and the result always agrees with the votes.
+- risk / 风险: 若以后 `Decide` 规则变化，旧团的显示结论会跟着变；届时应把结论落列。/ If the `Decide` rule ever changes, old panels' shown result changes with it; then the result should be stored in a column.
+- result / 结果: 9 个 `TestFR_RV_2_*` 通过（单元 + 真实 PostgreSQL + 生产装配，含 2 连接池 12 并发读）。/ 9 `TestFR_RV_2_*` tests pass (unit, real PostgreSQL, production wiring, incl. 12 concurrent reads on a pool of 2).
