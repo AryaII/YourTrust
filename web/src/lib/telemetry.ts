@@ -17,6 +17,7 @@ export type LoginTrigger =
   | 'evidence'
   | 'bounty_detail'
   | 'bounty'
+  | 'bounty_take'
   | 'profile'
   | 'other';
 

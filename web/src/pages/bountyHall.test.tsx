@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { session } from '../api/client';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
@@ -213,6 +213,151 @@ describe('FR-BT-1 悬赏广场 (prototype Plaza.dc.html)', { timeout: 20_000 }, 
     expect(m.to('GET', '/api/v1/bounties').at(-1)!.query.get('status')).toBe('open');
   });
 
+  it('CI-C-011 the page opens with 核实方式 不限 and 排序：最新发布, and sends neither mode nor sort', async () => {
+    const m = guest({ [LIST]: () => json(200, page([B1])) });
+    renderApp('/bounties');
+    await rows();
+    const q = m.to('GET', '/api/v1/bounties')[0]!.query;
+    expect(q.has('mode')).toBe(false);
+    expect(q.has('sort')).toBe(false);
+    const modes = screen.getByTestId('mode-chips');
+    expect(within(modes).getByText('核实方式')).toBeInTheDocument();
+    expect(within(modes).getByRole('button', { name: name('不限') })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(modes).getByRole('button', { name: '真人核实' })).toHaveAttribute('aria-pressed', 'false');
+    expect(within(modes).getByRole('button', { name: 'UTrust AI' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('sort-button')).toHaveTextContent('排序：最新发布');
+  });
+
+  it('CI-C-011 the 核实方式 chips send mode, go into the address and reset the page; 不限 removes it', async () => {
+    const m = guest({ [LIST]: () => json(200, page([B1], 1, true)) });
+    renderApp('/bounties?domain=health&page=3');
+    await rows();
+    expect(m.to('GET', '/api/v1/bounties').at(-1)!.query.get('page')).toBe('3');
+    const modes = screen.getByTestId('mode-chips');
+
+    fireEvent.click(within(modes).getByRole('button', { name: '真人核实' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('location').textContent).toBe('/bounties?domain=health&mode=human'),
+    );
+    await waitFor(() => expect(m.to('GET', '/api/v1/bounties').at(-1)!.query.get('mode')).toBe('human'));
+    let q = m.to('GET', '/api/v1/bounties').at(-1)!.query;
+    expect(q.get('page')).toBe('1');
+    // The other filters stay.
+    expect(q.get('domain')).toBe('health');
+    expect(q.get('status')).toBe('open');
+    expect(within(modes).getByRole('button', { name: '真人核实' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(modes).getByRole('button', { name: name('不限') })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+
+    fireEvent.click(within(modes).getByRole('button', { name: 'UTrust AI' }));
+    await waitFor(() => expect(m.to('GET', '/api/v1/bounties').at(-1)!.query.get('mode')).toBe('ai'));
+    expect(screen.getByTestId('location').textContent).toBe('/bounties?domain=health&mode=ai');
+
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await waitFor(() => expect(m.to('GET', '/api/v1/bounties').at(-1)!.query.get('page')).toBe('2'));
+    expect(m.to('GET', '/api/v1/bounties').at(-1)!.query.get('mode')).toBe('ai');
+
+    fireEvent.click(within(modes).getByRole('button', { name: name('不限') }));
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/bounties?domain=health'));
+    await waitFor(() => expect(m.to('GET', '/api/v1/bounties').at(-1)!.query.has('mode')).toBe(false));
+    q = m.to('GET', '/api/v1/bounties').at(-1)!.query;
+    expect(q.get('page')).toBe('1');
+  });
+
+  it('CI-C-011 排序 steps 赏金从高到低 → 截止时间最近 → 最新发布, sends sort, keeps it in the address, resets the page', async () => {
+    const m = guest({ [LIST]: () => json(200, page([B1], 1, true)) });
+    renderApp('/bounties?mode=human&page=2');
+    await rows();
+    const button = screen.getByTestId('sort-button');
+
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(screen.getByTestId('location').textContent).toBe('/bounties?mode=human&sort=reward_desc'),
+    );
+    await waitFor(() =>
+      expect(m.to('GET', '/api/v1/bounties').at(-1)!.query.get('sort')).toBe('reward_desc'),
+    );
+    let q = m.to('GET', '/api/v1/bounties').at(-1)!.query;
+    expect(q.get('page')).toBe('1');
+    expect(q.get('mode')).toBe('human');
+    expect(button).toHaveTextContent('排序：赏金从高到低');
+
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await waitFor(() => expect(m.to('GET', '/api/v1/bounties').at(-1)!.query.get('page')).toBe('2'));
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(m.to('GET', '/api/v1/bounties').at(-1)!.query.get('sort')).toBe('deadline_asc'),
+    );
+    expect(m.to('GET', '/api/v1/bounties').at(-1)!.query.get('page')).toBe('1');
+    expect(button).toHaveTextContent('排序：截止时间最近');
+    expect(screen.getByTestId('location').textContent).toBe('/bounties?mode=human&sort=deadline_asc');
+
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/bounties?mode=human'));
+    await waitFor(() => expect(m.to('GET', '/api/v1/bounties').at(-1)!.query.has('sort')).toBe(false));
+    q = m.to('GET', '/api/v1/bounties').at(-1)!.query;
+    expect(q.get('page')).toBe('1');
+    expect(button).toHaveTextContent('排序：最新发布');
+  });
+
+  it('CI-C-011 ?mode= and ?sort= that are not values of the contract (or sort=newest) send nothing', async () => {
+    const m = guest({ [LIST]: () => json(200, page([B1])) });
+    renderApp('/bounties?mode=toString&sort=constructor');
+    await rows();
+    let q = m.to('GET', '/api/v1/bounties').at(-1)!.query;
+    expect(q.has('mode')).toBe(false);
+    expect(q.has('sort')).toBe(false);
+    expect(screen.getByTestId('sort-button')).toHaveTextContent('排序：最新发布');
+    cleanup();
+    resetAll();
+    const m2 = guest({ [LIST]: () => json(200, page([B1])) });
+    renderApp('/bounties?sort=newest&mode=ai');
+    await rows();
+    await waitFor(() => expect(m2.to('GET', '/api/v1/bounties')).toHaveLength(1));
+    q = m2.to('GET', '/api/v1/bounties').at(-1)!.query;
+    expect(q.has('sort')).toBe(false);
+    expect(q.get('mode')).toBe('ai');
+  });
+
+  it('CI-C-011 a sorted list is shown in the order the server sends; an empty sorted list is still 「暂无悬赏」', async () => {
+    const m = guest({
+      [LIST]: [() => json(200, page([bounty(2, { reward: 300 }), B1])), () => json(200, page([]))],
+    });
+    renderApp('/bounties?sort=reward_desc');
+    const cards = await rows();
+    expect(cards.map((c) => within(c).getByTestId('bounty-reward').textContent)).toEqual([
+      '300 积分',
+      '100 积分',
+    ]);
+    expect(m.to('GET', '/api/v1/bounties')[0]!.query.get('sort')).toBe('reward_desc');
+    fireEvent.click(screen.getByTestId('sort-button'));
+    // The order is not a filter.
+    expect(await screen.findByText('暂无悬赏')).toBeInTheDocument();
+    expect(screen.queryByText(FILTER_EMPTY_TEXT)).toBeNull();
+  });
+
+  it('CI-C-011 an answer under a row belongs to its 核实方式 and order: changing either clears it', async () => {
+    const m = guest({ [LIST]: () => json(200, page([bounty(1, { mode: 'ai' })])) });
+    renderApp('/bounties');
+    let [row] = await rows();
+    fireEvent.click(within(row!).getByRole('button', { name: 'AI 自动处理' }));
+    expect(within(row!).getByTestId('bounty-note')).toHaveTextContent(AI_ONLY_TEXT);
+    fireEvent.click(within(screen.getByTestId('mode-chips')).getByRole('button', { name: 'UTrust AI' }));
+    await waitFor(() => expect(m.to('GET', '/api/v1/bounties').at(-1)!.query.get('mode')).toBe('ai'));
+    await waitFor(() => expect(screen.queryByTestId('bounty-note')).toBeNull());
+
+    [row] = await rows();
+    fireEvent.click(within(row!).getByRole('button', { name: 'AI 自动处理' }));
+    expect(screen.getByTestId('bounty-note')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('sort-button'));
+    await waitFor(() =>
+      expect(m.to('GET', '/api/v1/bounties').at(-1)!.query.get('sort')).toBe('reward_desc'),
+    );
+    await waitFor(() => expect(screen.queryByTestId('bounty-note')).toBeNull());
+  });
+
   it('no bounty at all: 「暂无悬赏」 and the publish entry; a guest who clicks it gets the login prompt', async () => {
     const m = guest({ [LIST]: () => json(200, page([])) });
     renderApp('/bounties');
@@ -231,10 +376,20 @@ describe('FR-BT-1 悬赏广场 (prototype Plaza.dc.html)', { timeout: 20_000 }, 
     renderApp('/bounties?status=completed');
     expect(await screen.findByText(FILTER_EMPTY_TEXT)).toBeInTheDocument();
     expect(screen.queryByText('暂无悬赏')).toBeNull();
+    // Unmount first: otherwise the first page's text would satisfy the next query before the second page loads.
+    cleanup();
     resetAll();
     guest({ [LIST]: () => json(200, page([])) });
     renderApp('/bounties?domain=health');
     expect(await screen.findByText(FILTER_EMPTY_TEXT)).toBeInTheDocument();
+    cleanup();
+    resetAll();
+    guest({ [LIST]: () => json(200, page([])) });
+    renderApp('/bounties?mode=human');
+    expect(
+      await screen.findByText('没有符合条件的悬赏。换一个状态、领域或核实方式试试。'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('暂无悬赏')).toBeNull();
   });
 
   it('the side column: 我的核实信誉 for a guest, the take rules, and 发起悬赏 opens the form for a user', async () => {
@@ -299,12 +454,14 @@ describe('FR-BT-1 悬赏广场 (prototype Plaza.dc.html)', { timeout: 20_000 }, 
     expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
     expect(screen.queryByRole('tooltip')).toBeNull();
     await waitFor(() => expect(events(m.calls, 'login_prompted')).toHaveLength(1));
+    // CI-C-011 (6): its own trigger, not `other`.
+    expect(events(m.calls, 'login_prompted')[0]).toMatchObject({ props: { trigger: 'bounty_take' } });
     expect(m.calls.filter((c) => c.method === 'POST' && c.path.startsWith('/api/v1/bounties/'))).toHaveLength(
       0,
     );
   });
 
-  it('E60 「AI 自动处理」 says a person cannot take it, without a request', async () => {
+  it('E60「AI 自动处理」 says a person cannot take it, without a request', async () => {
     const m = guest({ [LIST]: () => json(200, page([bounty(1, { mode: 'ai' })])) });
     renderApp('/bounties');
     const [row] = await rows();

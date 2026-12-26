@@ -203,19 +203,22 @@ so the value stays as typed and the field rule refuses it.
   `wallet.test.tsx` passes unchanged.
 - `/bounties`, 悬赏广场 (guests too), laid out as the prototype `Plaza.dc.html`: 「待接单」 by default (PRD 13.4),
   newest first, 20 per page. State buttons 「全部、待接单、进行中、待验收、已完成」 plus a 「其他状态」 picker
-  (`?status=`, `all` for every state) and the domain (`?domain=`); a filter goes back to page 1. Each row: claim
+  (`?status=`, `all` for every state), the domain (`?domain=`), 「核实方式：不限 / 真人核实 / UTrust AI」 (`?mode=`,
+  sent as `mode`) and the button 「排序：最新发布 / 赏金从高到低 / 截止时间最近」 (each click steps to the next order;
+  `?sort=reward_desc|deadline_asc`; the page opens with no `sort` sent, the server's default newest first,
+  CI-C-011 (1)(2)); every change goes back to page 1, and the order is not a filter. Each row: claim
   title (cut at 40, the link to `/bounties/:id`, login only: a guest gets the prompt, trigger `bounty_detail`), the
   state, 「领域 · 剩 N 小时截止 · 发起人 X」 (whole days from 48 hours; 「等待发起人验收」 while 待验收), 「由真人核实，需要 X
   领域信誉 ≥ N」 or 「由 UTrust AI 核实」 with the deadline, the reward, and one button: 「接单」 (open, human; a
   confirm, then `takeBounty` through `useBountyAction`, so the server's refusal E49 to E51, E59, E60 is shown under
-  the row; a guest gets the prompt, trigger `other`, CI-C-011 (6)), 「AI 自动处理」 (open, UTrust AI: says a person
+  the row; a guest gets the prompt, trigger `bounty_take`, CI-C-011 (6)), 「AI 自动处理」 (open, UTrust AI: says a person
   cannot take it, no request), else 「查看详情」; after a take 「去提交证据」. A row that leaves the list when it is
   read again (taken under 「待接单」, E49) keeps its answer above the list. Answers belong to one user and one view:
   another filter or page, a sign-out or an account switch clears them, and an answer that arrives after a sign-out
   or an account switch is dropped. Refusals are `role="alert"`, a take `role="status"`. Side column: 我的核实信誉 (`UserMe.reputation` of the
   session, domains with a score, highest first; a guest sees none, FR-AC-8), 接单规则, 「发起悬赏」. No bounty at
-  all → 「暂无悬赏」 and 「发起悬赏」; none under a filter → 「没有符合条件的悬赏。换一个状态或领域试试。」 Not built
-  (CI-C-011): the 核实方式 filter, the sort switch, the poster's service rating.
+  all → 「暂无悬赏」 and 「发起悬赏」; none under a filter → 「没有符合条件的悬赏。换一个状态、领域或核实方式试试。」 Not
+  shown until FR-BT-8 (CI-C-011 (3)): the poster's service rating.
 - `/bounties/new` (login only), 发起悬赏 laid out as the prototype `Bounty.dc.html`: heading 「发起悬赏核实」,
   「关联说法：…」, 验收标准, 谁来核实 as two cards (真人核实 / UTrust AI with the prototype's hints), 悬赏积分 and
   截止时间 side by side, the optional threshold, the cost line, the pledge checkbox 「不涉及人肉搜索或他人隐私，遵守社区规则」

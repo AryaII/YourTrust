@@ -496,7 +496,31 @@ const web: ScreenCase[] = [
     app: 'web',
     path: '/bounties?status=arbitrating&domain=finance',
     routes: { 'GET /api/v1/bounties': { body: page([]) } },
-    ready: '没有符合条件的悬赏。换一个状态或领域试试。',
+    ready: '没有符合条件的悬赏。换一个状态、领域或核实方式试试。',
+  },
+  {
+    // CI-C-011 (1)(2): 真人核实 pressed, 排序：赏金从高到低 (the mock returns the rows highest reward first).
+    file: 'web-bounties-mode-sort',
+    app: 'web',
+    path: '/bounties?mode=human&sort=reward_desc',
+    routes: {
+      'GET /api/v1/bounties': {
+        body: page([
+          bounty(2, { reward: 300, deadline: DEADLINE }),
+          HALL_OPEN,
+          bounty(3, { reward: 60, min_reputation: 0, deadline: DEADLINE }),
+        ]),
+      },
+    },
+    ready: '排序：赏金从高到低',
+  },
+  {
+    // CI-C-011: nothing under a 核实方式.
+    file: 'web-bounties-mode-empty',
+    app: 'web',
+    path: '/bounties?mode=ai&sort=deadline_asc',
+    routes: { 'GET /api/v1/bounties': { body: page([]) } },
+    ready: '没有符合条件的悬赏。换一个状态、领域或核实方式试试。',
   },
   {
     file: 'web-bounty-new',
