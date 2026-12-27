@@ -70,13 +70,14 @@ func TestFR_RV_4_SettlerRefusesMalformedEvents(t *testing.T) {
 	const claimID = "01JFA0000000000000000000AA"
 	assert.NoError(t, h.Handle(context.Background(), rec("vote.cast", okID, `{}`)), "other event types are skipped")
 	for name, r := range map[string]kafka.Record{
-		"not JSON":     {Value: []byte("{")},
-		"bad event id": rec("reputation.settlement_requested", "x", `{"claim_id":"`+claimID+`","verdict_seq":0,"kind":"settle"}`),
-		"bad claim id": rec("reputation.settlement_requested", okID, `{"claim_id":"c1","verdict_seq":0,"kind":"settle"}`),
-		"no seq":       rec("reputation.settlement_requested", okID, `{"claim_id":"`+claimID+`","kind":"settle"}`),
-		"negative seq": rec("reputation.settlement_requested", okID, `{"claim_id":"`+claimID+`","verdict_seq":-1,"kind":"settle"}`),
-		"huge seq":     rec("reputation.settlement_requested", okID, `{"claim_id":"`+claimID+`","verdict_seq":4294967296,"kind":"settle"}`),
-		"unknown kind": rec("reputation.settlement_requested", okID, `{"claim_id":"`+claimID+`","verdict_seq":0,"kind":"refund"}`),
+		"not JSON":                 {Value: []byte("{")},
+		"bad event id":             rec("reputation.settlement_requested", "x", `{"claim_id":"`+claimID+`","verdict_seq":0,"kind":"settle"}`),
+		"bad claim id":             rec("reputation.settlement_requested", okID, `{"claim_id":"c1","verdict_seq":0,"kind":"settle"}`),
+		"no seq":                   rec("reputation.settlement_requested", okID, `{"claim_id":"`+claimID+`","kind":"settle"}`),
+		"negative seq":             rec("reputation.settlement_requested", okID, `{"claim_id":"`+claimID+`","verdict_seq":-1,"kind":"settle"}`),
+		"huge seq":                 rec("reputation.settlement_requested", okID, `{"claim_id":"`+claimID+`","verdict_seq":4294967296,"kind":"settle"}`),
+		"recompute before FR-RV-5": rec("reputation.settlement_requested", okID, `{"claim_id":"`+claimID+`","verdict_seq":1,"kind":"recompute"}`),
+		"unknown kind":             rec("reputation.settlement_requested", okID, `{"claim_id":"`+claimID+`","verdict_seq":0,"kind":"refund"}`),
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := h.Handle(context.Background(), r)

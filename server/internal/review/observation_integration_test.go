@@ -122,7 +122,20 @@ func (h *harness) repOf(user string) (score int, events map[string]int) {
 // reviewer +2 once.
 func TestFR_RV_4_ObservationEnds_FinalAndSettlementRequested_Integration(t *testing.T) {
 	h := newHarness(t, 0)
-	c, tasks := h.openPanel()
+	// Only this test's three reviewers are eligible (a threshold nobody else reaches), so the reputation it settles
+	// never lands on another test's users.
+	// education, not health: the shared database holds leftover health scores near the int32 limit.
+	own := []string{h.reviewer("education", 80), h.reviewer("education", 80), h.reviewer("education", 80)}
+	threshold := h.aboveEveryone("education")
+	h.raise("education", threshold, own...)
+	c, _ := h.claim()
+	h.exec(`UPDATE claims SET domain = 'education' WHERE id = $1`, c)
+	h.evidence(c, testenv.NewUser(t, h.pool, "human"))
+	h.evidence(c, testenv.NewUser(t, h.pool, "human"))
+	opened, err := h.withParams(map[string]int64{KeyMinReputation: threshold}).Open(context.Background(), c)
+	require.NoError(t, err)
+	require.ElementsMatch(t, own, opened.ReviewerIDs, "skip %q", opened.Skip)
+	tasks := h.tasks(c)
 	h.voteAll(tasks, "supported", "supported", "supported")
 	_, _, due := h.state(c)
 	require.NotNil(t, due)
@@ -153,21 +166,23 @@ func TestFR_RV_4_ObservationEnds_FinalAndSettlementRequested_Integration(t *test
 	assert.Equal(t, FinalSkipState, h.finalize(c).Skip, "final: C4 never again")
 	assert.Len(t, h.events(c, "reputation.settlement_requested"), 1)
 
+	scoreIn := func(u string) int {
+		return h.count(`SELECT score FROM user_domain_reputation WHERE user_id = $1 AND domain = 'education'`, u)
+	}
 	before := map[string]int{}
 	for r := range tasks {
-		before[r], _ = h.repOf(r)
+		before[r] = scoreIn(r)
 	}
 	out := h.settle(uuid.New(), c, 0)
 	assert.Equal(t, SettleApplied, out.Outcome)
 	for r := range tasks {
-		score, ev := h.repOf(r)
-		assert.Equal(t, before[r]+2, score, "reviewer %s agreed: +2", r)
+		_, ev := h.repOf(r)
+		assert.Equal(t, before[r]+2, scoreIn(r), "reviewer %s agreed: +2", r)
 		assert.Equal(t, 1, ev["review_agreed"])
 	}
 	h.settle(uuid.New(), c, 0) // a second request for the same round
 	for r := range tasks {
-		score, _ := h.repOf(r)
-		assert.Equal(t, before[r]+2, score, "once per (claim_id, verdict_seq)")
+		assert.Equal(t, before[r]+2, scoreIn(r), "once per (claim_id, verdict_seq)")
 	}
 }
 
@@ -210,6 +225,18 @@ func TestFR_RV_4_NewEvidenceDuringObservation_Integration(t *testing.T) {
 	st, _, _ := h.state(e.claim)
 	assert.Equal(t, "provisional", st)
 	assert.Empty(t, h.events(e.claim, "reputation.settlement_requested"))
+
+	// An item after the end of the observation, before the scan ran: C4 still finalizes, and the item is not settled.
+	h.clk.Set(start)
+	late := h.decidedClaim("provisional", "supported", &due, [3]string{"supported", "supported", "supported"}, -1)
+	lateAuthor := testenv.NewUser(t, h.pool, "human")
+	h.evidenceAt(late.claim, lateAuthor, "support", due.Add(time.Millisecond))
+	h.clk.Set(due.Add(time.Minute))
+	require.True(t, h.finalize(late.claim).Finalized, "evidence after due_at does not stop C4")
+	h.settle(uuid.New(), late.claim, 0)
+	score, ev := h.repOf(lateAuthor)
+	assert.Equal(t, -1, score, "evidence after the cut-off is not settled")
+	assert.Empty(t, ev)
 }
 
 // TestFR_RV_4_PoolOfTwo_TwelveConcurrentFinalize_Integration: 12 concurrent C4 attempts on one claim over 2

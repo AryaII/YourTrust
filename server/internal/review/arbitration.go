@@ -54,7 +54,8 @@ func (a ArbitrationSide) DissentFacts(ctx context.Context, tx pgx.Tx, panelID st
 
 // PauseObservation is C7 (R2 accepted): the provisional claim's due_at becomes NULL, so the observation scan (C4)
 // skips it while the arbitration is open. version + 1, no event (the state and the verdict do not change). A claim
-// that is not provisional → claim.ErrVerdictConflict.
+// that is not provisional → claim.ErrVerdictConflict. It locks only the claim: call DissentFacts first in the same
+// transaction (R2 checks its facts anyway), so the panel is locked before the claim as everywhere else.
 func (a ArbitrationSide) PauseObservation(ctx context.Context, tx pgx.Tx, claimID string) error {
 	c, err := a.svc.Claims.Lock(ctx, tx, claimID)
 	if err != nil {

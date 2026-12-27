@@ -229,7 +229,11 @@ func (h *Settler) Handle(ctx context.Context, r kafka.Record) error {
 		return kafka.Permanent(fmt.Errorf("reputation-settler: claim_id %q is not a ULID", p.ClaimID))
 	case p.VerdictSeq == nil || *p.VerdictSeq < 0 || *p.VerdictSeq > math.MaxInt32:
 		return kafka.Permanent(fmt.Errorf("reputation-settler: bad verdict_seq for claim %s", p.ClaimID))
-	case p.Kind != SettleKindSettle && p.Kind != SettleKindRecompute:
+	case p.Kind == SettleKindRecompute:
+		// The overturn rules come with FR-RV-5 and nothing emits recompute yet. Settling it by the C4 rules would take
+		// the dedupe keys of the right rows, so it goes to the DLQ, to be replayed (make dlq-replay) once built.
+		return kafka.Permanent(fmt.Errorf("reputation-settler: kind recompute is not built yet (FR-RV-5), claim %s", p.ClaimID))
+	case p.Kind != SettleKindSettle:
 		return kafka.Permanent(fmt.Errorf("reputation-settler: kind %q", p.Kind))
 	}
 	group := h.Group

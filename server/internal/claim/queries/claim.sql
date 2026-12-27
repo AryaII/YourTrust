@@ -370,8 +370,11 @@ SELECT id, creator_id, domain::text AS domain, status, verdict_state, verdict, v
 FROM claims WHERE id = @id FOR NO KEY UPDATE SKIP LOCKED;
 
 -- name: ActiveEvidenceAfter :one
--- C4's "no new evidence" (FR-RV-4): active items created after @after (the start of the current observation).
-SELECT count(*)::bigint FROM evidences WHERE claim_id = @claim_id AND status = 'active' AND created_at > @after;
+-- C4's "no new evidence" (FR-RV-4): active items created during the current observation, after @after (its start)
+-- and at or before @until (its end, due_at). An item that arrives after the end, before the scan ran, does not stop C4
+-- and is not settled either (SettlementEvidence has the same cut-off).
+SELECT count(*)::bigint FROM evidences
+WHERE claim_id = @claim_id AND status = 'active' AND created_at > @after AND created_at <= @until;
 
 -- name: LockClaimForSettlement :one
 -- The reputation settlement (§8, FR-RV-4) reads the verdict it settles under FOR SHARE: a transition of the claim

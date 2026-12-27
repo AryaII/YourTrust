@@ -73,7 +73,9 @@ Contract: `docs/state-machines.md` §3 (C1–C4, C7–C9), §2.1 (R1, R2's facts
 - **C4 (final, FR-RV-4).** `Service.Finalize(claimID)` in one transaction: lock the claim `FOR NO KEY UPDATE SKIP
   LOCKED` (`claim.Verdicts.TryLock`, §0 rule 3), check under the lock that it is provisional, `due_at` is set (NULL =
   paused by a review arbitration, C7) and passed, and no active evidence was created during the current observation
-  (`created_at > due_at − review.provisional_observation_hours`; that item waits for C5, FR-RV-5); then `final` (verdict
+  (`due_at − review.provisional_observation_hours < created_at ≤ due_at`; that item waits for C5, FR-RV-5; an item
+  after `due_at` neither stops C4 nor is settled; evidence from before a pause is not seen after C8 or C9, CI-B-020
+  (6)); then `final` (verdict
   and `due_at` kept: `due_at` is the cut-off of the settled evidence), `claim.status_changed` and
   `reputation.settlement_requested {claim_id, verdict_seq, kind: settle}` in the same transaction; the claim page is
   dropped after the commit. The worker job `review-observation-scan` (`cmd/worker/review_observation_job.go`, every
@@ -87,7 +89,8 @@ Contract: `docs/state-machines.md` §3 (C1–C4, C7–C9), §2.1 (R1, R2's facts
   `review_disagreed` (`insufficient` differs; recused: nothing). Every change carries `verdict_seq`, so a redelivered
   event is a duplicate and a second event with the same key writes no row (`uq_reputation_events_dedupe`). A round
   older than the claim's is skipped (FR-RV-5's C6 must settle round n in its own transaction before it bumps
-  `verdict_seq`); an unknown claim, a future round or a non-final round is a dead letter. Logs carry ids and counts.
+  `verdict_seq`, CI-B-020 (7)); an unknown claim, a future round, a non-final round and `kind: recompute` (until
+  FR-RV-5; replay with `make dlq-replay`) are dead letters. Logs carry ids and counts.
 - **The claim side of review arbitration (C7, C8, C9; for a1's `arbitration.Reviews`, CI-A-022 (2)).**
   `ArbitrationSide` (`api.go`, `arbitration.go`), all on the caller's transaction, lock order panel → claim:
   `DissentFacts(panelID)` (R2's facts; `ErrPanelNotFound` for an unknown or open panel), `PauseObservation(claimID)`
@@ -105,7 +108,8 @@ Contract: `docs/state-machines.md` §3 (C1–C4, C7–C9), §2.1 (R1, R2's facts
 A recusal operation by the reviewer (FR-RV-2 stays `passes: false` until a4's page shows the reasons), a notification to
 a replacement reviewer (notifications are not built), `arbitration_id` and the full R2 check (a1's interface), C5, C6
 and the overturn recompute (`kind: recompute`, FR-RV-5; until then a claim with evidence during its observation stays
-provisional).
+provisional). FR-RV-5 must: settle round n in C6's transaction before `verdict_seq + 1` (CI-B-020 (7)), and let C5
+reopen only while `now < due_at`.
 
 ## Tests
 

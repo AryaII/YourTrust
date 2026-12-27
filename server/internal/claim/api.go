@@ -274,10 +274,12 @@ func reviewClaim(ctx context.Context, tx pgx.Tx, row claimdb.TryLockClaimForRevi
 	}, nil
 }
 
-// ActiveEvidenceAfter counts the active evidence items of claimID created after after, on tx (C4's "no new evidence",
-// FR-RV-4). Call it after Lock or TryLock.
-func (Verdicts) ActiveEvidenceAfter(ctx context.Context, tx pgx.Tx, claimID string, after time.Time) (int64, error) {
-	n, err := claimdb.New(tx).ActiveEvidenceAfter(ctx, claimdb.ActiveEvidenceAfterParams{ClaimID: claimID, After: after})
+// ActiveEvidenceAfter counts the active evidence items of claimID created after after and at or before until, on tx
+// (C4's "no new evidence during the observation", FR-RV-4). Call it after Lock or TryLock.
+func (Verdicts) ActiveEvidenceAfter(ctx context.Context, tx pgx.Tx, claimID string, after, until time.Time) (int64, error) {
+	n, err := claimdb.New(tx).ActiveEvidenceAfter(ctx, claimdb.ActiveEvidenceAfterParams{
+		ClaimID: claimID, After: after, Until: until,
+	})
 	if err != nil {
 		return 0, fmt.Errorf("claim %s evidence after %s: %w", claimID, after, err)
 	}

@@ -11,17 +11,21 @@ import (
 )
 
 const activeEvidenceAfter = `-- name: ActiveEvidenceAfter :one
-SELECT count(*)::bigint FROM evidences WHERE claim_id = $1 AND status = 'active' AND created_at > $2
+SELECT count(*)::bigint FROM evidences
+WHERE claim_id = $1 AND status = 'active' AND created_at > $2 AND created_at <= $3
 `
 
 type ActiveEvidenceAfterParams struct {
 	ClaimID string
 	After   time.Time
+	Until   time.Time
 }
 
-// C4's "no new evidence" (FR-RV-4): active items created after @after (the start of the current observation).
+// C4's "no new evidence" (FR-RV-4): active items created during the current observation, after @after (its start)
+// and at or before @until (its end, due_at). An item that arrives after the end, before the scan ran, does not stop C4
+// and is not settled either (SettlementEvidence has the same cut-off).
 func (q *Queries) ActiveEvidenceAfter(ctx context.Context, arg ActiveEvidenceAfterParams) (int64, error) {
-	row := q.db.QueryRow(ctx, activeEvidenceAfter, arg.ClaimID, arg.After)
+	row := q.db.QueryRow(ctx, activeEvidenceAfter, arg.ClaimID, arg.After, arg.Until)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err

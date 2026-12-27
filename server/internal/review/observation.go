@@ -47,8 +47,10 @@ type FinalizeResult struct {
 //
 // "No new evidence": the current observation started at due_at − review.provisional_observation_hours (C2, C8 and C9
 // all set due_at = now + that), so evidence created before it — including evidence stored while an arbitration
-// paused the observation, which does not reopen the review (CI-021) — does not count. due_at stays on the final
-// claim: it is the cut-off of the evidence the settlement judges.
+// paused the observation, which does not reopen the review (CI-021) — does not count, and neither does evidence
+// created after due_at (the observation is over; the scan may run late). due_at stays on the final claim: it is the
+// cut-off of the evidence the settlement judges. Evidence stored between C2 and a pause (C7) is no longer seen once C8
+// or C9 restarted the observation: open point CI-B-020 (6).
 func (s *Service) Finalize(ctx context.Context, claimID string) (FinalizeResult, error) {
 	cfg, err := s.LoadConfig(ctx)
 	if err != nil {
@@ -75,7 +77,7 @@ func (s *Service) Finalize(ctx context.Context, claimID string) (FinalizeResult,
 			res.Skip = FinalSkipNotDue
 			return nil
 		}
-		n, err := s.Claims.ActiveEvidenceAfter(ctx, tx, claimID, c.DueAt.Add(-cfg.Observation))
+		n, err := s.Claims.ActiveEvidenceAfter(ctx, tx, claimID, c.DueAt.Add(-cfg.Observation), *c.DueAt)
 		if err != nil {
 			return err
 		}
