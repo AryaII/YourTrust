@@ -24,7 +24,7 @@ worker job telemetry-partitions (hourly): create days ahead, move stray rows out
 - One INFO line per call that dropped something: counts per reason. Values (props, ids, anon_id) are never logged.
 
 **What the clients send (for C, the web site and the side panel):** an object `{"events": [...]}` with 1 to 50 events,
-each with `event_id` (a fresh UUID; resend the same id on retry, the server stores it once), `event_name` (PRD 12.2),
+each with `event_id` (a fresh UUID; a retry resends the same `event_id` and `event_time`, and the server stores it once), `event_name` (PRD 12.2),
 `event_time` (RFC 3339, the moment it happened, unchanged on retry), `client` (`plugin` or `web`), `props` (exactly the
 fields of the event, nothing more), and optionally `anon_id` (v4 UUID, lower case), `session_id` (≤ 64), `app_version`
 (≤ 32). Send the access token when signed in. A dropped event is not retried; a failed request (network, 429, 5xx) is
@@ -68,7 +68,12 @@ module). After the owner changes the schema, run `cd server && go generate ./int
 (`type`, `properties`, `required`, `additionalProperties: false`, `unevaluatedProperties: false`, `oneOf`, `const`,
 `enum`, `pattern`, `format` uuid/date-time, `maxLength` in characters, `minimum`, `maximum`, `$ref` to `#/$defs/…`)
 and refuses to compile a schema with any other keyword. Number literals longer than 64 characters or with an
-exponent beyond ±400 are refused before parsing.
+exponent beyond ±400 are refused before parsing. `date-time` uses Go's RFC 3339 parser, a little stricter than the
+RFC: a lower-case `t`/`z` and the leap second `:60` are refused. A validation error names the path and the rule;
+for an extra key it names the object, never the key (a client-chosen key could hold data).
+The partition DDL sets `lock_timeout = 5s`: behind a long read on `telemetry_events` it fails and retries next hour
+instead of making the writer queue. A writer insert that waited on the default partition while its day was being
+created can fail its partition check (23514); the batch then goes one by one and that row succeeds on its retry.
 
 Cross-check (2026-12-27): the 793 cases of `corpus()` in `schema_test.go` (each event's valid sample and boundaries,
 one mutation per rule) were validated once with the Python reference `jsonschema` 4.23, Draft 2020-12 with its format

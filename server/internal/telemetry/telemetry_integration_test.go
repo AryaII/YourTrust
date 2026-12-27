@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/internal/platform/auth"
@@ -267,7 +268,7 @@ func TestNfrEvt_PoolOfTwoTwelveConcurrent_Integration(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			res, err := (&Partitions{Pool: pool, Clock: clock.NewFake(time.Date(2043, 1, 1, 0, 0, 0, 0, time.UTC)), Log: quiet}).Ensure(ctx)
-			require.NoError(t, err)
+			assert.NoError(t, err)
 			mu.Lock()
 			for _, n := range res.Created {
 				created[n]++
@@ -291,8 +292,8 @@ func TestNfrEvt_PoolOfTwoTwelveConcurrent_Integration(t *testing.T) {
 			recs := []kafka.Record{rec(t, 0, 1, eventAt(shared, "2043-01-02T10:00:00Z")), rec(t, 0, 2, eventAt(own[i], "2043-01-02T10:00:00Z"))}
 			w := &Writer{DB: pool, Fetcher: &memFetcher{}, DLQ: &dlq{}, Log: quiet, Sleep: noSleep}
 			res, err := w.WriteBatch(ctx, recs)
-			require.NoError(t, err)
-			require.False(t, res.Fallback)
+			assert.NoError(t, err)
+			assert.False(t, res.Fallback)
 		}()
 	}
 	wg.Wait()

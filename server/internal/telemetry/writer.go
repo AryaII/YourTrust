@@ -114,15 +114,27 @@ func (w *Writer) Run(ctx context.Context) error {
 func (w *Writer) WriteBatch(ctx context.Context, recs []kafka.Record) (BatchResult, error) {
 	var res BatchResult
 	rows := make([]map[string]any, 0, len(recs))
+	type drop struct {
+		r   kafka.Record
+		err error
+	}
+	var drops []drop // logged once the batch is written; on the slow path Handle logs them instead
 	for _, r := range recs {
 		ev, err := w.parse(r)
 		if err != nil {
-			w.dropped(ctx, r, err)
+			drops = append(drops, drop{r, err})
 			res.Dropped++
 			continue
 		}
 		rows = append(rows, ev)
 	}
+	defer func() {
+		if !res.Fallback {
+			for _, d := range drops {
+				w.dropped(ctx, d.r, d.err)
+			}
+		}
+	}()
 	if len(rows) > 0 {
 		n, err := w.insert(ctx, rows)
 		if err != nil {

@@ -345,7 +345,7 @@ func (n *node) validate(v any, path string) error {
 		if n.additionalFalse {
 			for k := range obj {
 				if n.props[k] == nil {
-					return fail(path+"/"+k, "additionalProperties")
+					return fail(path, "additionalProperties") // not the key: a client-chosen key may hold data
 				}
 			}
 		}
@@ -370,7 +370,7 @@ func (n *node) validate(v any, path string) error {
 	if isObj && n.unevaluatedFalse {
 		for k := range obj {
 			if !evaluated[k] {
-				return fail(path+"/"+k, "unevaluatedProperties")
+				return fail(path, "unevaluatedProperties") // not the key, as above
 			}
 		}
 	}

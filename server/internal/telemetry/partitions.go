@@ -37,7 +37,10 @@ const partitionLock int64 = 0x7e1e_6e7a // "telemetry" partitions; any constant 
 // A value that is not a date fails the ::date cast; the name can only be telemetry_events_pYYYYMMDD.
 const (
 	sqlAdvisoryLock = "SELECT pg_advisory_xact_lock($1)"
-	sqlSetDay       = "SELECT set_config('yt.telemetry_day', $1, true)"
+	// sqlLockTimeout bounds each lock wait of the partition DDL (the default partition; the parent for DROP): a long
+	// read on telemetry_events makes Ensure fail and retry next hour instead of queueing the writer behind it.
+	sqlLockTimeout = "SET LOCAL lock_timeout = '5s'"
+	sqlSetDay      = "SELECT set_config('yt.telemetry_day', $1, true)"
 
 	// sqlCreateDay: re-check under the lock, then create, move the day's rows out of the default partition, attach.
 	sqlCreateDay = `DO $do$
@@ -228,6 +231,9 @@ func (p *Partitions) dropDay(ctx context.Context, d time.Time) (dropped bool, er
 
 // lockDay takes the advisory lock and sets the day for the DO block that follows on tx.
 func lockDay(ctx context.Context, tx pgx.Tx, d time.Time) error {
+	if _, err := tx.Exec(ctx, sqlLockTimeout); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, sqlAdvisoryLock, partitionLock); err != nil {
 		return err
 	}
