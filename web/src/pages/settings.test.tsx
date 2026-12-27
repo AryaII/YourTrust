@@ -1,7 +1,8 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { session } from '../api/client';
 import type { components } from '../api/schema';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { REFRESH_TOKEN_KEY, SESSION_USER_KEY } from '../auth/session';
 import { MSG_SKIP_DUPLICATE, MSG_SKIP_INVALID } from '../lib/skipDomain';
 import { USER, apiError, json, mockFetch, tokenPair, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
@@ -203,5 +204,75 @@ describe('FR-AC-6 插件隐私 (FR-PL-4 settings of the account)', () => {
     fireEvent.click(await open());
     expect(await screen.findByText('账号已被封禁')).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: '查询网页完整地址' })).toBeChecked();
+  });
+});
+
+describe('FR-AC-6 negative cases (review of the 2026-12-28 batch)', () => {
+  function deferred() {
+    let resolve!: (r: Response) => void;
+    const promise = new Promise<Response>((r) => (resolve = r));
+    return { promise, resolve };
+  }
+
+  it('a second add while the first save is pending sends nothing (the list is sent whole)', async () => {
+    const d = deferred();
+    const m = signedIn({ [GET]: () => json(200, settings()), [PUT]: () => d.promise });
+    renderApp('/settings?tab=privacy');
+    const box = await screen.findByRole('textbox', { name: '添加不查询的网站' });
+    fireEvent.change(box, { target: { value: 'a.example.com' } });
+    fireEvent.keyDown(box, { key: 'Enter', code: 'Enter', keyCode: 13 });
+    await waitFor(() => expect(m.to('PUT', '/api/v1/settings')).toHaveLength(1));
+    fireEvent.change(box, { target: { value: 'b.example.com' } });
+    fireEvent.keyDown(box, { key: 'Enter', code: 'Enter', keyCode: 13 });
+    await act(() => new Promise((r) => setTimeout(r, 30)));
+    expect(m.to('PUT', '/api/v1/settings')).toHaveLength(1);
+    await act(async () =>
+      d.resolve(json(200, settings({ skip_domains: ['mail.example.com', 'a.example.com'] }))),
+    );
+    expect(await screen.findByText('a.example.com')).toBeInTheDocument();
+  });
+
+  it('a second click on a role switch while its request is pending sends nothing', async () => {
+    const d = deferred();
+    const m = signedIn({ [GET]: () => json(200, settings()), [REVIEWER]: () => d.promise });
+    renderApp('/settings');
+    const btn = within(await card('reviewer')).getByRole('button', { name: '申请开通' });
+    fireEvent.click(btn);
+    fireEvent.click(btn);
+    await act(() => new Promise((r) => setTimeout(r, 30)));
+    expect(m.to('POST', '/api/v1/settings/reviewer')).toHaveLength(1);
+    await act(async () => d.resolve(json(200, settings({ is_reviewer: true }))));
+    expect(await screen.findByRole('status')).toHaveTextContent('已开通评审员');
+  });
+
+  it("a save answered after an account switch in another tab is not written into the next user's settings", async () => {
+    const d = deferred();
+    const OTHER = { ...USER, id: '01HZ8K3M5Q7R9T1V3X5Z7B9D3G', nickname: '小红' };
+    const m = signedIn({
+      'POST /api/v1/auth/refresh': [() => json(200, tokenPair(2, ME)), () => json(200, tokenPair(3, OTHER))],
+      [GET]: (c) =>
+        json(
+          200,
+          settings({
+            skip_domains: c.auth === 'Bearer access-3' ? ['red.example.com'] : ['mail.example.com'],
+          }),
+        ),
+      [PUT]: () => d.promise,
+    });
+    renderApp('/settings?tab=privacy');
+    const box = await screen.findByRole('textbox', { name: '添加不查询的网站' });
+    fireEvent.change(box, { target: { value: 'a.example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: '添加' }));
+    await waitFor(() => expect(m.to('PUT', '/api/v1/settings')).toHaveLength(1));
+    localStorage.setItem(SESSION_USER_KEY, OTHER.id);
+    act(() => session.syncFromStorage(SESSION_USER_KEY));
+    expect(await screen.findByText('red.example.com')).toBeInTheDocument();
+    await act(async () =>
+      d.resolve(json(200, settings({ skip_domains: ['mail.example.com', 'a.example.com'] }))),
+    );
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(screen.getByText('red.example.com')).toBeInTheDocument();
+    expect(screen.queryByText('a.example.com')).toBeNull();
+    expect(screen.queryByText('已加入不查询名单')).toBeNull();
   });
 });

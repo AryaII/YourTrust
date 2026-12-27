@@ -1,6 +1,7 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { session } from '../api/client';
+import { REFRESH_TOKEN_KEY, SESSION_USER_KEY } from '../auth/session';
 import { USER, apiError, json, mockFetch, tokenPair, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
 import { MSG_MATERIALS_REQUIRED, MSG_SUBMITTED } from './CertificationPage';
@@ -174,5 +175,43 @@ describe('FR-AC-2', () => {
     await within(form).findByText('proof.pdf');
     submit();
     expect(await within(form).findAllByText(/材料已过期，请重新上传/)).not.toHaveLength(0);
+  });
+});
+
+describe('FR-AC-2 negative cases (review of the 2026-12-28 batch)', () => {
+  it('a double click sends one application; the next application after a success gets a new Idempotency-Key', async () => {
+    const m = signedIn({ [CREATE]: created({ type: 'real_name', domain: null }) });
+    const form = await open();
+    attach(form);
+    await within(form).findByText('proof.pdf');
+    submit();
+    submit();
+    expect(await screen.findByText(MSG_SUBMITTED)).toBeInTheDocument();
+    expect(m.to('POST', '/api/v1/certifications')).toHaveLength(1);
+    attach(form, 'second.pdf');
+    await within(form).findByText('second.pdf');
+    submit();
+    await waitFor(() => expect(m.to('POST', '/api/v1/certifications')).toHaveLength(2));
+    const [a, b] = m.to('POST', '/api/v1/certifications');
+    expect(b!.headers.get('Idempotency-Key')).not.toBe(a!.headers.get('Idempotency-Key'));
+  });
+
+  it('an account switch in another tab starts the page afresh: nothing of the previous user is left', async () => {
+    const OTHER = { ...USER, id: '01HZ8K3M5Q7R9T1V3X5Z7B9D3G', nickname: '小红' };
+    signedIn({
+      'POST /api/v1/auth/refresh': [() => json(200, tokenPair(2, ME)), () => json(200, tokenPair(3, OTHER))],
+      [CREATE]: created({ type: 'real_name', domain: null }),
+    });
+    const form = await open();
+    attach(form);
+    await within(form).findByText('proof.pdf');
+    submit();
+    expect(await screen.findByTestId('certifications-sent')).toBeInTheDocument();
+    localStorage.setItem(SESSION_USER_KEY, OTHER.id);
+    act(() => session.syncFromStorage(SESSION_USER_KEY));
+    expect(await screen.findByText('小红')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId('certifications-sent')).toBeNull());
+    // 小红 has no approved certification
+    expect(screen.queryByTestId('certifications-own')).toBeNull();
   });
 });

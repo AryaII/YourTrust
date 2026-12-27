@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -15,7 +15,7 @@ import {
 } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import { api } from '../api/client';
+import { api, session } from '../api/client';
 import { errorText } from '../api/errors';
 import { asUiError, unwrap } from '../api/query';
 import type { components } from '../api/schema';
@@ -48,6 +48,12 @@ const TABS = [
 type TabKey = (typeof TABS)[number]['key'];
 
 const SETTINGS_KEY = ['settings'] as const;
+
+/** The signed-in user now; a settings answer that arrives for another user is dropped (review finding 2). */
+function currentUserId(): string | null {
+  const s = session.getState();
+  return s.status === 'user' ? s.user.id : null;
+}
 
 /** 「民生 82」: the user's best domain score, or null without any score. */
 function bestScore(rep: readonly Reputation[] | undefined): string | null {
@@ -111,8 +117,12 @@ function RolesTab({ settings }: { settings: Settings }) {
           body: { enabled },
         }),
       ),
-    onMutate: () => setNote(null),
-    onSuccess: (next, { role, enabled }) => {
+    onMutate: () => {
+      setNote(null);
+      return { uid: currentUserId() };
+    },
+    onSuccess: (next, { role, enabled }, ctx) => {
+      if (ctx?.uid !== currentUserId()) return; // the account changed meanwhile: not this user's settings
       const wasArbitrator = settings.is_arbitrator;
       qc.setQueryData(SETTINGS_KEY, next);
       setNote({
@@ -124,7 +134,13 @@ function RolesTab({ settings }: { settings: Settings }) {
     onError: (e, { role }) => setNote({ role, error: true, text: errorText(asUiError(e)) }),
   });
 
-  const run = (role: Role, enabled: boolean) => sw.mutate({ role, enabled });
+  // Set synchronously: two clicks before the disabled button is drawn must send one request.
+  const inFlight = useRef(false);
+  const run = (role: Role, enabled: boolean) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    sw.mutate({ role, enabled }, { onSettled: () => (inFlight.current = false) });
+  };
   const current = (role: Role) => (sw.isPending && sw.variables?.role === role ? sw.variables : null);
 
   return (
@@ -274,25 +290,40 @@ function PrivacyTab({ settings }: { settings: Settings }) {
     /** `done`: the line shown after success. */
     mutationFn: ({ body }: { body: SettingsUpdate; done?: string }) =>
       unwrap(api.PUT('/api/v1/settings', { body })),
-    onMutate: () => setSaved(null),
-    onSuccess: (next, { done }) => {
+    onMutate: () => {
+      setSaved(null);
+      return { uid: currentUserId() };
+    },
+    onSuccess: (next, { done }, ctx) => {
+      if (ctx?.uid !== currentUserId()) return; // the account changed meanwhile: not this user's settings
       qc.setQueryData(SETTINGS_KEY, next);
       setSaved(done ?? '已保存');
     },
   });
   const busy = save.isPending;
   const list = settings.skip_domains;
+  /**
+   * One save at a time, set synchronously: the list is sent whole, so a second save sent before the first answer
+   * (Enter twice, a switch while adding) would be built on the old list and drop the first change.
+   */
+  const inFlight = useRef(false);
+  const send = (vars: { body: SettingsUpdate; done?: string }, onDone?: () => void) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    save.mutate(vars, {
+      onSuccess: () => onDone?.(),
+      onSettled: () => (inFlight.current = false),
+    });
+  };
 
   function add() {
+    if (inFlight.current) return;
     setInputError(null);
     if (list.length >= SKIP_MAX) return setInputError(MSG_SKIP_FULL);
     const d = normalizeSkipDomain(input);
     if (!d) return setInputError(MSG_SKIP_INVALID);
     if (list.includes(d)) return setInputError(MSG_SKIP_DUPLICATE);
-    save.mutate(
-      { body: { skip_domains: [...list, d] }, done: '已加入不查询名单' },
-      { onSuccess: () => setInput('') },
-    );
+    send({ body: { skip_domains: [...list, d] }, done: '已加入不查询名单' }, () => setInput(''));
   }
 
   return (
@@ -304,14 +335,14 @@ function PrivacyTab({ settings }: { settings: Settings }) {
             label="查询网页完整地址"
             checked={settings.full_url_lookup}
             busy={busy}
-            onChange={(v) => save.mutate({ body: { full_url_lookup: v } })}
+            onChange={(v) => send({ body: { full_url_lookup: v } })}
             help="默认开启。只用来匹配已有说法。关闭后只发送网站域名的哈希，不发送完整网址；只能按标题和正文片段查到相关说法，也不能用「就是这条」关联当前网址。"
           />
           <SwitchRow
             label="浏览时自动提示"
             checked={settings.auto_hint}
             busy={busy}
-            onChange={(v) => save.mutate({ body: { auto_hint: v } })}
+            onChange={(v) => send({ body: { auto_hint: v } })}
             help={MSG_AUTO_HINT_NOTE}
           />
           <div>
@@ -336,7 +367,7 @@ function PrivacyTab({ settings }: { settings: Settings }) {
                       aria-label={`移除 ${d}`}
                       disabled={busy}
                       onClick={() =>
-                        save.mutate({
+                        send({
                           body: { skip_domains: list.filter((x) => x !== d) },
                           done: '已移出名单',
                         })
