@@ -20,7 +20,6 @@ type Arbitration struct {
 	Round               int16
 	Outcome             *string
 	ClosedBy            *string
-	Ruling              *string
 	CompensationHold    int64
 	Compensation        int64
 	ApplicantDefaulted  bool
@@ -29,6 +28,7 @@ type Arbitration struct {
 	Version             int32
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
+	CompensationTaker   int64
 }
 
 // 仲裁员及其投票、回避
@@ -43,6 +43,7 @@ type ArbitrationMember struct {
 	VotedAt       *time.Time
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+	Compensation  int64
 }
 
 // 调解轮次（最多 3 轮，接单人比例 70/60/50）

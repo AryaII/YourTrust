@@ -1072,15 +1072,11 @@ type ArbitrationView struct {
 	Outcome *ArbitrationViewOutcome `json:"outcome"`
 
 	// RespondentDefaulted kind=bounty: the poster; kind=review: always false
-	RespondentDefaulted bool       `json:"respondent_defaulted"`
-	RespondentStatement *string    `json:"respondent_statement"`
-	Round               int        `json:"round"`
-	Rounds              []ArbRound `json:"rounds"`
-
-	// Ruling Deprecated, always null (CI-A-023 (2)): the outcome, `closed_by` and `vote` and `reason` of each member carry the ruling. Deleted from the contract once the server no longer sets it.
-	// Deprecated:
-	Ruling *string               `json:"ruling"`
-	Status ArbitrationViewStatus `json:"status"`
+	RespondentDefaulted bool                  `json:"respondent_defaulted"`
+	RespondentStatement *string               `json:"respondent_statement"`
+	Round               int                   `json:"round"`
+	Rounds              []ArbRound            `json:"rounds"`
+	Status              ArbitrationViewStatus `json:"status"`
 }
 
 // ArbitrationViewAllowedActions defines model for ArbitrationView.AllowedActions.
@@ -1684,14 +1680,14 @@ type JudgeResponse struct {
 	Result      JudgeResponseResult `json:"result"`
 	SameClaimId *Ulid               `json:"same_claim_id"`
 
-	// Verdict Always present when result=ok (CI-D-011 (1)). same = `same_claim_id` names the candidate; different = none of the candidates; unsure = the AI cannot tell, the user decides. A page that discusses the same assertion, supporting or refuting it, is the same claim.
+	// Verdict Always present when result=ok (CI-D-011 (1)). same = `same_claim_id` names the candidate; different = none of the candidates; unsure = the AI cannot tell, the user decides. A page that discusses the same assertion, supporting or refuting it, is the same claim; a page that only reports a contrary fact without discussing the assertion is different (CI-D-012).
 	Verdict *JudgeResponseVerdict `json:"verdict,omitempty"`
 }
 
 // JudgeResponseResult defines model for JudgeResponse.Result.
 type JudgeResponseResult string
 
-// JudgeResponseVerdict Always present when result=ok (CI-D-011 (1)). same = `same_claim_id` names the candidate; different = none of the candidates; unsure = the AI cannot tell, the user decides. A page that discusses the same assertion, supporting or refuting it, is the same claim.
+// JudgeResponseVerdict Always present when result=ok (CI-D-011 (1)). same = `same_claim_id` names the candidate; different = none of the candidates; unsure = the AI cannot tell, the user decides. A page that discusses the same assertion, supporting or refuting it, is the same claim; a page that only reports a contrary fact without discussing the assertion is different (CI-D-012).
 type JudgeResponseVerdict string
 
 // LedgerEntryView defines model for LedgerEntryView.

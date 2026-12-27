@@ -6,6 +6,10 @@ Why you start now: M3 needs only the frozen contracts in `events/` and `api/`, p
 
 Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-3, E4, E54, E57, E58, E61, the §9 AI row), `docs/spec/architecture.md` §10, `docs/spec/milestone-plan.md` (M3), `events/topics.yaml`, `events/schemas/envelope.v1.json`, `events/schemas/domain-events.v1.json`, `events/examples/domain.examples.json`, `api/ai-service.openapi.yaml`, and the existing code: `ai-service/README.md`, `ai-service/yt_ai/consumer.py`, `ai-service/yt_ai/events.py`, `ai-service/yt_ai/config.py`, `ai-service/yt_ai/providers/base.py`, `ai-service/yt_ai/providers/fake.py`, `ai-service/tests/test_consumer.py`.
 
+## Update (owner, 2026-12-27, 4): CI-D-012 is decided, option (a)
+As built: a page that only reports a contrary fact without discussing the candidate's assertion is "different"; the half sentence is in both contracts. Nothing to change. The real-model numbers of the judge evaluation wait for the owner's run with a real key. Your next work is FR-BT-11, once the owner's brief is written; until then, nothing.
+From now on the owner starts your next batch as soon as your PR is merged, without waiting for the decisions on your open entries: go on with what you built and proposed; a decision that differs reaches you as an Update here, and you change it in your next PR. Stop and wait only for an entry you marked as blocking.
+
 ## Update (owner, 2026-12-27, 3): CI-D-011 is decided
 (1) `verdict` is in the 200 body of `/v1/judge-same-claim` (always present when `result=ok`): return it. (2) and (3): the description now holds your mapping and the decided cache key; check that the text matches the code and say so in the PR. (4) Option (b): a page that discusses the same assertion, supporting or refuting it, is the same claim. Change the prompt (a new prompt version) and relabel the `debunk` samples of the evaluation set to `same`; report the evaluation numbers before and after. One PR. FR-PL-6 flips after a2's server half (`TestFR_PL_6`) and a4's button. Then FR-BT-11 once the owner's brief is written.
 
