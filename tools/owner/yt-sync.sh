@@ -18,7 +18,8 @@ git fetch origin --prune
 test -z "$(git status --porcelain)" || { echo "clone is not clean (is the agent working?): stop. Nothing was changed."; exit 1; }
 tip=$(git rev-parse "$br")
 if [ "$tip" = "$(git rev-parse origin/main)" ]; then echo "$a is already synced: $br is at the newest main. Nothing to do."; exit 0; fi
-# the merged PR must be the one whose head is exactly this clone's branch tip (not just the newest closed PR)
+# the merged PR must be the one whose head is exactly this clone's branch tip (not just the newest closed PR),
+# or one whose head contains this tip (after "Update branch" on GitHub, 2026-12-27)
 info=$(python3 - "$API" "$br" "$tip" <<'PY'
 import json, sys, urllib.parse, urllib.request
 api, br, tip = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -35,12 +36,18 @@ else:
         if p["head"]["sha"] == tip:
             print("OPEN", p["number"]); break
     else:
-        print("NONE", closed[0]["number"] if closed else 0)
+        merged = [p for p in closed if p.get("merged_at")]   # newest merged PR of this branch: its head may be ahead of the clone
+        print("BEHIND" if merged else "NONE", merged[0]["number"] if merged else (closed[0]["number"] if closed else 0))
 PY
 )
 state=${info% *}; num=${info#* }
 case "$state" in
   MERGED) ;;
+  BEHIND) # "Update branch" was clicked on GitHub: the merged PR's head = this clone's tip + a merge of main made on GitHub.
+          # Safe to sync only when every local commit is inside that merged PR.
+          git fetch -q origin "refs/pull/$num/head" || { echo "cannot read PR #$num from GitHub: run this again. Nothing was changed."; exit 1; }
+          git merge-base --is-ancestor "$tip" FETCH_HEAD || { echo "local $br has commits that are not in the merged PR #$num (the agent has work in no PR yet): ask Claude. Nothing was changed."; exit 1; }
+          echo "PR #$num was merged after 'Update branch' on GitHub; every local commit is inside it." ;;
   OPEN)   echo "PR #$num is still open: merge it first (Squash and merge, Delete branch). Nothing was changed."; exit 1 ;;
   CLOSED) echo "PR #$num was closed without merging: ask Claude. Nothing was changed."; exit 1 ;;
   *)      echo "no PR has the head ${tip:0:7} of local $br (newest closed PR of this branch: #$num). Either the agent has commits that are in no PR yet, or GitHub has not listed the merge yet: wait a minute and run this again; if it repeats, ask Claude. Nothing was changed."; exit 1 ;;

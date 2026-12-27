@@ -8,6 +8,9 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-27, 5): start the arbitration pages now, against the mock
+Do not wait for a1's backend: `getArbitration`, `submitStatement`, `respondMediation`, `voteArbitration`, `recuseArbitrator` and `ArbitrationView` are in the contract. Build the arbitration pages against the mock as `docs/prototype/` shows them (bounty case and review-dissent case), with tests; they go live as a1's features merge. Order: the judge button of FR-PL-6 (three hints), then the arbitration pages. Batch sizes changed (read `.claude/commands/next-feature.md` step 3): up to two items that move points, change a state machine or need a new table; up to three ordinary features; up to five small items; at most about 2 500 changed lines. Pages are small items: up to five per batch when they stay under the line limit.
+
 ## Update (owner, 2026-12-27, 4): no waiting for decisions
 From now on the owner starts your next batch as soon as your PR is merged, without waiting for the decisions on your open entries: go on with what you built and proposed; a decision that differs reaches you as an Update here, and you change it in your next PR. Stop and wait only for an entry you marked as blocking.
 Your next batch is unchanged: the judge button of FR-PL-6 with its three hints (against the mock), then the arbitration pages (`ArbitrationView.ruling` is gone from the contract; show each member's `vote` and `reason` after the case is closed).
