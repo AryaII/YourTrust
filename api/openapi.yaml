@@ -5228,7 +5228,7 @@ components:
           - same
           - different
           - unsure
-          description: 'Always present when result=ok (CI-D-011 (1)). same = `same_claim_id` names the candidate; different = none of the candidates; unsure = the AI cannot tell, the user decides. A page that discusses the same assertion, supporting or refuting it, is the same claim.'
+          description: 'Always present when result=ok (CI-D-011 (1)). same = `same_claim_id` names the candidate; different = none of the candidates; unsure = the AI cannot tell, the user decides. A page that discusses the same assertion, supporting or refuting it, is the same claim; a page that only reports a contrary fact without discussing the assertion is different (CI-D-012).'
       required:
       - result
     TelemetryEventIn:
@@ -5831,12 +5831,6 @@ components:
             - default
             description: default = statement deadline passed, deemed to lose
           - type: 'null'
-        ruling:
-          oneOf:
-          - type: string
-          - type: 'null'
-          deprecated: true
-          description: 'Deprecated, always null (CI-A-023 (2)): the outcome, `closed_by` and `vote` and `reason` of each member carry the ruling. Deleted from the contract once the server no longer sets it.'
         compensation_hold:
           $ref: '#/components/schemas/Points'
         compensation:
@@ -5876,7 +5870,6 @@ components:
       - respondent_defaulted
       - outcome
       - closed_by
-      - ruling
       - compensation_hold
       - compensation
       - dissent_decision

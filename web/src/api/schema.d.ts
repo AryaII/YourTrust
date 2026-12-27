@@ -1992,7 +1992,7 @@ export interface components {
             same_claim_id?: components["schemas"]["Ulid"] | null;
             reason?: string | null;
             /**
-             * @description Always present when result=ok (CI-D-011 (1)). same = `same_claim_id` names the candidate; different = none of the candidates; unsure = the AI cannot tell, the user decides. A page that discusses the same assertion, supporting or refuting it, is the same claim.
+             * @description Always present when result=ok (CI-D-011 (1)). same = `same_claim_id` names the candidate; different = none of the candidates; unsure = the AI cannot tell, the user decides. A page that discusses the same assertion, supporting or refuting it, is the same claim; a page that only reports a contrary fact without discussing the assertion is different (CI-D-012).
              * @enum {string}
              */
             verdict?: "same" | "different" | "unsure";
@@ -2183,11 +2183,6 @@ export interface components {
             respondent_defaulted: boolean;
             outcome: ("taker" | "poster" | "mediated" | "upheld" | "dismissed") | null;
             closed_by: ("mediation" | "vote" | "default") | null;
-            /**
-             * @deprecated
-             * @description Deprecated, always null (CI-A-023 (2)): the outcome, `closed_by` and `vote` and `reason` of each member carry the ruling. Deleted from the contract once the server no longer sets it.
-             */
-            ruling: string | null;
             compensation_hold: components["schemas"]["Points"];
             compensation: components["schemas"]["Points"];
             dissent_decision: ("supported" | "refuted") | null;
