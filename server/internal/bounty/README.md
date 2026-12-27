@@ -362,13 +362,13 @@ Tests: `TestFR_RV_6_TakerOf*` (named after the consumer's feature; a completed b
 `UserSums(ctx, tx, userIDs)` for the ledger reconciliation (NFR-CONS, CI-A-008 (2)): per user, as poster Σ `fee`
 (consumption), Σ `reward + compensation_hold` of bounties that have not ended (frozen), Σ `reward` of completed bounties
 (paid out); as taker Σ `reward` of completed bounties (earned); plus the ids of completed bounties that went through
-arbitration (B14, B16: `hold_state='consumed'` or a `to_status='arbitrating'` event), which these sums cannot judge
-until FR-AR-3 and FR-AR-5 add the `P-MEDIATE` and `P-COMPENSATE` amounts to `UserSum` (they must, or every run after
-the first arbitration raises the alert). B15 (refund + release) is already right. `userIDs` nil = every user. Read-only, on the caller's transaction (the
+arbitration (B14, B16: `hold_state='consumed'` or a `to_status='arbitrating'` event), which these sums cannot judge:
+the split of `P-COMPENSATE` is recorded only in the ledger (CI-A-024, open), and FR-AR-3 adds the `P-MEDIATE`
+amounts. Until then every such bounty raises the alert. B15 (refund + release) is already right. `userIDs` nil = every user. Read-only, on the caller's transaction (the
 reconcile job's REPEATABLE READ snapshot); `cmd/worker/reconcile` passes it to `ledger.Reconcile`. Tests:
 `TestNfrCons_*` in `cmd/api` and `cmd/worker`.
 
-`ArbitrationSide` for module arbitration (FR-AR-1 B13, FR-AR-2 B15; B14 and B16 join it with FR-AR-5 and FR-AR-3),
+`ArbitrationSide` for module arbitration (FR-AR-1 B13, FR-AR-2 B15, FR-AR-5 B14; B16 joins it with FR-AR-3),
 built with `NewArbitrationSide(deps)` and adapted to `arbitration.Bounties` by `cmd/internal/adapters.ArbitrationBounties`
 (used by `cmd/api` and `cmd/worker`), so neither module imports the other. `RequestArbitration(ctx, tx, callerID, bountyID, now) (ArbitrationParties, error)` is B13 on the caller's
 transaction: lock the row (404) → not the taker, or not `mode=human` (CI-024) → 403 `FORBIDDEN` → a `rejected` bounty
@@ -378,11 +378,16 @@ the poster's balance is never read (CI-022). The row stays locked until the call
 written in the same transaction and a concurrent request waits, then sees `arbitrating`.
 `ArbitrationPartiesOf(ctx, tx, bountyID)` reads poster, taker, claim and hold without a lock (`ErrBountyNotFound`,
 `ErrNoTaker`) for `getArbitration` and A2 (the claim's domain counts for eligibility).
-`CloseArbitration(ctx, tx, bountyID, outcome, now)` is the bounty side of a closed case, on the caller's transaction
-(the one that closes it; the caller holds the arbitration row first, then this locks the bounty row): outcome `poster`
-→ B15 (`arbitrating` → `refunded`, `P-REFUND` + `P-RELEASE`, reason `arbitrated`, actor system; 409 from any other
-state). Outcomes `taker` and `mediated` return `ErrOutcomeNotBuilt` before any query until FR-AR-5 and FR-AR-3.
-Tests: `TestFR_AR_1_*` and `TestFR_AR_2_*` in `cmd/api` (with the production wiring), `TestFR_AR_2_CloseArbitrationOutcomes`.
+`CloseArbitration(ctx, tx, bountyID, ArbitrationClose, now) (compensation, error)` is the bounty side of a closed
+case, on the caller's transaction (the one that closes it; the caller holds the arbitration row first, then this locks
+the bounty row): outcome `poster` → B15 (`arbitrating` → `refunded`, `P-REFUND` + `P-RELEASE`; returns 0); outcome
+`taker` → B14 (`arbitrating` → `completed`, `P-SETTLE` + `P-COMPENSATE` of the whole hold, `hold_state=consumed`;
+returns the hold). Both: reason `arbitrated`, actor system, 409 from any other state. B14 needs `Compensation`: the
+three arbitrators (distinct, neither party) and the percentages in force at payout, which the caller read before its
+transaction; anything missing or wrong builds no posting and writes nothing (`compensatePosting`). The split is
+`ledger.CompensationShares` (conventions §3). Outcome `mediated` returns `ErrOutcomeNotBuilt` before any query until
+FR-AR-3. Tests: `TestFR_AR_1_*`, `TestFR_AR_2_*` and `TestFR_AR_5_*` in `cmd/api` (with the production wiring),
+`TestFR_AR_2_CloseArbitrationOutcomes`, `TestFR_AR_5_B14Postings`, `TestFR_AR_5_B14RefusesBadInput`.
 
 **Needed from other modules:**
 

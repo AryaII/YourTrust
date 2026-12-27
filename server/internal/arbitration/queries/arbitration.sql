@@ -71,10 +71,11 @@ SET vote = @vote::text, reason = @reason::text, voted_at = @now::timestamptz, up
 WHERE id = @id AND status = 'active' AND vote IS NULL;
 
 -- name: CloseArbitration :one
--- A7 (closed_by vote) and, later, A3d and A4: the case closes with its outcome; due_at is cleared. State and version
--- in WHERE.
+-- A7 (closed_by vote) and, later, A3d and A4: the case closes with its outcome; due_at is cleared. compensation is
+-- what P-COMPENSATE paid (the hold for outcome taker, else 0; ck_arbitrations_comp keeps it within the hold). State
+-- and version in WHERE.
 UPDATE arbitrations
-SET status = 'closed', outcome = @outcome::text, closed_by = @closed_by::text, due_at = NULL, version = version + 1,
-    updated_at = @now
+SET status = 'closed', outcome = @outcome::text, closed_by = @closed_by::text, compensation = @compensation::bigint,
+    due_at = NULL, version = version + 1, updated_at = @now
 WHERE id = @id AND status = @from_status::text AND version = @version
 RETURNING *;

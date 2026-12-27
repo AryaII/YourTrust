@@ -225,6 +225,56 @@ func ReleasePosting(bountyID, posterID string, hold int64) (p Posting, ok bool) 
 	return bountyPosting(bountyID, "hold_release", []Leg{{From: UserFrozen(posterID), To: UserAvailable(posterID), Amount: hold}}), true
 }
 
+// CompensationSplit is how P-COMPENSATE divides the hold (docs/conventions.md §3): Taker to the taker, Each to each
+// of the three arbitrators, Platform to platform_income. Taker + 3×Each + Platform = the hold, exactly.
+type CompensationSplit struct {
+	Taker, Each, Platform int64
+}
+
+// Total is the amount the split takes out of the poster's frozen account: the whole hold.
+func (c CompensationSplit) Total() int64 { return c.Taker + 3*c.Each + c.Platform }
+
+// ErrCompensationInput: CompensationShares was given a reward that is not positive, a negative hold or a percentage
+// outside 0..100.
+var ErrCompensationInput = errors.New("compensation: bad input")
+
+// CompensationShares is the split of conventions §3 for reward F, the stored hold and the percentages in force at
+// payout (pctTaker: arbitration.compensation_pct_taker, 10; pctArbitrators: the share of all three arbitrators,
+// arbitration.compensation_pct_arbitrators, 9). Integer arithmetic only, floor everywhere, clamped to the hold:
+//
+//	taker    = min(floor(F×pctTaker/100), hold)
+//	each     = min(floor(F×pctArbitrators/300), floor((hold − taker)/3))
+//	platform = hold − taker − 3×each   (never negative: it takes every remainder)
+//
+// F=200, hold 40 → 20 + 3×6 + 2; F=150, hold 30 → 15 + 3×4 + 3.
+func CompensationShares(reward, hold, pctTaker, pctArbitrators int64) (CompensationSplit, error) {
+	if reward <= 0 || hold < 0 || pctTaker < 0 || pctTaker > 100 || pctArbitrators < 0 || pctArbitrators > 100 {
+		return CompensationSplit{}, fmt.Errorf("%w: reward %d, hold %d, pct %d/%d", ErrCompensationInput, reward, hold, pctTaker, pctArbitrators)
+	}
+	taker := min(reward*pctTaker/100, hold)
+	each := min(reward*pctArbitrators/300, (hold-taker)/3)
+	return CompensationSplit{Taker: taker, Each: each, Platform: hold - taker - 3*each}, nil
+}
+
+// CompensatePosting is P-COMPENSATE (B14, outcome taker): poster.frozen → taker.available (Taker); poster.frozen →
+// arbitrator_i.available (Each) for each of the three arbitrators; poster.frozen → platform_income (Platform). A leg
+// of 0 points is left out (a small reward can give the arbitrators 0 each). Key bounty:{id}:compensate. The caller
+// passes three distinct arbitrators who are neither the poster nor the taker (A2's exclusions).
+func CompensatePosting(bountyID, posterID, takerID string, arbitrators [3]string, s CompensationSplit) Posting {
+	var legs []Leg
+	add := func(to Account, amount int64) {
+		if amount > 0 {
+			legs = append(legs, Leg{From: UserFrozen(posterID), To: to, Amount: amount})
+		}
+	}
+	add(UserAvailable(takerID), s.Taker)
+	for _, a := range arbitrators {
+		add(UserAvailable(a), s.Each)
+	}
+	add(PlatformIncome(), s.Platform)
+	return bountyPosting(bountyID, "compensate", legs)
+}
+
 func bountyPosting(bountyID, action string, legs []Leg) Posting {
 	return Posting{Key: BizBounty + ":" + bountyID + ":" + action, BizType: BizBounty, RefType: RefBounty, RefID: bountyID, Legs: legs}
 }

@@ -211,8 +211,10 @@ type viewer struct {
 
 // view builds the ArbitrationView of a for v. members nil means "not read yet" (Request: a new case has none).
 //
-//   - members: nickname, active or recused, and whether the member has voted; the vote itself is never shown here
-//     (ArbMember: votes stay hidden until the case is closed and the reasons are published, A7);
+//   - members: nickname, active or recused, and whether the member has voted. vote and reason are null for every
+//     reader, the voter included, until the case is closed; once it is, each member who voted shows the vote and the
+//     signed reason (A7; CI-A-023 (2)). Only the readers of the case get here (Get, Vote, Request);
+//   - ruling: never set (deprecated in the contract, CI-A-023 (2));
 //   - rounds: my_response and other_response from the reader's side (poster or taker); an arbitrator or a dissenter
 //     sees neither, as no party's answer is theirs;
 //   - statements: the applicant's (requested_by) and the respondent's (the poster; kind review has none). A reader
@@ -220,8 +222,7 @@ type viewer struct {
 //     accepted and awaiting_statements, so nobody writes their statement after reading the other side's;
 //   - allowed_actions: what would succeed if the reader called now (CI-A-012 (2)): vote for an active arbitrator who
 //     has not voted, while a kind=bounty case is deciding. Statement, mediation and recusal ship with FR-AR-4,
-//     FR-AR-3 and FR-AR-6; an action whose endpoint does not exist is not offered. A taker vote is refused until
-//     FR-AR-5, but a poster vote succeeds, so vote stays offered;
+//     FR-AR-3 and FR-AR-6; an action whose endpoint does not exist is not offered;
 //   - dissent_decision: null; kind review is built with FR-RV-8.
 func (s *Service) view(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitration, members []arbitrationdb.ArbitrationMember, v viewer) (oapi.ArbitrationView, error) {
 	q := arbitrationdb.New(tx)
@@ -229,7 +230,7 @@ func (s *Service) view(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitrati
 		Id: a.ID, Kind: oapi.ArbitrationViewKind(a.Kind), BountyId: a.BountyID, ClaimId: a.ClaimID,
 		Status: oapi.ArbitrationViewStatus(a.Status), Round: int(a.Round), MyRole: v.role, DueAt: utcPtr(a.DueAt),
 		Rounds: []oapi.ArbRound{}, Members: []oapi.ArbMember{},
-		ApplicantDefaulted: a.ApplicantDefaulted, RespondentDefaulted: a.RespondentDefaulted, Ruling: a.Ruling,
+		ApplicantDefaulted: a.ApplicantDefaulted, RespondentDefaulted: a.RespondentDefaulted,
 		CompensationHold: oapi.Points(a.CompensationHold), Compensation: oapi.Points(a.Compensation),
 		AllowedActions: []oapi.ArbitrationViewAllowedActions{},
 	}
@@ -256,7 +257,16 @@ func (s *Service) view(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitrati
 			if !ok {
 				return oapi.ArbitrationView{}, fmt.Errorf("arbitration %s: arbitrator %s not in directory", a.ID, m.ArbitratorID)
 			}
-			out.Members = append(out.Members, oapi.ArbMember{Nickname: nick, Status: oapi.ArbMemberStatus(m.Status), Voted: m.Vote != nil})
+			am := oapi.ArbMember{Nickname: nick, Status: oapi.ArbMemberStatus(m.Status), Voted: m.Vote != nil}
+			if a.Status == StatusClosed && m.Vote != nil { // published once the case is closed (A7, CI-A-023 (2))
+				vote := oapi.ArbMemberVote(*m.Vote)
+				am.Vote = &vote
+				if m.Reason != nil {
+					r := *m.Reason
+					am.Reason = &r
+				}
+			}
+			out.Members = append(out.Members, am)
 			if v.role == oapi.ArbitrationViewMyRoleArbitrator && m.ArbitratorID == v.id && m.Status == MemberActive &&
 				m.Vote == nil && a.Status == StatusDeciding && a.Kind == KindBounty {
 				out.AllowedActions = append(out.AllowedActions, oapi.ArbitrationViewAllowedActionsVote)

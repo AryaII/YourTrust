@@ -1226,8 +1226,8 @@
         "go": "TestFR_AR_2",
         "ts": "describe('FR-AR-2'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {"commit": "18af9e3", "tests": ["TestFR_AR_2_Assign_Integration", "TestFR_AR_2_CloseArbitrationOutcomes", "TestFR_AR_2_ConcurrentAssign_Integration", "TestFR_AR_2_ConcurrentVotes_Integration", "TestFR_AR_2_DrawShape", "TestFR_AR_2_DrawWeights", "TestFR_AR_2_Eligibility_Integration", "TestFR_AR_2_LoadConfig", "TestFR_AR_2_ParseVote", "TestFR_AR_2_SetHelpers", "TestFR_AR_2_TooFewArbitrators_Integration", "TestFR_AR_2_TwoVotesClose_Integration", "TestFR_AR_2_VoteFitsKind", "TestFR_AR_2_VoteIllegalStates_Integration", "TestFR_AR_2_VotePosterWins_Integration", "TestFR_AR_2_VoteReplay_Integration", "TestFR_AR_2_VoteValidation_Integration", "TestFR_AR_2_WeightedByOpenWork_Integration", "TestFR_AR_2_WhoMayVote_Integration"], "output": "go test -tags integration -race -count=2 -v -run 'TestFR_AR_2' ./cmd/api/ ./internal/arbitration/ ./internal/bounty/ -> 19 PASS x2 (38), 0 FAIL; ok cmd/api 51.4s, ok internal/arbitration 1.2s, ok internal/bounty 1.0s. Flipped per CI-A-023 (5) once a taker vote closes a case through B14 (FR-AR-5, commit 5bdb82e, TestFR_AR_5_E9_VoteTakerWins_Integration). Signed reasons (CI-A-023 (2)): vote and reason null for all five readers before the case closes, each member's vote and reason by nickname for every reader after it, a stranger 403 (mutation: publishing before close fails 10 assertions); arbitrator_ids in arbitration.status_changed checked exactly. make test-fr FR=FR-AR-2: go TestFR_AR_2 passed=19 ok; ts describe('FR-AR-2') is C's (a4), not part of this flip.", "journal": "docs/journal/entries/20261227-1200-a-ledger-arbitration-draw-vote.md"}
     },
     {
       "id": "FR-AR-3",
@@ -1290,8 +1290,8 @@
         "python": "test_fr_ar_5",
         "ts": "describe('FR-AR-5'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {"commit": "5bdb82e", "tests": ["TestFR_AR_5_E9_WorkedExamples", "TestFR_AR_5_SharesSumToTheHold", "TestFR_AR_5_SharesRefuseBadInput", "TestFR_AR_5_CompensatePostingShape", "TestFR_AR_5_PostingReplay_PCompensate", "TestFR_AR_5_B14Postings", "TestFR_AR_5_B14RefusesBadInput", "TestFR_AR_5_E9_VoteTakerWins_Integration", "TestFR_AR_5_E9_SmallestReward_Integration", "TestFR_AR_5_ReplayedClosePostsOnce_Integration", "TestFR_AR_5_ConcurrentTakerVotes_Integration", "TestFR_AR_5_OutcomesKeepInvariants_Integration", "TestFR_AR_5_CloseRefusesWithoutInput"], "output": "go test -tags integration -race -count=2 -v -run 'TestFR_AR_5' ./internal/ledger/ ./internal/bounty/ ./cmd/api/ -> 12 PASS x2 (24), 0 FAIL; ok internal/ledger 7.2s, ok internal/bounty 1.1s, ok cmd/api 10.5s (E9 worked examples 200 -> 20 + 3x6 + 2 and 150 -> 15 + 3x4 + 3; property test over 200 000 random rewards, holds and percentages: parts never negative and sum to the hold exactly; reward 10 -> 1 + 0 + 1 with no 0-point leg; 12 concurrent taker votes on a 2-connection pool: 2 x 200, 10 x 409, one P-SETTLE, one P-COMPENSATE, each arbitrator paid once; replayed closing vote and B14 applied twice post nothing; global ledger invariants after each outcome); make test-fr FR=FR-AR-5: go TestFR_AR_5 passed=12 ok; python test_fr_ar_5 matched no test (no AI part by design, CI-A-020: named in the PR); ts describe('FR-AR-5') is C's (a4), not part of this flip. Reconcile modelling of B14: CI-A-024 (open). After the clean-context review (no bug; 1 risk, 4 nits): TestFR_AR_5_CloseRefusesWithoutInput added (commit 3f7b4c3); then go test -tags integration -p 1 over internal/ledger, internal/bounty, internal/arbitration, cmd/worker, cmd/api: all ok.", "journal": "docs/journal/entries/20261227-1500-a-ledger-compensation-split.md"}
     },
     {
       "id": "FR-AR-6",

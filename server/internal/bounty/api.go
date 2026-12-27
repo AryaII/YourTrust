@@ -196,7 +196,8 @@ type UserSum struct {
 
 // UserSums returns the UserSum of every user in userIDs that has a bounty (as poster or taker), and the ids of
 // completed bounties these sums cannot judge yet: they went through arbitration (B14, B16), so P-COMPENSATE or
-// P-MEDIATE (M7) moved part of their money. FR-AR-3 and FR-AR-5 must add those amounts here; until then such a
+// P-MEDIATE (M7) moved part of their money. The split of P-COMPENSATE is recorded only in the ledger (CI-A-024) and
+// FR-AR-3 adds the P-MEDIATE amounts; until then such a
 // bounty also shows as per-user balance diffs. userIDs nil = every user. Read-only, on the caller's transaction (the same snapshot as the
 // ledger's reads; it never takes a second pool connection, AGENTS.md §8).
 func UserSums(ctx context.Context, tx pgx.Tx, userIDs []string) (sums map[string]UserSum, unjudged []string, err error) {
@@ -231,7 +232,7 @@ type ArbitrationParties struct {
 }
 
 // ArbitrationSide is the part of the bounty state machine that module arbitration drives: B13 (request, FR-AR-1) and
-// B15 (outcome poster, FR-AR-2) today, B14 and B16 with FR-AR-5 and FR-AR-3. cmd/api builds it with NewArbitrationSide and adapts it
+// B14 and B15 (outcome taker, FR-AR-5; poster, FR-AR-2) today, B16 with FR-AR-3. cmd/api builds it with NewArbitrationSide and adapts it
 // to arbitration's own interface, so module arbitration never imports this package (the CI-040 pattern).
 type ArbitrationSide struct{ svc *Service }
 
@@ -274,26 +275,59 @@ const (
 	ArbitrationOutcomeMediated = "mediated" // B16, FR-AR-3
 )
 
-// ErrOutcomeNotBuilt: CloseArbitration was asked for an outcome whose bounty transition is not built yet (taker:
-// FR-AR-5; mediated: FR-AR-3). Nothing is written.
+// ErrOutcomeNotBuilt: CloseArbitration was asked for an outcome whose bounty transition is not built yet (mediated:
+// FR-AR-3), or for an unknown one. Nothing is written.
 var ErrOutcomeNotBuilt = errors.New("arbitration outcome not built yet")
 
+// ArbitrationClose is the outcome of a closed kind=bounty case, as CloseArbitration applies it.
+type ArbitrationClose struct {
+	Outcome      string        // ArbitrationOutcomeTaker | ArbitrationOutcomePoster (| ArbitrationOutcomeMediated, FR-AR-3)
+	Compensation *Compensation // outcome taker only: who shares the hold and the percentages in force; nil otherwise
+}
+
 // CloseArbitration is the bounty side of a closed arbitration, on the caller's transaction tx (the one that closes the
-// case): lock the bounty row (404 when unknown), then outcome poster → B15: arbitrating → refunded, P-REFUND of the
-// reward and P-RELEASE of the whole hold back to the poster, no compensation, reason arbitrated, actor system, with
-// its bounty_events row and bounty.status_changed. From any other state → 409 ILLEGAL_STATE_TRANSITION, nothing
-// written. Outcomes taker and mediated answer ErrOutcomeNotBuilt until FR-AR-5 and FR-AR-3. The postings use the
-// deterministic keys of docs/state-machines.md §0 rule 4. It takes no second pool connection (AGENTS.md §8).
-func (a ArbitrationSide) CloseArbitration(ctx context.Context, tx pgx.Tx, bountyID, outcome string, now time.Time) error {
-	if outcome != ArbitrationOutcomePoster {
-		return fmt.Errorf("bounty %s: outcome %q: %w", bountyID, outcome, ErrOutcomeNotBuilt)
+// case): lock the bounty row (404 when unknown), then
+//
+//   - outcome poster → B15: arbitrating → refunded, P-REFUND of the reward and P-RELEASE of the whole hold back to the
+//     poster, no compensation; it returns 0;
+//   - outcome taker → B14: arbitrating → completed, P-SETTLE of the reward to the taker and P-COMPENSATE of the whole
+//     hold (taker, the three arbitrators of c.Compensation, the platform; conventions §3), hold_state consumed; it
+//     returns the hold, the compensation paid (arbitrations.compensation). A missing or wrong c.Compensation is an
+//     error and nothing is written;
+//
+// both with reason arbitrated, actor system, a bounty_events row and bounty.status_changed. From any other state →
+// 409 ILLEGAL_STATE_TRANSITION, nothing written. Outcome mediated answers ErrOutcomeNotBuilt until FR-AR-3. The
+// postings use the deterministic keys of docs/state-machines.md §0 rule 4, so a replay posts nothing twice. It takes
+// no second pool connection (AGENTS.md §8).
+func (a ArbitrationSide) CloseArbitration(ctx context.Context, tx pgx.Tx, bountyID string, c ArbitrationClose, now time.Time) (int64, error) {
+	var trig Trigger
+	switch c.Outcome {
+	case ArbitrationOutcomePoster:
+		trig = TrigArbitratedPoster
+	case ArbitrationOutcomeTaker:
+		trig = TrigArbitratedTaker
+		if c.Compensation == nil {
+			return 0, fmt.Errorf("bounty %s: outcome taker without compensation input", bountyID)
+		}
+	default:
+		return 0, fmt.Errorf("bounty %s: outcome %q: %w", bountyID, c.Outcome, ErrOutcomeNotBuilt)
 	}
 	b, err := lockForTransition(ctx, tx, bountyID)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	_, err = a.svc.Apply(ctx, tx, b, TrigArbitratedPoster, nil, now)
-	return err
+	var eff Effects
+	if trig == TrigArbitratedTaker {
+		eff.Compensation = c.Compensation
+	}
+	nb, err := a.svc.ApplyWith(ctx, tx, b, trig, nil, now, eff)
+	if err != nil {
+		return 0, err
+	}
+	if nb.HoldState == HoldConsumed {
+		return nb.CompensationHold, nil
+	}
+	return 0, nil
 }
 
 // ArbitrationPartiesOf returns the poster, the taker and the hold of bountyID, for getArbitration (my_role). Errors:

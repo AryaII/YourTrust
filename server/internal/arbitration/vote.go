@@ -1,9 +1,9 @@
 package arbitration
 
 // vote.go: FR-AR-2, A7. voteArbitration: an active arbitrator of a deciding case casts one signed vote; 2 of 3
-// identical votes close the case. Outcome poster closes here with B15 in the same transaction; outcome taker (B14,
-// P-COMPENSATE) is FR-AR-5. docs/state-machines.md §2 A7, §1 B15; api/openapi.yaml voteArbitration, ArbVoteRequest;
-// events arbitration.closed.
+// identical votes close the case in the same transaction: outcome poster with B15, outcome taker with B14 and
+// P-COMPENSATE (FR-AR-5; close.go). docs/state-machines.md §2 A7, §1 B14, B15; api/openapi.yaml voteArbitration,
+// ArbVoteRequest; events arbitration.closed.
 
 import (
 	"context"
@@ -22,7 +22,6 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/jsonx"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
-	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
 )
 
 // Votes (arbitration_members.vote, ArbVoteRequest.vote) and outcomes (arbitrations.outcome).
@@ -63,9 +62,6 @@ var (
 	errVersionConflict = yterr.New(http.StatusConflict, oapi.VERSIONCONFLICT, "数据已被更新，请刷新后重试")
 	errAlreadyVoted    = yterr.New(http.StatusConflict, oapi.ILLEGALSTATETRANSITION, "你已经投过票，投票不能修改")
 	errNotDeciding     = yterr.New(http.StatusConflict, oapi.ILLEGALSTATETRANSITION, "案件当前不在裁决阶段，不能投票")
-	// errTakerOutcomeNotYet: any taker vote, until FR-AR-5 builds outcome taker (B14, P-COMPENSATE). Nothing is
-	// written; FR-AR-5 removes this refusal (docs/contract-issues.md CI-A-023 (5)).
-	errTakerOutcomeNotYet = yterr.New(http.StatusConflict, oapi.ILLEGALSTATETRANSITION, "「支持接单人」的裁决结算尚未开放，请稍后再投")
 	// errReviewNotYet: kind review (R3v) is built with FR-RV-8; no such case exists before it.
 	errReviewNotYet = yterr.New(http.StatusConflict, oapi.ILLEGALSTATETRANSITION, "评审异议仲裁尚未开放")
 )
@@ -138,14 +134,15 @@ func voteFitsKind(kind, vote string) bool {
 //  3. a vote of the wrong kind → 422 VALIDATION_FAILED (ArbVoteRequest);
 //  4. the case must be deciding, else 409 ILLEGAL_STATE_TRANSITION; a seat that has voted → 409 (one vote per seat,
 //     never edited; the same Idempotency-Key replays the first answer instead);
-//  5. store the vote and its signed reason. When it makes 2 identical votes the case closes (closed_by vote):
-//     outcome poster → the case is closed and B15 runs through Bounties.CloseArbitration (P-REFUND + P-RELEASE, no
-//     compensation) and arbitration.closed is written, all in tx. Every taker vote is refused with 409 before step
-//     5 and writes nothing until FR-AR-5 builds B14: refusing only the closing one would reveal another vote.
+//  5. store the vote and its signed reason. When it makes 2 identical votes the case closes (closed_by vote) through
+//     closeBounty, all in tx: outcome poster → B15 (P-REFUND + P-RELEASE, no compensation); outcome taker → B14
+//     (P-SETTLE + P-COMPENSATE of the whole hold with the percentages in pay, read before tx opened; the three active
+//     arbitrators share it); then arbitration.closed.
 //
-// Votes stay hidden: the answer, like getArbitration, shows each member's voted flag and never a vote or a reason
-// (ArbMember; how they are published is CI-A-023 (2)). Lock order: the case row, then the bounty row.
-func (s *Service) Vote(ctx context.Context, tx pgx.Tx, callerID, id string, req VoteRequest, now time.Time) (oapi.ArbitrationView, error) {
+// Votes stay hidden until the case is closed: before that the answer, like getArbitration, shows each member's voted
+// flag with a null vote and reason, the caller's own included; once closed, every vote and signed reason (CI-A-023
+// (2)). Lock order: the case row, then the bounty row, then the ledger accounts.
+func (s *Service) Vote(ctx context.Context, tx pgx.Tx, callerID, id string, req VoteRequest, pay CompensationConfig, now time.Time) (oapi.ArbitrationView, error) {
 	if !ids.ValidULID(id) {
 		return oapi.ArbitrationView{}, yterr.ErrNotFound
 	}
@@ -183,11 +180,6 @@ func (s *Service) Vote(ctx context.Context, tx pgx.Tx, callerID, id string, req 
 		return oapi.ArbitrationView{}, errReviewNotYet
 	}
 
-	// Every taker vote is refused until FR-AR-5, whatever the others voted: refusing only the closing one would tell
-	// the caller that another arbitrator voted taker before their own vote is cast (A7; clean-context review 1).
-	if req.Vote == VoteTaker {
-		return oapi.ArbitrationView{}, errTakerOutcomeNotYet
-	}
 	same := 1 // this vote
 	for i, m := range members {
 		if i != seat && m.Status == MemberActive && m.Vote != nil && *m.Vote == req.Vote {
@@ -208,28 +200,10 @@ func (s *Service) Vote(ctx context.Context, tx pgx.Tx, callerID, id string, req 
 	members[seat].Vote = &req.Vote
 	members[seat].Reason = &req.Reason
 
-	if closes { // outcome poster (taker votes are refused above)
-		na, err := q.CloseArbitration(ctx, arbitrationdb.CloseArbitrationParams{
-			ID: a.ID, FromStatus: StatusDeciding, Version: a.Version, Outcome: OutcomePoster, ClosedBy: ClosedByVote, Now: now,
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return oapi.ArbitrationView{}, errVersionConflict
-		}
+	if closes { // kind bounty: the vote taker|poster is the outcome
+		na, err := s.closeBounty(ctx, tx, a, members, req.Vote, ClosedByVote, pay, now)
 		if err != nil {
-			return oapi.ArbitrationView{}, fmt.Errorf("close arbitration: %w", err)
-		}
-		if err := s.Bounties.CloseArbitration(ctx, tx, *a.BountyID, OutcomePoster, now); err != nil {
-			return oapi.ArbitrationView{}, fmt.Errorf("arbitration %s: bounty B15: %w", a.ID, err)
-		}
-		if _, err := s.Out.Write(ctx, tx, outbox.Event{
-			Topic: outbox.TopicBounty, EventType: EventClosed, AggregateType: aggregateBounty, AggregateID: *a.BountyID,
-			PartitionKey: *a.BountyID,
-			Payload: closedPayload{
-				ArbitrationID: na.ID, BountyID: *na.BountyID, Outcome: OutcomePoster, Rounds: na.Round, Ratio: nil,
-				ClosedBy: ClosedByVote, Compensation: na.Compensation,
-			},
-		}); err != nil {
-			return oapi.ArbitrationView{}, fmt.Errorf("outbox %s: %w", EventClosed, err)
+			return oapi.ArbitrationView{}, err
 		}
 		a = na
 	}

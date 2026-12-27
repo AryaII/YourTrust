@@ -98,27 +98,30 @@ func (q *Queries) CastArbitrationVote(ctx context.Context, arg CastArbitrationVo
 
 const closeArbitration = `-- name: CloseArbitration :one
 UPDATE arbitrations
-SET status = 'closed', outcome = $1::text, closed_by = $2::text, due_at = NULL, version = version + 1,
-    updated_at = $3
-WHERE id = $4 AND status = $5::text AND version = $6
+SET status = 'closed', outcome = $1::text, closed_by = $2::text, compensation = $3::bigint,
+    due_at = NULL, version = version + 1, updated_at = $4
+WHERE id = $5 AND status = $6::text AND version = $7
 RETURNING id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, ruling, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at
 `
 
 type CloseArbitrationParams struct {
-	Outcome    string
-	ClosedBy   string
-	Now        time.Time
-	ID         string
-	FromStatus string
-	Version    int32
+	Outcome      string
+	ClosedBy     string
+	Compensation int64
+	Now          time.Time
+	ID           string
+	FromStatus   string
+	Version      int32
 }
 
-// A7 (closed_by vote) and, later, A3d and A4: the case closes with its outcome; due_at is cleared. State and version
-// in WHERE.
+// A7 (closed_by vote) and, later, A3d and A4: the case closes with its outcome; due_at is cleared. compensation is
+// what P-COMPENSATE paid (the hold for outcome taker, else 0; ck_arbitrations_comp keeps it within the hold). State
+// and version in WHERE.
 func (q *Queries) CloseArbitration(ctx context.Context, arg CloseArbitrationParams) (Arbitration, error) {
 	row := q.db.QueryRow(ctx, closeArbitration,
 		arg.Outcome,
 		arg.ClosedBy,
+		arg.Compensation,
 		arg.Now,
 		arg.ID,
 		arg.FromStatus,

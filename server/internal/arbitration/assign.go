@@ -39,9 +39,12 @@ const EventStatusChanged = "arbitration.status_changed"
 type statusChangedPayload struct {
 	ArbitrationID string `json:"arbitration_id"`
 	BountyID      string `json:"bounty_id"`
-	FromStatus    string `json:"from_status"`
-	ToStatus      string `json:"to_status"`
-	Round         int16  `json:"round"`
+	// ArbitratorIDs: the three assigned arbitrators, only when ToStatus is awaiting_statements (A2; CI-A-023 (3)), so
+	// the notification consumer knows whom to tell without reading this module's tables. Absent otherwise.
+	ArbitratorIDs []string `json:"arbitrator_ids,omitempty"`
+	FromStatus    string   `json:"from_status"`
+	ToStatus      string   `json:"to_status"`
+	Round         int16    `json:"round"`
 }
 
 // Config is the arbitration configuration, read from config_params before any transaction opens (AGENTS.md §8).
@@ -105,8 +108,9 @@ type AssignResult struct {
 // Fewer than 3 eligible is not an error: nothing is written and the result says SkipFewArbitrators (the caller
 // alerts). The parameters are read before the transaction opens and every read in it runs on it (AGENTS.md §8).
 //
-// Related accounts are not excluded: there is no data for them yet (as for reviewers, CI-B-017 (1)). Which other
-// users have a conflict of interest in a bounty case is docs/contract-issues.md CI-A-023 (1).
+// Related accounts are not excluded: there is no data for them yet (as for reviewers, CI-B-017 (1)). The parties and
+// the earlier members are the whole conflict of interest of a bounty case; the claim's creator is not excluded
+// (docs/contract-issues.md CI-A-023 (1), decided 2026-12-27).
 func (s *Service) Assign(ctx context.Context, pool db.Beginner, id string) (AssignResult, error) {
 	cfg, err := s.LoadConfig(ctx)
 	if err != nil {
@@ -183,7 +187,8 @@ func (s *Service) Assign(ctx context.Context, pool db.Beginner, id string) (Assi
 			Topic: outbox.TopicBounty, EventType: EventStatusChanged, AggregateType: aggregateBounty,
 			AggregateID: *na.BountyID, PartitionKey: *na.BountyID,
 			Payload: statusChangedPayload{
-				ArbitrationID: na.ID, BountyID: *na.BountyID, FromStatus: StatusAccepted, ToStatus: na.Status, Round: na.Round,
+				ArbitrationID: na.ID, BountyID: *na.BountyID, ArbitratorIDs: picked,
+				FromStatus: StatusAccepted, ToStatus: na.Status, Round: na.Round,
 			},
 		}); err != nil {
 			return fmt.Errorf("outbox %s: %w", EventStatusChanged, err)

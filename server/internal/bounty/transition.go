@@ -104,7 +104,7 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Tri
 		return bountydb.Bounty{}, yterr.ErrIllegalState
 	}
 
-	postings, holdState, err := rulePostings(b, rule)
+	postings, holdState, err := rulePostingsWith(b, rule, eff.Compensation)
 	if err != nil {
 		return bountydb.Bounty{}, err
 	}
@@ -204,6 +204,12 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Tri
 // rulePostings builds the ledger postings of rule for bounty b (docs/state-machines.md §7) and the hold_state after
 // the transition. The publish fee is never part of any of them (FR-BT-2): P-REFUND returns the reward only.
 func rulePostings(b bountydb.Bounty, rule Rule) ([]ledger.Posting, string, error) {
+	return rulePostingsWith(b, rule, nil)
+}
+
+// rulePostingsWith is rulePostings with the input of P-COMPENSATE (B14); a rule with P-COMPENSATE and comp nil is a
+// programming error and builds nothing.
+func rulePostingsWith(b bountydb.Bounty, rule Rule, comp *Compensation) ([]ledger.Posting, string, error) {
 	hold := b.HoldState
 	var out []ledger.Posting
 	for _, p := range rule.Postings {
@@ -225,9 +231,50 @@ func rulePostings(b bountydb.Bounty, rule Rule) ([]ledger.Posting, string, error
 			}
 			out = append(out, rp)
 			hold = HoldReleased
-		default: // P-MEDIATE, P-COMPENSATE ship with arbitration (M7)
+		case PCompensate:
+			cp, err := compensatePosting(b, rule, comp)
+			if err != nil {
+				return nil, "", err
+			}
+			out = append(out, cp)
+			hold = HoldConsumed
+		default: // P-MEDIATE ships with FR-AR-3
 			return nil, "", fmt.Errorf("transition %s %s: posting %s not implemented before M7", rule.ID, b.ID, p)
 		}
 	}
 	return out, hold, nil
+}
+
+// compensatePosting is P-COMPENSATE for B14: the whole hold of a mode=human bounty, split per conventions §3 between
+// the taker, the three arbitrators and the platform. Anything that would pay the wrong people or leave part of the
+// hold behind is an error and nothing is built: no hold held, no taker, no input, an arbitrator missing, twice, or a
+// party.
+func compensatePosting(b bountydb.Bounty, rule Rule, comp *Compensation) (ledger.Posting, error) {
+	fail := func(format string, a ...any) (ledger.Posting, error) {
+		return ledger.Posting{}, fmt.Errorf("transition %s %s: compensate: "+format, append([]any{rule.ID, b.ID}, a...)...)
+	}
+	if b.HoldState != HoldHeld || b.CompensationHold <= 0 {
+		return fail("hold_state %s with hold %d", b.HoldState, b.CompensationHold)
+	}
+	if b.TakerID == nil {
+		return fail("no taker")
+	}
+	if comp == nil {
+		return fail("no compensation input")
+	}
+	seen := map[string]bool{b.PosterID: true, *b.TakerID: true}
+	for _, a := range comp.Arbitrators {
+		if !ids.ValidULID(a) || seen[a] {
+			return fail("arbitrator %q is missing, repeated or a party", a)
+		}
+		seen[a] = true
+	}
+	split, err := ledger.CompensationShares(b.Reward, b.CompensationHold, comp.PctTaker, comp.PctArbitrators)
+	if err != nil {
+		return fail("%w", err)
+	}
+	if split.Total() != b.CompensationHold { // CompensationShares guarantees it; the hold must be consumed exactly
+		return fail("split %+v does not sum to the hold %d", split, b.CompensationHold)
+	}
+	return ledger.CompensatePosting(b.ID, b.PosterID, *b.TakerID, comp.Arbitrators, split), nil
 }

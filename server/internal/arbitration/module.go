@@ -76,12 +76,18 @@ func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 }
 
 // voteArbitration: POST /arbitrations/{arbitration_id}/vote (x-idempotent), A7 by an arbitrator, 200 ArbitrationView.
-// The body is validated inside the idempotency run, so a replay returns the stored answer. No config_params are read.
+// The body is validated inside the idempotency run, so a replay returns the stored answer. The compensation
+// percentages (a closing taker vote pays P-COMPENSATE) are read before the transaction opens (AGENTS.md §8).
 func (h *handlers) voteArbitration(c *gin.Context) {
 	body, err := idempotency.ReadBody(c, maxBody)
 	if err != nil {
 		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON"}))
 		return
+	}
+	// A read error is carried, not answered: only a closing taker vote needs the percentages (closeBounty fails then).
+	pay, err := h.svc.LoadCompensation(c.Request.Context())
+	if err != nil {
+		pay = CompensationConfig{err: err}
 	}
 	p, _ := auth.FromContext(c.Request.Context())
 	id := c.Param("arbitration_id")
@@ -90,7 +96,7 @@ func (h *handlers) voteArbitration(c *gin.Context) {
 		if err != nil {
 			return 0, nil, err
 		}
-		v, err := h.svc.Vote(ctx, tx, p.UserID, id, req, h.svc.now())
+		v, err := h.svc.Vote(ctx, tx, p.UserID, id, req, pay, h.svc.now())
 		if err != nil {
 			return 0, nil, err
 		}
