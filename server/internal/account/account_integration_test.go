@@ -54,8 +54,10 @@ type harness struct {
 }
 
 type opts struct {
-	maxConns    int32 // 0: sharedServerConns
-	brokenRedis bool  // a client that cannot connect: Redis outage
+	maxConns    int32        // 0: sharedServerConns
+	brokenRedis bool         // a client that cannot connect: Redis outage
+	reviews     ReviewCounts // switchArbitrator's completed reviews; nil: NoReviewCounts
+	authors     AuthorCounts // getUserProfile's counts; nil: NoAuthorCounts
 }
 
 // sharedServerConns caps the harness pool: the dev PostgreSQL is shared by every namespace and agent (97 slots) and
@@ -92,6 +94,8 @@ func newHarness(t *testing.T, o opts) *harness {
 		Pool: pool, Redis: rdb, NS: n, Clock: clk, Verifier: v, Gates: auth.Gates{User: v, Accounts: poolStatus{pool}}, Log: log,
 		JWTSecret: testSecret,
 		Hasher:    NewHasher(TestHashParams, 4),
+		Reviews:   o.reviews,
+		Authors:   o.authors,
 	})})
 	return &harness{t: t, pool: pool, rdb: rdb, ns: n, clk: clk, verifier: v, logs: logs, e: e}
 }
@@ -110,7 +114,9 @@ func (h *harness) doFrom(method, path, bearer string, body any, remote string) *
 		rd = bytes.NewReader([]byte(b))
 	default:
 		raw, err := json.Marshal(b)
-		require.NoError(h.t, err)
+		if err != nil { // t.Errorf, not require: concurrent tests call doFrom from their goroutines
+			h.t.Errorf("marshal body: %v", err)
+		}
 		rd = bytes.NewReader(raw)
 	}
 	r := httptest.NewRequest(method, path, rd)

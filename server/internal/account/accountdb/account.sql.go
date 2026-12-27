@@ -10,6 +10,25 @@ import (
 	"time"
 )
 
+const bestReputation = `-- name: BestReputation :one
+SELECT domain::text AS domain, score FROM user_domain_reputation WHERE user_id = $1
+ORDER BY score DESC, domain LIMIT 1
+`
+
+type BestReputationRow struct {
+	Domain string
+	Score  int32
+}
+
+// The caller's highest domain score (ties: the first domain by name), for the eligibility of a switch; no row when the
+// user has no reputation row yet (score 0 everywhere).
+func (q *Queries) BestReputation(ctx context.Context, userID string) (BestReputationRow, error) {
+	row := q.db.QueryRow(ctx, bestReputation, userID)
+	var i BestReputationRow
+	err := row.Scan(&i.Domain, &i.Score)
+	return i, err
+}
+
 const createUser = `-- name: CreateUser :one
 INSERT INTO users (id, nickname, email, phone, password_hash, kind)
 VALUES ($1, $2, $3, $4, $5, 'human')
@@ -200,4 +219,46 @@ func (q *Queries) ListReputation(ctx context.Context, userID string) ([]ListRepu
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockUserRoles = `-- name: LockUserRoles :one
+SELECT kind, is_reviewer, is_arbitrator FROM users WHERE id = $1 FOR UPDATE
+`
+
+type LockUserRolesRow struct {
+	Kind         string
+	IsReviewer   bool
+	IsArbitrator bool
+}
+
+// switchReviewer and switchArbitrator (FR-AC-6): the row is locked so two switches of one user apply one after the
+// other and the eligibility read below sees the switches they decide on.
+func (q *Queries) LockUserRoles(ctx context.Context, id string) (LockUserRolesRow, error) {
+	row := q.db.QueryRow(ctx, lockUserRoles, id)
+	var i LockUserRolesRow
+	err := row.Scan(&i.Kind, &i.IsReviewer, &i.IsArbitrator)
+	return i, err
+}
+
+const setUserRoles = `-- name: SetUserRoles :exec
+UPDATE users SET is_reviewer = $1, is_arbitrator = $2, version = version + 1, updated_at = $3
+WHERE id = $4
+`
+
+type SetUserRolesParams struct {
+	IsReviewer   bool
+	IsArbitrator bool
+	Now          time.Time
+	ID           string
+}
+
+// ck_users_arbitrator_is_reviewer and ck_users_ai_roles stay the last guard.
+func (q *Queries) SetUserRoles(ctx context.Context, arg SetUserRolesParams) error {
+	_, err := q.db.Exec(ctx, setUserRoles,
+		arg.IsReviewer,
+		arg.IsArbitrator,
+		arg.Now,
+		arg.ID,
+	)
+	return err
 }

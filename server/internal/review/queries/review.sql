@@ -154,3 +154,9 @@ ORDER BY v.id;
 -- name: SettlementProcessed :one
 -- Whether the reputation-settler handled this event before (the batched recompute checks first, FR-RV-5).
 SELECT EXISTS (SELECT 1 FROM processed_events WHERE consumer_group = @consumer_group AND event_id = @event_id);
+
+-- name: CompletedReviews :one
+-- A user's completed reviews (FR-AC-6, the arbitrator switch; the same count as A2's eligibility, CI-A-023 (6)): votes
+-- cast on review panels that have closed. A vote on an open panel is not a completed review yet.
+SELECT count(*) FROM review_votes v JOIN review_panels p ON p.id = v.panel_id
+WHERE v.reviewer_id = @reviewer_id AND v.status = 'voted' AND p.status = 'closed';

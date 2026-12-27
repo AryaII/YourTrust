@@ -26,9 +26,11 @@ type Deps struct {
 	Verifier  auth.Verifier // checks access tokens on logout and getMe
 	Gates     auth.Gates    // getSettings: Required; updateSettings: Active (banned → 403 ACCOUNT_BANNED)
 	Log       *slog.Logger
-	JWTSecret []byte      // YT_JWT_SECRET, the same key auth.JWT verifies with
-	Hasher    *Hasher     // nil: DefaultHashParams with GOMAXPROCS parallel hashes; tests pass TestHashParams
-	IPLimit   RateLimiter // register and login: auth.ip_per_minute per client address, each (NFR-SEC); nil: no limit (module tests)
+	JWTSecret []byte       // YT_JWT_SECRET, the same key auth.JWT verifies with
+	Hasher    *Hasher      // nil: DefaultHashParams with GOMAXPROCS parallel hashes; tests pass TestHashParams
+	IPLimit   RateLimiter  // register and login: auth.ip_per_minute per client address, each (NFR-SEC); nil: no limit (module tests)
+	Reviews   ReviewCounts // switchArbitrator: completed reviews (module review through cmd/api); nil: NoReviewCounts
+	Authors   AuthorCounts // getUserProfile: claims_count, evidences_count (module claim through cmd/api); nil: NoAuthorCounts
 }
 
 // NewService builds the account service from deps.
@@ -42,7 +44,22 @@ func NewService(d Deps) *Service {
 		Revoked: &Revocations{Redis: d.Redis, NS: d.NS},
 		Guard:   &LoginGuard{Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log, Key: guardKey(d.JWTSecret)},
 		Params:  params.New(d.Pool, d.Clock), Clock: d.Clock, Log: d.Log,
+		Reviews: reviewCounts(d.Reviews), Authors: authorCounts(d.Authors),
 	}
+}
+
+func authorCounts(a AuthorCounts) AuthorCounts {
+	if a == nil {
+		return NoAuthorCounts{}
+	}
+	return a
+}
+
+func reviewCounts(r ReviewCounts) ReviewCounts {
+	if r == nil {
+		return NoReviewCounts{}
+	}
+	return r
 }
 
 // guardKey derives the login-guard HMAC key from the JWT secret (one secret to manage; a derived key, so the JWT

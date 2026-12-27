@@ -105,6 +105,20 @@ Then duplicates are removed (the first keeps its
   of one folded seed claim, inserted as fixtures without event or outbox rows; prints their logins. Repeatable: same users, new passwords, only what is
   missing is added.
 
+- **Role switches** (`roles.go`, FR-AC-6, CI-B-024): `switchReviewer` and `switchArbitrator` (`POST
+  /api/v1/settings/reviewer|arbitrator`, `Gates.Active()`, body `{"enabled": bool}`) → 200 `Settings`. On: reviewer
+  needs `review.min_reputation` (60) in at least one domain; arbitrator needs the reviewer switch, `arbitration.min_reputation`
+  (80) in at least one domain and `arbitration.min_reviews` (5) completed reviews (votes on closed panels; module
+  review's `CompletedReviews` through `cmd/api`'s `accountReviews`, on the switch's transaction). Otherwise 403
+  `FORBIDDEN`, a message naming every gap and `details.gaps`; nothing is written. AI accounts → 403. Off is always
+  allowed; reviewer off also turns arbitrator off. Parameters are read before the transaction; the user row is locked
+  `FOR UPDATE`; an unchanged pair writes nothing. Panels already assigned are not touched.
+- **Public profile** (`profile.go`, FR-AC-7 server half, CI-B-025): `getUserProfile` (`GET /api/v1/users/{user_id}`,
+  `Gates.Optional()`: guests read it, a bad token is 401) → 200 `PublicProfile`: nickname, all 9 domain scores,
+  `claims_count` and `evidences_count` of what a visitor can open (module claim's `AuthorCounts` through `cmd/api`'s
+  `accountAuthors`, on the pool), the distinct approved certification types. Unknown or malformed id → 404. A banned
+  user's profile is shown without the ban. No contact data, roles, status or points.
+
 ## Not here yet
 
 - Certification (P2) must not call `ApplyReputation`.
@@ -121,6 +135,16 @@ production).
 
 `make test-fr FR=FR-PL-4` — settings: `settings_test.go` (normalisation, partial-update parsing) and
 `settings_integration_test.go` (defaults, partial update, invalid body, auth and ban, concurrency on a pool of 2).
+
+`make test-fr FR=FR-AC-6` — `roles_test.go` (body parsing, the gap message) and `roles_integration_test.go` (the
+reviewer threshold with the highest domain, no reputation, the arbitrator's three gaps at once, off and cascade, AI
+refused, guest/banned/bad body, 12 concurrent switches on a pool of 2 never leaving arbitrator without reviewer);
+`cmd/api/account_reviews_integration_test.go` (the real review count: a recused task does not count).
+
+`go test -tags integration -run TestFR_AC_7 ./internal/account/ ./cmd/api/` — `profile_integration_test.go` (the
+fields, a pending certification hidden, no contact data, 404, bad token 401, a banned user) and
+`cmd/api/account_authors_integration_test.go` (the real counts: folded claims, folded evidence and evidence on a
+folded claim are not counted).
 
 `make test-fr FR=FR-AC-1` — unit (`account_test.go`) and integration (`account_integration_test.go`, `-tags integration`,
 needs `YT_TEST_PG_DSN` and `YT_TEST_REDIS_ADDR`; skips without them).

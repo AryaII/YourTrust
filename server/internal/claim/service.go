@@ -62,6 +62,7 @@ type Service struct {
 	Uploads   Uploader         // presignUpload; nil = no object store (503)
 	Tips      Tips             // listEvidences: Evidence.tips_total (CI-A-016 (3)); nil = every total 0
 	Reviews   ReviewEntry      // createEvidence: C1 after the commit (FR-RV-1); NoReviews when not wired
+	Bounties  BountyChecker    // addFavourite of a bounty (FR-CL-7); NoBounties when not wired
 	Redis     *goredis.Client  // the hot-list ZSET and the claim-page cache; nil = read PostgreSQL (E35)
 	NS        ns.NS
 

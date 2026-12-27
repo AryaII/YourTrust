@@ -1,0 +1,111 @@
+//go:build integration
+
+package account
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"path/filepath"
+	"testing"
+
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/stretchr/testify/require"
+
+	"github.com/AryaII/yourtrust/server/internal/platform/ids"
+	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
+)
+
+type fixedAuthors struct{ claims, evidences int64 }
+
+func (f fixedAuthors) AuthorCounts(context.Context, string) (int64, int64, error) {
+	return f.claims, f.evidences, nil
+}
+
+func checkProfileSchema(t *testing.T, body []byte) {
+	t.Helper()
+	path, err := filepath.Abs(filepath.Join("..", "..", "..", "api", "openapi.yaml"))
+	require.NoError(t, err)
+	doc, err := openapi3.NewLoader().LoadFromFile(path)
+	require.NoError(t, err)
+	var v any
+	require.NoError(t, json.Unmarshal(body, &v))
+	require.NoError(t, doc.Components.Schemas["PublicProfile"].Value.VisitJSON(v))
+}
+
+type profileBody struct {
+	ID         string `json:"id"`
+	Nickname   string `json:"nickname"`
+	Reputation []struct {
+		Domain string `json:"domain"`
+		Score  int    `json:"score"`
+	} `json:"reputation"`
+	ClaimsCount    int      `json:"claims_count"`
+	EvidencesCount int      `json:"evidences_count"`
+	Certifications []string `json:"certifications"`
+}
+
+// TestFR_AC_7_PublicProfile_Integration: a guest reads nickname, the score in all 9 domains, the two counts and the
+// distinct approved certification types (a pending one is not shown); no contact data, roles or status in the body.
+func TestFR_AC_7_PublicProfile_Integration(t *testing.T) {
+	h := newHarness(t, opts{authors: fixedAuthors{claims: 3, evidences: 7}})
+	ctx := context.Background()
+	id := testenv.NewUser(t, h.pool, "human")
+	h.score(id, "health", 72)
+	for _, c := range [][3]string{{"real_name", "", "approved"}, {"domain", "health", "approved"}, {"domain", "finance", "approved"}, {"media", "", "pending"}} {
+		var d any
+		if c[1] != "" {
+			d = c[1]
+		}
+		_, err := h.pool.Exec(ctx, `INSERT INTO certifications (id, user_id, type, domain, status) VALUES ($1, $2, $3, $4, $5)`,
+			ids.NewULID(), id, c[0], d, c[2])
+		require.NoError(t, err)
+	}
+
+	w := h.do(http.MethodGet, "/api/v1/users/"+id, "", nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	checkProfileSchema(t, w.Body.Bytes())
+	for _, secret := range []string{"email", "phone", "is_reviewer", "status", "password"} {
+		require.NotContains(t, w.Body.String(), secret)
+	}
+	var p profileBody
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &p))
+	require.Equal(t, id, p.ID)
+	require.Len(t, p.Reputation, 9)
+	for _, r := range p.Reputation {
+		if r.Domain == "health" {
+			require.Equal(t, 72, r.Score)
+		} else {
+			require.Zero(t, r.Score, r.Domain)
+		}
+	}
+	require.Equal(t, 3, p.ClaimsCount)
+	require.Equal(t, 7, p.EvidencesCount)
+	require.Equal(t, []string{"real_name", "domain"}, p.Certifications)
+
+	_, tok := h.settingsUser()
+	w = h.do(http.MethodGet, "/api/v1/users/"+id, tok, nil)
+	require.Equal(t, http.StatusOK, w.Code, "a logged-in reader")
+}
+
+// TestFR_AC_7_ProfileNotFoundAndTokens_Integration: unknown or malformed id 404; a sent token that is bad is 401
+// (CI-044); a banned account's profile is still shown, with nothing about the ban; no certification is [] not null.
+func TestFR_AC_7_ProfileNotFoundAndTokens_Integration(t *testing.T) {
+	h := newHarness(t, opts{})
+	for _, id := range []string{ids.NewULID(), "nope"} {
+		w := h.do(http.MethodGet, "/api/v1/users/"+id, "", nil)
+		require.Equal(t, http.StatusNotFound, w.Code, id)
+		require.Contains(t, w.Body.String(), "NOT_FOUND")
+	}
+	id := testenv.NewUser(t, h.pool, "human")
+	w := h.do(http.MethodGet, "/api/v1/users/"+id, "not-a-token", nil)
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+
+	_, err := h.pool.Exec(context.Background(), `UPDATE users SET status = 'banned', banned_reason = '测试' WHERE id = $1`, id)
+	require.NoError(t, err)
+	w = h.do(http.MethodGet, "/api/v1/users/"+id, "", nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NotContains(t, w.Body.String(), "banned")
+	require.Contains(t, w.Body.String(), `"certifications":[]`)
+	checkProfileSchema(t, w.Body.Bytes())
+}

@@ -6,9 +6,11 @@ package review
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
+	"github.com/AryaII/yourtrust/server/internal/review/reviewdb"
 )
 
 // Summaries gives listAssignedReviews the ClaimSummary of each claim (module claim; cmd/ adapts claim.LookupReader).
@@ -72,3 +74,14 @@ const (
 	KeyDissentWindow = "arbitration.dissent_window_hours"
 	KeyVoteHours     = "review.vote_hours" // migration 0011, CI-B-017 (4)
 )
+
+// CompletedReviews is userID's number of completed reviews: votes cast on review panels that have closed (the count
+// A2's eligibility uses, CI-A-023 (6)). For module account's switchArbitrator (FR-AC-6) through cmd/api. One read on
+// q, the caller's transaction or the pool, no lock.
+func CompletedReviews(ctx context.Context, q reviewdb.DBTX, userID string) (int64, error) {
+	n, err := reviewdb.New(q).CompletedReviews(ctx, userID)
+	if err != nil {
+		return 0, fmt.Errorf("completed reviews: %w", err)
+	}
+	return n, nil
+}

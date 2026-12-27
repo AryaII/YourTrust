@@ -53,6 +53,9 @@ func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.POST("/claims/:claim_id/evidences", g.Active(), h.createEvidence)
 	r.API.POST("/uploads/presign", g.Active(), h.presignUpload)
 	r.API.POST("/claims/:claim_id/sources", g.Active(), h.bindClaimSource) // contract tag lookup; claim owns claim_sources
+	r.API.GET("/favourites", g.Required(), h.listFavourites)               // FR-CL-7; guests 401 LOGIN_REQUIRED
+	r.API.POST("/favourites", g.Active(), h.addFavourite)
+	r.API.DELETE("/favourites/:favourite_id", g.Active(), h.removeFavourite)
 }
 
 // viewer builds the caller of a guest-callable read. A logged-in caller's ban state is read from PostgreSQL (never
