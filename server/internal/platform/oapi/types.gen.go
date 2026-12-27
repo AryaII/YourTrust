@@ -67,6 +67,14 @@ const (
 	ArbMemberStatusRecused ArbMemberStatus = "recused"
 )
 
+// Defines values for ArbMemberVote.
+const (
+	ArbMemberVoteDismiss ArbMemberVote = "dismiss"
+	ArbMemberVotePoster  ArbMemberVote = "poster"
+	ArbMemberVoteTaker   ArbMemberVote = "taker"
+	ArbMemberVoteUphold  ArbMemberVote = "uphold"
+)
+
 // Defines values for ArbRoundMyResponse.
 const (
 	ArbRoundMyResponseAccept ArbRoundMyResponse = "accept"
@@ -405,6 +413,13 @@ const (
 	JudgeResponseResultUnavailable JudgeResponseResult = "unavailable"
 )
 
+// Defines values for JudgeResponseVerdict.
+const (
+	Different JudgeResponseVerdict = "different"
+	Same      JudgeResponseVerdict = "same"
+	Unsure    JudgeResponseVerdict = "unsure"
+)
+
 // Defines values for LedgerEntryViewAccountKind.
 const (
 	Available LedgerEntryViewAccountKind = "available"
@@ -508,13 +523,13 @@ const (
 
 // Defines values for ResolveRequestPenaltyKind.
 const (
-	AdSpam             ResolveRequestPenaltyKind = "ad_spam"
-	FakeEvidence       ResolveRequestPenaltyKind = "fake_evidence"
-	MaliciousReport    ResolveRequestPenaltyKind = "malicious_report"
-	Other              ResolveRequestPenaltyKind = "other"
-	PrivacyLeak        ResolveRequestPenaltyKind = "privacy_leak"
-	ViolenceIncitement ResolveRequestPenaltyKind = "violence_incitement"
-	VoteManipulation   ResolveRequestPenaltyKind = "vote_manipulation"
+	ResolveRequestPenaltyKindAdSpam             ResolveRequestPenaltyKind = "ad_spam"
+	ResolveRequestPenaltyKindFakeEvidence       ResolveRequestPenaltyKind = "fake_evidence"
+	ResolveRequestPenaltyKindMaliciousReport    ResolveRequestPenaltyKind = "malicious_report"
+	ResolveRequestPenaltyKindOther              ResolveRequestPenaltyKind = "other"
+	ResolveRequestPenaltyKindPrivacyLeak        ResolveRequestPenaltyKind = "privacy_leak"
+	ResolveRequestPenaltyKindViolenceIncitement ResolveRequestPenaltyKind = "violence_incitement"
+	ResolveRequestPenaltyKindVoteManipulation   ResolveRequestPenaltyKind = "vote_manipulation"
 )
 
 // Defines values for ReviewTaskMyDecision.
@@ -977,15 +992,24 @@ type ApprovalPage struct {
 	Total    *int       `json:"total"`
 }
 
-// ArbMember Votes stay hidden until the arbitrator has voted and the case is closed
+// ArbMember `vote` and `reason` stay null until the case is closed; after that the readers of the case (the parties and the active arbitrators) see them, signed with the nickname (FR-AR-2, CI-A-023 (2))
 type ArbMember struct {
-	Nickname string          `json:"nickname"`
-	Status   ArbMemberStatus `json:"status"`
-	Voted    bool            `json:"voted"`
+	Nickname string `json:"nickname"`
+
+	// Reason The signed reason of the vote; null until the case is closed, like `vote`
+	Reason *string         `json:"reason"`
+	Status ArbMemberStatus `json:"status"`
+
+	// Vote null for every reader (the voter included) until the case is closed; then the vote of an arbitrator who voted (CI-A-023 (2))
+	Vote  *ArbMemberVote `json:"vote"`
+	Voted bool           `json:"voted"`
 }
 
 // ArbMemberStatus defines model for ArbMember.Status.
 type ArbMemberStatus string
+
+// ArbMemberVote defines model for ArbMember.Vote.
+type ArbMemberVote string
 
 // ArbRound defines model for ArbRound.
 type ArbRound struct {
@@ -1048,12 +1072,15 @@ type ArbitrationView struct {
 	Outcome *ArbitrationViewOutcome `json:"outcome"`
 
 	// RespondentDefaulted kind=bounty: the poster; kind=review: always false
-	RespondentDefaulted bool                  `json:"respondent_defaulted"`
-	RespondentStatement *string               `json:"respondent_statement"`
-	Round               int                   `json:"round"`
-	Rounds              []ArbRound            `json:"rounds"`
-	Ruling              *string               `json:"ruling"`
-	Status              ArbitrationViewStatus `json:"status"`
+	RespondentDefaulted bool       `json:"respondent_defaulted"`
+	RespondentStatement *string    `json:"respondent_statement"`
+	Round               int        `json:"round"`
+	Rounds              []ArbRound `json:"rounds"`
+
+	// Ruling Deprecated, always null (CI-A-023 (2)): the outcome, `closed_by` and `vote` and `reason` of each member carry the ruling. Deleted from the contract once the server no longer sets it.
+	// Deprecated:
+	Ruling *string               `json:"ruling"`
+	Status ArbitrationViewStatus `json:"status"`
 }
 
 // ArbitrationViewAllowedActions defines model for ArbitrationView.AllowedActions.
@@ -1656,10 +1683,16 @@ type JudgeResponse struct {
 	Reason      *string             `json:"reason"`
 	Result      JudgeResponseResult `json:"result"`
 	SameClaimId *Ulid               `json:"same_claim_id"`
+
+	// Verdict Always present when result=ok (CI-D-011 (1)). same = `same_claim_id` names the candidate; different = none of the candidates; unsure = the AI cannot tell, the user decides. A page that discusses the same assertion, supporting or refuting it, is the same claim.
+	Verdict *JudgeResponseVerdict `json:"verdict,omitempty"`
 }
 
 // JudgeResponseResult defines model for JudgeResponse.Result.
 type JudgeResponseResult string
+
+// JudgeResponseVerdict Always present when result=ok (CI-D-011 (1)). same = `same_claim_id` names the candidate; different = none of the candidates; unsure = the AI cannot tell, the user decides. A page that discusses the same assertion, supporting or refuting it, is the same claim.
+type JudgeResponseVerdict string
 
 // LedgerEntryView defines model for LedgerEntryView.
 type LedgerEntryView struct {

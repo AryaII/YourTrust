@@ -600,7 +600,6 @@
       "related_exceptions": [],
       "test_pattern": {
         "go": "TestFR_RV_2",
-        "python": "test_fr_rv_2",
         "ts": "describe('FR-RV-2'"
       },
       "passes": false,
@@ -1225,7 +1224,6 @@
       "related_exceptions": [],
       "test_pattern": {
         "go": "TestFR_AR_2",
-        "python": "test_fr_ar_2",
         "ts": "describe('FR-AR-2'"
       },
       "passes": false,
