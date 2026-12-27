@@ -73,20 +73,41 @@ class PageReader:
         raise NotImplementedError
 
 
+NAT64 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
+
+
 def public_ip(ip: IP) -> bool:
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    """Public unicast only. An IPv6 address that carries an IPv4 address (mapped, NAT64, 6to4, Teredo) is judged by
+    that IPv4 address too: on a network that translates it, it reaches the IPv4 host."""
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return public_ip(ip.ipv4_mapped)
+        embedded: list[ipaddress.IPv4Address] = []
+        if any(ip in net for net in NAT64):
+            embedded.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        if ip.sixtofour is not None:
+            embedded.append(ip.sixtofour)
+        if ip.teredo is not None:
+            embedded.extend(ip.teredo)
+        if not all(public_ip(v4) for v4 in embedded):
+            return False
     return ip.is_global and not ip.is_multicast
 
 
 def check_url(url: str) -> tuple[str, str, int]:
-    """Returns (scheme, host, port) or raises PageError("refused"). The host is lower case and IDNA-encoded."""
-    if not isinstance(url, str) or len(url) > MAX_URL_CHARS or any(c.isspace() or ord(c) < 32 for c in url):
+    """Returns (scheme, host, port) or raises PageError("refused"). The host is lower case and IDNA-encoded, as httpx
+    encodes it (IDNA 2008), so the name that is checked is the name that is requested."""
+    if (
+        not isinstance(url, str)
+        or len(url) > MAX_URL_CHARS
+        or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url)
+    ):
         raise PageError("refused", "url")
     try:
         parts = urlsplit(url)
         port = parts.port
-    except ValueError:
+        parsed = httpx.URL(url)
+    except (ValueError, UnicodeError, httpx.InvalidURL):
         raise PageError("refused", "url") from None
     if parts.scheme not in ("http", "https"):
         raise PageError("refused", "scheme")
@@ -99,9 +120,11 @@ def check_url(url: str) -> tuple[str, str, int]:
     if port not in ALLOWED_PORTS:
         raise PageError("refused", "port")
     try:
-        host = host.encode("idna").decode("ascii").lower()
+        host = parsed.raw_host.decode("ascii").strip("[]").rstrip(".").lower()
     except UnicodeError:
         raise PageError("refused", "host") from None
+    if not host:
+        raise PageError("refused", "host")
     return parts.scheme, host, port
 
 
@@ -197,6 +220,14 @@ class HttpPageReader(PageReader):
                 return await self._read(url)
         except TimeoutError:
             raise PageError("unreachable", "timeout") from None
+        except PageError:
+            raise
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # any other error (a URL httpx cannot build, a parser bug): the page is unusable,
+            # never a crash of the whole verify run (review finding 1)
+            log.info("read_page failed", extra={"error_type": type(e).__name__})
+            raise PageError("unreachable", type(e).__name__) from None
 
     async def _address(self, host: str, port: int) -> str:
         lit = ip_literal(host)
@@ -227,9 +258,12 @@ class HttpPageReader(PageReader):
             ip = await self._address(host, port)
             target = httpx.URL(current).copy_with(host=ip, port=port, fragment=None)
             default = 443 if scheme == "https" else 80
+            name = f"[{host}]" if ":" in host else host  # an IPv6 literal keeps its brackets in Host
             headers = {
-                "Host": host if port == default else f"{host}:{port}",
+                "Host": name if port == default else f"{name}:{port}",
                 "Accept": "text/html, text/plain;q=0.9, application/xhtml+xml;q=0.8",
+                # No compression: the byte cap then counts what the server sends (no decompression bomb).
+                "Accept-Encoding": "identity",
                 "User-Agent": "YourTrust-verifier/1",
                 # The pool is keyed by address: never reuse a TLS connection checked for one name for another name.
                 "Connection": "close",
@@ -252,8 +286,10 @@ class HttpPageReader(PageReader):
                 ctype = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
                 if ctype not in TEXT_TYPES:
                     raise PageError("low_quality", "content_type")
+                if resp.headers.get("content-encoding", "identity").strip().lower() not in ("", "identity"):
+                    raise PageError("low_quality", "content_encoding")  # we asked for identity; never decompress
                 raw = bytearray()
-                async for chunk in resp.aiter_bytes():
+                async for chunk in resp.aiter_raw():
                     raw.extend(chunk)
                     if len(raw) >= self._max_bytes:
                         del raw[self._max_bytes :]

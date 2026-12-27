@@ -264,20 +264,26 @@ messages of the integration tests in the same namespace.
   cap `YT_AI_VERIFY_MAX_OUTPUT_TOKENS`. Invalid action → one repair call → `INVALID_OUTPUT` (`ai.task_failed`, B3b).
 - Grounding, in code (`tasks/verify.ground`): an item is kept only if its `source_url` is a page `read_page` returned
   in this run (requested or final URL; scheme/host case and fragment ignored), its `quote` is in that page's shown
-  text (NFKC, case and white space folded), every number in its body is on the page, and ≥ 60 % of the body's tokens
-  (latin words, CJK character pairs) are on the page. Else `not_grounded`; the same page + quote twice, or a URL the
-  claim already has (seen through `claim_evidence`), `duplicate`. Published body = body + `\n原文摘录：「quote」`.
-  Limits of the check: it proves "the page says this", not that the page is right, that the stance is right, or
-  that a paraphrase kept a negation; a sentence an attacker planted on a page is grounded too. The pre-check (its
-  own prompt, sees only the submission, owner decision (6)) and the poster judge that.
+  text (NFKC, case and white space folded), and the body restates the quote: every number in the body and ≥ 60 % of
+  its tokens (latin words, CJK character pairs) are in the quote's window (the quote and 300 characters on each
+  side), and body and quote agree on negation (both or neither have a negation word: 不 未 没 无 非 否 勿 别, not, no,
+  never, n't …). Else `not_grounded`; the same page + quote twice, or a URL the claim already has (the code reads the
+  claim's evidence before grounding when the model did not), `duplicate`. The published `source_url` is the URL that
+  was read (normalised, as asked for; a redirect's final URL maps back to it), never the model's spelling.
+  Published body = body + `\n原文摘录：「quote」`. Limits of the check: it proves "the page says this near the
+  quote", not that the page is right or the stance is right; negation is coarse (it drops some honest paraphrases,
+  the safe side) and Chinese numerals (三百万) are not compared; a sentence an attacker planted on a page is grounded
+  too. The pre-check (its own prompt, sees only the submission, owner decision (6)) and the poster judge that. Limits
+  are checked between steps, so one step (a call, its repair, one page) can pass the wall time or token cap.
 - Result: `status=ok` with the kept items, or `status=failed` with `evidence: []` (finished with nothing grounded,
   or a limit ended the run); both carry `process`: `steps`, `searches` (run, not refused), `sources_read` (pages
-  read), `sources_used`, `sources_dropped` (each URL once: the items' reasons, then pages `unreachable` (also
-  refused addresses) / `low_quality`, then read but not cited `irrelevant`; a URL no tool returned is never listed;
-  ≤ 20), `stopped_by`, `duration_ms`. `trace_id` is a new ULID per run; `cost_micro_cny` 0 (no price table,
+  read), `sources_used`, `sources_dropped` (each URL once: the items' reasons, then pages `unreachable` or
+  `low_quality`, then read but not cited `irrelevant`; only URLs a search returned or a page read successfully are
+  listed, so a URL the model invented or a page told it to try, a refused one included (`javascript:`, a private
+  address), never reaches the bounty page; ≤ 20), `stopped_by`, `duration_ms`. `trace_id` is a new ULID per run; `cost_micro_cny` 0 (no price table,
   CI-D-015 (5)). URLs in `process` are untrusted text: show them as plain text.
-- Logs, under `trace_id`: one `verify step` line per step (`step`, `tool`, `tool_args` = query or URL cut to 200,
-  `outcome`, `result_chars`, `tokens_in`/`tokens_out` of the step, `ms`) and one `verify run` line; never page text,
+- Logs, under `trace_id`: one `verify step` line per step (`step`, `tool`, `tool_args` = the URL cut to 200, or
+  the query's length and SHA-256 prefix, never its text, `outcome`, `result_chars`, `tokens_in`/`tokens_out` of the step, `ms`) and one `verify run` line; never page text,
   quotes or bodies.
 - Fake model (`providers.fake_verify`, dev/ci): search the claim title, read up to 3 unread hits, finish with the
   sentence of each page that shares most words with the title, quoted verbatim; "refute" when it has a refuting word.
@@ -289,13 +295,18 @@ messages of the integration tests in the same namespace.
 
 The pre-check never fetches (`source_url` is text to it), so there was no fetcher to reuse: this is the only code
 that opens a URL taken from untrusted text. Rules (tests in `tests/test_pages.py`): http/https only, a host, no
-user or password, ports 80 and 443; every DNS answer must be public (`is_global`, not multicast; IPv4-mapped IPv6
-judged as IPv4; one private answer refuses the host); the request goes to the checked address with `Host` and the
+user or password, ports 80 and 443, no control characters; the host is encoded as httpx encodes it (IDNA 2008), so
+the name checked is the name requested; every DNS answer must be public (`is_global`, not multicast; an IPv6
+address that carries an IPv4 one, mapped, NAT64, 6to4 or Teredo, is judged by that IPv4 too; one private answer
+refuses the host); the request goes to the checked address with `Host` and the
 TLS server name set to the real name (certificate still checked against it; DNS rebinding cannot move it) and
 `Connection: close` (no pooled connection shared between names); redirects followed by code, ≤ 3, each hop checked
 again; no cookies, no proxies from the environment; `YT_AI_PAGE_TIMEOUT_S` (8 s) for all hops; body ≤
-`YT_AI_PAGE_MAX_BYTES` (2 MB, cut); `text/html`, `text/plain`, `application/xhtml+xml` only, else `low_quality`;
+`YT_AI_PAGE_MAX_BYTES` (2 MB, cut, counted on the bytes sent: `Accept-Encoding: identity`, an encoded body is
+`low_quality`, never decompressed); `text/html`, `text/plain`, `application/xhtml+xml` only, else `low_quality`;
 text by the stdlib HTML parser without scripts, styles and other non-text elements; < 200 chars → `low_quality`.
+Any other error below the reader (a URL httpx cannot build, a bug) is `unreachable`, never an exception that
+escapes into the verify run.
 
 ## Search adapter (architecture §10.4; the verifier's `search` tool)
 

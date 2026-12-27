@@ -35,12 +35,13 @@ time), never page text; `process` carries counts and dropped sources only.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -213,19 +214,41 @@ class Item:
     quote: str
 
 
+WINDOW_CHARS = 300  # the body is checked against the quote and this much page text on each side of it
+NEGATION_ZH = ("不", "未", "没", "无", "非", "否", "勿", "别")
+NEGATION_EN = frozenset({"not", "no", "never", "none", "nor", "without", "false", "cannot"})
+
+
+def negated(s: str) -> bool:
+    """Whether a text has a negation word (CJK characters, English words, `n't`). Coarse on purpose: it is only
+    compared between a quote and the body that restates it."""
+    n = norm_text(s)
+    return any(c in n for c in NEGATION_ZH) or "n't" in n or bool(NEGATION_EN & set(re.findall(r"[a-z]+", n)))
+
+
 def ground(item: Item, pages: Mapping[str, str]) -> str | None:
     """None when the item is grounded in a page read in this run, else the reason (`not_grounded`). `pages` maps
-    `norm_url` of every successfully read URL (requested and final) to the text the model was shown."""
+    `norm_url` of every successfully read URL (requested and final) to the text the model was shown.
+
+    The body is tied to the quote (review finding 4): its numbers and ≥ MIN_COVERAGE of its tokens must be in the
+    quote's window (the quote plus WINDOW_CHARS on each side), not anywhere on a long page, and quote and body must
+    agree on negation (both have a negation word or neither has). That catches "the study found no link" restated
+    as "the study found a link"; it also drops some honest paraphrases, which is the safe side. Chinese numerals
+    (三百万) are not compared."""
     text = pages.get(norm_url(item.source_url))
     if text is None:
         return "not_grounded"
     page = norm_text(text)
     quote = norm_text(item.quote)
-    if len(quote) < MIN_QUOTE_CHARS or quote not in page:
+    at = page.find(quote) if len(quote) >= MIN_QUOTE_CHARS else -1
+    if at < 0:
         return "not_grounded"
-    if not numbers(item.body) <= numbers(text):
+    window = page[max(0, at - WINDOW_CHARS) : at + len(quote) + WINDOW_CHARS]
+    if not numbers(item.body) <= numbers(window):
         return "not_grounded"
-    if coverage(item.body, tokens(text)) < MIN_COVERAGE:
+    if coverage(item.body, tokens(window)) < MIN_COVERAGE:
+        return "not_grounded"
+    if negated(item.body) != negated(item.quote):
         return "not_grounded"
     return None
 
@@ -239,9 +262,11 @@ class Run:
     pages_tried: int = 0
     history: list[dict[str, Any]] = field(default_factory=list)
     shown: dict[str, str] = field(default_factory=dict)  # norm_url -> text shown to the model (requested and final)
+    canon: dict[str, str] = field(default_factory=dict)  # norm_url (requested and final) -> the URL published
     read_ok: list[str] = field(default_factory=list)  # URLs read successfully, in order, as requested
-    page_drops: dict[str, str] = field(default_factory=dict)  # URL -> unreachable | low_quality
-    existing_urls: set[str] = field(default_factory=set)  # norm_url of the claim's evidence sources (claim_evidence)
+    page_drops: dict[str, str] = field(default_factory=dict)  # URL -> unreachable | low_quality (never refused)
+    existing_urls: set[str] = field(default_factory=set)  # norm_url of the claim's evidence sources
+    evidence_read: bool = False  # the claim's evidence was read (by the tool or before grounding)
     stopped_by: str = "finished"
 
 
@@ -299,6 +324,8 @@ class VerifyHandler:
             size = len(json.dumps(result, ensure_ascii=False))
             self._log_step(task, run, name, _args(action), size, before, ctx, outcome=str(result.get("error", "ok")))
 
+        if proposed and not run.evidence_read:  # duplicates of the claim's evidence are checked by code, not by
+            await self._claim_evidence(ctx, inp, run)  # whether the model chose to look (review finding 6)
         kept, dropped = self._ground(proposed, run)
         process = self._process(run, kept, dropped, session.used, clock())
         status = "ok" if kept else "failed"
@@ -412,18 +439,25 @@ class VerifyHandler:
         try:
             page: Page = await self._pages.read(url)
         except PageError as e:
-            reason = "low_quality" if e.reason == "low_quality" else "unreachable"  # refused counts as unreachable
-            run.page_drops.setdefault(url, reason)
+            if e.reason != "refused":  # a refused URL (scheme, private address) is never listed (review finding 2)
+                run.page_drops.setdefault(url, e.reason if e.reason == "low_quality" else "unreachable")
             return {"error": e.reason}
+        except Exception as e:  # a reader bug must not crash the run: the page is unusable (review finding 1)
+            log.warning("verify read_page error", extra={"task_id": ctx.task.task_id, "error_type": type(e).__name__})
+            return {"error": "unreachable"}
         text = page.text[: ctx.settings.verify_page_chars]
         run.shown[key] = text
-        run.shown.setdefault(norm_url(page.final_url), text)
+        run.canon[key] = key
+        final = norm_url(page.final_url)
+        run.shown.setdefault(final, text)
+        run.canon.setdefault(final, key)  # citing the final URL publishes the URL that was asked for (finding 5)
         run.read_ok.append(url)
         return {"title": page.title, "text": text, "cut": len(page.text) > len(text)}
 
     async def _claim_evidence(self, ctx: TaskContext, inp: VerifyInput, run: Run) -> dict[str, Any]:
         """Context only: the claim's evidence cannot be cited (grounding needs a page read in this run). No engine
         retry here: a failed read is an answer the model can work without."""
+        run.evidence_read = True
         try:
             items = await asyncio.wait_for(
                 ctx.content.evidence(inp.claim_id, inp.evidence_hash), timeout=ctx.settings.call_timeout_s
@@ -449,14 +483,18 @@ class VerifyHandler:
         seen: set[tuple[str, str]] = set()
         for item in proposed:
             reason = ground(item, run.shown)
-            key = (norm_url(item.source_url), norm_text(item.quote))
-            if reason is None and (key in seen or key[0] in run.existing_urls):
+            # The published URL is the one that was read (normalised, as asked for), never the model's spelling of
+            # it: no fragment, case or white space of the model's choosing reaches the bounty (review finding 3).
+            url = run.canon.get(norm_url(item.source_url), item.source_url)
+            final = {k for k, v in run.canon.items() if v == url}
+            key = (url, norm_text(item.quote))
+            if reason is None and (key in seen or final & run.existing_urls or url in run.existing_urls):
                 reason = "duplicate"
             if reason is not None:
-                dropped.append((item.source_url, reason))
+                dropped.append((url, reason))
                 continue
             seen.add(key)
-            kept.append(item)
+            kept.append(replace(item, source_url=url))
         return kept[:MAX_ITEMS], dropped
 
     @staticmethod
@@ -464,9 +502,10 @@ class VerifyHandler:
         run: Run, kept: Sequence[Item], dropped: Sequence[tuple[str, str]], searches: int, now: datetime
     ) -> dict[str, Any]:
         """Counts and dropped sources (each URL once, first reason wins: the items' reasons, then pages that could not
-        be used, then pages read but not cited). A cited URL that no tool ever returned is not listed (it would put a
-        link the model invented on the bounty page); it is counted in the log line only."""
-        known = {norm_url(u) for u in run.read_ok} | {norm_url(u) for u in run.page_drops}
+        be used, then pages read but not cited). Only URLs a search returned or a page read successfully are listed:
+        a URL the model invented or was told by a page to try (also a refused one, `javascript:` or a private
+        address) never reaches the bounty page (review finding 2); it is counted in the log line only."""
+        known = {norm_url(u) for u in run.read_ok}
         for h in run.history:
             for hit in (h.get("result") or {}).get("hits", []):
                 known.add(norm_url(hit["url"]))
@@ -519,20 +558,45 @@ class VerifyHandler:
 
 
 def _args(action: Mapping[str, Any]) -> dict[str, Any]:
-    """Arguments for the step log: the query or URL (model-written, cut to 200 characters), never a tool result."""
-    return {k: str(v)[:200] for k, v in action.items() if k in ("query", "url")}
+    """Arguments for the step log, never a tool result. The URL is logged (cut to 200 characters); the query is not
+    (it can repeat claim or page text, and the search module never logs queries): its length and a SHA-256 prefix,
+    so equal queries can be matched across runs (review finding 7)."""
+    out: dict[str, Any] = {}
+    if "url" in action:
+        out["url"] = str(action["url"])[:200]
+    if "query" in action:
+        q = str(action["query"])
+        out["query_chars"] = len(q)
+        out["query_sha256"] = hashlib.sha256(q.encode()).hexdigest()[:12]
+    return out
 
 
 def fit_history(history: Sequence[dict[str, Any]], max_chars: int) -> list[dict[str, Any]]:
-    """The history as shown to the model, within `max_chars` of JSON: page texts are left out from the oldest on
-    (`text_omitted`: the model has read them; grounding still checks against the stored text)."""
+    """The history as shown to the model, within `max_chars` of JSON (review finding 8). Left out from the oldest
+    on, in this order: page texts (`text_omitted`), search snippets (`snippets_omitted`), the claim's evidence
+    bodies (`bodies_omitted`). The model has seen them; grounding still checks against the stored page text."""
     out = [dict(h) for h in history]
     size = len(json.dumps(out, ensure_ascii=False))
-    for h in out:
-        if size <= max_chars:
-            break
-        r = h.get("result")
-        if h.get("action") == "read_page" and isinstance(r, dict) and r.get("text"):
-            size -= len(json.dumps(r["text"], ensure_ascii=False)) - 2
-            h["result"] = {**r, "text": "", "text_omitted": True}
+
+    def shrink(action: str, field_: str, list_key: str | None, mark: str) -> None:
+        nonlocal size
+        for h in out:
+            if size <= max_chars:
+                return
+            r = h.get("result")
+            if h.get("action") != action or not isinstance(r, dict):
+                continue
+            if list_key is None:
+                if r.get(field_):
+                    size -= len(json.dumps(r[field_], ensure_ascii=False)) - 2
+                    h["result"] = {**r, field_: "", mark: True}
+                continue
+            entries = r.get(list_key)
+            if isinstance(entries, list) and any(isinstance(e, dict) and e.get(field_) for e in entries):
+                size -= sum(len(json.dumps(e.get(field_) or "", ensure_ascii=False)) - 2 for e in entries)
+                h["result"] = {**r, list_key: [{**e, field_: ""} for e in entries], mark: True}
+
+    shrink("read_page", "text", None, "text_omitted")
+    shrink("search", "snippet", "hits", "snippets_omitted")
+    shrink("claim_evidence", "body", "items", "bodies_omitted")
     return out

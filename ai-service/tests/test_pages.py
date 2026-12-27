@@ -20,6 +20,12 @@ HTML = f"<html><head><title>标题</title><script>alert('x')</script></head><bod
 Handler = Callable[[httpx.Request], httpx.Response]
 
 
+def streamed(resp: httpx.Response) -> httpx.Response:
+    """A mock answer as a real server sends it: a body stream not read yet (the reader uses `aiter_raw`)."""
+    headers = [(k, v) for k, v in resp.headers.multi_items() if k.lower() != "content-length"]
+    return httpx.Response(resp.status_code, headers=headers, stream=httpx.ByteStream(resp.content))
+
+
 class Rig:
     def __init__(self, handler: Handler, dns: dict[str, list[str]] | None = None, **kw: float) -> None:
         self.requests: list[httpx.Request] = []
@@ -28,7 +34,7 @@ class Rig:
 
         def record(r: httpx.Request) -> httpx.Response:
             self.requests.append(r)
-            return handler(r)
+            return streamed(handler(r))
 
         async def resolve(host: str, port: int) -> list[str]:
             self.lookups.append(host)
@@ -267,3 +273,49 @@ def test_fr_bt_11_fake_reader_applies_the_same_address_rules() -> None:
         with pytest.raises(PageError) as e:
             asyncio.run(r.read(url))
         assert e.value.reason == "refused"
+
+
+# ── review findings (rule 10) ──────────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("url", ["http://\u2603.com/", "http://news.example/\x7f"])
+def test_fr_bt_11_read_page_urls_httpx_cannot_build_are_refused_not_a_crash(url: str) -> None:
+    """Finding 1: a URL that passes urlsplit but not httpx (IDNA 2008, DEL) must be a PageError, never an exception
+    that escapes the verify handler (it would rerun the whole run and dead-letter it)."""
+    rig = Rig(html, {"news.example": [PUBLIC], "xn--n3h.com": [PUBLIC]})
+    e = rig.fails(url)
+    assert e.reason in ("refused", "unreachable")
+
+
+def test_fr_bt_11_read_page_any_other_error_is_unreachable() -> None:
+    def broken(r: httpx.Request) -> httpx.Response:
+        raise ValueError("a bug somewhere below")
+
+    e = Rig(broken, {"news.example": [PUBLIC]}).fails("https://news.example/")
+    assert (e.reason, e.detail) == ("unreachable", "ValueError")
+
+
+@pytest.mark.parametrize(
+    "addr",
+    [
+        "64:ff9b::a9fe:a9fe",  # NAT64 of 169.254.169.254
+        "64:ff9b:1::a00:1",  # local-use NAT64 prefix
+        "2002:7f00:1::",  # 6to4 of 127.0.0.1
+        "2001:0:4136:e378:8000:63bf:f5ff:fffe",  # Teredo whose client is 10.0.0.1
+    ],
+)
+def test_fr_bt_11_read_page_ipv6_carrying_a_private_ipv4_is_refused(addr: str) -> None:
+    rig = Rig(html, {"v6.example": [addr]})
+    assert rig.fails("https://v6.example/").detail == "address"
+
+
+def test_fr_bt_11_read_page_ipv6_literal_host_header_has_brackets() -> None:
+    rig = Rig(html)
+    rig.read("https://[2606:4700::6810:84e5]/x")
+    assert rig.requests[0].headers["host"] == "[2606:4700::6810:84e5]"
+
+
+def test_fr_bt_11_read_page_never_decompresses() -> None:
+    """Finding 9: asks for identity and refuses an encoded body, so the byte cap counts what is sent."""
+    gz = httpx.Response(200, headers={"content-type": "text/html", "content-encoding": "gzip"}, content=b"\x1f\x8b")
+    rig = Rig(lambda r: gz, {"news.example": [PUBLIC]})
+    assert rig.fails("https://news.example/").detail == "content_encoding"
+    assert rig.requests[0].headers["accept-encoding"] == "identity"
