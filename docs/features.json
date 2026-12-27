@@ -538,8 +538,24 @@
         "python": "test_fr_cl_7",
         "ts": "describe('FR-CL-7'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "fb6030f",
+        "tests": [
+          "TestFR_CL_7_SaveListShowRemove_Integration",
+          "TestFR_CL_7_SaveTwiceOneRow_Integration",
+          "TestFR_CL_7_ConcurrentSavesOneWinner_Integration",
+          "TestFR_CL_7_Targets_Integration",
+          "TestFR_CL_7_NoBountiesWired_Integration",
+          "TestFR_CL_7_OnlyOwnRows_Integration",
+          "TestFR_CL_7_PagingNewestFirst_Integration",
+          "TestFR_CL_7_GuestAndBanned_Integration",
+          "TestFR_CL_7_ParseFavourite",
+          "TestFR_CL_7_BountyFavouriteProductionWiring_Integration"
+        ],
+        "output": "test-fr FR-CL-7: go TestFR_CL_7 passed=10 failed=0 skipped=0 ok (python: no test, favourites have no AI part, CI-B-023 (6); ts: agent C's page, not built yet)",
+        "journal": "docs/journal/entries/20261227-2100-b-content-favourites.md"
+      }
     },
     {
       "id": "FR-RV-1",
