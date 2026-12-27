@@ -1161,12 +1161,14 @@ type BatchTransferRequest struct {
 
 // BindSourceRequest defines model for BindSourceRequest.
 type BindSourceRequest struct {
-	CandidateRank *int                 `json:"candidate_rank,omitempty"`
-	Url           string               `json:"url"`
-	Via           BindSourceRequestVia `json:"via"`
+	CandidateRank *int   `json:"candidate_rank,omitempty"`
+	Url           string `json:"url"`
+
+	// Via `ai` only when the AI judge answered `same` naming this candidate and the same user then confirmed that row; any other row, or after `different` or `unsure`, is `manual` (CI-C-014 (2)).
+	Via BindSourceRequestVia `json:"via"`
 }
 
-// BindSourceRequestVia defines model for BindSourceRequest.Via.
+// BindSourceRequestVia `ai` only when the AI judge answered `same` naming this candidate and the same user then confirmed that row; any other row, or after `different` or `unsure`, is `manual` (CI-C-014 (2)).
 type BindSourceRequestVia string
 
 // BindSourceResponse defines model for BindSourceResponse.
@@ -1672,6 +1674,9 @@ type JudgeRequest struct {
 	CandidateIds []Ulid  `json:"candidate_ids"`
 	Snippet      *string `json:"snippet,omitempty"`
 	Title        *string `json:"title,omitempty"`
+
+	// UrlHash Optional. The `LookupResponse.url_hash` of the lookup that produced the candidates; passed to ai-service, which caches the answer per (url_hash, candidates, title and snippet) (CI-B-022 (1)).
+	UrlHash *string `json:"url_hash,omitempty"`
 }
 
 // JudgeResponse defines model for JudgeResponse.
@@ -2145,7 +2150,7 @@ type TelemetryBatch struct {
 	Events []TelemetryEventIn `json:"events"`
 }
 
-// TelemetryEventIn Strict schema: events/schemas/telemetry.v1.json. user_id comes from the token, never from the body.
+// TelemetryEventIn Strict schema: events/schemas/telemetry.v1.json. user_id comes from the token, never from the body. On a retry the client keeps both event_id and event_time unchanged: the server dedupes by the pair (CI-D-013 (8)). request_id may be sent, as the strict schema allows.
 type TelemetryEventIn struct {
 	AnonId     *string                `json:"anon_id,omitempty"`
 	AppVersion *string                `json:"app_version,omitempty"`

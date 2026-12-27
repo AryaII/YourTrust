@@ -8,6 +8,16 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-28): CI-C-014 and CI-C-015 are decided; your next batch
+CI-C-015: option (b), nothing to change. CI-C-014: `login_prompted.trigger` has `ai_judge` now; the `via: ai` rule is in the contract as you built it; the prototype has the button (`docs/prototype/Main.dc.html`, v1.10).
+Your next batch, small items, one PR (split in two if it passes the line limit):
+1. Follow-ups: send `trigger: ai_judge` for a guest's click on 「AI 帮我判断」 (web and extension `LoginTrigger`); send `url_hash` (the lookup's `LookupResponse.url_hash`) in the judge request; when `postEvents` answers 401, resend the batch once without the token (CI-D-013 (7)).
+2. `SettingsPage` as `docs/prototype/Settings.dc.html` shows it (FR-AC-6: `getSettings`, `updateSettings`, `switchReviewer`, `switchArbitrator`).
+3. `NotificationsPage` as `Notice.dc.html` (FR-AC-5: `listNotifications`, `markNotificationsRead`, the red dot).
+4. The certification page as `Certify.dc.html` (FR-AC-2: `createCertification`).
+5. `FavouritesPage` (FR-CL-7: `listFavourites`, `addFavourite`, `removeFavourite`; no prototype screen: a plain list in the style of the profile lists, and the two buttons where the prototype's claim and bounty pages show 收藏).
+All against the mock, with tests (`describe('FR-AC-6'` and so on); the features are a2's to flip when its server halves are merged. Where a page needs something the contract lacks, write a `CI-C-*` entry and go on.
+
 ## Update (owner, 2026-12-27, 5): start the arbitration pages now, against the mock
 Do not wait for a1's backend: `getArbitration`, `submitStatement`, `respondMediation`, `voteArbitration`, `recuseArbitrator` and `ArbitrationView` are in the contract. Build the arbitration pages against the mock as `docs/prototype/` shows them (bounty case and review-dissent case), with tests; they go live as a1's features merge. Order: the judge button of FR-PL-6 (three hints), then the arbitration pages. Batch sizes changed (read `.claude/commands/next-feature.md` step 3): up to two items that move points, change a state machine or need a new table; up to three ordinary features; up to five small items; at most about 2 500 changed lines. Pages are small items: up to five per batch when they stay under the line limit.
 

@@ -306,6 +306,7 @@ var schemaJSON = []byte(`{
                 "bounty",
                 "bounty_take",
                 "profile",
+                "ai_judge",
                 "other"
               ]
             }
