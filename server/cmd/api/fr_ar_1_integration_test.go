@@ -479,8 +479,8 @@ func TestFR_AR_1_ResponseWindow_Integration(t *testing.T) {
 }
 
 // TestFR_AR_1_AIBountyForbidden_Integration: a mode=ai bounty has no hold and its AI taker cannot request arbitration
-// (CI-024): 403 FORBIDDEN and nothing written. mode=ai publishing answers AI_UNAVAILABLE until the AI agent batch, so
-// the bounty is inserted directly in a transaction that is rolled back.
+// (CI-024): 403 FORBIDDEN and nothing written. The bounty is inserted directly, already rejected, in a transaction
+// that is rolled back.
 func TestFR_AR_1_AIBountyForbidden_Integration(t *testing.T) {
 	h := newArbHarness(t, 0)
 	ctx := context.Background()

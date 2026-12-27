@@ -10,7 +10,9 @@ is not in the table, which the transition functions turn into 409 `ILLEGAL_STATE
 Human actions and timeout scans are separate triggers (`accept` / `auto_accept`) because reason and actor differ; they
 share one transition function. `state_test.go` checks **every** status × trigger pair against an independent copy of
 the table, that terminal states have no exit, that every transition into a terminal state settles the hold
-(`P-RELEASE` or `P-COMPENSATE`, rule 6) and that the reason set equals the 19 codes of the contract.
+(`P-RELEASE` or `P-COMPENSATE`, rule 6) and that the reason set equals the 20 codes of the contract (`ai_failed`
+since FR-BT-11: B3b from `open` and `in_progress`, B8b from `ai_precheck`, all on the trigger `ai_failed`; P-RELEASE is
+listed on them as on every refund and builds nothing, since an AI bounty holds nothing).
 
 ## Publish, B1 (FR-BT-1) — `POST /api/v1/bounties`
 
@@ -21,7 +23,7 @@ pool. Then one transaction, under `platform/idempotency` (same key → one bount
 1. Validate the raw JSON (`ParsePublish`): `reward` a bare integer in [10, 10000] (E45; `10.5`, `"100"`, `1e2` are
    400), `deadline` in [now + 24 h, now + 30 d] (E46), `acceptance_criteria` 10–500 characters after trimming, no control characters except line breaks and tabs, `mode`, optional
    `min_reputation` 0–100. All failing fields are listed in `details.fields`.
-2. `mode=ai` → 503 `AI_UNAVAILABLE` (features.json rule 5, until the AI-agent batch).
+2. `mode=ai` is accepted since FR-BT-11 (no hold; the earlier 503 `AI_UNAVAILABLE` refusal is gone).
 3. `Directory.Claim` on the transaction, claim row `FOR SHARE` (a fold waits for the commit): unknown → 400 (`claim_id`), folded → 409 `CLAIM_FOLDED`.
 4. `min_reputation` = explicit value, else the tier of `bounty.min_reputation_tiers`; hold
    T = floor(reward × (10 + 9 + 1) / 100) for `human`.
@@ -286,6 +288,37 @@ mismatched ids, 12 concurrent results on a 2-connection pool, the input endpoint
 other events skipped, the handler end to end with `processed_events`) and in `cmd/api` (token check, mounted by
 `mountAll`).
 
+## UTrust AI as the taker (FR-BT-11, bounty half) — B3b, B8b (`verify.go`)
+
+`docs/state-machines.md` §1 "AI bounties". `mode=ai` publishes are accepted (B1 without hold: E1 needs reward + 1).
+The ai-result-handler in `cmd/worker` (agent D) calls, each in its own transaction:
+
+- `Service.ApplyVerifyResult` for `ai.verify_completed` `status=ok`: validate (ids; evidence with the rules of a human
+  submission, 1–10 items, each with an http(s) `source_url`; `process` against the event schema, optional) →
+  `ErrVerifyInvalid`; lock the bounty (unknown or `mode=human` → `ErrVerifyMismatch`); then on `open` B2 as the AI user
+  (guards in the contract's order: now < deadline, E59, excluded, E51 under the per-taker lock; E50 not for the AI)
+  and B5; on `in_progress` with the AI as taker (the next attempt after B7) B5 alone. Submission written by the same
+  `submitLocked` as a human's (row, `submission_count`, `bounty.submitted` → pre-check), `process` in `ai_process`.
+- `Service.FailVerify` for `status=failed` and for the `ai.task_failed` of a verify task: B3b from `open` or
+  `in_progress` (P-REFUND, fee kept, `reason=ai_failed`, `actor_type=system`).
+- The pre-check (precheck.go): B7 leaves an AI bounty `in_progress` for the dispatcher's next attempt; the third
+  failure is B8b (refunded, `ai_failed`; B8 is refused on `mode=ai`).
+
+Idempotent on `task_id`: every `bounty_events` row of the verify path has `note = 'verify_task:<task_id>'`
+(`VerifyTaskSeen`); a result of a task already seen is ignored (`duplicate`), and one that arrives when the bounty no
+longer waits for the verifier is ignored (`stale`); a refused guard is ignored with its reason (`deadline_passed`,
+`taker_limit`, `taker_excluded`). Ignored means nothing written. `ai.task_failed` carries no `bounty_id`, and the
+AI user's id is not in any contract table: both are in `docs/contract-issues.md` CI-A-028, as is E51 for the AI.
+`getBounty` returns `Submission.ai_process` (null for a human's submission). The reconciliation needs no change: a
+refunded bounty freezes nothing and its fee is consumption, whatever the reason.
+
+Tests: `TestFR_BT_11_*` here (publish `mode=ai` with E1 at reward + 1; ok → B2+B5 with events, outbox, no money,
+`ai_process` on `getBounty`; human submission `ai_process` null; replay and stale; B3b from open and from in_progress;
+next attempt B5 seq 2; B8b on the third return; B3b/B8b refused on `mode=human`, B8 refused on `mode=ai`; invalid
+evidence and process; deadline and E51 guards; 8 duplicate deliveries racing a failure → one winner; 12 results on a
+2-connection pool; unit tests of the rules, guards and validators) and `TestFR_BT_11_ReconcileAIFailed_Integration`
+in `cmd/worker` (B3b ×2 and B8b reconcile to zero; a second refund and a refund-less `refunded` are reported).
+
 ## Bounty hall (FR-BT-1, FR-AC-8) — `GET /api/v1/bounties` (`list.go`)
 
 Guest-callable (`Gates.Optional()`: no `Authorization` header is a guest; a header with a bad token is 401
@@ -507,5 +540,5 @@ frozen returns to 0, hold released, the postings replay as no-ops, no trigger le
 Integration tests: `E1` (120 points for a 121 publish, a user with no account, exactly enough), `E45`, `E46` (both
 bounds to the second), `E47` (20 OK, 21st 429 + `Retry-After`, 23:59:59 still the same day, next Beijing day resets,
 30 concurrent → exactly 20), `E48` (8 racers for 121 points, 5 rounds → 1 × 201 + 7 × 409), idempotent replay with and
-without Redis, `E34` folded claim, `E57` mode=ai, auth and field validation. Every refused publish asserts that no
+without Redis, `E34` folded claim, `mode=ai` accepted with E1 at reward + 1 (FR-BT-11), auth and field validation. Every refused publish asserts that no
 bounty, event, outbox row or money movement was written; every test ends with the ledger invariants.

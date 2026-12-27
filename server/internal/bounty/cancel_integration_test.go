@@ -33,8 +33,8 @@ func (h *harness) published(poster string, reward int64) string {
 	return decode[oapi.BountyDetail](h.t, w).Bounty.Id
 }
 
-// publishedAI writes a mode=ai bounty the way B1 would (row, P-PUBLISH without hold). The API refuses mode=ai until
-// the AI-agent batch (E57), but a cancel must already handle a bounty without a hold.
+// publishedAI writes a mode=ai bounty the way B1 would (row, P-PUBLISH without hold), without going through the API
+// (it was written while the API still refused mode=ai; publishedAIAPI in verify_integration_test.go publishes one).
 func (h *harness) publishedAI(poster string, reward int64) string {
 	h.t.Helper()
 	claim := h.newClaim(false)
@@ -404,9 +404,20 @@ func TestFR_BT_2_FeeNeverRefundedAnyTerminal_Integration(t *testing.T) {
 		t.Run(r.ID+"_"+string(r.From)+"_"+string(r.Trigger), func(t *testing.T) {
 			poster, taker := h.user(), h.user()
 			h.fund(poster, 1000)
-			id := h.published(poster, 200) // hold 40, needs 241
+			// B3b and B8b (trigger ai_failed) exist only on a mode=ai bounty, which holds nothing (FR-BT-11); B8b
+			// only on the third failure (pre_check_count 2).
+			aiRule := r.Trigger == TrigAIFailed
+			wantHold := HoldReleased
+			var id string
+			if aiRule {
+				taker, wantHold = h.aiUser(), HoldNone
+				id = h.publishedAIAPI(poster, 200) // no hold, needs 201
+			} else {
+				id = h.published(poster, 200) // hold 40, needs 241
+			}
 			if r.From != StatusOpen {
-				_, err := h.pool.Exec(context.Background(), `UPDATE bounties SET status=$2, taker_id=$3 WHERE id=$1`, id, string(r.From), taker)
+				_, err := h.pool.Exec(context.Background(), `UPDATE bounties SET status=$2, taker_id=$3, pre_check_count=2 WHERE id=$1`,
+					id, string(r.From), taker)
 				require.NoError(t, err)
 			}
 			var actor *string
@@ -423,7 +434,7 @@ func TestFR_BT_2_FeeNeverRefundedAnyTerminal_Integration(t *testing.T) {
 				return err
 			}))
 			assert.Equal(t, string(r.To), got.Status)
-			assert.Equal(t, HoldReleased, got.HoldState)
+			assert.Equal(t, wantHold, got.HoldState)
 
 			assert.Equal(t, int64(1), h.incomeOf(id), "fee kept, never refunded")
 			assert.Zero(t, h.balance(poster, ledger.KindFrozen))
@@ -437,6 +448,9 @@ func TestFR_BT_2_FeeNeverRefundedAnyTerminal_Integration(t *testing.T) {
 			// the postings are keyed: posting them again moves nothing.
 			b := got
 			b.Status, b.HoldState = string(r.From), HoldHeld
+			if aiRule {
+				b.HoldState = HoldNone
+			}
 			ps, _, err := rulePostings(b, r)
 			require.NoError(t, err)
 			require.NoError(t, db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {

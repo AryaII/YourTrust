@@ -348,29 +348,42 @@ func (s *Service) Submit(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, calle
 		return oapi.BountyStatusResult{}, fmt.Errorf("evidence refs: %w", err)
 	}
 
-	nb, err := s.Apply(ctx, tx, b, TrigSubmit, &callerID, now)
+	nb, _, err := s.submitLocked(ctx, tx, b, callerID, refs, in.Note, now, Effects{})
 	if err != nil {
 		return oapi.BountyStatusResult{}, err
+	}
+	return oapi.BountyStatusResult{BountyId: nb.ID, Status: oapi.BountyStatusResultStatus(nb.Status), Version: int(nb.Version)}, nil
+}
+
+// submitLocked is steps 6 and 7 of Submit on the locked row b, whose guards (submitAllowed) the caller has checked:
+// the B5 transition, the bounty_submissions row, submission_count + 1 and the bounty.submitted outbox row. The AI
+// verifier path (verify.go) uses it too, so a submission of UTrust AI is written exactly like a human's.
+func (s *Service) submitLocked(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, takerID string, refs []byte, note *string,
+	now time.Time, eff Effects) (bountydb.Bounty, bountydb.BountySubmission, error) {
+	nb, err := s.ApplyWith(ctx, tx, b, TrigSubmit, &takerID, now, eff)
+	if err != nil {
+		return bountydb.Bounty{}, bountydb.BountySubmission{}, err
 	}
 
 	q := bountydb.New(tx)
 	seq := b.SubmissionCount + 1
 	sub, err := q.InsertSubmission(ctx, bountydb.InsertSubmissionParams{
-		ID: ids.NewULID(), BountyID: b.ID, TakerID: callerID, Seq: seq, EvidenceRefs: refs, Note: in.Note, Now: now,
+		ID: ids.NewULID(), BountyID: b.ID, TakerID: takerID, Seq: seq, EvidenceRefs: refs, Note: note, Now: now,
 	})
 	if err != nil {
-		return oapi.BountyStatusResult{}, fmt.Errorf("insert submission: %w", err)
+		return bountydb.Bounty{}, bountydb.BountySubmission{}, fmt.Errorf("insert submission: %w", err)
 	}
 	if n, err := q.SetSubmissionCount(ctx, bountydb.SetSubmissionCountParams{ID: b.ID, SubmissionCount: seq}); err != nil {
-		return oapi.BountyStatusResult{}, fmt.Errorf("submission count: %w", err)
+		return bountydb.Bounty{}, bountydb.BountySubmission{}, fmt.Errorf("submission count: %w", err)
 	} else if n != 1 {
-		return oapi.BountyStatusResult{}, fmt.Errorf("submission count of %s: %d rows updated", b.ID, n)
+		return bountydb.Bounty{}, bountydb.BountySubmission{}, fmt.Errorf("submission count of %s: %d rows updated", b.ID, n)
 	}
 	if _, err := s.Out.Write(ctx, tx, outbox.Event{
 		Topic: outbox.TopicBounty, EventType: EventSubmitted, AggregateType: AggregateType, AggregateID: b.ID,
 		PartitionKey: b.ID, Payload: submittedPayload{BountyID: b.ID, SubmissionID: sub.ID, Seq: seq},
 	}); err != nil {
-		return oapi.BountyStatusResult{}, fmt.Errorf("outbox %s: %w", EventSubmitted, err)
+		return bountydb.Bounty{}, bountydb.BountySubmission{}, fmt.Errorf("outbox %s: %w", EventSubmitted, err)
 	}
-	return oapi.BountyStatusResult{BountyId: nb.ID, Status: oapi.BountyStatusResultStatus(nb.Status), Version: int(nb.Version)}, nil
+	nb.SubmissionCount = seq
+	return nb, sub, nil
 }

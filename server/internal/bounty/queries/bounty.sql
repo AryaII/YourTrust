@@ -257,6 +257,16 @@ LIMIT @lim;
 -- wins, the other writes nothing). The current submission is locked next with LockSubmission and checked again.
 SELECT * FROM bounties WHERE id = @id AND status = 'ai_precheck' FOR UPDATE SKIP LOCKED;
 
+-- name: VerifyTaskSeen :one
+-- FR-BT-11: has a result of this AI verify task already changed the bounty? The verify path stores the task in the
+-- note of every bounty_events row it writes (B2, B5, B3b); idx_bounty_events_bounty narrows it to one bounty.
+SELECT EXISTS (SELECT 1 FROM bounty_events WHERE bounty_id = @bounty_id AND note = @note::text) AS seen;
+
+-- name: SetSubmissionAIProcess :execrows
+-- FR-BT-11: what the AI verifier did for this submission (ai.verify_completed.payload.process, migration 0015).
+-- Written once, in the transaction that inserts the submission.
+UPDATE bounty_submissions SET ai_process = @ai_process::jsonb WHERE id = @id AND ai_process IS NULL;
+
 -- name: GetCurrentSubmission :one
 -- The submission the bounty waits on in ai_precheck: the current taker's latest (seq = submission_count).
 SELECT id FROM bounty_submissions WHERE bounty_id = @bounty_id AND taker_id = @taker_id::bpchar AND seq = @seq;

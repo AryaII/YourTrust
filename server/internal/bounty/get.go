@@ -127,6 +127,13 @@ func (s *Service) submissionOf(ctx context.Context, row bountydb.BountySubmissio
 		Id: row.ID, Seq: int(row.Seq), Note: row.Note, PrecheckStatus: oapi.SubmissionPrecheckStatus(row.PrecheckStatus),
 		PrecheckReasons: []string{}, CreatedAt: row.CreatedAt.UTC(),
 	}
+	if row.AiProcess != nil { // FR-BT-11: only on a submission of UTrust AI, null otherwise
+		var p oapi.AiProcess
+		if err := json.Unmarshal(row.AiProcess, &p); err != nil {
+			return oapi.Submission{}, fmt.Errorf("submission %s: ai_process: %w", row.ID, err)
+		}
+		out.AiProcess = &p // verifyProcess stored it whole, sources_dropped included
+	}
 	var stored []storedEvidence
 	if err := json.Unmarshal(row.EvidenceRefs, &stored); err != nil {
 		return oapi.Submission{}, fmt.Errorf("submission %s: evidence_refs: %w", row.ID, err)

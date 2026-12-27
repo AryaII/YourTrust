@@ -12,15 +12,17 @@ var expected = map[Status]map[Trigger]Status{
 	StatusNone: {TrigPublish: StatusOpen},
 	StatusOpen: {
 		TrigTake: StatusInProgress, TrigDeadlinePassed: StatusRefunded, TrigCancel: StatusCancelled,
+		TrigAIFailed:    StatusRefunded,
 		TrigForceRefund: StatusRefunded, TrigForceComplete: StatusCompleted,
 	},
 	StatusInProgress: {
-		TrigSubmit: StatusAIPrecheck, TrigDeadlinePassed: StatusRefunded,
+		TrigSubmit: StatusAIPrecheck, TrigDeadlinePassed: StatusRefunded, TrigAIFailed: StatusRefunded,
 		TrigForceRefund: StatusRefunded, TrigForceComplete: StatusCompleted,
 	},
 	StatusAIPrecheck: {
 		TrigPrecheckFailed: StatusInProgress, TrigPrecheckFailedFinal: StatusOpen,
 		TrigPrecheckPassed: StatusPendingAcceptance, TrigPrecheckSkipped: StatusPendingAcceptance,
+		TrigAIFailed:    StatusRefunded,
 		TrigForceRefund: StatusRefunded, TrigForceComplete: StatusCompleted,
 	},
 	StatusPendingAcceptance: {
@@ -85,7 +87,7 @@ func TestFR_BT_1_ReasonCodesMatchContract(t *testing.T) {
 	want := []string{
 		"published", "taken", "no_taker", "deadline_missed", "cancelled", "submitted", "precheck_failed", "reopened",
 		"precheck_passed", "precheck_skipped", "accepted", "auto_accepted", "rejected", "result_accepted",
-		"auto_result_accepted", "arbitration_requested", "arbitrated", "mediated", "forced",
+		"auto_result_accepted", "arbitration_requested", "arbitrated", "mediated", "forced", "ai_failed",
 	}
 	seen := map[string]bool{}
 	for _, r := range Rules {

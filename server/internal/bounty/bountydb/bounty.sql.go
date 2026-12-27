@@ -1455,6 +1455,25 @@ func (q *Queries) SetPrecheckOutcome(ctx context.Context, arg SetPrecheckOutcome
 	return result.RowsAffected(), nil
 }
 
+const setSubmissionAIProcess = `-- name: SetSubmissionAIProcess :execrows
+UPDATE bounty_submissions SET ai_process = $1::jsonb WHERE id = $2 AND ai_process IS NULL
+`
+
+type SetSubmissionAIProcessParams struct {
+	AiProcess []byte
+	ID        string
+}
+
+// FR-BT-11: what the AI verifier did for this submission (ai.verify_completed.payload.process, migration 0015).
+// Written once, in the transaction that inserts the submission.
+func (q *Queries) SetSubmissionAIProcess(ctx context.Context, arg SetSubmissionAIProcessParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setSubmissionAIProcess, arg.AiProcess, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setSubmissionCount = `-- name: SetSubmissionCount :execrows
 UPDATE bounties SET submission_count = $1 WHERE id = $2 AND status = 'ai_precheck'
 `
@@ -1540,4 +1559,22 @@ func (q *Queries) TransitionBounty(ctx context.Context, arg TransitionBountyPara
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const verifyTaskSeen = `-- name: VerifyTaskSeen :one
+SELECT EXISTS (SELECT 1 FROM bounty_events WHERE bounty_id = $1 AND note = $2::text) AS seen
+`
+
+type VerifyTaskSeenParams struct {
+	BountyID string
+	Note     string
+}
+
+// FR-BT-11: has a result of this AI verify task already changed the bounty? The verify path stores the task in the
+// note of every bounty_events row it writes (B2, B5, B3b); idx_bounty_events_bounty narrows it to one bounty.
+func (q *Queries) VerifyTaskSeen(ctx context.Context, arg VerifyTaskSeenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, verifyTaskSeen, arg.BountyID, arg.Note)
+	var seen bool
+	err := row.Scan(&seen)
+	return seen, err
 }

@@ -7,7 +7,8 @@ package bounty
 //   - ai.precheck_completed pass → B9 (pending_acceptance, due_at = now + acceptance timeout);
 //   - fail with fewer than PrecheckReturns earlier failures → B7 (back to in_progress, pre_check_count + 1);
 //   - fail after PrecheckReturns earlier failures → B8 (reopened: open, no taker, old taker excluded, deadline
-//     unchanged, all submissions kept; E4, E61);
+//     unchanged, all submissions kept; E4, E61); on a mode=ai bounty B8b instead (refunded, reason ai_failed,
+//     FR-BT-11), and B7 leaves it in_progress for the dispatcher to request the verifier's next attempt;
 //   - ai.task_failed of a pre-check task → B9b (pending_acceptance with ai_precheck_skipped, E54);
 //   - no result within bounty.precheck_timeout_minutes (the worker's timeout scan, ExpirePrechecks) → B9b as well
 //     (CI-A-013 (3)).
@@ -128,6 +129,9 @@ func (s *Service) ApplyPrecheckResult(ctx context.Context, tx pgx.Tx, tm Timing,
 		trig = TrigPrecheckFailed
 		if b.PreCheckCount >= PrecheckReturns {
 			trig = TrigPrecheckFailedFinal
+			if b.Mode == ModeAI { // B8b replaces B8: refunded, reason ai_failed (FR-BT-11)
+				trig = TrigAIFailed
+			}
 		}
 	}
 	reasons := r.Reasons

@@ -322,8 +322,8 @@ func TestFR_BT_3_E60_AIOnly_Integration(t *testing.T) {
 	before := h.snap(id, poster)
 	h.requireRefused(h.take(human, newKey(), id), http.StatusForbidden, oapi.AIONLYBOUNTY, id, poster, before)
 
-	// The threshold a reward of 100 gets at publish (publishedAI inserts the row directly, because publishing
-	// mode=ai still answers AI_UNAVAILABLE). The AI has no reputation rows: current 0 < required 20, not checked.
+	// The threshold a reward of 100 gets at publish (publishedAI inserts the row directly, with no threshold). The AI
+	// has no reputation rows: current 0 < required 20, not checked.
 	_, err := h.pool.Exec(context.Background(), `UPDATE bounties SET min_reputation=20 WHERE id=$1`, id)
 	require.NoError(t, err)
 	ai := h.aiUser()
