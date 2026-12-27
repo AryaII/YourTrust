@@ -342,8 +342,12 @@ func TestFR_AR_4_TwoScannersAndParties_Integration(t *testing.T) {
 	med := h.accepted(100)
 	h.mediating(med, 1)
 	stm, _, _ := h.awaiting(100)
+	dec := h.accepted(100)
+	decPool := h.arbitrators(6)
+	h.deciding(dec, decPool[:3])
 	h.clk.Advance(48 * time.Hour)
-	scan := h.assigner(med.claim)
+	// One scanner service for every case: candidates scoped to this test's spare arbitrators (the dev database is shared).
+	scan := h.assigner("", decPool...)
 
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
@@ -369,5 +373,33 @@ func TestFR_AR_4_TwoScannersAndParties_Integration(t *testing.T) {
 	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM ledger_txns WHERE biz_key = 'bounty:' || $1 || ':mediate'`, med.id))
 	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM ledger_txns WHERE biz_key = 'bounty:' || $1 || ':refund'`, stm.id))
 	assert.Equal(t, "closed|poster|default|0|true|true", h.caseRow(stm))
+	// The deciding case: replaced once, not twice (three new seats, three retired, one restart of due_at).
+	assert.Equal(t, "deciding", h.str(`SELECT status FROM arbitrations WHERE id = $1`, dec.arb))
+	assert.Equal(t, int64(3), h.count(`SELECT count(*) FROM arbitration_members WHERE arbitration_id = $1 AND status = 'recused'`, dec.arb))
+	assert.Equal(t, int64(3), h.count(`SELECT count(*) FROM arbitration_members WHERE arbitration_id = $1 AND status = 'active'`, dec.arb))
+	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM arbitrations WHERE id = $1 AND due_at = $2`, dec.arb, h.clk.Now().Add(48*time.Hour)))
+	requireGlobalLedgerInvariants(t, h.pool)
+}
+
+// TestFR_AR_4_DecidingFillsMissingSeat_Integration (review finding 2): a deciding case left with two active
+// arbitrators (one seat recused, as A8 will do) and a 1 : 1 vote has no silent seat; the deciding expiry still draws a
+// third arbitrator, whose vote then closes the case.
+func TestFR_AR_4_DecidingFillsMissingSeat_Integration(t *testing.T) {
+	h := newArbHarness(t, 0)
+	c := h.accepted(100)
+	pool := h.arbitrators(4)
+	arbs := h.deciding(c, pool[:3])
+	h.exec(`UPDATE arbitration_members SET status = 'recused', recuse_reason = '测试回避' WHERE arbitration_id = $1 AND arbitrator_id = $2`, c.arb, arbs[2])
+	require.Equal(t, http.StatusOK, h.vote(arbs[0], ids.NewULID(), c.arb, "poster", reasonPoster).Code)
+	require.Equal(t, http.StatusOK, h.vote(arbs[1], ids.NewULID(), c.arb, "taker", reasonTaker).Code)
+	h.clk.Advance(48 * time.Hour)
+
+	res := h.due(h.assigner(c.claim, pool...), c)
+	require.Equal(t, arbitration.DueReplaced, res.Did)
+	require.Len(t, res.Replaced, 1)
+	assert.NotContains(t, arbs, res.Replaced[0], "an earlier member is never drawn again")
+	assert.Equal(t, int64(3), h.count(`SELECT count(*) FROM arbitration_members WHERE arbitration_id = $1 AND status = 'active'`, c.arb))
+	require.Equal(t, http.StatusOK, h.vote(res.Replaced[0], ids.NewULID(), c.arb, "poster", reasonPoster).Code)
+	assert.Equal(t, "closed|poster|vote", h.str(`SELECT status || '|' || outcome || '|' || closed_by FROM arbitrations WHERE id = $1`, c.arb))
 	requireGlobalLedgerInvariants(t, h.pool)
 }

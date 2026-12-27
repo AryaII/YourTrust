@@ -89,6 +89,7 @@ func (s *Service) State(ctx context.Context, tx pgx.Tx, callerID, id, text strin
 	if err != nil {
 		return oapi.ArbitrationView{}, fmt.Errorf("lock arbitration: %w", err)
 	}
+	now = s.afterLock(now)
 	if a.Kind != KindBounty || a.BountyID == nil {
 		if a.RequestedBy != nil && *a.RequestedBy == callerID {
 			return oapi.ArbitrationView{}, errReviewNotYet

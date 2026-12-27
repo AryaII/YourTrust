@@ -56,7 +56,8 @@ func (s *Service) LoadDue(ctx context.Context) DueConfig {
 // What HandleDue did with one case.
 const (
 	DueClosed        = "closed"              // A3d or A4
-	DueReplaced      = "replaced"            // deciding: the non-voters were replaced, the deadline restarted
+	DueReplaced      = "replaced"            // deciding: the non-voters (and missing seats) were filled, the deadline restarted
+	DueRestarted     = "restarted"           // deciding: no seat to fill (cannot happen with 2-of-3), the deadline restarted
 	DueFewReplace    = "too_few_arbitrators" // deciding: not enough eligible arbitrators; nothing written, alerted
 	DueBusyOrMoved   = "busy_or_moved"       // another transaction holds the case, or it is no longer due
 	DueReviewNotYet  = "kind_review"         // kind review (R3d) is built with FR-RV-8 (CI-A-025 (1))
@@ -160,8 +161,8 @@ func (s *Service) deemAccepted(ctx context.Context, tx pgx.Tx, a arbitrationdb.A
 }
 
 // replaceNonVoters is the deciding expiry on the locked case a (A7, CI-007): every active seat without a vote is
-// retired (recused, RetiredReason) and as many new arbitrators are drawn as in A2 (the parties and every member the
-// case ever had are excluded); due_at restarts at now + the deciding time (version in WHERE). All or nothing: with
+// retired (recused, RetiredReason) and new arbitrators are drawn as in A2 for those seats and for any seat the case is
+// short of three (the parties and every member the case ever had are excluded); due_at restarts at now + the deciding time (version in WHERE). All or nothing: with
 // fewer eligible arbitrators than seats to fill nothing is written and the result says so (the caller alerts and the
 // next run tries again). Votes already cast stay. No event: the replacement is no state change, and
 // arbitration.status_changed carries arbitrator_ids only for awaiting_statements (CI-A-025 (4)).
@@ -174,19 +175,26 @@ func (s *Service) replaceNonVoters(ctx context.Context, tx pgx.Tx, a arbitration
 		return DueResult{}, fmt.Errorf("arbitration %s: mediation config: %w", a.ID, dc.Med.err)
 	}
 	var idle []arbitrationdb.ArbitrationMember
+	active := 0
 	for _, m := range members {
-		if m.Status == MemberActive && m.Vote == nil {
-			idle = append(idle, m)
+		if m.Status == MemberActive {
+			active++
+			if m.Vote == nil {
+				idle = append(idle, m)
+			}
 		}
 	}
+	// Seats to fill: every silent seat, plus any seat lost before (an A8 recusal not yet replaced), so the case is
+	// never left deciding with fewer than three active arbitrators (review finding 2).
+	fill := len(idle) + max(PanelSize-active, 0)
 	q := arbitrationdb.New(tx)
 	var picked []string
-	if len(idle) > 0 {
+	if fill > 0 {
 		p, err := s.Bounties.Parties(ctx, tx, *a.BountyID)
 		if err != nil {
 			return DueResult{}, fmt.Errorf("arbitration %s: bounty parties: %w", a.ID, err)
 		}
-		picked, _, err = s.drawSeats(ctx, tx, a, p, members, len(idle), dc.Arb)
+		picked, _, err = s.drawSeats(ctx, tx, a, p, members, fill, dc.Arb)
 		if err != nil {
 			return DueResult{}, err
 		}
@@ -213,6 +221,9 @@ func (s *Service) replaceNonVoters(ctx context.Context, tx pgx.Tx, a arbitration
 		ToStatus: StatusDeciding, Round: a.Round, DueAt: now.Add(dc.Med.DecidingTime),
 	}); err != nil {
 		return DueResult{}, fmt.Errorf("arbitration %s: restart deciding: %w", a.ID, err)
+	}
+	if fill == 0 { // three active seats that all voted cannot be deciding (2 of 3 closes); restarted, nothing replaced
+		return DueResult{Did: DueRestarted}, nil
 	}
 	return DueResult{Did: DueReplaced, Replaced: picked}, nil
 }

@@ -32,6 +32,9 @@ const (
 // MaxRounds is the number of mediation rounds before the case goes to the arbitrators' vote (A6).
 const MaxRounds = 3
 
+// contractRatios is the ratio of each round (A4; ArbRound.ratio): arbitration.mediation_ratios must say exactly this.
+var contractRatios = [MaxRounds]int16{70, 60, 50}
+
 // Config keys of the mediation (config_params, migration 0002).
 const (
 	KeyMediationRatios     = "arbitration.mediation_ratios"      // [70, 60, 50]: % of the reward to the taker, per round
@@ -50,9 +53,9 @@ type MediationConfig struct {
 	err error
 }
 
-// LoadMediation reads the mediation parameters. A ratio list that is not three of the contract's values (70, 60, 50:
-// the CHECK on arbitration_rounds.ratio and the ArbRound.ratio enum), or hours outside 1..8760, is an error, so a
-// broken parameter refuses to open a round rather than writing one the contract does not allow.
+// LoadMediation reads the mediation parameters. A ratio list other than exactly [70, 60, 50] (round n's ratio is
+// fixed by A4), or hours outside 1..8760, is an error, so a broken parameter refuses to open a round rather than
+// writing one the contract does not allow.
 func (s *Service) LoadMediation(ctx context.Context) (MediationConfig, error) {
 	var ratios []int64
 	if err := s.Params.JSON(ctx, KeyMediationRatios, &ratios); err != nil {
@@ -61,10 +64,12 @@ func (s *Service) LoadMediation(ctx context.Context) (MediationConfig, error) {
 	if len(ratios) != MaxRounds {
 		return MediationConfig{}, fmt.Errorf("config %s: %d ratios, want %d", KeyMediationRatios, len(ratios), MaxRounds)
 	}
+	// Round n has a fixed ratio (docs/state-machines.md A4, conventions §3: 70, 60, 50 in that order); the CHECK on
+	// arbitration_rounds.ratio cannot see the order, so anything else is refused here (review finding 1).
 	var out MediationConfig
 	for i, r := range ratios {
-		if r != 70 && r != 60 && r != 50 {
-			return MediationConfig{}, fmt.Errorf("config %s: ratio %d is not 70, 60 or 50", KeyMediationRatios, r)
+		if r != int64(contractRatios[i]) {
+			return MediationConfig{}, fmt.Errorf("config %s: %v is not [70, 60, 50]", KeyMediationRatios, ratios)
 		}
 		out.Ratios[i] = int16(r)
 	}
@@ -146,6 +151,7 @@ func (s *Service) Mediate(ctx context.Context, tx pgx.Tx, callerID, id, resp str
 	if err != nil {
 		return oapi.ArbitrationView{}, fmt.Errorf("lock arbitration: %w", err)
 	}
+	now = s.afterLock(now)
 	if a.Kind != KindBounty || a.BountyID == nil {
 		if a.RequestedBy != nil && *a.RequestedBy == callerID {
 			return oapi.ArbitrationView{}, errNotMediating
@@ -205,6 +211,19 @@ func (s *Service) Mediate(ctx context.Context, tx pgx.Tx, callerID, id, resp str
 		return oapi.ArbitrationView{}, fmt.Errorf("arbitration members: %w", err)
 	}
 	return s.view(ctx, tx, a, members, viewer{id: callerID, role: role, posterID: p.PosterID})
+}
+
+// afterLock is the later of now and the clock read once the case row is locked, so the deadline checks of Mediate and
+// State see the time after any wait for the lock: a request that waited past the deadline is refused (review finding
+// 6). Time never goes back.
+func (s *Service) afterLock(now time.Time) time.Time {
+	if s.Clock == nil {
+		return now
+	}
+	if t := s.now(); t.After(now) {
+		return t
+	}
+	return now
 }
 
 // nextRound applies A5 (round n < 3: round n+1 with the next ratio, a new deadline, due_at following it) or A6 (round
