@@ -62,4 +62,5 @@ type BountySubmission struct {
 	UpdatedAt        time.Time
 	// 该次提交最近一次初审任务的 task_id（由 ai-task-dispatcher 写入）
 	PrecheckTaskID *string
+	AiProcess      []byte
 }

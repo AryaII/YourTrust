@@ -324,7 +324,7 @@ func (q *Queries) InsertBountyEvent(ctx context.Context, arg InsertBountyEventPa
 const insertSubmission = `-- name: InsertSubmission :one
 INSERT INTO bounty_submissions (id, bounty_id, taker_id, seq, evidence_refs, note, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $7::timestamptz)
-RETURNING id, bounty_id, taker_id, seq, evidence_refs, note, precheck_status, ai_precheck_result, created_at, updated_at, precheck_task_id
+RETURNING id, bounty_id, taker_id, seq, evidence_refs, note, precheck_status, ai_precheck_result, created_at, updated_at, precheck_task_id, ai_process
 `
 
 type InsertSubmissionParams struct {
@@ -361,6 +361,7 @@ func (q *Queries) InsertSubmission(ctx context.Context, arg InsertSubmissionPara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.PrecheckTaskID,
+		&i.AiProcess,
 	)
 	return i, err
 }
@@ -680,7 +681,7 @@ func (q *Queries) ListBountyEvents(ctx context.Context, bountyID string) ([]Boun
 }
 
 const listBountySubmissions = `-- name: ListBountySubmissions :many
-SELECT id, bounty_id, taker_id, seq, evidence_refs, note, precheck_status, ai_precheck_result, created_at, updated_at, precheck_task_id FROM bounty_submissions WHERE bounty_id = $1 ORDER BY created_at, id
+SELECT id, bounty_id, taker_id, seq, evidence_refs, note, precheck_status, ai_precheck_result, created_at, updated_at, precheck_task_id, ai_process FROM bounty_submissions WHERE bounty_id = $1 ORDER BY created_at, id
 `
 
 // getBounty submissions, oldest first. seq counts per taker since migration 0007 (CI-A-013 (2)), so it no longer orders
@@ -706,6 +707,7 @@ func (q *Queries) ListBountySubmissions(ctx context.Context, bountyID string) ([
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.PrecheckTaskID,
+			&i.AiProcess,
 		); err != nil {
 			return nil, err
 		}
@@ -1178,7 +1180,7 @@ func (q *Queries) LockResponseDue(ctx context.Context, arg LockResponseDueParams
 }
 
 const lockSubmission = `-- name: LockSubmission :one
-SELECT id, bounty_id, taker_id, seq, evidence_refs, note, precheck_status, ai_precheck_result, created_at, updated_at, precheck_task_id FROM bounty_submissions WHERE id = $1 FOR UPDATE
+SELECT id, bounty_id, taker_id, seq, evidence_refs, note, precheck_status, ai_precheck_result, created_at, updated_at, precheck_task_id, ai_process FROM bounty_submissions WHERE id = $1 FOR UPDATE
 `
 
 // Taken after the bounty row lock (the order Submit uses), never before.
@@ -1197,6 +1199,7 @@ func (q *Queries) LockSubmission(ctx context.Context, id string) (BountySubmissi
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.PrecheckTaskID,
+		&i.AiProcess,
 	)
 	return i, err
 }

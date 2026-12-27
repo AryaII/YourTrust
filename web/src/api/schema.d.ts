@@ -2087,8 +2087,25 @@ export interface components {
             /** @enum {string} */
             precheck_status: "pending" | "pass" | "fail" | "skipped";
             precheck_reasons: string[];
+            /** @description Only on a submission made by UTrust AI (`mode=ai`); null or absent otherwise (FR-BT-11). */
+            ai_process?: components["schemas"]["AiProcess"] | null;
             /** Format: date-time */
             created_at: string;
+        };
+        /** @description What the AI verifier did for this submission, as `ai.verify_completed.payload.process` reported it. Counts and reasons only, never page text. Visible to whoever may see the submission. */
+        AiProcess: {
+            steps: number;
+            searches: number;
+            sources_read: number;
+            sources_used: number;
+            sources_dropped: {
+                url: string;
+                /** @enum {string} */
+                reason: "unreachable" | "irrelevant" | "not_grounded" | "duplicate" | "low_quality";
+            }[];
+            /** @enum {string} */
+            stopped_by: "finished" | "step_limit" | "budget" | "timeout";
+            duration_ms: number;
         };
         BountyTimelineItem: {
             from_status: ("open" | "in_progress" | "ai_precheck" | "pending_acceptance" | "rejected" | "arbitrating" | "completed" | "refunded" | "cancelled") | null;
