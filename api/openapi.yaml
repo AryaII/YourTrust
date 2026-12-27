@@ -5222,6 +5222,13 @@ components:
           - type: string
             maxLength: 200
           - type: 'null'
+        verdict:
+          type: string
+          enum:
+          - same
+          - different
+          - unsure
+          description: 'Always present when result=ok (CI-D-011 (1)). same = `same_claim_id` names the candidate; different = none of the candidates; unsure = the AI cannot tell, the user decides. A page that discusses the same assertion, supporting or refuting it, is the same claim.'
       required:
       - result
     TelemetryEventIn:
@@ -5718,11 +5725,26 @@ components:
           - recused
         voted:
           type: boolean
+        vote:
+          oneOf:
+          - type: string
+            enum:
+            - taker
+            - poster
+            - uphold
+            - dismiss
+          - type: 'null'
+          description: null for every reader (the voter included) until the case is closed; then the vote of an arbitrator who voted (CI-A-023 (2))
+        reason:
+          oneOf:
+          - type: string
+          - type: 'null'
+          description: The signed reason of the vote; null until the case is closed, like `vote`
       required:
       - nickname
       - status
       - voted
-      description: Votes stay hidden until the arbitrator has voted and the case is closed
+      description: '`vote` and `reason` stay null until the case is closed; after that the readers of the case (the parties and the active arbitrators) see them, signed with the nickname (FR-AR-2, CI-A-023 (2))'
     ArbitrationView:
       type: object
       properties:
@@ -5813,6 +5835,8 @@ components:
           oneOf:
           - type: string
           - type: 'null'
+          deprecated: true
+          description: 'Deprecated, always null (CI-A-023 (2)): the outcome, `closed_by` and `vote` and `reason` of each member carry the ruling. Deleted from the contract once the server no longer sets it.'
         compensation_hold:
           $ref: '#/components/schemas/Points'
         compensation:

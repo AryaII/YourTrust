@@ -1991,6 +1991,11 @@ export interface components {
             result: "ok" | "timeout" | "unavailable";
             same_claim_id?: components["schemas"]["Ulid"] | null;
             reason?: string | null;
+            /**
+             * @description Always present when result=ok (CI-D-011 (1)). same = `same_claim_id` names the candidate; different = none of the candidates; unsure = the AI cannot tell, the user decides. A page that discusses the same assertion, supporting or refuting it, is the same claim.
+             * @enum {string}
+             */
+            verdict?: "same" | "different" | "unsure";
         };
         /** @description Strict schema: events/schemas/telemetry.v1.json. user_id comes from the token, never from the body. */
         TelemetryEventIn: {
@@ -2139,12 +2144,16 @@ export interface components {
             /** Format: date-time */
             deadline: string;
         };
-        /** @description Votes stay hidden until the arbitrator has voted and the case is closed */
+        /** @description `vote` and `reason` stay null until the case is closed; after that the readers of the case (the parties and the active arbitrators) see them, signed with the nickname (FR-AR-2, CI-A-023 (2)) */
         ArbMember: {
             nickname: string;
             /** @enum {string} */
             status: "active" | "recused";
             voted: boolean;
+            /** @description null for every reader (the voter included) until the case is closed; then the vote of an arbitrator who voted (CI-A-023 (2)) */
+            vote?: ("taker" | "poster" | "uphold" | "dismiss") | null;
+            /** @description The signed reason of the vote; null until the case is closed, like `vote` */
+            reason?: string | null;
         };
         ArbitrationView: {
             id: components["schemas"]["Ulid"];
@@ -2174,6 +2183,10 @@ export interface components {
             respondent_defaulted: boolean;
             outcome: ("taker" | "poster" | "mediated" | "upheld" | "dismissed") | null;
             closed_by: ("mediation" | "vote" | "default") | null;
+            /**
+             * @deprecated
+             * @description Deprecated, always null (CI-A-023 (2)): the outcome, `closed_by` and `vote` and `reason` of each member carry the ruling. Deleted from the contract once the server no longer sets it.
+             */
             ruling: string | null;
             compensation_hold: components["schemas"]["Points"];
             compensation: components["schemas"]["Points"];
