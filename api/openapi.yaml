@@ -5494,6 +5494,11 @@ components:
           type: array
           items:
             type: string
+        ai_process:
+          oneOf:
+          - $ref: '#/components/schemas/AiProcess'
+          - type: 'null'
+          description: Only on a submission made by UTrust AI (`mode=ai`); null or absent otherwise (FR-BT-11).
         created_at:
           type: string
           format: date-time
@@ -5505,6 +5510,60 @@ components:
       - precheck_status
       - precheck_reasons
       - created_at
+    AiProcess:
+      type: object
+      description: What the AI verifier did for this submission, as `ai.verify_completed.payload.process` reported it. Counts and reasons only, never page text. Visible to whoever may see the submission.
+      properties:
+        steps:
+          type: integer
+          minimum: 0
+        searches:
+          type: integer
+          minimum: 0
+        sources_read:
+          type: integer
+          minimum: 0
+        sources_used:
+          type: integer
+          minimum: 0
+        sources_dropped:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            properties:
+              url:
+                type: string
+                maxLength: 2048
+              reason:
+                type: string
+                enum:
+                - unreachable
+                - irrelevant
+                - not_grounded
+                - duplicate
+                - low_quality
+            required:
+            - url
+            - reason
+        stopped_by:
+          type: string
+          enum:
+          - finished
+          - step_limit
+          - budget
+          - timeout
+        duration_ms:
+          type: integer
+          minimum: 0
+      required:
+      - steps
+      - searches
+      - sources_read
+      - sources_used
+      - sources_dropped
+      - stopped_by
+      - duration_ms
     BountyTimelineItem:
       type: object
       properties:

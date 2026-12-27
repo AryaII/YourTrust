@@ -1012,7 +1012,8 @@
                 "arbitration_requested",
                 "arbitrated",
                 "mediated",
-                "forced"
+                "forced",
+                "ai_failed"
               ]
             },
             "actor_type": {
@@ -1506,6 +1507,21 @@
             },
             "bounty_id": {
               "$ref": "#/$defs/ulid"
+            },
+            "attempt": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3,
+              "description": "1 on publish; +1 each time the pre-check returned the AI's submission (absent = 1)"
+            },
+            "feedback": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 500
+              },
+              "maxItems": 10,
+              "description": "The pre-check's reasons for returning the previous submission; absent on the first attempt"
             }
           },
           "required": [
@@ -1814,6 +1830,79 @@
             "cost_micro_cny": {
               "type": "integer",
               "minimum": 0
+            },
+            "process": {
+              "type": "object",
+              "description": "What the verifier did, for the bounty page (FR-BT-11). Counts and reasons only, never page text.",
+              "properties": {
+                "steps": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "searches": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "sources_read": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "sources_used": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "sources_dropped": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "url": {
+                        "type": "string",
+                        "maxLength": 2048
+                      },
+                      "reason": {
+                        "type": "string",
+                        "enum": [
+                          "unreachable",
+                          "irrelevant",
+                          "not_grounded",
+                          "duplicate",
+                          "low_quality"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "reason"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "stopped_by": {
+                  "type": "string",
+                  "enum": [
+                    "finished",
+                    "step_limit",
+                    "budget",
+                    "timeout"
+                  ]
+                },
+                "duration_ms": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "steps",
+                "searches",
+                "sources_read",
+                "sources_used",
+                "sources_dropped",
+                "stopped_by",
+                "duration_ms"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [

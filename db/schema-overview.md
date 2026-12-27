@@ -27,7 +27,7 @@ Generated from `db/migrations/0001_init.up.sql` + `0002_seed_config.up.sql` afte
 | `audit_logs` | P2 | B 内容与社区 | 8 | 审计日志，只追加，仅超管可读 |
 | `bounties` | P0 | A 账本与悬赏 | 23 | 悬赏；状态机见 state-machines.md §1；`compensation_hold` / `hold_state` 记录发布时冻结的 20% 仲裁补偿金，终态必须已退回或划转 |
 | `bounty_events` | P0 | A 账本与悬赏 | 9 | 悬赏状态转换日志，只追加 |
-| `bounty_submissions` | P0 | A 账本与悬赏 | 11 | 接单人每次提交（每个接单人最多 3 次）、AI 初审结果和初审任务号 |
+| `bounty_submissions` | P0 | A 账本与悬赏 | 12 | 接单人每次提交（每个接单人最多 3 次）、AI 初审结果和初审任务号 |
 | `certifications` | P2 | B 内容与社区 | 11 | 认证申请（实名、领域、媒体），材料加密，仅审核员可读 |
 | `claim_sources` | P0 | B 内容与社区 | 7 | 网址与说法的绑定，(url_hash, claim_id) 唯一 |
 | `claims` | P0 | B 内容与社区 | 17 | 说法；verdict_state 见 state-machines.md §3；hot_score 可重建 |

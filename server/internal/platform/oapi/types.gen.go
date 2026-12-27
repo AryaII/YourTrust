@@ -39,6 +39,23 @@ const (
 	Verify AiDisableRequestScope = "verify"
 )
 
+// Defines values for AiProcessSourcesDroppedReason.
+const (
+	Duplicate   AiProcessSourcesDroppedReason = "duplicate"
+	Irrelevant  AiProcessSourcesDroppedReason = "irrelevant"
+	LowQuality  AiProcessSourcesDroppedReason = "low_quality"
+	NotGrounded AiProcessSourcesDroppedReason = "not_grounded"
+	Unreachable AiProcessSourcesDroppedReason = "unreachable"
+)
+
+// Defines values for AiProcessStoppedBy.
+const (
+	AiProcessStoppedByBudget    AiProcessStoppedBy = "budget"
+	AiProcessStoppedByFinished  AiProcessStoppedBy = "finished"
+	AiProcessStoppedByStepLimit AiProcessStoppedBy = "step_limit"
+	AiProcessStoppedByTimeout   AiProcessStoppedBy = "timeout"
+)
+
 // Defines values for ApprovalStatus.
 const (
 	ApprovalStatusApproved ApprovalStatus = "approved"
@@ -875,6 +892,26 @@ type AiDisableRequest struct {
 
 // AiDisableRequestScope defines model for AiDisableRequest.Scope.
 type AiDisableRequestScope string
+
+// AiProcess What the AI verifier did for this submission, as `ai.verify_completed.payload.process` reported it. Counts and reasons only, never page text. Visible to whoever may see the submission.
+type AiProcess struct {
+	DurationMs     int `json:"duration_ms"`
+	Searches       int `json:"searches"`
+	SourcesDropped []struct {
+		Reason AiProcessSourcesDroppedReason `json:"reason"`
+		Url    string                        `json:"url"`
+	} `json:"sources_dropped"`
+	SourcesRead int                `json:"sources_read"`
+	SourcesUsed int                `json:"sources_used"`
+	Steps       int                `json:"steps"`
+	StoppedBy   AiProcessStoppedBy `json:"stopped_by"`
+}
+
+// AiProcessSourcesDroppedReason defines model for AiProcess.SourcesDropped.Reason.
+type AiProcessSourcesDroppedReason string
+
+// AiProcessStoppedBy defines model for AiProcess.StoppedBy.
+type AiProcessStoppedBy string
 
 // AiSummary defines model for AiSummary.
 type AiSummary struct {
@@ -2105,6 +2142,8 @@ type StatementRequest struct {
 
 // Submission defines model for Submission.
 type Submission struct {
+	// AiProcess Only on a submission made by UTrust AI (`mode=ai`); null or absent otherwise (FR-BT-11).
+	AiProcess *AiProcess           `json:"ai_process"`
 	CreatedAt time.Time            `json:"created_at"`
 	Evidence  []SubmissionEvidence `json:"evidence"`
 

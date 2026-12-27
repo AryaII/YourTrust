@@ -1012,7 +1012,8 @@ var schemaJSON = []byte(`{
                 "arbitration_requested",
                 "arbitrated",
                 "mediated",
-                "forced"
+                "forced",
+                "ai_failed"
               ]
             }
           },
