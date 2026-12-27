@@ -602,8 +602,24 @@
         "go": "TestFR_RV_2",
         "ts": "describe('FR-RV-2'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "65b2142",
+        "tests": [
+          "TestFR_RV_2_OpenPanelIsNeverListed_Integration",
+          "TestFR_RV_2_TwoRoundsNewestFirst_Integration",
+          "TestFR_RV_2_ClosedRoundListedWhileNextIsOpen_Integration",
+          "TestFR_RV_2_ReplacedReviewerNotListed_Integration",
+          "TestFR_RV_2_FoldedUnknownAndBadRequests_Integration",
+          "TestFR_RV_2_PoolOfTwo_TwelveConcurrentReads_Integration",
+          "TestFR_RV_2_ReasonSignedAndStored_Integration",
+          "TestFR_RV_2_BuildClaimReviews",
+          "TestFR_RV_2_ParseVote",
+          "describe('FR-RV-2 the claim page shows the closed review panels with signed reasons') (web, a4, #177)"
+        ],
+        "output": "test-fr FR-RV-2: go TestFR_RV_2 passed=9 failed=0 skipped=0 ok; ts: web vitest not installed in the agent sandbox, the page test of #177 is green in CI on main",
+        "journal": "docs/journal/entries/20261226-2330-b-content-public-review-reasons.md"
+      }
     },
     {
       "id": "FR-RV-3",
@@ -653,7 +669,7 @@
       },
       "passes": true,
       "evidence": {
-        "commit": "1dbbd24",
+        "commit": "78f1d8f",
         "tests": [
           "TestFR_RV_4_ObservationEnds_FinalAndSettlementRequested_Integration",
           "TestFR_RV_4_PausedClaimIsSkipped_Integration",
