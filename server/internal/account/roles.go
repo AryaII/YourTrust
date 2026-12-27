@@ -129,6 +129,8 @@ func (s *Service) switchRole(ctx context.Context, userID string, arbitrator, ena
 			reviewer, arb = false, false // 退出评审员时仲裁员一并关闭
 		case arbitrator && !enabled:
 			arb = false
+		case (!arbitrator && u.IsReviewer) || (arbitrator && u.IsArbitrator):
+			return nil // already on: 200, no write, no re-check (a score that fell since does not refuse it)
 		default: // turning on
 			if u.Kind != "human" {
 				return errAIRole
@@ -157,7 +159,10 @@ func (s *Service) switchRole(ctx context.Context, userID string, arbitrator, ena
 	if err != nil {
 		return oapi.Settings{}, err
 	}
-	return s.Settings(ctx, userID) // after the commit, on the pool: no transaction is open
+	// After the commit, on the pool (no transaction is open). Under concurrent switches of one user this is the state
+	// at the time of the read, which may already include a later switch; each request's own write is serialised by
+	// the row lock.
+	return s.Settings(ctx, userID)
 }
 
 // gaps lists every unmet requirement of turning the switch on, on tx.

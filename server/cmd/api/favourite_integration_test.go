@@ -24,7 +24,7 @@ import (
 )
 
 // TestFR_CL_7_BountyFavouriteProductionWiring_Integration: on the production wiring (claimBounties over
-// bounty.TakerOf), an open bounty without a taker can be saved and an unknown bounty id is 400; the 201 body matches
+// bounty.TakerOf), a bounty without a taker (cancelled) can be saved and an unknown bounty id is 400; the 201 body matches
 // the contract. With a pool of 2 connections, 12 users save the same bounty at once and all get 201 (the bounty check
 // runs on the idempotency transaction, never on a second pool connection, AGENTS.md §8).
 func TestFR_CL_7_BountyFavouriteProductionWiring_Integration(t *testing.T) {
@@ -53,20 +53,24 @@ func TestFR_CL_7_BountyFavouriteProductionWiring_Integration(t *testing.T) {
 		bountyID, claimID, poster)
 	require.NoError(t, err)
 
-	save := func(user, target string) *httptest.ResponseRecorder {
+	access := func(user string) string { // on the test goroutine only (require)
 		pair, err := tok.Issue(user, "human", 0, time.Hour)
 		require.NoError(t, err)
+		return pair.Access
+	}
+	// save makes no require call, so the goroutines below may use it.
+	save := func(token, target string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/favourites",
 			strings.NewReader(`{"target_type":"bounty","target_id":"`+target+`"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Idempotency-Key", "k-"+ids.NewULID())
-		req.Header.Set("Authorization", "Bearer "+pair.Access)
+		req.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
 		e.ServeHTTP(w, req)
 		return w
 	}
 
-	u := testenv.NewUser(t, pool, "human")
+	u := access(testenv.NewUser(t, pool, "human"))
 	w := save(u, bountyID)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	var raw any
@@ -81,7 +85,7 @@ func TestFR_CL_7_BountyFavouriteProductionWiring_Integration(t *testing.T) {
 
 	users := make([]string, 12)
 	for i := range users {
-		users[i] = testenv.NewUser(t, pool, "human")
+		users[i] = access(testenv.NewUser(t, pool, "human"))
 	}
 	res := make([]*httptest.ResponseRecorder, len(users))
 	var wg sync.WaitGroup

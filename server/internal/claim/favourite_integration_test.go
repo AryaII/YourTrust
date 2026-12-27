@@ -70,11 +70,14 @@ func newFavHarness(t *testing.T, maxConns int32, b BountyChecker) *favHarness {
 	return &favHarness{t: t, pool: pool, e: e, accts: accts}
 }
 
+// do makes no require call (t.Errorf only), so concurrent tests may call it from their goroutines.
 func (h *favHarness) do(method, path, user, key string, body any) *httptest.ResponseRecorder {
 	var r io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
-		require.NoError(h.t, err)
+		if err != nil {
+			h.t.Errorf("marshal body: %v", err)
+		}
 		r = bytes.NewReader(raw)
 	}
 	req := httptest.NewRequest(method, path, r)

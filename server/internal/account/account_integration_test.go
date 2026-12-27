@@ -114,7 +114,9 @@ func (h *harness) doFrom(method, path, bearer string, body any, remote string) *
 		rd = bytes.NewReader([]byte(b))
 	default:
 		raw, err := json.Marshal(b)
-		require.NoError(h.t, err)
+		if err != nil { // t.Errorf, not require: concurrent tests call doFrom from their goroutines
+			h.t.Errorf("marshal body: %v", err)
+		}
 		rd = bytes.NewReader(raw)
 	}
 	r := httptest.NewRequest(method, path, rd)

@@ -103,6 +103,12 @@ func TestFR_AC_6_ReviewerSwitch_Integration(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	_, _, v2 := h.roles(id)
 	require.Equal(t, v1, v2, "already on: no write")
+	h.score(id, "finance", 59) // the score fell after the switch (e.g. a recompute, FR-RV-5)
+	code, s, _ = h.switchRole(tok, "reviewer", true)
+	require.Equal(t, http.StatusOK, code, "already on: 200, not re-checked")
+	require.True(t, s.IsReviewer)
+	_, _, v3 := h.roles(id)
+	require.Equal(t, v1, v3)
 
 	fresh, ftok := h.settingsUser()
 	code, _, g = h.switchRole(ftok, "reviewer", true)
