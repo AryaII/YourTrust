@@ -1732,8 +1732,23 @@
         "python": "test_fr_ac_6",
         "ts": "describe('FR-AC-6'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "266ce21",
+        "tests": [
+          "TestFR_AC_6_ReviewerSwitch_Integration",
+          "TestFR_AC_6_ArbitratorSwitch_Integration",
+          "TestFR_AC_6_SwitchOff_Integration",
+          "TestFR_AC_6_AIAccountRefused_Integration",
+          "TestFR_AC_6_GuestBannedAndBadBody_Integration",
+          "TestFR_AC_6_ConcurrentSwitches_PoolOfTwo_Integration",
+          "TestFR_AC_6_ParseRoleSwitch",
+          "TestFR_AC_6_GapMessage",
+          "TestFR_AC_6_ArbitratorSwitchProductionWiring_Integration"
+        ],
+        "output": "test-fr FR-AC-6: go TestFR_AC_6 passed=9 failed=0 skipped=0 ok (python: no test, no AI part, CI-B-024 (4); ts: agent C's settings page, not built yet; the plug-in privacy settings are getSettings/updateSettings of FR-PL-4, already passing)",
+        "journal": "docs/journal/entries/20261227-2130-b-content-role-switches.md"
+      }
     },
     {
       "id": "FR-AC-7",
