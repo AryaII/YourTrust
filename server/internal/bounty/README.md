@@ -361,10 +361,12 @@ Tests: `TestFR_RV_6_TakerOf*` (named after the consumer's feature; a completed b
 
 `UserSums(ctx, tx, userIDs)` for the ledger reconciliation (NFR-CONS, CI-A-008 (2)): per user, as poster Σ `fee`
 (consumption), Σ `reward + compensation_hold` of bounties that have not ended (frozen), Σ `reward` of completed bounties
-(paid out); as taker Σ `reward` of completed bounties (earned); plus the ids of completed bounties that went through
-arbitration and were not mediated (B14: `hold_state='consumed'` or a `to_status='arbitrating'` event), which these
-sums cannot judge: the split of `P-COMPENSATE` is recorded only in the ledger (CI-A-024, open), so every such bounty
-raises the alert. A bounty completed by mediation (B16, a `completed` event with reason `mediated`) counts 0 as paid
+(paid out); as taker Σ `reward` of completed bounties (earned). `CompensatedBounties(ctx, tx, userIDs)` lists the
+completed bounties that went through arbitration and were not mediated (B14: `hold_state='consumed'` or a
+`to_status='arbitrating'` event) with poster, taker, hold and whether the hold was consumed; the caller adds
+`P-COMPENSATE` from module arbitration's recorded split (CI-A-024, migration 0013). `ArbitrationSide.CloseArbitration`
+returns that split for B14 (`ArbitrationPaid`, computed by the same `ledger.CompensationShares` call on the same row
+and percentages that built the posting). A bounty completed by mediation (B16, a `completed` event with reason `mediated`) counts 0 as paid
 and earned: `MediatedBounties(ctx, tx, userIDs)` lists it (id, poster, taker, reward) and the caller adds the
 taker's part from module arbitration's ratio (FR-AR-3). B15 (refund + release) is already right. `userIDs` nil =
 every user. Read-only, on the caller's transaction (the reconcile job's REPEATABLE READ snapshot);

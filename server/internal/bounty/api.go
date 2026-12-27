@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AryaII/yourtrust/server/internal/bounty/bountydb"
+	"github.com/AryaII/yourtrust/server/internal/ledger"
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 )
@@ -194,32 +195,48 @@ type UserSum struct {
 	RewardsEarned int64 // Σ reward of the completed bounties the user took (P-SETTLE)
 }
 
-// UserSums returns the UserSum of every user in userIDs that has a bounty (as poster or taker), and the ids of
-// completed bounties these sums cannot judge yet: they went through arbitration and closed for the taker (B14), so
-// P-COMPENSATE moved part of their money, and its split is recorded only in the ledger (CI-A-024); such a bounty also
-// shows as per-user balance diffs. A bounty completed by mediation (B16) counts 0 in RewardsPaid and RewardsEarned:
-// MediatedBounties lists it for the caller, who adds the taker's part. userIDs nil = every user. Read-only, on the
+// UserSums returns the UserSum of every user in userIDs that has a bounty (as poster or taker). A bounty completed by
+// mediation (B16) counts 0 in RewardsPaid and RewardsEarned: MediatedBounties lists it for the caller, who adds the
+// taker's part. A bounty completed for the taker by arbitration (B14) counts its reward here (P-SETTLE);
+// CompensatedBounties lists it for the caller, who adds P-COMPENSATE. userIDs nil = every user. Read-only, on the
 // caller's transaction (the same snapshot as the ledger's reads; it never takes a second pool connection, AGENTS.md
 // §8).
-func UserSums(ctx context.Context, tx pgx.Tx, userIDs []string) (sums map[string]UserSum, unjudged []string, err error) {
-	q := bountydb.New(tx)
-	rows, err := q.ReconcileUserSums(ctx, userIDs)
+func UserSums(ctx context.Context, tx pgx.Tx, userIDs []string) (map[string]UserSum, error) {
+	rows, err := bountydb.New(tx).ReconcileUserSums(ctx, userIDs)
 	if err != nil {
-		return nil, nil, fmt.Errorf("bounty user sums: %w", err)
+		return nil, fmt.Errorf("bounty user sums: %w", err)
 	}
-	sums = make(map[string]UserSum, len(rows))
+	sums := make(map[string]UserSum, len(rows))
 	for _, r := range rows {
 		sums[r.UserID] = UserSum{Fees: r.Fees, Frozen: r.Frozen, RewardsPaid: r.RewardsPaid, RewardsEarned: r.RewardsEarned}
 	}
-	ended, err := q.ReconcileUnjudgedBounties(ctx, userIDs)
+	return sums, nil
+}
+
+// CompensatedBounty is a completed bounty that went through arbitration and was not mediated (B14), as the
+// reconciliation needs it: P-COMPENSATE paid Hold out of the poster's frozen account, split as module arbitration
+// recorded it. Consumed is false when the hold was not consumed (no B14 can leave it so: the caller reports it).
+type CompensatedBounty struct {
+	ID, PosterID, TakerID string // TakerID "" when the bounty has none (a hand-made row: the caller reports it)
+	Hold                  int64  // compensation_hold frozen at publish
+	Consumed              bool   // hold_state = consumed
+}
+
+// CompensatedBounties returns the bounties completed through arbitration and not mediated of the users in userIDs (as
+// poster or taker; nil = every user), ascending id; a completed bounty whose hold is consumed is listed even without an
+// arbitrating event. Read-only, on the caller's transaction (AGENTS.md §8).
+func CompensatedBounties(ctx context.Context, tx pgx.Tx, userIDs []string) ([]CompensatedBounty, error) {
+	rows, err := bountydb.New(tx).ReconcileCompensatedBounties(ctx, userIDs)
 	if err != nil {
-		return nil, nil, fmt.Errorf("bounty unjudged: %w", err)
+		return nil, fmt.Errorf("compensated bounties: %w", err)
 	}
-	unjudged = []string{}
-	for _, r := range ended {
-		unjudged = append(unjudged, r.ID)
+	out := make([]CompensatedBounty, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, CompensatedBounty{
+			ID: r.ID, PosterID: r.PosterID, TakerID: r.TakerID, Hold: r.CompensationHold, Consumed: r.HoldState == HoldConsumed,
+		})
 	}
-	return sums, unjudged, nil
+	return out, nil
 }
 
 // MediatedBounty is a bounty completed by mediation (B16), as the reconciliation needs it: P-MEDIATE paid the taker
@@ -312,20 +329,21 @@ type ArbitrationClose struct {
 // case): lock the bounty row (404 when unknown), then
 //
 //   - outcome poster → B15: arbitrating → refunded, P-REFUND of the reward and P-RELEASE of the whole hold back to the
-//     poster, no compensation; it returns 0;
+//     poster, no compensation; it returns the zero ArbitrationPaid;
 //   - outcome taker → B14: arbitrating → completed, P-SETTLE of the reward to the taker and P-COMPENSATE of the whole
 //     hold (taker, the three arbitrators of c.Compensation, the platform; conventions §3), hold_state consumed; it
-//     returns the hold, the compensation paid (arbitrations.compensation). A missing or wrong c.Compensation is an
-//     error and nothing is written;
+//     returns the split it paid (ArbitrationPaid: the hold and its parts, which module arbitration records in
+//     arbitrations.compensation, compensation_taker and arbitration_members.compensation, CI-A-024). A missing or
+//     wrong c.Compensation is an error and nothing is written;
 //   - outcome mediated → B16: arbitrating → completed, P-MEDIATE of the reward by c.Mediation.Ratio (conventions §3:
 //     floor to the taker, the rest back to the poster) and P-RELEASE of the whole hold, hold_state released, reason
-//     mediated; it returns 0. A missing ratio or one that is not 70, 60 or 50 is an error and nothing is written;
+//     mediated; it returns the zero ArbitrationPaid. A missing ratio or one that is not 70, 60 or 50 is an error and nothing is written;
 //
 // B14 and B15 with reason arbitrated; all with actor system, a bounty_events row and bounty.status_changed. From any
 // other state → 409 ILLEGAL_STATE_TRANSITION, nothing written; an unknown outcome → ErrUnknownOutcome. The postings use
 // the deterministic keys of docs/state-machines.md §0 rule 4, so a replay posts nothing twice. It takes no second pool
 // connection (AGENTS.md §8).
-func (a ArbitrationSide) CloseArbitration(ctx context.Context, tx pgx.Tx, bountyID string, c ArbitrationClose, now time.Time) (int64, error) {
+func (a ArbitrationSide) CloseArbitration(ctx context.Context, tx pgx.Tx, bountyID string, c ArbitrationClose, now time.Time) (ArbitrationPaid, error) {
 	var trig Trigger
 	var eff Effects
 	switch c.Outcome {
@@ -334,30 +352,43 @@ func (a ArbitrationSide) CloseArbitration(ctx context.Context, tx pgx.Tx, bounty
 	case ArbitrationOutcomeTaker:
 		trig = TrigArbitratedTaker
 		if c.Compensation == nil {
-			return 0, fmt.Errorf("bounty %s: outcome taker without compensation input", bountyID)
+			return ArbitrationPaid{}, fmt.Errorf("bounty %s: outcome taker without compensation input", bountyID)
 		}
 		eff.Compensation = c.Compensation
 	case ArbitrationOutcomeMediated:
 		trig = TrigMediated
 		if c.Mediation == nil || !ValidMediationRatio(c.Mediation.Ratio) {
-			return 0, fmt.Errorf("bounty %s: outcome mediated without a ratio of 70, 60 or 50", bountyID)
+			return ArbitrationPaid{}, fmt.Errorf("bounty %s: outcome mediated without a ratio of 70, 60 or 50", bountyID)
 		}
 		eff.Mediation = c.Mediation
 	default:
-		return 0, fmt.Errorf("bounty %s: outcome %q: %w", bountyID, c.Outcome, ErrUnknownOutcome)
+		return ArbitrationPaid{}, fmt.Errorf("bounty %s: outcome %q: %w", bountyID, c.Outcome, ErrUnknownOutcome)
 	}
 	b, err := lockForTransition(ctx, tx, bountyID)
 	if err != nil {
-		return 0, err
+		return ArbitrationPaid{}, err
 	}
 	nb, err := a.svc.ApplyWith(ctx, tx, b, trig, nil, now, eff)
 	if err != nil {
-		return 0, err
+		return ArbitrationPaid{}, err
 	}
-	if nb.HoldState == HoldConsumed {
-		return nb.CompensationHold, nil
+	if nb.HoldState != HoldConsumed {
+		return ArbitrationPaid{}, nil
 	}
-	return 0, nil
+	// The same pure function, on the same row and percentages, that built P-COMPENSATE inside ApplyWith
+	// (compensatePosting), so the parts reported are the parts posted.
+	split, err := ledger.CompensationShares(nb.Reward, nb.CompensationHold, c.Compensation.PctTaker, c.Compensation.PctArbitrators)
+	if err != nil {
+		return ArbitrationPaid{}, fmt.Errorf("bounty %s: compensation split: %w", bountyID, err)
+	}
+	return ArbitrationPaid{Hold: nb.CompensationHold, Taker: split.Taker, Each: split.Each, Platform: split.Platform}, nil
+}
+
+// ArbitrationPaid is what P-COMPENSATE paid out of the poster's frozen hold when a case closed for the taker (B14):
+// Taker to the taker, Each to each of the three arbitrators, Platform to platform_income; Taker + 3×Each + Platform =
+// Hold exactly (docs/conventions.md §3). The zero value for every other outcome.
+type ArbitrationPaid struct {
+	Hold, Taker, Each, Platform int64
 }
 
 // ArbitrationPartiesOf returns the poster, the taker and the hold of bountyID, for getArbitration (my_role). Errors:

@@ -493,6 +493,70 @@ const web: ScreenCase[] = [
     ready: '全部理由已公开',
   },
   {
+    // FR-RV-8: the claim page of the lone reviewer of a 2:1 panel, 申请异议仲裁 above 评审记录.
+    file: 'web-claim-dissent',
+    app: 'web',
+    path: `/claims/${CLAIM_ID}`,
+    signedIn: true,
+    routes: {
+      ...claimRoutes(
+        detail({
+          claim: claim(1, {
+            id: CLAIM_ID,
+            title: '喝咖啡会导致骨质疏松',
+            evidence_count: 2,
+            comment_count: 1,
+            verdict_state: 'provisional',
+            verdict: 'refuted',
+          }),
+          allowed_actions: ['vote', 'comment', 'add_evidence', 'request_review_arbitration'],
+        }),
+      ),
+      [`GET /api/v1/claims/${CLAIM_ID}/reviews`]: { body: { items: REVIEW_PANELS } },
+    },
+    ready: '申请异议仲裁',
+    afterReady: '第 2 轮评审 · 结果：不实',
+  },
+  {
+    // FR-RV-8: 最近结束 with a 2:1 panel I can still dispute, and one whose dissent case is open.
+    file: 'web-reviews-dissent',
+    app: 'web',
+    path: '/reviews?tab=closed',
+    signedIn: true,
+    routes: {
+      'GET /api/v1/reviews/assigned': {
+        body: page(
+          [
+            reviewTask(3, {
+              panel_status: 'closed',
+              due_at: null,
+              my_decision: 'refuted',
+              can_request_arbitration: true,
+              dissent_until: '2026-12-28T02:00:00Z',
+              claim: claim(3, {
+                title: '隔夜菜致癌，一口都不能吃',
+                verdict_state: 'provisional',
+                verdict: 'supported',
+              }),
+            }),
+            reviewTask(4, {
+              panel_status: 'closed',
+              due_at: null,
+              my_decision: 'supported',
+              arbitration_id: ARB_ID,
+              claim: claim(4, { title: '本市本周末全城停水 48 小时', domain: 'livelihood' }),
+            }),
+          ],
+          1,
+          false,
+          2,
+        ),
+      },
+    },
+    ready: '申请异议仲裁',
+    afterReady: '查看异议仲裁',
+  },
+  {
     file: 'web-reviews-empty',
     app: 'web',
     path: '/reviews',

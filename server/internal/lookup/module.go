@@ -25,8 +25,11 @@ type Deps struct {
 	Claims Claims // claim.LookupReader in production (module claim owns claims and claim_sources)
 	// Config overrides the config_params source (tests); nil = ParamsConfig on Pool.
 	Config ConfigSource
-	// Timeout bounds one lookup (E13); 0 = DefaultTimeout.
+	// Timeout bounds one lookup (E13) and the candidate read of judgeSameClaim; 0 = DefaultTimeout.
 	Timeout time.Duration
+	// Judge asks ai-service for judgeSameClaim (FR-PL-6); AIJudge in production. nil = AI not configured: every
+	// judgement answers result=unavailable without a call (E15).
+	Judge Judge
 }
 
 // Module returns the registration of this module; cmd/api mounts it.
@@ -41,6 +44,10 @@ func Module(d Deps) httpx.Module {
 	}
 	h := &handlers{
 		svc: &Service{Claims: d.Claims, Redis: d.Redis, NS: d.NS, Log: d.Log}, cfg: cfg, timeout: timeout,
+		judge: d.Judge,
+	}
+	if h.judge == nil {
+		h.judge = AIJudge{} // no URL, no token: unavailable without a call
 	}
 	return httpx.Module{Name: "lookup", Register: func(r *httpx.Routes) { h.routes(r, d.Gates) }}
 }

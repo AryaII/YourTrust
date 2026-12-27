@@ -64,10 +64,16 @@ func (h *arbHarness) respond(user, arb, resp string) oapi.ArbitrationView {
 // always expected exactly that much lower than it is. Any other difference, or a different amount, stays.
 func (h *arbHarness) reconciled(c arbCase) []string {
 	h.t.Helper()
+	return h.reconciledWith(c)
+}
+
+// reconciledWith is reconciled with more users in the run (the arbitrators of a case closed for the taker, B14).
+func (h *arbHarness) reconciledWith(c arbCase, more ...string) []string {
+	h.t.Helper()
 	reward := h.count(`SELECT reward FROM bounties WHERE id = $1`, c.id)
 	var out []string
 	require.NoError(h.t, db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
-		rep, err := wreconcile.InTx(context.Background(), tx, []string{c.poster, c.taker}, h.clk.Now())
+		rep, err := wreconcile.InTx(context.Background(), tx, append([]string{c.poster, c.taker}, more...), h.clk.Now())
 		funded := reward + 1 + reward*20/100
 		for _, d := range rep.Diffs {
 			if d.Kind == ledger.DiffAvailable && d.Ref == c.poster && d.Actual-d.Expected == funded {
@@ -199,7 +205,7 @@ func TestFR_AR_3_RoundsThenDeciding_Integration(t *testing.T) {
 	assert.Equal(t, txns, h.count(`SELECT count(*) FROM ledger_txns WHERE ref_id = $1`, c.id), "no point moves")
 	assert.Equal(t, int64(120), h.balance(c.poster, "frozen"))
 	av := arbView(t, h.getArb(arbs[0], c.arb))
-	assert.Equal(t, []oapi.ArbitrationViewAllowedActions{"vote"}, av.AllowedActions)
+	assert.Equal(t, []oapi.ArbitrationViewAllowedActions{"vote", "recuse"}, av.AllowedActions)
 }
 
 // TestFR_AR_3_AcceptRound3_Integration: the third round offers 50 %. Reward 15, hold 3: the taker accepts, gets

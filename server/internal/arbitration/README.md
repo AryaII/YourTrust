@@ -10,8 +10,8 @@ arbitration event table: B13 writes its `bounty_events` row, and every arbitrati
 
 Built so far: FR-AR-1, FR-AR-2 (A2 and A7; outcome `poster` → B15), FR-AR-5 (outcome `taker` → B14,
 `P-COMPENSATE`), FR-AR-3 (mediation A4–A6, outcome `mediated` → B16, `P-MEDIATE`), FR-AR-4 for kind `bounty`
-(statements A3, the 48 h scans A3d, A4 by deadline, the deciding expiry; R3d and E64 come with FR-RV-8, CI-A-025 (1)).
-Next: FR-AR-6 (recusal), FR-RV-8 (kind `review`).
+(statements A3, the 48 h scans A3d, A4 by deadline, the deciding expiry; R3d and E64 come with FR-RV-8, CI-A-025 (1)),
+FR-AR-6 (recusal A8, E10). Next: FR-RV-8 (kind `review`).
 
 ## Request arbitration, B13 + A1 (FR-AR-1, E6) — `POST /api/v1/bounties/{bounty_id}/arbitration`
 
@@ -106,21 +106,27 @@ holding the case row:
 
 1. outcome `taker` needs exactly three `active` members; they all share the compensation whatever they voted, and
    also when the case closes by default without a vote (CI-019). Anything else is an error and nothing is written,
-   so **FR-AR-6 (A8) must never leave a case with two active seats in a state that can close**: a recusal without an
-   eligible replacement has to hold the case (and alert, as A2) rather than let it decide with two (review finding 1).
+   so **FR-AR-6 (A8) never leaves a case with two active seats**: a recusal without an eligible replacement is refused
+   with an alert and writes nothing (review finding 1; CI-A-026 (2)).
    A failure to read the percentages is carried to this point and fails only a closing taker vote, never a replay,
    a 403 or a vote that does not pay;
-2. the case row: `closed`, `outcome=taker`, `closed_by`, `compensation` = the hold copied at A1, `due_at` null;
-3. `Bounties.CloseArbitration` → module bounty's B14: `arbitrating` → `completed`, `P-SETTLE` (reward to the taker)
+2. `Bounties.CloseArbitration` → module bounty's B14: `arbitrating` → `completed`, `P-SETTLE` (reward to the taker)
    and `P-COMPENSATE` of the whole hold (`hold_state=consumed`), split by `ledger.CompensationShares`
-   (conventions §3, integer floor, clamped to the hold; a leg of 0 points is left out); it returns the amount
-   consumed, which must equal the case's `compensation`;
+   (conventions §3, integer floor, clamped to the hold; a leg of 0 points is left out); it returns the split it paid
+   (`BountyPaid`: hold, taker, each arbitrator, platform), whose hold must equal the case's `compensation_hold` and
+   whose parts must make up the hold exactly;
+3. the case row (CI-A-024, migration 0013): `closed`, `outcome=taker`, `closed_by`, `compensation` = the hold,
+   `compensation_taker` = the taker's part, `due_at` null; then `arbitration_members.compensation` = each arbitrator's
+   part on the three `active` seats (exactly three rows, else the transaction rolls back); a recused seat keeps 0
+   (`ck_arbitration_members_comp`). The platform's part is the rest: `compensation − compensation_taker −
+   Σ members.compensation`;
 4. `arbitration.closed` (`compensation` = the hold).
 
-Lock order: case row → bounty row → ledger accounts in ascending id order. A replayed closing vote returns the
-stored answer; B14 applied twice is 409 and the posting keys (`bounty:{id}:settle`, `bounty:{id}:compensate`) post
-once. The reconciliation still reports such a bounty as `bounty_unjudged`: the split is stored only in the ledger
-(CI-A-024).
+Lock order: case row (held by the caller) → bounty row → ledger accounts in ascending id order. A replayed closing vote
+returns the stored answer; B14 applied twice is 409 and the posting keys (`bounty:{id}:settle`,
+`bounty:{id}:compensate`) post once. The reconciliation models B14 from the recorded split (below, "Offered to other
+modules"), never from the ledger; a recorded split that differs from what was paid is reported
+(`TestFR_AR_5_SplitRecorded_Integration`, `TestFR_AR_5_WrongSplitReported_Integration`).
 
 ## Statements, A3 (FR-AR-4) — `POST /api/v1/arbitrations/{arbitration_id}/statement`
 
@@ -219,7 +225,59 @@ Bounty: `TestFR_AR_5_B14Postings`, `TestFR_AR_5_B14RefusesBadInput`.
 `members[].voted` and a null `vote` and `reason`, for every reader, the voter included; once the case is closed, the
 readers of the case (the parties and the active arbitrators; anyone else is 403) see each member's vote and signed
 reason under the nickname (A7, CI-A-023 (2)). Lock order everywhere: the arbitration row, then the bounty row. Kind
-`review` answers 409 until FR-RV-8. `ruling` is never set (deprecated, CI-A-023 (2); the owner removes it).
+`review` answers 409 until FR-RV-8. `ruling` is gone (CI-A-023 (2), dropped by migration 0013).
+
+## Recusal, A8 (FR-AR-6, E10) — `POST /api/v1/arbitrations/{arbitration_id}/recuse`
+
+`recuse.go`. Body `RecuseRequest` (`reason`, 5–500 characters after trimming, CRLF → LF, no control characters but
+line break and tab; else 400 `VALIDATION_FAILED`); `Idempotency-Key` required (the same key replays the answer and
+draws nobody); a banned account gets 403 `ACCOUNT_BANNED` first. The arbitration parameters (`LoadConfig`: the
+eligibility thresholds of A2) are read before the transaction opens; a read error fails only a recusal that would
+draw. In the idempotency transaction:
+
+1. lock the case row `FOR UPDATE` (unknown or malformed id → 404);
+2. the caller must hold an `active` seat: the parties, a stranger and a recused seat get 403 `FORBIDDEN` — E10, a
+   recused arbitrator never re-enters the case (no read, no vote, no second recusal);
+3. kind `review` → 409 until FR-RV-8; a case that is not `awaiting_statements`, `mediating` or `deciding` → 409
+   `ILLEGAL_STATE_TRANSITION`; a seat that has voted → 409 with `details.reason = already_voted` (a cast vote is never
+   changed and a recused seat holds none, `ck_arbitration_members_vote`; CI-A-026 (1));
+4. draw the replacement as A2 does (`drawSeats`: eligible in the claim's domain, weighted by open workload; the
+   parties and every member the case ever had are excluded, the caller included), one seat plus any seat the case is
+   already short of three. Nobody eligible → 409 with `details.reason = no_replacement`, a WARN line with
+   `alert=arbitration_recusal_no_replacement`, nothing written: a case never drops to two active seats, which B14
+   could not pay (CI-A-026 (2));
+5. the seat becomes `recused` (`recuse_reason` = the caller's reason), the replacement gets an `active` seat, the case's
+   `version` goes up by one; status and round stay. In `awaiting_statements` and `mediating` `due_at` stays (the
+   parties' deadline; `TouchArbitration`); in `deciding` it is the arbitrators' voting deadline and restarts at now +
+   `arbitration.deciding_hours` (read before the transaction; `MoveArbitration` deciding → deciding), as for the
+   deciding expiry's replacements, so a replacement is never retired as idle minutes after it was seated (review
+   finding 1). 200 `{"ok": true}`.
+
+No event and no ledger posting (a panel change is no state change, as the deciding expiry, CI-A-025 (4)). Lock order:
+the case row only. `allowed_actions` offers `recuse` to an active arbitrator who has not voted while a kind=bounty
+case is `awaiting_statements`, `mediating` or `deciding` (whether a replacement is eligible is known only when one is
+drawn, CI-A-026 (3)). A recused seat keeps `compensation` 0 when the case later closes for the taker.
+
+Tests (`cmd/api/fr_ar_6_integration_test.go`; replacements are drawn among the test's own users through
+`scopedEngine`, so the shared database's arbitrators are never drawn):
+
+- `TestFR_AR_6_E10_RecuseAndReplace_Integration`: 200, the seat recused with the trimmed reason, the replacement seated,
+  state/round/due_at kept and version + 1, nothing posted and no event; the key replays; the recused arbitrator gets
+  403 on a second recusal, on reading and on voting; the replacement is offered `vote` and `recuse` in deciding.
+- `TestFR_AR_6_E10_RecusedNeverDrawnAgain_Integration`: A → D, D → E with A still allowed but never drawn; then nobody
+  is left: 409 `no_replacement`, nothing written.
+- `TestFR_AR_6_E10_RecuseRules_Integration`: guest 401, malformed and unknown id 404, poster, taker and stranger 403,
+  reason too short or too long (also > 500 as sent but ≤ 500 trimmed) 400, no `Idempotency-Key` 400
+  `IDEMPOTENCY_KEY_REQUIRED`, an accepted case (no seat) 403, a voted seat 409 `already_voted`, a recusal one hour
+  before the deciding deadline restarts `due_at` at now + `deciding_hours`, a closed case 409, a banned arbitrator
+  `ACCOUNT_BANNED`; refusals write nothing.
+- `TestFR_AR_6_OneVotePerSeat_Integration`: a recusal in deciding after one vote; the replacement's vote closes for the
+  taker; no seat holds two votes, the recused seat has no vote and compensation 0, the three active seats get 6 each,
+  the parties and the four members (six users) reconcile clean.
+- `TestFR_AR_6_E10_ConcurrentRecusals_Integration`: 12 recusals on a pool of 2 connections: 3 × 200, 9 × 403, three
+  recused and three active seats.
+- `TestFR_AR_6_OneConnection_Integration`: `Recuse` completes on a pool of 1 (no second connection, AGENTS.md §8).
+- Unit: `TestFR_AR_6_ParseRecuse`, `TestFR_AR_6_Recusable`.
 
 ## Offered to other modules (`api.go`)
 
@@ -227,11 +285,23 @@ reason under the nickname (A7, CI-A-023 (2)). Lock order everywhere: the arbitra
 caller's transaction. Module bounty uses it for `BountyDetail.arbitration_id` (through its own `Arbitrations`
 interface, filled in `cmd/api`).
 
+For the reconciliation (`cmd/worker/reconcile`), all read-only on the caller's transaction (the job's REPEATABLE READ
+snapshot; AGENTS.md §8):
+
+- `MediatedRatios(ctx, tx, bountyIDs)`: the accepted round's ratio of each mediated case (B16).
+- `CompensationSplits(ctx, tx, bountyIDs) (map[string]CompensationSplit, error)` (CI-A-024): for each bounty whose case
+  closed for the taker (B14), `compensation`, `compensation_taker` and Σ `arbitration_members.compensation`;
+  `Platform()` is the rest. The reconciliation takes the taker's and the arbitrators' parts out of the poster, counts
+  the platform's part as the poster's consumption and credits the taker; a B14 bounty without such a case, a
+  compensation that is not the bounty's hold or a negative platform part is `bounty_unjudged`.
+- `MemberCompensations(ctx, tx, userIDs) (map[string]int64, error)` (CI-A-024): Σ of each arbitrator's parts over the
+  cases closed for the taker (`userIDs` nil = every user), credited to the arbitrator whether or not it has a bounty.
+
 ## Needed from other modules (`api.go`, filled in `cmd/api`)
 
 | Interface | Implementation today | What |
 |---|---|---|
-| `Bounties` | `adapters.ArbitrationBounties{bounty.NewArbitrationSide(...)}` | B13, B15 and the parties of a bounty, on the caller's transaction |
+| `Bounties` | `adapters.ArbitrationBounties{bounty.NewArbitrationSide(...)}` | B13, B14–B16 (with the split paid) and the parties of a bounty, on the caller's transaction |
 | `Arbitrators` | `adapters.Arbitrators{}` (temporary read-only adapter, `cmd/internal/adapters`) | A2 eligibility in module B's tables |
 | `Users` | `account.Directory{}` | nicknames of the arbitrators |
 | `Tickets` | `NoTickets{}` (a2 implements it, CI-A-022) | the `arbitration_request` ticket, on the caller's transaction |

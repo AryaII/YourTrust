@@ -966,7 +966,8 @@ func TestNfrCons_ReconcileCatchesDrift_Integration(t *testing.T) {
 			_, err := tx.Exec(ctx, `UPDATE topup_orders SET status = 'paid', paid_at = now() WHERE id = $1`, pending)
 			return err
 		}, []string{ledger.DiffAvailable + " " + poster, ledger.DiffTopupOrder + " " + pending}},
-		{"hold consumed by arbitration (M7)", func(tx pgx.Tx) error {
+		// A consumed hold without a case closed for the taker behind it (CI-A-024): the split cannot be rebuilt.
+		{"hold consumed without a case closed for the taker", func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `UPDATE bounties SET hold_state = 'consumed' WHERE id = $1`, completed)
 			return err
 		}, []string{wreconcile.DiffBountyUnjudged + " " + completed, "postings " + completed}},

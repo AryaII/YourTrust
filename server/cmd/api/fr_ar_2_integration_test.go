@@ -212,7 +212,8 @@ func TestFR_AR_2_Assign_Integration(t *testing.T) {
 			assert.NotEmpty(t, m.Nickname)
 			assert.False(t, m.Voted)
 		}
-		assert.Empty(t, v.AllowedActions, "no vote before deciding; statements are FR-AR-4")
+		assert.Equal(t, []oapi.ArbitrationViewAllowedActions{oapi.ArbitrationViewAllowedActionsRecuse}, v.AllowedActions,
+			"no vote before deciding, no statement for an arbitrator; recusal (A8, FR-AR-6) only")
 	}
 	assert.Equal(t, http.StatusForbidden, h.getArb(earlier, c.arb).Code, "a recused member is not one of the case")
 
@@ -428,7 +429,8 @@ func TestFR_AR_2_VotePosterWins_Integration(t *testing.T) {
 		assert.Contains(t, w.Body.String(), `"vote":null`, u)
 		assert.Contains(t, w.Body.String(), `"reason":null`, u)
 	}
-	assert.Equal(t, []oapi.ArbitrationViewAllowedActions{oapi.ArbitrationViewAllowedActionsVote}, arbView(t, h.getArb(arbs[1], c.arb)).AllowedActions)
+	assert.Equal(t, []oapi.ArbitrationViewAllowedActions{oapi.ArbitrationViewAllowedActionsVote, oapi.ArbitrationViewAllowedActionsRecuse},
+		arbView(t, h.getArb(arbs[1], c.arb)).AllowedActions)
 	assert.Empty(t, arbView(t, h.getArb(c.poster, c.arb)).AllowedActions)
 
 	ledgerBefore := h.written(c.id)[3]
@@ -631,7 +633,8 @@ func TestFR_AR_2_VoteIllegalStates_Integration(t *testing.T) {
 		w := h.vote(arbs[0], ids.NewULID(), c.arb, "poster", reasonPoster)
 		assert.Equal(t, http.StatusConflict, w.Code, st)
 		assert.Equal(t, string(oapi.ILLEGALSTATETRANSITION), errCodeOf(w.Body.String()), st)
-		assert.Empty(t, arbView(t, h.getArb(arbs[0], c.arb)).AllowedActions, st)
+		assert.Equal(t, []oapi.ArbitrationViewAllowedActions{oapi.ArbitrationViewAllowedActionsRecuse},
+			arbView(t, h.getArb(arbs[0], c.arb)).AllowedActions, "%s: not the vote, only recusal (FR-AR-6)", st)
 	}
 	assert.Equal(t, snap, h.caseWritten(c))
 	assert.Equal(t, http.StatusNotFound, h.vote(arbs[0], ids.NewULID(), ids.NewULID(), "poster", reasonPoster).Code)

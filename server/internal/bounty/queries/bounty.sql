@@ -291,12 +291,14 @@ WHERE sqlc.narg('user_ids')::bpchar[] IS NULL OR user_id = ANY(sqlc.narg('user_i
 GROUP BY user_id
 ORDER BY user_id;
 
--- name: ReconcileUnjudgedBounties :many
--- Completed bounties of a user (poster or taker) that went through arbitration and were not mediated (B14): their
--- money also moved by P-COMPENSATE, whose split is recorded only in the ledger (CI-A-024), so the reconciliation
--- reports them instead of guessing. B15 (refund + release), B16 (ReconcileMediatedBounties) and live arbitrating
--- bounties are modelled.
-SELECT b.id, b.hold_state FROM bounties b
+-- name: ReconcileCompensatedBounties :many
+-- Completed bounties of a user (poster or taker) that went through arbitration, or consumed their hold, and were not
+-- mediated (B14): their money also moved by P-COMPENSATE, whose split module arbitration records (arbitrations
+-- compensation and compensation_taker, arbitration_members.compensation; CI-A-024, migration 0013); the caller joins it
+-- (cmd/worker/reconcile). B15 (refund + release), B16 (ReconcileMediatedBounties) and live arbitrating bounties are
+-- modelled elsewhere.
+SELECT b.id, b.poster_id::text AS poster_id, COALESCE(b.taker_id, '')::text AS taker_id, b.hold_state,
+       b.compensation_hold FROM bounties b
 WHERE (sqlc.narg('user_ids')::bpchar[] IS NULL
        OR b.poster_id = ANY(sqlc.narg('user_ids')::bpchar[]) OR b.taker_id = ANY(sqlc.narg('user_ids')::bpchar[]))
   AND b.status = 'completed'
