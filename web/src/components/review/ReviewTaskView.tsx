@@ -8,7 +8,6 @@ import { unwrap } from '../../api/query';
 import type { components } from '../../api/schema';
 import { DOMAIN_LABEL } from '../../lib/claimLabels';
 import { charLength } from '../../lib/claimRules';
-import { useIntentKey } from '../../lib/intentKey';
 import {
   DECISIONS,
   PANEL_RULE,
@@ -19,6 +18,7 @@ import {
   decisionError,
   reasonError,
   type ReviewDecision,
+  type ReviewDrafts,
 } from '../../lib/reviewRules';
 import { formatTime } from '../../lib/time';
 import { ExternalLink, MaterialLinks } from '../ExternalLink';
@@ -33,18 +33,17 @@ const DECISION_LABEL_ID = 'review-decision-label';
 /** Said after a vote whose result is unknown (network error or 5xx). A task takes one vote, so it cannot count twice. */
 const UNKNOWN = '结果未知，请再次提交确认（同一评审任务只记一票）';
 
-function EvidenceItem({ e, n }: { e: Evidence; n: number }) {
+function EvidenceItem({ e }: { e: Evidence }) {
   if (e.status === 'folded') {
     return (
       <div data-testid="review-evidence">
-        <Typography.Text type="secondary">{`[${n}] 该证据已折叠`}</Typography.Text>
+        <Typography.Text type="secondary">该证据已折叠</Typography.Text>
       </div>
     );
   }
   return (
     <div data-testid="review-evidence" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
       <Space wrap size={8}>
-        <Typography.Text strong>{`[${n}]`}</Typography.Text>
         <Tag color={e.stance === 'support' ? 'green' : 'red'}>{e.stance === 'support' ? '支持' : '反驳'}</Tag>
         <Link to={`/users/${e.author.id}`}>{e.author.nickname}</Link>
         <Typography.Text type="secondary">{formatTime(e.created_at)}</Typography.Text>
@@ -64,7 +63,9 @@ function EvidenceItem({ e, n }: { e: Evidence; n: number }) {
 
 /**
  * 证据 of the review page: the claim's evidence (`listEvidences`, the first 50, oldest first as the server lists
- * them), numbered [1], [2], … as on the claim page. More than one page → a link to the claim page for the rest.
+ * them). Not numbered: the claim page's [n] are the AI summary's references, not list positions, so a number here
+ * quoted in a public reason could point readers of the claim page to another item. More than one page → a link to
+ * the claim page for the rest. A folded item shows 「该证据已折叠」 only.
  */
 function EvidenceList({ claimId }: { claimId: string }) {
   const q = useQuery({
@@ -83,8 +84,8 @@ function EvidenceList({ claimId }: { claimId: string }) {
   else
     body = (
       <>
-        {q.data.items.map((e, i) => (
-          <EvidenceItem key={e.id} e={e} n={i + 1} />
+        {q.data.items.map((e) => (
+          <EvidenceItem key={e.id} e={e} />
         ))}
         {q.data.has_more && (
           <Link to={`/claims/${claimId}`} data-testid="review-evidence-more">
@@ -109,9 +110,11 @@ function EvidenceList({ claimId }: { claimId: string }) {
  * (属实, 不实, 证据不足), the signed reason (10 to 500 characters after trimming, counted in code points as the
  * server does) and 「提交评审」, which calls `voteReview` with an `Idempotency-Key`. The same task, choice and reason
  * keep the same key until a definitive answer, so a retry after a network error or a 5xx replays the first answer;
- * a 4xx ends the intent. A second click while a request is in flight sends nothing. A refusal shows the server's
- * message (`errorText`); after a 403, 404 or 409 (voted already, the panel closed, or the task was handed to another
- * reviewer after the deadline) the task lists are read again. An answer that arrives after a sign-out or an account
+ * a 4xx ends the intent. The draft and the key live in the page's `ReviewDrafts`, so switching to another task and
+ * back keeps both. A second click while a request is in flight sends nothing. A refusal shows the server's message
+ * (`errorText`): a field error under its field, anything else under the button; a 403, 404 or 409 (voted already,
+ * the panel closed, or the task was handed to another reviewer after the deadline) goes to the page (`onRefused`),
+ * because the task lists are read again and the task may leave them. An answer that arrives after a sign-out or an account
  * switch is dropped. On success `onVoted` tells the page, and the task lists are read again (the task leaves the open
  * list: `listAssignedReviews` lists a voted task again only once its panel has closed).
  *
@@ -121,17 +124,29 @@ function EvidenceList({ claimId }: { claimId: string }) {
  */
 export function ReviewTaskView({
   task,
+  drafts,
   onVoted,
+  onRefused,
 }: {
   task: ReviewTask;
+  drafts: ReviewDrafts;
   onVoted: (task: ReviewTask, decision: ReviewDecision) => void;
+  /** A 403, 404 or 409: the task may leave the list on the re-read, so the page keeps the message. */
+  onRefused: (task: ReviewTask, text: string) => void;
 }) {
   const { token } = theme.useToken();
   const qc = useQueryClient();
-  const keys = useIntentKey();
   const inFlight = useRef(false);
-  const [decision, setDecision] = useState<ReviewDecision | null>(null);
-  const [reason, setReason] = useState('');
+  const [decision, setDecisionState] = useState<ReviewDecision | null>(() => drafts.get(task.id).decision);
+  const [reason, setReasonState] = useState(() => drafts.get(task.id).reason);
+  const setDecision = (d: ReviewDecision) => {
+    setDecisionState(d);
+    drafts.set(task.id, { decision: d, reason });
+  };
+  const setReason = (r: string) => {
+    setReasonState(r);
+    drafts.set(task.id, { decision, reason: r });
+  };
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState<{ decision?: string; reason?: string; form?: string }>({});
   const c = task.claim;
@@ -154,13 +169,13 @@ export function ReviewTaskView({
       const r = await api.POST('/api/v1/reviews/{review_id}/vote', {
         params: {
           path: { review_id: task.id },
-          header: { 'Idempotency-Key': keys.keyFor({ task: task.id, ...body }) },
+          header: { 'Idempotency-Key': drafts.keyFor(task.id, body) },
         },
         body,
       });
       if (!stillSameUser()) return;
       if (r.data) {
-        keys.done();
+        drafts.done(task.id, true);
         onVoted(task, body.decision);
         void qc.invalidateQueries({ queryKey: assignedKey });
         return;
@@ -171,9 +186,13 @@ export function ReviewTaskView({
         setErrors({ form: `${errorText(e)}。${UNKNOWN}` });
         return;
       }
-      keys.done();
-      if (status === 403 || status === 404 || status === 409)
+      drafts.done(task.id);
+      if (status === 403 || status === 404 || status === 409) {
+        // The re-read may drop this task (voted, closed, handed on): the page keeps the message, not this view.
+        onRefused(task, errorText(e));
         void qc.invalidateQueries({ queryKey: assignedKey });
+        return;
+      }
       const byField = Object.fromEntries(e.fields.map((f) => [f.field, f.message]));
       if (byField.decision || byField.reason)
         setErrors({ decision: byField.decision, reason: byField.reason });
@@ -209,14 +228,16 @@ export function ReviewTaskView({
             <Typography.Text strong id={DECISION_LABEL_ID}>
               你的结论
             </Typography.Text>
-            <Typography.Text type="secondary" data-testid="review-criterion">
+            <Typography.Text type="secondary" id="review-criterion" data-testid="review-criterion">
               {REVIEW_CRITERION}
             </Typography.Text>
             <div
               role="group"
               aria-labelledby={DECISION_LABEL_ID}
               aria-invalid={errors.decision ? true : undefined}
-              aria-describedby={errors.decision ? 'review-decision-error' : undefined}
+              aria-describedby={
+                errors.decision ? 'review-criterion review-decision-error' : 'review-criterion'
+              }
               data-testid="review-decisions"
               style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}
             >

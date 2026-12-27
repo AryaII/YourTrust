@@ -36,9 +36,49 @@ export function reasonError(raw: string): string | null {
   return null;
 }
 
+export interface ReviewDraft {
+  decision: ReviewDecision | null;
+  reason: string;
+}
+
+/**
+ * The drafts and the `Idempotency-Key`s of one user's review tasks, kept by the page so that switching to another
+ * task and back keeps both (conventions §6: the same task, choice and reason reuse the key until a definitive
+ * answer, so a retry after an unknown result replays it instead of getting 409). One store per signed-in user.
+ */
+export class ReviewDrafts {
+  private drafts = new Map<string, ReviewDraft>();
+  private keys = new Map<string, { body: string; key: string }>();
+
+  constructor(private readonly newKey: () => string) {}
+
+  get(taskId: string): ReviewDraft {
+    return this.drafts.get(taskId) ?? { decision: null, reason: '' };
+  }
+
+  set(taskId: string, d: ReviewDraft): void {
+    this.drafts.set(taskId, d);
+  }
+
+  keyFor(taskId: string, body: unknown): string {
+    const text = JSON.stringify(body);
+    const cur = this.keys.get(taskId);
+    if (cur?.body === text) return cur.key;
+    const key = this.newKey();
+    this.keys.set(taskId, { body: text, key });
+    return key;
+  }
+
+  /** A definitive answer: the intent is over (and after a success the draft too). */
+  done(taskId: string, voted = false): void {
+    this.keys.delete(taskId);
+    if (voted) this.drafts.delete(taskId);
+  }
+}
+
 /** Every list of my review tasks (`listAssignedReviews`, open and closed, any page). */
 export const assignedKey = ['reviews', 'assigned'] as const;
 
 /** The panel rule (FR-RV-1, FR-RV-3 C2/C3) and hidden votes, under the title (prototype 「评审组：……」). */
 export const PANEL_RULE =
-  '评审组共 3 人，各自独立投票。两人选同一结论（属实或不实）即形成暂定结论，否则保持「尚无定论」。投票提交前互不可见。';
+  '评审组共 3 人，各自独立投票，评审结束前互不可见。三票投完后，有两人选同一结论（属实或不实）就形成暂定结论，否则保持「尚无定论」。';

@@ -342,13 +342,16 @@ decision, the claim's state now and a link to its 评审记录). Code: `pages/Re
 
 - Several open tasks are buttons above the workspace (`?task=` picks one; the first by default). The workspace:
   「待评审说法 · 领域 · 请在 … 前提交」 (`due_at`), the claim title (link), the panel rule, then 证据 (`listEvidences`,
-  first 50, numbered [1], [2], …; more → a link to the claim page) and 你的结论 on the left, 评审进度 on the right.
+  first 50, not numbered: the claim page's [n] are the AI summary's references; more → a link to the claim page) and
+  你的结论 on the left, 评审进度 on the right. A later page that became empty keeps 上一页.
 - 你的结论: the criterion line 「评审标准：有权威一手来源，且至少 2 条独立证据指向同一结论时，选「属实」或「不实」；否则选
   「证据不足」。」 (CI-B-018 (3)) above the three choices 属实, 不实, 证据不足; the signed reason (10 to 500 characters
   after trimming, code points, with a count line) and 「提交评审」 → `voteReview` with an `Idempotency-Key`.
   Page checks: 「请选择结论」, 「请写明评审理由」, 「评审理由须为 10 到 500 个字」. The key is kept for a retry after a 5xx or a
   network error (「结果未知，请再次提交确认（同一评审任务只记一票）」) and ends at a 4xx; a second click in flight sends
-  nothing; 403, 404, 409 show the server message and read the tasks again; a server field error goes under its field.
+  nothing; 403, 404, 409 show the server message at the top of the page (「评审没有提交：…」, kept there because the
+  tasks are read again and the task may leave the list); a server field error goes under its field. Drafts and keys
+  are kept per task by the page (`ReviewDrafts`), so switching tasks and back keeps both.
   An answer after a sign-out or an account switch is dropped. After a vote the page says what was submitted and that
   the result and every signed reason go public on the claim page once the panel closes; the next task shows.
 - 评审进度 shows only my own state (「你：未提交」 or 「你：已选择，未提交」); the other two reviewers are

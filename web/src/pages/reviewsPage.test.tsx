@@ -93,7 +93,7 @@ describe('FR-RV-1 the reviewer votes on an open task (review page, Review.dc.htm
     expect(m.to('GET', '/api/v1/reviews/assigned')).toHaveLength(0);
   });
 
-  it('shows the open task: deadline, title linking to the claim, panel rule, numbered evidence, and the criterion above the three choices', async () => {
+  it('shows the open task: deadline, title linking to the claim, panel rule, evidence, and the criterion above the three choices', async () => {
     const m = signedIn(open([task(TASK_1)]));
     renderApp('/reviews');
     const view = await screen.findByTestId('review-task');
@@ -109,20 +109,23 @@ describe('FR-RV-1 the reviewer votes on an open task (review page, Review.dc.htm
       `/claims/${CLAIM_ID}`,
     );
     expect(view).toHaveTextContent(
-      '两人选同一结论（属实或不实）即形成暂定结论，否则保持「尚无定论」。投票提交前互不可见。',
+      '各自独立投票，评审结束前互不可见。三票投完后，有两人选同一结论（属实或不实）就形成暂定结论，否则保持「尚无定论」。',
     );
 
     const items = await within(view).findAllByTestId('review-evidence');
     expect(items).toHaveLength(2);
-    expect(items[0]).toHaveTextContent('[1]');
     expect(items[0]).toHaveTextContent('支持');
     expect(items[0]).toHaveTextContent('供水公司公告：仅东区两个片区停水');
-    expect(items[1]).toHaveTextContent('[2]');
     expect(items[1]).toHaveTextContent('反驳');
+    // No list-position numbers: the claim page's [n] are the AI summary's references.
+    expect(items[0]!.textContent).not.toMatch(/\[\d+\]/);
+    expect(within(view).queryByTestId('review-evidence-more')).toBeNull();
 
     const criterion = screen.getByTestId('review-criterion');
     expect(criterion).toHaveTextContent(REVIEW_CRITERION);
     const group = screen.getByTestId('review-decisions');
+    // Screen readers hear the criterion with the choices.
+    expect(group).toHaveAttribute('aria-describedby', criterion.id);
     // The criterion comes before the choices in reading order.
     expect(criterion.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(
@@ -212,7 +215,7 @@ describe('FR-RV-1 the reviewer votes on an open task (review page, Review.dc.htm
     expect(m.to('POST', `/api/v1/reviews/${TASK_1}/vote`)).toHaveLength(1);
   });
 
-  it('replay: after a 5xx or a network error the retry reuses the key; the next intent after a refusal gets a new one', async () => {
+  it('replay: after a 5xx or a network error the retry reuses the key', async () => {
     const m = signedIn(open([task(TASK_1)]), {
       [VOTE_1]: [
         () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用，请稍后再试'),
@@ -239,29 +242,25 @@ describe('FR-RV-1 the reviewer votes on an open task (review page, Review.dc.htm
     expect(new Set(keys).size).toBe(1);
   });
 
-  it('409 (voted already, the panel closed, or the task was handed on): the server message, the tasks read again, a new key next time', async () => {
-    const m = signedIn(open([task(TASK_1)]), {
-      [VOTE_1]: [
-        () => apiError(409, 'ILLEGAL_STATE_TRANSITION', '评审已结束或你已投过票'),
-        () => json(200, { ok: true }),
-      ],
+  it('409 (voted already, the panel closed, or the task was handed on): the task leaves the list on the re-read, and the reason stays on the page', async () => {
+    const m = signedIn([open([task(TASK_1), SECOND]), open([SECOND])], {
+      [VOTE_1]: () => apiError(409, 'ILLEGAL_STATE_TRANSITION', '评审已结束或你已投过票'),
     });
     renderApp('/reviews');
     await screen.findByTestId('review-task');
     choose('属实');
     typeReason(REASON);
     submit();
-    expect(await screen.findByTestId('review-error')).toHaveTextContent('评审已结束或你已投过票');
     await waitFor(() => expect(m.to('GET', '/api/v1/reviews/assigned')).toHaveLength(2));
+    expect(await screen.findByRole('link', { name: '喝隔夜水会致癌' })).toBeInTheDocument();
+    const refused = screen.getByTestId('review-refused');
+    expect(refused).toHaveTextContent('评审没有提交：本市本周末全城停水 48 小时');
+    expect(refused).toHaveTextContent('评审已结束或你已投过票');
     expect(screen.queryByTestId('review-voted')).toBeNull();
-    submit();
-    await screen.findByTestId('review-voted');
-    const keys = m.to('POST', `/api/v1/reviews/${TASK_1}/vote`).map((c) => c.headers.get('Idempotency-Key'));
-    expect(keys[0]).not.toBe(keys[1]);
   });
 
-  it('403 and 404 show the server message and read the tasks again', async () => {
-    const m = signedIn(open([task(TASK_1)]), {
+  it('403 and 404 keep the reason on the page when the re-read list is empty; a new intent after a refusal gets a new key', async () => {
+    const m = signedIn([open([task(TASK_1)]), open([task(TASK_1)]), open([])], {
       [VOTE_1]: [
         () => apiError(403, 'FORBIDDEN', '这不是你的评审任务'),
         () => apiError(404, 'NOT_FOUND', '内容不存在'),
@@ -272,10 +271,40 @@ describe('FR-RV-1 the reviewer votes on an open task (review page, Review.dc.htm
     choose('属实');
     typeReason(REASON);
     submit();
-    expect(await screen.findByTestId('review-error')).toHaveTextContent('这不是你的评审任务');
+    expect(await screen.findByTestId('review-refused')).toHaveTextContent('这不是你的评审任务');
+    await waitFor(() => expect(m.to('GET', '/api/v1/reviews/assigned')).toHaveLength(2));
     submit();
-    expect(await screen.findByTestId('review-error')).toHaveTextContent('内容不存在');
-    await waitFor(() => expect(m.to('GET', '/api/v1/reviews/assigned').length).toBeGreaterThanOrEqual(3));
+    await waitFor(() => expect(m.to('GET', '/api/v1/reviews/assigned')).toHaveLength(3));
+    expect(await screen.findByText('现在没有待你投票的评审。')).toBeInTheDocument();
+    expect(screen.getByTestId('review-refused')).toHaveTextContent('内容不存在');
+    const keys = m.to('POST', `/api/v1/reviews/${TASK_1}/vote`).map((c) => c.headers.get('Idempotency-Key'));
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it('switching to another task and back keeps the draft and, after an unknown result, the key', async () => {
+    const m = signedIn(open([task(TASK_1), SECOND]), {
+      [VOTE_1]: [() => Promise.reject(new TypeError('Failed to fetch')), () => json(200, { ok: true })],
+    });
+    renderApp('/reviews');
+    await screen.findByTestId('review-task');
+    choose('不实');
+    typeReason(REASON);
+    submit();
+    expect(await screen.findByText(/网络连接失败.*结果未知/)).toBeInTheDocument();
+    fireEvent.click(screen.getAllByTestId('review-task-pick')[1]!);
+    expect(await screen.findByRole('link', { name: '喝隔夜水会致癌' })).toBeInTheDocument();
+    fireEvent.click(screen.getAllByTestId('review-task-pick')[0]!);
+    expect(await screen.findByRole('link', { name: '本市本周末全城停水 48 小时' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: '评审理由' })).toHaveValue(REASON);
+    expect(
+      within(screen.getByTestId('review-decisions')).getByRole('button', { name: '不实' }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    submit();
+    await screen.findByTestId('review-voted');
+    const keys = m.to('POST', `/api/v1/reviews/${TASK_1}/vote`).map((c) => c.headers.get('Idempotency-Key'));
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
   });
 
   it('a field error from the server is shown under its field', async () => {
@@ -330,9 +359,13 @@ describe('FR-RV-1 the reviewer votes on an open task (review page, Review.dc.htm
     localStorage.setItem(SESSION_USER_KEY, OTHER.id);
     act(() => session.syncFromStorage(SESSION_USER_KEY));
     expect(await screen.findByText('小红')).toBeInTheDocument();
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    const reads = m.to('GET', '/api/v1/reviews/assigned').length;
     await act(async () => d.resolve(json(200, { ok: true })));
     await act(() => new Promise((r) => setTimeout(r, 50)));
     expect(screen.queryByTestId('review-voted')).toBeNull();
+    // The dropped answer does not touch the new user's lists either.
+    expect(m.to('GET', '/api/v1/reviews/assigned')).toHaveLength(reads);
   });
 
   it('several open tasks: each is a button, the pick is kept in the address, and a form never carries into another task', async () => {
@@ -348,6 +381,40 @@ describe('FR-RV-1 the reviewer votes on an open task (review page, Review.dc.htm
     expect(await screen.findByRole('link', { name: '喝隔夜水会致癌' })).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: '评审理由' })).toHaveValue('');
     expect(await screen.findByText('还没有证据。')).toBeInTheDocument();
+  });
+
+  it('a folded evidence item shows only that it is folded; more than 50 items link to the claim page', async () => {
+    signedIn(open([task(TASK_1)]), {
+      [`GET /api/v1/claims/${CLAIM_ID}/evidences`]: (c: Call) => {
+        expect(c.query.get('page_size')).toBe('50');
+        return json(
+          200,
+          page([evidence(1, { status: 'folded', body: '不该显示的正文' }), evidence(2)], 1, true, 51),
+        );
+      },
+    });
+    renderApp('/reviews');
+    const items = await screen.findAllByTestId('review-evidence');
+    expect(items[0]).toHaveTextContent('该证据已折叠');
+    expect(screen.queryByText('不该显示的正文')).toBeNull();
+    expect(screen.getByTestId('review-evidence-more')).toHaveAttribute('href', `/claims/${CLAIM_ID}`);
+  });
+
+  it('paging: 下一页 reads page 2; an empty later page keeps 上一页 so the reader can go back', async () => {
+    const m = signedIn((c: Call) =>
+      c.query.get('page') === '2'
+        ? json(200, page([], 2, false, 20))
+        : json(200, page([task(TASK_1)], 1, true, 21)),
+    );
+    renderApp('/reviews');
+    await screen.findByTestId('review-task');
+    fireEvent.click(screen.getByRole('button', { name: /下一页/ }));
+    expect(await screen.findByText('这一页没有待评审的说法了。')).toBeInTheDocument();
+    expect(screen.getByTestId('location')).toHaveTextContent('/reviews?page=2');
+    expect(m.to('GET', '/api/v1/reviews/assigned').at(-1)!.query.get('page')).toBe('2');
+    fireEvent.click(screen.getByRole('button', { name: /上一页/ }));
+    expect(await screen.findByTestId('review-task')).toBeInTheDocument();
+    expect(screen.getByTestId('location')).toHaveTextContent(/^\/reviews$/);
   });
 
   it('the count on the 待评审 tab is the server total', async () => {
@@ -381,6 +448,12 @@ describe('FR-RV-2 my closed reviews link to the signed reasons on the claim page
     expect(row).toHaveTextContent('你的结论：不实 · 说法现在：暂定：不实');
     expect(row).toHaveTextContent('全部理由已公开在说法页的「评审记录」里');
     expect(within(row).getByRole('link')).toHaveAttribute('href', `/claims/${CLAIM_ID}`);
+  });
+
+  it('最近结束 without my decision reads 未投票', async () => {
+    signedIn(open([task(TASK_1, { panel_status: 'closed', my_decision: null, due_at: null })]));
+    renderApp('/reviews?tab=closed');
+    expect(await screen.findByTestId('review-closed')).toHaveTextContent('你的结论：未投票');
   });
 
   it('最近结束 with nothing: says so', async () => {

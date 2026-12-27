@@ -478,7 +478,7 @@ const web: ScreenCase[] = [
       await p.getByTestId('review-decisions').getByRole('button', { name: '不实' }).click();
       await p
         .getByRole('textbox', { name: '评审理由' })
-        .fill('证据 [2] 的荟萃分析显示钙摄入充足时没有关联，证据 [1] 只说明相关。');
+        .fill('营养师小李的荟萃分析显示钙摄入充足时没有关联，读者老王的研究只说明相关。');
     },
     afterReady: '你：已选择，未提交',
   },

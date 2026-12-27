@@ -1,9 +1,9 @@
 import { Alert, Button, Segmented, Space, Spin, Typography, theme } from 'antd';
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
-import { unwrap } from '../api/query';
+import { newIdempotencyKey, unwrap } from '../api/query';
 import type { components } from '../api/schema';
 import { useSession } from '../auth/useSession';
 import { QueryError } from '../components/QueryError';
@@ -11,7 +11,7 @@ import { DECISION_LABEL } from '../components/claim/ReviewRecord';
 import { ReviewTaskView } from '../components/review/ReviewTaskView';
 import { DOMAIN_LABEL, verdictText } from '../lib/claimLabels';
 import { pageParam } from '../lib/claimRules';
-import { assignedKey, type ReviewDecision } from '../lib/reviewRules';
+import { ReviewDrafts, assignedKey, type ReviewDecision } from '../lib/reviewRules';
 
 type ReviewTask = components['schemas']['ReviewTask'];
 type Tab = 'open' | 'closed';
@@ -39,6 +39,13 @@ function Pager({ page, hasMore, onPage }: { page: number; hasMore: boolean; onPa
       </Button>
     </Space>
   );
+}
+
+/** A 403, 404 or 409 to a vote: kept by the page, since the re-read list may no longer hold the task. */
+interface Refused {
+  owner: string | null;
+  title: string;
+  text: string;
 }
 
 /** One open task in the selector above the workspace: the claim title, and its deadline. */
@@ -103,6 +110,11 @@ export default function ReviewsPage() {
   const tab: Tab = params.get('tab') === 'closed' ? 'closed' : 'open';
   const page = pageParam(params.get('page'));
   const [voted, setVoted] = useState<Voted | null>(null);
+  const [refused, setRefused] = useState<Refused | null>(null);
+  // Drafts and keys of one user's tasks; a sign-out or an account switch starts a new store.
+  const store = useRef<{ owner: string | null; drafts: ReviewDrafts } | null>(null);
+  if (store.current?.owner !== owner) store.current = { owner, drafts: new ReviewDrafts(newIdempotencyKey) };
+  const drafts = store.current.drafts;
 
   const q = useQuery({
     queryKey: [...assignedKey, tab, page],
@@ -124,13 +136,21 @@ export default function ReviewsPage() {
     setParams(p);
   };
 
+  // A later page can become empty (its last task was voted on): the pager stays, so the reader can go back.
+  const emptyText = (text: string) => (
+    <Space direction="vertical">
+      <Typography.Text type="secondary">{text}</Typography.Text>
+      <Pager page={page} hasMore={false} onPage={(p) => go({ page: p })} />
+    </Space>
+  );
+
   let body;
   if (q.isPending) body = <Spin style={{ display: 'block', margin: '48px auto' }} />;
   else if (q.isError) body = <QueryError error={q.error} onRetry={() => void q.refetch()} />;
   else if (tab === 'closed') {
     body =
       q.data.items.length === 0 ? (
-        <Typography.Text type="secondary">最近 7 天没有结束的评审。</Typography.Text>
+        emptyText(page > 1 ? '这一页没有内容了。' : '最近 7 天没有结束的评审。')
       ) : (
         <div>
           {q.data.items.map((t) => (
@@ -140,7 +160,7 @@ export default function ReviewsPage() {
         </div>
       );
   } else if (q.data.items.length === 0) {
-    body = <Typography.Text type="secondary">现在没有待你投票的评审。</Typography.Text>;
+    body = emptyText(page > 1 ? '这一页没有待评审的说法了。' : '现在没有待你投票的评审。');
   } else {
     const items = q.data.items;
     const picked = items.find((t) => t.id === params.get('task')) ?? items[0]!;
@@ -154,17 +174,26 @@ export default function ReviewsPage() {
           </div>
         )}
         <Pager page={page} hasMore={q.data.has_more} onPage={(p) => go({ page: p })} />
-        {/* A new key per task: the form of one task never carries into the next. */}
+        {/* A new key per task: the form of one task never carries into the next (drafts are kept per task). */}
         <ReviewTaskView
           key={picked.id}
           task={picked}
-          onVoted={(t, decision) => setVoted({ owner, title: t.claim.title, claimId: t.claim.id, decision })}
+          drafts={drafts}
+          onVoted={(t, decision) => {
+            setRefused(null);
+            setVoted({ owner, title: t.claim.title, claimId: t.claim.id, decision });
+          }}
+          onRefused={(t, text) => {
+            setVoted(null);
+            setRefused({ owner, title: t.claim.title, text });
+          }}
         />
       </Space>
     );
   }
 
   const note = voted && voted.owner === owner ? voted : null;
+  const refusal = refused && refused.owner === owner ? refused : null;
   const total = tab === 'open' && q.isSuccess ? (q.data.total ?? null) : null;
 
   return (
@@ -195,6 +224,18 @@ export default function ReviewsPage() {
               的「评审记录」里。
             </>
           }
+        />
+      )}
+      {refusal && (
+        <Alert
+          type="error"
+          showIcon
+          closable
+          onClose={() => setRefused(null)}
+          data-testid="review-refused"
+          role="alert"
+          message={`评审没有提交：${refusal.title}`}
+          description={refusal.text}
         />
       )}
       {body}
