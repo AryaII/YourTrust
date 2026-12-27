@@ -29,6 +29,9 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   new evidence"), `SetDue` (C7, C8: only `due_at`, `version + 1`, no event), `Settle` (the claim `FOR SHARE` with the
   active evidence created up to `due_at`, for the reputation settlement) and `ObservationDue` (provisional claims past
   `due_at`, keyset cursor; `due_at` NULL is never listed). `ReviewClaim.DueAt` carries `claims.due_at`.
+  FR-RV-5: `VerdictChange.NextRound` (C6: `verdict_seq + 1` in the same `UPDATE`), `SettlementItem.CreatedAt` (the
+  overturn rule's "created after the overturned verdict"), `ReopenCandidates` (C5/C6 scan: provisional claims with an
+  item inside the observation, final ones with an item after `due_at`, only items up to the scan's clock).
   `createEvidence` calls `Deps.Reviews.AfterEvidence` (module review, wired in `cmd/api`) **after** its commit, also on
   a replay; never inside the evidence transaction, which holds the claim's `FOR SHARE` lock (40P01). It never fails the
   answer. See `internal/review/README.md`.

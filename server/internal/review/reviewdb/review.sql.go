@@ -40,6 +40,49 @@ func (q *Queries) CastVote(ctx context.Context, arg CastVoteParams) (int64, erro
 	return result.RowsAffected(), nil
 }
 
+const claimCastVotes = `-- name: ClaimCastVotes :many
+SELECT v.id, v.panel_id, v.reviewer_id, v.decision::text AS decision, v.voted_at::timestamptz AS voted_at
+FROM review_votes v JOIN review_panels p ON p.id = v.panel_id
+WHERE p.claim_id = $1 AND p.status = 'closed' AND v.status = 'voted'
+ORDER BY v.id
+`
+
+type ClaimCastVotesRow struct {
+	ID         string
+	PanelID    string
+	ReviewerID string
+	Decision   string
+	VotedAt    time.Time
+}
+
+// Every cast vote of the claim's closed panels (FR-RV-5): the overturn recompute finds round n's deciding panel among
+// them through the review_agreed rows its settlement wrote.
+func (q *Queries) ClaimCastVotes(ctx context.Context, claimID string) ([]ClaimCastVotesRow, error) {
+	rows, err := q.db.Query(ctx, claimCastVotes, claimID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ClaimCastVotesRow
+	for rows.Next() {
+		var i ClaimCastVotesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PanelID,
+			&i.ReviewerID,
+			&i.Decision,
+			&i.VotedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const closePanel = `-- name: ClosePanel :execrows
 UPDATE review_panels
 SET status = 'closed', dissent_reviewer_id = $1,
@@ -673,4 +716,21 @@ func (q *Queries) RecusedOnClaim(ctx context.Context, claimID string) ([]string,
 		return nil, err
 	}
 	return items, nil
+}
+
+const settlementProcessed = `-- name: SettlementProcessed :one
+SELECT EXISTS (SELECT 1 FROM processed_events WHERE consumer_group = $1 AND event_id = $2)
+`
+
+type SettlementProcessedParams struct {
+	ConsumerGroup string
+	EventID       uuid.UUID
+}
+
+// Whether the reputation-settler handled this event before (the batched recompute checks first, FR-RV-5).
+func (q *Queries) SettlementProcessed(ctx context.Context, arg SettlementProcessedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, settlementProcessed, arg.ConsumerGroup, arg.EventID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }

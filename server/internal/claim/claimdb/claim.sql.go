@@ -1352,6 +1352,69 @@ func (q *Queries) RecentEvidenceCounts(ctx context.Context, arg RecentEvidenceCo
 	return items, nil
 }
 
+const reopenCandidates = `-- name: ReopenCandidates :many
+SELECT c.id, c.due_at::timestamptz AS due_at
+FROM claims c
+WHERE c.status = 'normal' AND c.due_at IS NOT NULL
+  AND ((c.verdict_state = 'provisional' AND EXISTS (
+          SELECT 1 FROM evidences e WHERE e.claim_id = c.id AND e.status = 'active'
+            AND e.created_at > c.due_at - make_interval(hours => $1::integer)
+            AND e.created_at <= c.due_at AND e.created_at <= $2::timestamptz))
+    OR (c.verdict_state = 'final' AND EXISTS (
+          SELECT 1 FROM evidences e WHERE e.claim_id = c.id AND e.status = 'active' AND e.created_at > c.due_at
+            AND e.created_at <= $2::timestamptz)))
+  AND ($3::timestamptz IS NULL
+       OR (c.due_at, c.id) > ($3::timestamptz, $4::bpchar))
+ORDER BY c.due_at, c.id
+LIMIT $5
+`
+
+type ReopenCandidatesParams struct {
+	ObservationHours int32
+	Now              time.Time
+	AfterDue         *time.Time
+	AfterID          *string
+	Lim              int32
+}
+
+type ReopenCandidatesRow struct {
+	ID    string
+	DueAt time.Time
+}
+
+// The reopen scan (C5, C6; FR-RV-5): normal claims with new active evidence after their verdict. Provisional: an item
+// created during the current observation (after due_at - @observation_hours, at or before due_at); a claim whose
+// observation is paused by a review arbitration has due_at NULL and is never listed (C5 is suppressed, CI-021).
+// Final: an item created after due_at (the cut-off of the evidence the final verdict judged). Oldest due_at first,
+// keyset paging on (due_at, id) so claims skipped every run (too few reviewers) cannot starve the others. Only items
+// created at or before the scan's clock @now count. No lock: the review module locks each claim in its own
+// transaction and checks again.
+func (q *Queries) ReopenCandidates(ctx context.Context, arg ReopenCandidatesParams) ([]ReopenCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, reopenCandidates,
+		arg.ObservationHours,
+		arg.Now,
+		arg.AfterDue,
+		arg.AfterID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReopenCandidatesRow
+	for rows.Next() {
+		var i ReopenCandidatesRow
+		if err := rows.Scan(&i.ID, &i.DueAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const reviewEntryCandidates = `-- name: ReviewEntryCandidates :many
 SELECT c.id, ev.latest::timestamptz AS latest
 FROM claims c
@@ -1533,7 +1596,7 @@ func (q *Queries) SetVerdictDue(ctx context.Context, arg SetVerdictDueParams) (i
 }
 
 const settlementEvidence = `-- name: SettlementEvidence :many
-SELECT id, author_id, stance FROM evidences
+SELECT id, author_id, stance, created_at FROM evidences
 WHERE claim_id = $1 AND status = 'active' AND created_at <= $2
 ORDER BY created_at, id
 `
@@ -1544,9 +1607,10 @@ type SettlementEvidenceParams struct {
 }
 
 type SettlementEvidenceRow struct {
-	ID       string
-	AuthorID string
-	Stance   string
+	ID        string
+	AuthorID  string
+	Stance    string
+	CreatedAt time.Time
 }
 
 // The evidence a settlement judges (§8 evidence_supported_verdict): active items created at or before @cutoff (the
@@ -1560,7 +1624,12 @@ func (q *Queries) SettlementEvidence(ctx context.Context, arg SettlementEvidence
 	var items []SettlementEvidenceRow
 	for rows.Next() {
 		var i SettlementEvidenceRow
-		if err := rows.Scan(&i.ID, &i.AuthorID, &i.Stance); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.AuthorID,
+			&i.Stance,
+			&i.CreatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1776,14 +1845,16 @@ func (q *Queries) UpdateHotColumns(ctx context.Context, arg UpdateHotColumnsPara
 const updateVerdictState = `-- name: UpdateVerdictState :execrows
 UPDATE claims
 SET verdict_state = $1, verdict = $2, due_at = $3,
-    version = version + 1, updated_at = $4
-WHERE id = $5 AND verdict_state = $6 AND version = $7
+    verdict_seq = verdict_seq + CASE WHEN $4::boolean THEN 1 ELSE 0 END,
+    version = version + 1, updated_at = $5
+WHERE id = $6 AND verdict_state = $7 AND version = $8
 `
 
 type UpdateVerdictStateParams struct {
 	ToState   string
 	Verdict   *string
 	DueAt     *time.Time
+	NextRound bool
 	Now       time.Time
 	ID        string
 	FromState string
@@ -1792,11 +1863,13 @@ type UpdateVerdictStateParams struct {
 
 // One transition of docs/state-machines.md §3: the state condition and the version read under the lock are in WHERE
 // (rule 2); 0 rows = an illegal or lost transition, nothing written. version + 1 tells es-indexer-claims to reindex.
+// @next_round opens the next verdict round (C6: verdict_seq + 1, FR-RV-5); every other transition keeps verdict_seq.
 func (q *Queries) UpdateVerdictState(ctx context.Context, arg UpdateVerdictStateParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateVerdictState,
 		arg.ToState,
 		arg.Verdict,
 		arg.DueAt,
+		arg.NextRound,
 		arg.Now,
 		arg.ID,
 		arg.FromState,

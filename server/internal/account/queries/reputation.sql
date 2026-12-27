@@ -36,3 +36,26 @@ JOIN user_domain_reputation r ON r.user_id = u.id AND r.domain = @domain::text
 WHERE u.kind = 'human' AND u.status = 'normal' AND u.is_reviewer AND r.score >= @min_score::integer
   AND NOT (u.id = ANY(@exclude::bpchar[]))
 ORDER BY u.id;
+
+-- name: RoundCredits :many
+-- What the settlement of a verdict round credited (§8, FR-RV-5): the rows of @reason in round @verdict_seq whose
+-- reference is one of @ref_ids of @ref_type. The overturn recompute (§3 C6) reads round n's
+-- evidence_supported_verdict (ref claim) and review_agreed (ref review_vote) rows to know whom the overturned verdict
+-- credited. reputation_events is append-only, so the answer never changes once the round is settled.
+SELECT user_id, ref_id
+FROM reputation_events
+WHERE reason = @reason AND ref_type = @ref_type AND ref_id = ANY(@ref_ids::bpchar[])
+  AND verdict_seq = @verdict_seq::integer
+ORDER BY user_id, ref_id;
+
+-- name: HeldEvidenceCredit :many
+-- The authors who hold an evidence_supported_verdict credit on claim @claim_id from rounds before @before_seq: more
+-- such rows than verdict_overturned_author rows (FR-RV-5, CI-B-021 (7)). A confirming round does not pay them again,
+-- and an overturn takes back exactly this credit.
+SELECT user_id
+FROM reputation_events
+WHERE ref_type = 'claim' AND ref_id = @claim_id AND verdict_seq < @before_seq::integer
+GROUP BY user_id
+HAVING count(*) FILTER (WHERE reason = 'evidence_supported_verdict')
+     > count(*) FILTER (WHERE reason = 'verdict_overturned_author')
+ORDER BY user_id;

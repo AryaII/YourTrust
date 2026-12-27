@@ -88,6 +88,10 @@ Then duplicates are removed (the first keeps its
   other rules must not, because the index reads a NULL `verdict_seq` as 0 (FR-RV-4, CI-B-020 (3)). An unknown reason, domain or id is an error and nothing is written; only the twelve §8 reasons pass, even when a
   caller builds its own `Steps`, and no step may exceed ±`MaxReputationStep` (1000). No endpoint writes
   reputation: nothing buys, transfers or exchanges it (`TestFR_RV_6_*` walks the API and the sources).
+  `RoundCredits(ctx, tx, reason, refType, refIDs, verdictSeq)` reads which users a verdict round's rule credited, on the
+  caller's transaction (FR-RV-5: the overturn finds round n's verdict through its `review_agreed` rows, CI-B-021 (4));
+  `HeldEvidenceCredit(ctx, tx, claimID, beforeSeq)` the authors who hold `evidence_supported_verdict` on a claim (more
+  of those rows than `verdict_overturned_author` rows): not paid again by a confirming round, debited by an overturn.
 - **`bounty_accepted`** (`bounty_reputation.go`): `BountyAcceptedHandler` gives the taker +5 when
   `bounty.status_changed` goes to `completed` with `reason` `accepted`, `auto_accepted` (B10) or `arbitrated` (B14),
   not `mediated` or `forced`; the `processed_events` row and the change commit together. Registered in the worker as

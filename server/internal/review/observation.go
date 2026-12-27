@@ -85,6 +85,18 @@ func (s *Service) Finalize(ctx context.Context, claimID string) (FinalizeResult,
 			res.Skip = FinalSkipNewEvidence
 			return nil
 		}
+		// kind recompute when this round overturns the verdict of the round before (§3 C6, FR-RV-5): the settler then
+		// applies the overturn rules too, in batches per user. Both kinds apply the same roundChanges.
+		kind := SettleKindSettle
+		if c.VerdictSeq > 0 && c.Verdict != nil {
+			prev, err := s.previousRound(ctx, tx, claimID, c.VerdictSeq-1)
+			if err != nil {
+				return err
+			}
+			if prev.Verdict != *c.Verdict {
+				kind = SettleKindRecompute
+			}
+		}
 		if err := s.Claims.Transition(ctx, tx, claim.VerdictChange{
 			ClaimID: claimID, From: claim.VerdictProvisional, To: claim.VerdictFinal, Verdict: c.Verdict, DueAt: c.DueAt,
 			Version: c.Version, VerdictSeq: c.VerdictSeq, Now: now,
@@ -94,7 +106,7 @@ func (s *Service) Finalize(ctx context.Context, claimID string) (FinalizeResult,
 		if _, err := s.Out.Write(ctx, tx, outbox.Event{
 			Topic: TopicClaim, EventType: "reputation.settlement_requested", Version: 1, AggregateType: "claim",
 			AggregateID: claimID, PartitionKey: claimID,
-			Payload: settlementRequested{ClaimID: claimID, VerdictSeq: c.VerdictSeq, Kind: SettleKindSettle},
+			Payload: settlementRequested{ClaimID: claimID, VerdictSeq: c.VerdictSeq, Kind: kind},
 		}); err != nil {
 			return fmt.Errorf("outbox reputation.settlement_requested: %w", err)
 		}

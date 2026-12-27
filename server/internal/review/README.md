@@ -1,9 +1,9 @@
-# internal/review — review panels, reviewer votes, final verdicts and their reputation (agent B, FR-RV-1 to FR-RV-4)
+# internal/review — review panels, reviewer votes, final verdicts and their reputation (agent B, FR-RV-1 to FR-RV-5)
 
 Tables: `review_panels`, `review_votes` (this module); it changes `claims.verdict_state` only through `claim.Verdicts`
 (`claim/api.go`) and reads reviewer eligibility through `account.EligibleReviewers` (`account/api.go`).
-Contract: `docs/state-machines.md` §3 (C1–C4, C7–C9), §2.1 (R1, R2's facts) and §8 (settlement); open questions in
-`docs/contract-issues.md` CI-B-017, CI-B-020.
+Contract: `docs/state-machines.md` §3 (C1–C9), §2.1 (R1, R2's facts) and §8 (settlement, overturn); open questions in
+`docs/contract-issues.md` CI-B-017, CI-B-020, CI-B-021.
 
 ## Endpoints
 
@@ -88,9 +88,34 @@ Contract: `docs/state-machines.md` §3 (C1–C4, C7–C9), §2.1 (R1, R2's facts
   the verdict (`ref claim`); per cast vote of the deciding panel (the newest closed one) +2 `review_agreed` or −1
   `review_disagreed` (`insufficient` differs; recused: nothing). Every change carries `verdict_seq`, so a redelivered
   event is a duplicate and a second event with the same key writes no row (`uq_reputation_events_dedupe`). A round
-  older than the claim's is skipped (FR-RV-5's C6 must settle round n in its own transaction before it bumps
-  `verdict_seq`, CI-B-020 (7)); an unknown claim, a future round, a non-final round and `kind: recompute` (until
-  FR-RV-5; replay with `make dlq-replay`) are dead letters. Logs carry ids and counts.
+  older than the claim's is superseded (C6 settled it on its own transaction before it bumped `verdict_seq`, CI-B-020
+  (7)); an unknown claim, a future round and a non-final round are dead letters. Logs carry ids and counts.
+- **C5, C6: new evidence reopens the review (FR-RV-5, CI-B-021).** `Service.Reopen(claimID)` in one transaction that
+  locks the claim first: C5 for a provisional claim with an active item created during the current observation (the
+  window C4 checks; any time, not only before `due_at`: C4 skips such a claim for ever), **suppressed** while a review
+  arbitration pauses it (`due_at` NULL, CI-021: the evidence is stored and shown; after C8/C9 only evidence after the
+  restart counts); C6 for a final claim with an active item created after `due_at` (the cut-off round n judged). Both
+  open a panel by C1's rules (not folded, independent evidence, 3 eligible reviewers; otherwise nothing is written),
+  clear `verdict` and `due_at`, write `claim.status_changed` and `review.panel_opened`. C6 first settles round n on the
+  same transaction (`settleTx`, deduplicated by key) and then sets `verdict_seq + 1` (`claim.VerdictChange.NextRound`).
+  Called after every `createEvidence` commit when C1 skips because the claim has a verdict (`AfterEvidence`), and by
+  the worker job `review-reopen-scan` (`cmd/worker/review_reopen_job.go`, every minute, 100 claims, oldest `due_at`
+  first, keyset cursor, each claim taken with SKIP LOCKED; `claim.ReopenCandidates` counts only items created at or before the scan's clock). The C6
+  superadmin recompute (two-person approval) waits for FR-AD-7.
+- **Overturn recompute (§8, FR-RV-5).** C4 of round n+1 compares its verdict with round n's: different → the
+  settlement request has `kind: recompute`, else `settle`. Both apply `roundChanges` = C4's rules plus, for an
+  overturn, `OverturnChanges` (all keyed by round n+1, old events never edited): −3 `verdict_overturned_author` to the
+  authors who hold `evidence_supported_verdict` on the claim (credited, never taken back: `account.HeldEvidenceCredit`),
+  −2 `verdict_overturned_reviewer` to the reviewers round n credited with `review_agreed` (ref the old vote), +3
+  `overturn_evidence_author` once per author of an active item with the new stance created after round n's deciding
+  panel closed (after C9 too: the flip time is not stored). A round that confirms the verdict does not pay a holder
+  again (no farming by adding items after the final verdict, CI-B-021 (7)). Round n's verdict and deciding panel are
+  read back from the append-only `review_agreed` rows it wrote (`account.RoundCredits`; `previousRound`): no table
+  records a round's verdict. A C3 in round n+1 is no overturn. C6 settles round n in one transaction of its own; only
+  the consumer's recompute is batched. `Service.Recompute` (kind recompute) is batched per user: the changes are read in one
+  transaction, each user's batch is applied in its own (claim `FOR SHARE`, round checked again), `processed_events`
+  last; a run killed halfway is redelivered and the dedupe index makes the applied users no-ops, so the totals equal
+  one uninterrupted run (as long as no evidence was folded in between: the rerun reads the evidence again); a C6 that moves the claim on meanwhile settled the whole round (superseded).
 - **The claim side of review arbitration (C7, C8, C9; for a1's `arbitration.Reviews`, CI-A-022 (2)).**
   `ArbitrationSide` (`api.go`, `arbitration.go`), all on the caller's transaction, lock order panel → claim:
   `DissentFacts(panelID)` (R2's facts; `ErrPanelNotFound` for an unknown or open panel), `PauseObservation(claimID)`
@@ -103,13 +128,10 @@ Contract: `docs/state-machines.md` §3 (C1–C4, C7–C9), §2.1 (R1, R2's facts
   ES follows `claim.status_changed` and the `version` bump. Hot list and search read `verdict_state` from PostgreSQL.
 - Parameters are read before any transaction (AGENTS.md §8); `review.panel_size` must be 3 (event contract).
 
-## Not built (CI-B-017, FR-RV-5)
+## Not built (CI-B-017, CI-B-021)
 
-A recusal operation by the reviewer (FR-RV-2 stays `passes: false` until a4's page shows the reasons), a notification to
-a replacement reviewer (notifications are not built), `arbitration_id` and the full R2 check (a1's interface), C5, C6
-and the overturn recompute (`kind: recompute`, FR-RV-5; until then a claim with evidence during its observation stays
-provisional). FR-RV-5 must: settle round n in C6's transaction before `verdict_seq + 1` (CI-B-020 (7)), and let C5
-reopen only while `now < due_at`.
+A recusal operation by the reviewer, a notification to a replacement reviewer (notifications are not built),
+`arbitration_id` and the full R2 check (a1's interface), the C6 recompute a superadmin requests (FR-AD-7).
 
 ## Tests
 
@@ -147,3 +169,16 @@ C8 (before and after the restarted deadline) and conflicts on a final claim; C9 
 facts and `ErrPanelNotFound`; 6 pauses racing 6 C4 on 2 connections → one or the other (4 rounds); malformed
 requests are permanent. `cmd/worker`: both jobs registered and the group on `claim.events`; the outbox envelope
 written by C4 settled by the production handler, redelivery changes nothing.
+FR-RV-5 (`reopen_integration_test.go`, `reopen_test.go`, fake clock, fixtures with the tests' own users): C5 through
+the after-commit path (judged evidence does not reopen, a new item does; in_review without verdict or due_at,
+`verdict_seq` kept, round 2 panel, both events, no reputation; again → nothing); suppressed while paused, the pause's
+evidence not counted after C8, a later item reopens; folded and too few reviewers write nothing, reviewers appear →
+reopened; C6 (an item at the cut-off does not reopen, one after it does; round 0 settled on C6's transaction,
+`verdict_seq` 1, late round-0 request superseded and writes nothing); 12 Reopen + 12 round-0 settlements on 2
+connections → one panel, round 0 once; the overturn through C4 (`kind: recompute`) and the production handler: the
+rules of both rounds, round-0 events unchanged, redelivery and a second request write nothing; a recompute killed
+after 3 users resumes to the totals of an uninterrupted twin; 12 concurrent recomputes on 2 connections → each change
+once; a confirming round is `kind: settle` without overturn rules and does not pay a holder again; `previousRound`
+after C9 with a later C3 panel; the scan skips a locked claim; the reopen scan (clock 400 days back) reopens C5 and
+C6 and skips paused and quiet claims; the rules (`OverturnChanges`, `byUser`). `cmd/worker`: `review-reopen-scan`
+registered.

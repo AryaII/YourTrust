@@ -142,3 +142,15 @@ ON CONFLICT DO NOTHING;
 -- order of voteReview and the deadline scan (CI-A-022 (2)).
 SELECT id, claim_id, status, dissent_reviewer_id, dissent_decision, dissent_until
 FROM review_panels WHERE id = @id FOR UPDATE;
+
+-- name: ClaimCastVotes :many
+-- Every cast vote of the claim's closed panels (FR-RV-5): the overturn recompute finds round n's deciding panel among
+-- them through the review_agreed rows its settlement wrote.
+SELECT v.id, v.panel_id, v.reviewer_id, v.decision::text AS decision, v.voted_at::timestamptz AS voted_at
+FROM review_votes v JOIN review_panels p ON p.id = v.panel_id
+WHERE p.claim_id = @claim_id AND p.status = 'closed' AND v.status = 'voted'
+ORDER BY v.id;
+
+-- name: SettlementProcessed :one
+-- Whether the reputation-settler handled this event before (the batched recompute checks first, FR-RV-5).
+SELECT EXISTS (SELECT 1 FROM processed_events WHERE consumer_group = @consumer_group AND event_id = @event_id);
