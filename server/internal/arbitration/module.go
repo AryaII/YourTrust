@@ -84,10 +84,10 @@ func (h *handlers) voteArbitration(c *gin.Context) {
 		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON"}))
 		return
 	}
+	// A read error is carried, not answered: only a closing taker vote needs the percentages (closeBounty fails then).
 	pay, err := h.svc.LoadCompensation(c.Request.Context())
 	if err != nil {
-		httpx.WriteError(c, err)
-		return
+		pay = CompensationConfig{err: err}
 	}
 	p, _ := auth.FromContext(c.Request.Context())
 	id := c.Param("arbitration_id")

@@ -77,6 +77,9 @@ type BountyClose struct {
 type CompensationConfig struct {
 	PctTaker       int64 // arbitration.compensation_pct_taker (10)
 	PctArbitrators int64 // arbitration.compensation_pct_arbitrators (9, shared by the three)
+	// err: the percentages could not be read. It surfaces only when a case closes for the taker, so a broken
+	// parameter never turns a replay, a 403 or a vote that does not pay into a 500 (review finding 2).
+	err error
 }
 
 // ArbitratorFilter selects the users who may be drawn as arbitrators of one case (A2, and the replacement of A8).

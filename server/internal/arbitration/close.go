@@ -71,6 +71,9 @@ func (s *Service) closeBounty(ctx context.Context, tx pgx.Tx, a arbitrationdb.Ar
 	bc := BountyClose{Outcome: outcome}
 	var compensation int64
 	if outcome == OutcomeTaker {
+		if pay.err != nil {
+			return arbitrationdb.Arbitration{}, fmt.Errorf("arbitration %s: compensation percentages: %w", a.ID, pay.err)
+		}
 		n := 0
 		for _, m := range members {
 			if m.Status == MemberActive {

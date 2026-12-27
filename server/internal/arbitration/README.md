@@ -102,7 +102,11 @@ and `arbitration.compensation_pct_arbitrators`, each 0..100 or the request fails
 holding the case row:
 
 1. outcome `taker` needs exactly three `active` members; they all share the compensation whatever they voted, and
-   also when the case closes by default without a vote (CI-019);
+   also when the case closes by default without a vote (CI-019). Anything else is an error and nothing is written,
+   so **FR-AR-6 (A8) must never leave a case with two active seats in a state that can close**: a recusal without an
+   eligible replacement has to hold the case (and alert, as A2) rather than let it decide with two (review finding 1).
+   A failure to read the percentages is carried to this point and fails only a closing taker vote, never a replay,
+   a 403 or a vote that does not pay;
 2. the case row: `closed`, `outcome=taker`, `closed_by`, `compensation` = the hold copied at A1, `due_at` null;
 3. `Bounties.CloseArbitration` → module bounty's B14: `arbitrating` → `completed`, `P-SETTLE` (reward to the taker)
    and `P-COMPENSATE` of the whole hold (`hold_state=consumed`), split by `ledger.CompensationShares`
