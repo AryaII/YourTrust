@@ -1,0 +1,399 @@
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { session } from '../api/client';
+import type { components } from '../api/schema';
+import { REFRESH_TOKEN_KEY, SESSION_USER_KEY } from '../auth/session';
+import { REVIEW_CRITERION, reasonError } from '../lib/reviewRules';
+import { CLAIM_ID, claim, evidence, page } from '../test/claims';
+import { USER, apiError, json, mockFetch, tokenPair, type Call, type Handler } from '../test/fetchMock';
+import { renderApp, resetAll } from '../test/renderApp';
+
+beforeEach(resetAll);
+
+type ReviewTask = components['schemas']['ReviewTask'];
+
+const ASSIGNED = 'GET /api/v1/reviews/assigned';
+const TASK_1 = '01HZ8K3M5Q7R9T1V3X5Z7B9V01';
+const TASK_2 = '01HZ8K3M5Q7R9T1V3X5Z7B9V02';
+const CLAIM_2 = '01HZ8K3M5Q7R9T1V3X5Z7B9C02';
+const VOTE_1 = `POST /api/v1/reviews/${TASK_1}/vote`;
+const REASON = '供水公司公告只说东区两个片区停水，没有全城。';
+
+function task(id: string, over: Partial<ReviewTask> = {}): ReviewTask {
+  return {
+    id,
+    panel_id: `${id.slice(0, -2)}P1`,
+    claim: claim(1, { id: CLAIM_ID, title: '本市本周末全城停水 48 小时', domain: 'livelihood' }),
+    evidence_count: 2,
+    due_at: '2026-12-30T02:00:00Z',
+    panel_status: 'open',
+    my_decision: null,
+    can_request_arbitration: false,
+    dissent_until: null,
+    arbitration_id: null,
+    ...over,
+  };
+}
+
+const SECOND = task(TASK_2, {
+  claim: claim(2, { id: CLAIM_2, title: '喝隔夜水会致癌', domain: 'health' }),
+});
+
+/** Signed in as `USER`; `assigned` answers `listAssignedReviews` (one handler per call, the last repeats). */
+function signedIn(assigned: Handler | Handler[], extra: Record<string, Handler | Handler[]> = {}) {
+  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  return mockFetch({
+    'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
+    'POST /api/v1/auth/logout': () => new Response(null, { status: 204 }),
+    'POST /api/v1/events': () => json(202, { accepted: 1 }),
+    [ASSIGNED]: assigned,
+    [`GET /api/v1/claims/${CLAIM_ID}/evidences`]: () =>
+      json(
+        200,
+        page(
+          [evidence(1, { body: '供水公司公告：仅东区两个片区停水' }), evidence(2, { stance: 'refute' })],
+          1,
+          false,
+          2,
+        ),
+      ),
+    [`GET /api/v1/claims/${CLAIM_2}/evidences`]: () => json(200, page([], 1, false, 0)),
+    ...extra,
+  });
+}
+
+const open =
+  (items: ReviewTask[], total: number | null = items.length) =>
+  () =>
+    json(200, { ...page(items, 1, false, total) });
+
+function choose(label: string) {
+  fireEvent.click(within(screen.getByTestId('review-decisions')).getByRole('button', { name: label }));
+}
+
+function typeReason(text: string) {
+  fireEvent.change(screen.getByRole('textbox', { name: '评审理由' }), { target: { value: text } });
+}
+
+function submit() {
+  fireEvent.click(screen.getByRole('button', { name: /提交评审/ }));
+}
+
+function deferred() {
+  let resolve!: (r: Response) => void;
+  const promise = new Promise<Response>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+describe('FR-RV-1 the reviewer votes on an open task (review page, Review.dc.html)', () => {
+  it('a guest gets the login prompt and no task is read', async () => {
+    const m = mockFetch({ 'POST /api/v1/events': () => json(202, { accepted: 1 }) });
+    renderApp('/reviews');
+    expect(await screen.findByText('这个页面需要登录后才能查看。')).toBeInTheDocument();
+    expect(m.to('GET', '/api/v1/reviews/assigned')).toHaveLength(0);
+  });
+
+  it('shows the open task: deadline, title linking to the claim, panel rule, numbered evidence, and the criterion above the three choices', async () => {
+    const m = signedIn(open([task(TASK_1)]));
+    renderApp('/reviews');
+    const view = await screen.findByTestId('review-task');
+    const [call] = m.to('GET', '/api/v1/reviews/assigned');
+    expect(call!.query.get('status')).toBe('open');
+    expect(call!.auth).toBe('Bearer access-2'); // gitleaks:allow
+
+    expect(within(view).getByTestId('review-task-meta')).toHaveTextContent(
+      '待评审说法 · 民生 · 请在 2026/12/30 10:00 前提交',
+    );
+    expect(within(view).getByRole('link', { name: '本市本周末全城停水 48 小时' })).toHaveAttribute(
+      'href',
+      `/claims/${CLAIM_ID}`,
+    );
+    expect(view).toHaveTextContent(
+      '两人选同一结论（属实或不实）即形成暂定结论，否则保持「尚无定论」。投票提交前互不可见。',
+    );
+
+    const items = await within(view).findAllByTestId('review-evidence');
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent('[1]');
+    expect(items[0]).toHaveTextContent('支持');
+    expect(items[0]).toHaveTextContent('供水公司公告：仅东区两个片区停水');
+    expect(items[1]).toHaveTextContent('[2]');
+    expect(items[1]).toHaveTextContent('反驳');
+
+    const criterion = screen.getByTestId('review-criterion');
+    expect(criterion).toHaveTextContent(REVIEW_CRITERION);
+    const group = screen.getByTestId('review-decisions');
+    // The criterion comes before the choices in reading order.
+    expect(criterion.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      within(group)
+        .getAllByRole('button')
+        .map((b) => b.textContent),
+    ).toEqual(['属实', '不实', '证据不足']);
+    expect(screen.getByTestId('review-progress')).toHaveTextContent('你：未提交');
+    expect(screen.getByTestId('review-progress')).toHaveTextContent('其他两位评审员：评审结束前对你不可见');
+  });
+
+  it('nothing open: says so', async () => {
+    signedIn(open([]));
+    renderApp('/reviews');
+    expect(await screen.findByText('现在没有待你投票的评审。')).toBeInTheDocument();
+    expect(screen.queryByTestId('review-task')).toBeNull();
+  });
+
+  it('no choice or a short reason: the page says why and sends nothing', async () => {
+    const m = signedIn(open([task(TASK_1)]));
+    renderApp('/reviews');
+    await screen.findByTestId('review-task');
+    typeReason(REASON);
+    submit();
+    expect(await screen.findByText('请选择结论')).toBeInTheDocument();
+    expect(screen.getByTestId('review-decisions')).toHaveAttribute('aria-invalid', 'true');
+    choose('不实');
+    expect(screen.queryByText('请选择结论')).toBeNull();
+    typeReason('   太短了   ');
+    submit();
+    expect(await screen.findByText('评审理由须为 10 到 500 个字')).toBeInTheDocument();
+    typeReason('   ');
+    submit();
+    expect(await screen.findByText('请写明评审理由')).toBeInTheDocument();
+    expect(m.to('POST', `/api/v1/reviews/${TASK_1}/vote`)).toHaveLength(0);
+  });
+
+  it('the reason is counted in characters after trimming, as the server counts', () => {
+    expect(reasonError('😀'.repeat(10))).toBeNull();
+    expect(reasonError('😀'.repeat(9))).toBe('评审理由须为 10 到 500 个字');
+    expect(reasonError(` ${'字'.repeat(500)} `)).toBeNull();
+    expect(reasonError('字'.repeat(501))).toBe('评审理由须为 10 到 500 个字');
+  });
+
+  it('a vote sends the choice and the trimmed reason with an Idempotency-Key, says what was submitted, and reads the tasks again', async () => {
+    const m = signedIn([open([task(TASK_1), SECOND]), open([SECOND])], {
+      [VOTE_1]: () => json(200, { ok: true }),
+    });
+    renderApp('/reviews');
+    await screen.findByTestId('review-task');
+    choose('不实');
+    expect(screen.getByTestId('review-progress')).toHaveTextContent('你：已选择，未提交');
+    typeReason(`  ${REASON}\n`);
+    expect(screen.getByTestId('review-reason-count')).toHaveTextContent(
+      `${Array.from(REASON).length} / 500 字，至少 10 字`,
+    );
+    submit();
+
+    const voted = await screen.findByTestId('review-voted');
+    expect(voted).toHaveTextContent('已提交评审：本市本周末全城停水 48 小时，你的结论：不实');
+    expect(voted).toHaveTextContent('结果和三位评审员的署名理由会公开在说法页的「评审记录」里');
+    const [call] = m.to('POST', `/api/v1/reviews/${TASK_1}/vote`);
+    expect(call!.body).toEqual({ decision: 'refuted', reason: REASON });
+    expect(call!.headers.get('Idempotency-Key')).toMatch(/^[0-9a-f-]{36}$/);
+    expect(call!.auth).toBe('Bearer access-2'); // gitleaks:allow
+    // The task left the open list: the next one is shown, with an empty form.
+    await waitFor(() => expect(m.to('GET', '/api/v1/reviews/assigned')).toHaveLength(2));
+    expect(await screen.findByRole('link', { name: '喝隔夜水会致癌' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: '评审理由' })).toHaveValue('');
+    expect(
+      within(screen.getByTestId('review-decisions')).queryAllByRole('button', { pressed: true }),
+    ).toHaveLength(0);
+  });
+
+  it('a second click while the vote is in flight sends nothing', async () => {
+    const d = deferred();
+    const m = signedIn(open([task(TASK_1)]), { [VOTE_1]: () => d.promise });
+    renderApp('/reviews');
+    await screen.findByTestId('review-task');
+    choose('属实');
+    typeReason(REASON);
+    submit();
+    submit();
+    await waitFor(() => expect(m.to('POST', `/api/v1/reviews/${TASK_1}/vote`)).toHaveLength(1));
+    await act(async () => d.resolve(json(200, { ok: true })));
+    await screen.findByTestId('review-voted');
+    expect(m.to('POST', `/api/v1/reviews/${TASK_1}/vote`)).toHaveLength(1);
+  });
+
+  it('replay: after a 5xx or a network error the retry reuses the key; the next intent after a refusal gets a new one', async () => {
+    const m = signedIn(open([task(TASK_1)]), {
+      [VOTE_1]: [
+        () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用，请稍后再试'),
+        () => Promise.reject(new TypeError('Failed to fetch')),
+        () => json(200, { ok: true }),
+      ],
+    });
+    renderApp('/reviews');
+    await screen.findByTestId('review-task');
+    choose('证据不足');
+    typeReason(REASON);
+    submit();
+    expect(await screen.findByTestId('review-error')).toHaveTextContent(
+      '服务暂时不可用，请稍后再试。结果未知，请再次提交确认（同一评审任务只记一票）',
+    );
+    submit();
+    expect(await screen.findByText(/网络连接失败.*结果未知/)).toBeInTheDocument();
+    submit();
+    await screen.findByTestId('review-voted');
+    const keys = m
+      .to('POST', `/api/v1/reviews/${TASK_1}/vote`)
+      .map((c: Call) => c.headers.get('Idempotency-Key'));
+    expect(keys).toHaveLength(3);
+    expect(new Set(keys).size).toBe(1);
+  });
+
+  it('409 (voted already, the panel closed, or the task was handed on): the server message, the tasks read again, a new key next time', async () => {
+    const m = signedIn(open([task(TASK_1)]), {
+      [VOTE_1]: [
+        () => apiError(409, 'ILLEGAL_STATE_TRANSITION', '评审已结束或你已投过票'),
+        () => json(200, { ok: true }),
+      ],
+    });
+    renderApp('/reviews');
+    await screen.findByTestId('review-task');
+    choose('属实');
+    typeReason(REASON);
+    submit();
+    expect(await screen.findByTestId('review-error')).toHaveTextContent('评审已结束或你已投过票');
+    await waitFor(() => expect(m.to('GET', '/api/v1/reviews/assigned')).toHaveLength(2));
+    expect(screen.queryByTestId('review-voted')).toBeNull();
+    submit();
+    await screen.findByTestId('review-voted');
+    const keys = m.to('POST', `/api/v1/reviews/${TASK_1}/vote`).map((c) => c.headers.get('Idempotency-Key'));
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it('403 and 404 show the server message and read the tasks again', async () => {
+    const m = signedIn(open([task(TASK_1)]), {
+      [VOTE_1]: [
+        () => apiError(403, 'FORBIDDEN', '这不是你的评审任务'),
+        () => apiError(404, 'NOT_FOUND', '内容不存在'),
+      ],
+    });
+    renderApp('/reviews');
+    await screen.findByTestId('review-task');
+    choose('属实');
+    typeReason(REASON);
+    submit();
+    expect(await screen.findByTestId('review-error')).toHaveTextContent('这不是你的评审任务');
+    submit();
+    expect(await screen.findByTestId('review-error')).toHaveTextContent('内容不存在');
+    await waitFor(() => expect(m.to('GET', '/api/v1/reviews/assigned').length).toBeGreaterThanOrEqual(3));
+  });
+
+  it('a field error from the server is shown under its field', async () => {
+    signedIn(open([task(TASK_1)]), {
+      [VOTE_1]: () =>
+        apiError(400, 'VALIDATION_FAILED', '评审理由含有不支持的字符', {
+          details: { fields: [{ field: 'reason', rule: 'text', message: '评审理由含有不支持的字符' }] },
+        }),
+    });
+    renderApp('/reviews');
+    await screen.findByTestId('review-task');
+    choose('属实');
+    typeReason(REASON);
+    submit();
+    expect(await screen.findByText('评审理由含有不支持的字符')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: '评审理由' })).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.queryByTestId('review-error')).toBeNull();
+  });
+
+  it('an answer that arrives after a sign-out is dropped', async () => {
+    const d = deferred();
+    const m = signedIn(open([task(TASK_1)]), { [VOTE_1]: () => d.promise });
+    renderApp('/reviews');
+    await screen.findByTestId('review-task');
+    choose('属实');
+    typeReason(REASON);
+    submit();
+    await waitFor(() => expect(m.to('POST', `/api/v1/reviews/${TASK_1}/vote`)).toHaveLength(1));
+    await act(() => session.logout());
+    expect(await screen.findByText('这个页面需要登录后才能查看。')).toBeInTheDocument();
+    const reads = m.to('GET', '/api/v1/reviews/assigned').length;
+    await act(async () => d.resolve(json(200, { ok: true })));
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(screen.queryByTestId('review-voted')).toBeNull();
+    expect(m.to('GET', '/api/v1/reviews/assigned')).toHaveLength(reads);
+  });
+
+  it('an answer that arrives after an account switch in another tab is dropped (the page stays mounted)', async () => {
+    const d = deferred();
+    const OTHER = { ...USER, id: '01HZ8K3M5Q7R9T1V3X5Z7B9D3G', nickname: '小红' };
+    const m = signedIn(open([task(TASK_1)]), {
+      'POST /api/v1/auth/refresh': [() => json(200, tokenPair(2)), () => json(200, tokenPair(3, OTHER))],
+      [VOTE_1]: () => d.promise,
+    });
+    renderApp('/reviews');
+    await screen.findByTestId('review-task');
+    choose('属实');
+    typeReason(REASON);
+    submit();
+    await waitFor(() => expect(m.to('POST', `/api/v1/reviews/${TASK_1}/vote`)).toHaveLength(1));
+    // Another tab signs in as someone else.
+    localStorage.setItem(SESSION_USER_KEY, OTHER.id);
+    act(() => session.syncFromStorage(SESSION_USER_KEY));
+    expect(await screen.findByText('小红')).toBeInTheDocument();
+    await act(async () => d.resolve(json(200, { ok: true })));
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(screen.queryByTestId('review-voted')).toBeNull();
+  });
+
+  it('several open tasks: each is a button, the pick is kept in the address, and a form never carries into another task', async () => {
+    signedIn(open([task(TASK_1), SECOND]));
+    renderApp('/reviews');
+    await screen.findByTestId('review-task');
+    const picks = screen.getAllByTestId('review-task-pick');
+    expect(picks.map((p) => p.textContent)).toEqual(['本市本周末全城停水 48 小时', '喝隔夜水会致癌']);
+    expect(picks[0]).toHaveAttribute('aria-pressed', 'true');
+    typeReason(REASON);
+    fireEvent.click(picks[1]!);
+    expect(screen.getByTestId('location')).toHaveTextContent(`/reviews?task=${TASK_2}`);
+    expect(await screen.findByRole('link', { name: '喝隔夜水会致癌' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: '评审理由' })).toHaveValue('');
+    expect(await screen.findByText('还没有证据。')).toBeInTheDocument();
+  });
+
+  it('the count on the 待评审 tab is the server total', async () => {
+    signedIn(open([task(TASK_1)], 3));
+    renderApp('/reviews');
+    expect(await screen.findByText('待评审（3）')).toBeInTheDocument();
+  });
+});
+
+describe('FR-RV-2 my closed reviews link to the signed reasons on the claim page', () => {
+  it('最近结束 reads status=closed and shows my decision, the claim state and the link', async () => {
+    const closed = task(TASK_1, {
+      panel_status: 'closed',
+      my_decision: 'refuted',
+      due_at: null,
+      claim: claim(1, {
+        id: CLAIM_ID,
+        title: '本市本周末全城停水 48 小时',
+        domain: 'livelihood',
+        verdict_state: 'provisional',
+        verdict: 'refuted',
+      }),
+    });
+    const m = signedIn((c: Call) => (c.query.get('status') === 'closed' ? open([closed])() : open([])()));
+    renderApp('/reviews');
+    await screen.findByText('现在没有待你投票的评审。');
+    fireEvent.click(screen.getByText('最近结束'));
+    const row = await screen.findByTestId('review-closed');
+    expect(screen.getByTestId('location')).toHaveTextContent('/reviews?tab=closed');
+    expect(m.to('GET', '/api/v1/reviews/assigned').at(-1)!.query.get('status')).toBe('closed');
+    expect(row).toHaveTextContent('你的结论：不实 · 说法现在：暂定：不实');
+    expect(row).toHaveTextContent('全部理由已公开在说法页的「评审记录」里');
+    expect(within(row).getByRole('link')).toHaveAttribute('href', `/claims/${CLAIM_ID}`);
+  });
+
+  it('最近结束 with nothing: says so', async () => {
+    signedIn(open([]));
+    renderApp('/reviews?tab=closed');
+    expect(await screen.findByText('最近 7 天没有结束的评审。')).toBeInTheDocument();
+  });
+
+  it('the user menu leads to 我的评审', async () => {
+    signedIn(open([]));
+    renderApp('/');
+    fireEvent.mouseEnter(await screen.findByTestId('user-entry'));
+    fireEvent.click(await screen.findByText('我的评审'));
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/reviews'));
+  });
+});

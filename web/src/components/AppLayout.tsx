@@ -46,6 +46,7 @@ function UserEntry() {
         items: [
           { key: '/wallet', label: '钱包' },
           { key: '/notifications', label: '通知' },
+          { key: '/reviews', label: '我的评审' },
           { key: '/settings', label: '设置' },
           { type: 'divider' },
           { key: 'logout', label: '退出登录' },
