@@ -34,7 +34,8 @@ func (d claimDir) Nickname(context.Context, pgx.Tx, string) (string, error)     
 // end refunded with reason ai_failed (B3b from open, B3b from in_progress after a return, B8b after the third return)
 // and one stays in ai_precheck; the poster and the AI user reconcile to zero (the fee is consumption, the refunded
 // rewards are no longer frozen, nothing was held). Then two drifts, each written and reconciled inside a transaction
-// that is rolled back, are reported: a refund posted twice, and a bounty marked refunded without its P-REFUND.
+// that is rolled back, are reported: a P-REFUND for the live bounty (one refund too many), and a bounty marked
+// refunded without its P-REFUND.
 func TestFR_BT_11_ReconcileAIFailed_Integration(t *testing.T) {
 	pool := testenv.PG(t)
 	ctx := context.Background()
@@ -132,7 +133,7 @@ func TestFR_BT_11_ReconcileAIFailed_Integration(t *testing.T) {
 	assert.Equal(t, int64(20), frozen)
 
 	drifts := map[string]func(tx pgx.Tx) error{
-		"refund posted again under another key": func(tx pgx.Tx) error {
+		"a refund posted for a bounty that is still live": func(tx pgx.Tx) error {
 			p := ledger.RefundPosting(live, poster, 20)
 			p.Key += "_again"
 			_, err := lp.Post(ctx, tx, p)
