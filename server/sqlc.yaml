@@ -99,3 +99,11 @@ sql:
         <<: *gogen
         package: arbitrationdb
         out: internal/arbitration/arbitrationdb
+  - engine: postgresql
+    schema: ../db/migrations
+    queries: internal/telemetry/queries
+    gen:
+      go:
+        <<: *gogen
+        package: telemetrydb
+        out: internal/telemetry/telemetrydb
