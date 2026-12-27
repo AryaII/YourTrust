@@ -142,31 +142,15 @@ func (s *Service) Assign(ctx context.Context, pool db.Beginner, id string) (Assi
 		if err != nil {
 			return fmt.Errorf("arbitration members: %w", err)
 		}
-		exclude := []string{p.PosterID, p.TakerID}
-		for _, m := range members {
-			exclude = append(exclude, m.ArbitratorID)
-		}
-		cands, err := s.Arbitrators.Eligible(ctx, tx, ArbitratorFilter{
-			ClaimID: p.ClaimID, MinReputation: cfg.MinReputation, MinReviews: cfg.MinReviews, Exclude: sortedSet(exclude),
-		})
+		picked, n, err := s.drawSeats(ctx, tx, a, p, members, PanelSize, cfg)
+		res.Candidates = n
 		if err != nil {
-			return fmt.Errorf("arbitration %s: eligible arbitrators: %w", a.ID, err)
+			return err
 		}
-		cands = without(cands, exclude) // the interface promises it; a party is never drawn even if it does not
-		res.Candidates = len(cands)
-		if len(cands) < PanelSize {
+		if picked == nil {
 			res.Skip = SkipFewArbitrators
 			return nil
 		}
-		load, err := q.OpenWorkload(ctx, cands)
-		if err != nil {
-			return fmt.Errorf("open workload: %w", err)
-		}
-		open := make(map[string]int64, len(load))
-		for _, l := range load {
-			open[l.ArbitratorID] = l.N
-		}
-		picked := Draw(cands, open, PanelSize, s.rand())
 		for _, u := range picked {
 			if err := q.InsertMember(ctx, arbitrationdb.InsertMemberParams{
 				ID: ids.NewULID(), ArbitrationID: a.ID, ArbitratorID: u, Now: now,
@@ -200,6 +184,37 @@ func (s *Service) Assign(ctx context.Context, pool db.Beginner, id string) (Assi
 		return AssignResult{}, err
 	}
 	return res, nil
+}
+
+// drawSeats draws k arbitrators for case a (A2, and the replacements of the deciding expiry): Arbitrators.Eligible in
+// the claim's domain, minus the poster, the taker and every member the case ever had (recused ones included), weighted
+// by open workload (Draw). It returns the k drawn in ascending id order, or nil when fewer than k are eligible, and the
+// number of eligible candidates. It writes nothing; every read runs on tx (AGENTS.md §8).
+func (s *Service) drawSeats(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitration, p BountyParties,
+	members []arbitrationdb.ArbitrationMember, k int, cfg Config) ([]string, int, error) {
+	exclude := []string{p.PosterID, p.TakerID}
+	for _, m := range members {
+		exclude = append(exclude, m.ArbitratorID)
+	}
+	cands, err := s.Arbitrators.Eligible(ctx, tx, ArbitratorFilter{
+		ClaimID: p.ClaimID, MinReputation: cfg.MinReputation, MinReviews: cfg.MinReviews, Exclude: sortedSet(exclude),
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("arbitration %s: eligible arbitrators: %w", a.ID, err)
+	}
+	cands = without(cands, exclude) // the interface promises it; a party is never drawn even if it does not
+	if len(cands) < k {
+		return nil, len(cands), nil
+	}
+	load, err := arbitrationdb.New(tx).OpenWorkload(ctx, cands)
+	if err != nil {
+		return nil, len(cands), fmt.Errorf("open workload: %w", err)
+	}
+	open := make(map[string]int64, len(load))
+	for _, l := range load {
+		open[l.ArbitratorID] = l.N
+	}
+	return Draw(cands, open, k, s.rand()), len(cands), nil
 }
 
 // ScanResult counts one run of the A2 scan.

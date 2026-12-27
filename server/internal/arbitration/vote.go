@@ -31,10 +31,13 @@ const (
 	VoteUphold  = "uphold"  // kind review (FR-RV-8)
 	VoteDismiss = "dismiss" // kind review (FR-RV-8)
 
-	OutcomeTaker  = "taker"
-	OutcomePoster = "poster"
+	OutcomeTaker    = "taker"
+	OutcomePoster   = "poster"
+	OutcomeMediated = "mediated"
 
-	ClosedByVote = "vote"
+	ClosedByVote      = "vote"
+	ClosedByMediation = "mediation"
+	ClosedByDefault   = "default"
 )
 
 // EventClosed is the domain event of a closed kind=bounty case.
@@ -201,7 +204,7 @@ func (s *Service) Vote(ctx context.Context, tx pgx.Tx, callerID, id string, req 
 	members[seat].Reason = &req.Reason
 
 	if closes { // kind bounty: the vote taker|poster is the outcome
-		na, err := s.closeBounty(ctx, tx, a, members, req.Vote, ClosedByVote, pay, now)
+		na, err := s.closeBounty(ctx, tx, a, members, caseClose{Outcome: req.Vote, ClosedBy: ClosedByVote, Pay: pay}, now)
 		if err != nil {
 			return oapi.ArbitrationView{}, err
 		}

@@ -148,8 +148,11 @@ as a balance diff (`TestNfrCons_ReconcileTipReceiver_Integration`, scoped and ev
 
 Not covered yet, by design (CI-A-019 (2)): adjustments are read from the `P-ADJUST` entries because no adjustment
 records exist before FR-AD-7, so an adjustment without approval shows on no receiving side (the global §7 line still
-catches one that created points). Completed bounties that went through arbitration (B14, B16) are reported
-(`bounty_unjudged`): the split of `P-COMPENSATE` is stored only in the ledger (CI-A-024, open); FR-AR-3 adds B16.
+catches one that created points). Completed bounties that closed for the taker in arbitration (B14) are reported
+(`bounty_unjudged`): the split of `P-COMPENSATE` is stored only in the ledger (CI-A-024, open). B16 is modelled
+(FR-AR-3): `cmd/worker/reconcile` adds `floor(reward × ratio / 100)` (`MediationShares`) out of the poster and into the
+taker, the ratio read from module arbitration (`arbitration.MediatedRatios`); `P-MEDIATE` itself is built by
+`MediatePosting` (key `bounty:{id}:mediate`, a leg of 0 left out, never consumption).
 
 **The reconciliation alerts and does not freeze** until FR-AD-6 (`docs/state-machines.md` §7, CI-A-019 (1)): a freeze
 needs an admin path to lift it, and a false alarm must not lock a user's points. A difference raises the alert (one

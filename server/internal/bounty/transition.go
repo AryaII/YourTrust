@@ -104,7 +104,7 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Tri
 		return bountydb.Bounty{}, yterr.ErrIllegalState
 	}
 
-	postings, holdState, err := rulePostingsWith(b, rule, eff.Compensation)
+	postings, holdState, err := postingsFor(b, rule, eff)
 	if err != nil {
 		return bountydb.Bounty{}, err
 	}
@@ -210,6 +210,13 @@ func rulePostings(b bountydb.Bounty, rule Rule) ([]ledger.Posting, string, error
 // rulePostingsWith is rulePostings with the input of P-COMPENSATE (B14); a rule with P-COMPENSATE and comp nil is a
 // programming error and builds nothing.
 func rulePostingsWith(b bountydb.Bounty, rule Rule, comp *Compensation) ([]ledger.Posting, string, error) {
+	return postingsFor(b, rule, Effects{Compensation: comp})
+}
+
+// postingsFor builds the postings of rule with the inputs eff carries: eff.Compensation for P-COMPENSATE (B14),
+// eff.Mediation for P-MEDIATE (B16). A rule whose posting lacks its input builds nothing and fails.
+func postingsFor(b bountydb.Bounty, rule Rule, eff Effects) ([]ledger.Posting, string, error) {
+	comp := eff.Compensation
 	hold := b.HoldState
 	var out []ledger.Posting
 	for _, p := range rule.Postings {
@@ -238,8 +245,14 @@ func rulePostingsWith(b bountydb.Bounty, rule Rule, comp *Compensation) ([]ledge
 			}
 			out = append(out, cp)
 			hold = HoldConsumed
-		default: // P-MEDIATE ships with FR-AR-3
-			return nil, "", fmt.Errorf("transition %s %s: posting %s not implemented before M7", rule.ID, b.ID, p)
+		case PMediate:
+			mp, err := mediatePosting(b, rule, eff.Mediation)
+			if err != nil {
+				return nil, "", err
+			}
+			out = append(out, mp)
+		default:
+			return nil, "", fmt.Errorf("transition %s %s: posting %s not implemented", rule.ID, b.ID, p)
 		}
 	}
 	return out, hold, nil
@@ -277,4 +290,21 @@ func compensatePosting(b bountydb.Bounty, rule Rule, comp *Compensation) (ledger
 		return fail("split %+v does not sum to the hold %d", split, b.CompensationHold)
 	}
 	return ledger.CompensatePosting(b.ID, b.PosterID, *b.TakerID, comp.Arbitrators, split), nil
+}
+
+// mediatePosting is P-MEDIATE for B16: the reward frozen at publish split by the ratio of the accepted round
+// (docs/conventions.md §3), the taker's part to the taker and the rest back to the poster. No taker, no input or a
+// ratio that is not one of the contract's (70, 60, 50) is an error and nothing is built.
+func mediatePosting(b bountydb.Bounty, rule Rule, m *Mediation) (ledger.Posting, error) {
+	if b.TakerID == nil {
+		return ledger.Posting{}, fmt.Errorf("transition %s %s: mediate: no taker", rule.ID, b.ID)
+	}
+	if m == nil || !ValidMediationRatio(m.Ratio) {
+		return ledger.Posting{}, fmt.Errorf("transition %s %s: mediate: no ratio 70, 60 or 50 (%+v)", rule.ID, b.ID, m)
+	}
+	split, err := ledger.MediationShares(b.Reward, m.Ratio)
+	if err != nil {
+		return ledger.Posting{}, fmt.Errorf("transition %s %s: mediate: %w", rule.ID, b.ID, err)
+	}
+	return ledger.MediatePosting(b.ID, b.PosterID, *b.TakerID, split), nil
 }

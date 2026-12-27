@@ -183,6 +183,32 @@ func (q *Queries) GetArbitration(ctx context.Context, id string) (Arbitration, e
 	return i, err
 }
 
+const getRound = `-- name: GetRound :one
+SELECT id, arbitration_id, n, ratio, poster_resp, taker_resp, deadline, created_at, updated_at FROM arbitration_rounds WHERE arbitration_id = $1 AND n = $2::smallint
+`
+
+type GetRoundParams struct {
+	ArbitrationID string
+	N             int16
+}
+
+func (q *Queries) GetRound(ctx context.Context, arg GetRoundParams) (ArbitrationRound, error) {
+	row := q.db.QueryRow(ctx, getRound, arg.ArbitrationID, arg.N)
+	var i ArbitrationRound
+	err := row.Scan(
+		&i.ID,
+		&i.ArbitrationID,
+		&i.N,
+		&i.Ratio,
+		&i.PosterResp,
+		&i.TakerResp,
+		&i.Deadline,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const insertBountyArbitration = `-- name: InsertBountyArbitration :one
 
 INSERT INTO arbitrations (id, kind, bounty_id, requested_by, status, compensation_hold, created_at, updated_at)
@@ -255,6 +281,81 @@ func (q *Queries) InsertMember(ctx context.Context, arg InsertMemberParams) erro
 		arg.Now,
 	)
 	return err
+}
+
+const insertRound = `-- name: InsertRound :one
+INSERT INTO arbitration_rounds (id, arbitration_id, n, ratio, deadline, created_at, updated_at)
+VALUES ($1, $2, $3::smallint, $4::smallint, $5::timestamptz, $6, $6)
+RETURNING id, arbitration_id, n, ratio, poster_resp, taker_resp, deadline, created_at, updated_at
+`
+
+type InsertRoundParams struct {
+	ID            string
+	ArbitrationID string
+	N             int16
+	Ratio         int16
+	Deadline      time.Time
+	Now           time.Time
+}
+
+// A3 (round 1) and A5 (rounds 2 and 3): the ratio proposed to the parties and their deadline.
+func (q *Queries) InsertRound(ctx context.Context, arg InsertRoundParams) (ArbitrationRound, error) {
+	row := q.db.QueryRow(ctx, insertRound,
+		arg.ID,
+		arg.ArbitrationID,
+		arg.N,
+		arg.Ratio,
+		arg.Deadline,
+		arg.Now,
+	)
+	var i ArbitrationRound
+	err := row.Scan(
+		&i.ID,
+		&i.ArbitrationID,
+		&i.N,
+		&i.Ratio,
+		&i.PosterResp,
+		&i.TakerResp,
+		&i.Deadline,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const insertStatement = `-- name: InsertStatement :one
+INSERT INTO arbitration_statements (id, arbitration_id, user_id, body, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $5)
+RETURNING id, arbitration_id, user_id, body, created_at, updated_at
+`
+
+type InsertStatementParams struct {
+	ID            string
+	ArbitrationID string
+	UserID        string
+	Body          string
+	Now           time.Time
+}
+
+// submitStatement: one statement per party and case (uq_arbitration_statements is the last guard).
+func (q *Queries) InsertStatement(ctx context.Context, arg InsertStatementParams) (ArbitrationStatement, error) {
+	row := q.db.QueryRow(ctx, insertStatement,
+		arg.ID,
+		arg.ArbitrationID,
+		arg.UserID,
+		arg.Body,
+		arg.Now,
+	)
+	var i ArbitrationStatement
+	err := row.Scan(
+		&i.ID,
+		&i.ArbitrationID,
+		&i.UserID,
+		&i.Body,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const listArbitrationMembers = `-- name: ListArbitrationMembers :many
@@ -401,6 +502,54 @@ func (q *Queries) ListAssignable(ctx context.Context, arg ListAssignableParams) 
 	return items, nil
 }
 
+const listDue = `-- name: ListDue :many
+SELECT id, due_at::timestamptz AS due_at FROM arbitrations
+WHERE status IN ('awaiting_statements', 'mediating', 'deciding') AND kind = 'bounty' AND due_at <= $1::timestamptz
+  AND (due_at, id) > ($2::timestamptz, $3::text)
+ORDER BY due_at, id
+LIMIT $4
+`
+
+type ListDueParams struct {
+	Now      time.Time
+	AfterDue time.Time
+	AfterID  string
+	Lim      int32
+}
+
+type ListDueRow struct {
+	ID    string
+	DueAt time.Time
+}
+
+// The 48 h scans (FR-AR-4): kind=bounty cases whose deadline has passed in a state with a deadline, oldest deadline
+// first, after the cursor (due_at, id), so a deciding case that waits for replacement arbitrators cannot starve the
+// others. idx_arbitrations_scan_due (due_at WHERE status <> 'closed').
+func (q *Queries) ListDue(ctx context.Context, arg ListDueParams) ([]ListDueRow, error) {
+	rows, err := q.db.Query(ctx, listDue,
+		arg.Now,
+		arg.AfterDue,
+		arg.AfterID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDueRow
+	for rows.Next() {
+		var i ListDueRow
+		if err := rows.Scan(&i.ID, &i.DueAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockArbitration = `-- name: LockArbitration :one
 SELECT id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at, compensation_taker FROM arbitrations WHERE id = $1 FOR UPDATE
 `
@@ -479,6 +628,167 @@ func (q *Queries) LockAssignable(ctx context.Context, id string) ([]Arbitration,
 	return items, nil
 }
 
+const lockDue = `-- name: LockDue :many
+SELECT id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at, compensation_taker FROM arbitrations
+WHERE id = $1 AND status IN ('awaiting_statements', 'mediating', 'deciding') AND due_at <= $2::timestamptz
+FOR UPDATE SKIP LOCKED
+`
+
+type LockDueParams struct {
+	ID  string
+	Now time.Time
+}
+
+// The case row locked while its deadline has passed in a state with a deadline. SKIP LOCKED: a case another scanner or
+// a party's request holds is skipped (docs/state-machines.md §0 rule 3); the state and due_at condition drops a case
+// that a human action moved on.
+func (q *Queries) LockDue(ctx context.Context, arg LockDueParams) ([]Arbitration, error) {
+	rows, err := q.db.Query(ctx, lockDue, arg.ID, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Arbitration
+	for rows.Next() {
+		var i Arbitration
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.BountyID,
+			&i.ClaimID,
+			&i.PanelID,
+			&i.RequestedBy,
+			&i.Status,
+			&i.Round,
+			&i.Outcome,
+			&i.ClosedBy,
+			&i.CompensationHold,
+			&i.Compensation,
+			&i.ApplicantDefaulted,
+			&i.RespondentDefaulted,
+			&i.DueAt,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CompensationTaker,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markDefaulted = `-- name: MarkDefaulted :exec
+UPDATE arbitrations SET applicant_defaulted = $1::boolean, respondent_defaulted = $2::boolean
+WHERE id = $3 AND status = 'awaiting_statements'
+`
+
+type MarkDefaultedParams struct {
+	Applicant  bool
+	Respondent bool
+	ID         string
+}
+
+// A3d: which party did not submit a statement by the deadline. Runs right before the case closes, in its transaction.
+func (q *Queries) MarkDefaulted(ctx context.Context, arg MarkDefaultedParams) error {
+	_, err := q.db.Exec(ctx, markDefaulted, arg.Applicant, arg.Respondent, arg.ID)
+	return err
+}
+
+const mediatedRatios = `-- name: MediatedRatios :many
+SELECT a.bounty_id::text AS bounty_id, r.ratio
+FROM arbitrations a JOIN arbitration_rounds r ON r.arbitration_id = a.id AND r.n = a.round
+WHERE a.bounty_id = ANY($1::bpchar[]) AND a.kind = 'bounty' AND a.status = 'closed' AND a.outcome = 'mediated'
+ORDER BY a.bounty_id
+`
+
+type MediatedRatiosRow struct {
+	BountyID string
+	Ratio    int16
+}
+
+// The ratio of the accepted round of each closed, mediated kind=bounty case among bounty_ids (the reconciliation,
+// B16).
+func (q *Queries) MediatedRatios(ctx context.Context, bountyIds []string) ([]MediatedRatiosRow, error) {
+	rows, err := q.db.Query(ctx, mediatedRatios, bountyIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MediatedRatiosRow
+	for rows.Next() {
+		var i MediatedRatiosRow
+		if err := rows.Scan(&i.BountyID, &i.Ratio); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const moveArbitration = `-- name: MoveArbitration :one
+UPDATE arbitrations
+SET status = $1::text, round = $2::smallint, due_at = $3::timestamptz, version = version + 1,
+    updated_at = $4
+WHERE id = $5 AND status = $6::text AND version = $7
+RETURNING id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at, compensation_taker
+`
+
+type MoveArbitrationParams struct {
+	ToStatus   string
+	Round      int16
+	DueAt      time.Time
+	Now        time.Time
+	ID         string
+	FromStatus string
+	Version    int32
+}
+
+// A transition that neither opens nor closes the case (A3 awaiting_statements → mediating round 1; A5 a new mediation
+// round; A6 mediating → deciding): status, round and due_at as given. State and version in WHERE
+// (docs/state-machines.md §0 rule 2).
+func (q *Queries) MoveArbitration(ctx context.Context, arg MoveArbitrationParams) (Arbitration, error) {
+	row := q.db.QueryRow(ctx, moveArbitration,
+		arg.ToStatus,
+		arg.Round,
+		arg.DueAt,
+		arg.Now,
+		arg.ID,
+		arg.FromStatus,
+		arg.Version,
+	)
+	var i Arbitration
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.BountyID,
+		&i.ClaimID,
+		&i.PanelID,
+		&i.RequestedBy,
+		&i.Status,
+		&i.Round,
+		&i.Outcome,
+		&i.ClosedBy,
+		&i.CompensationHold,
+		&i.Compensation,
+		&i.ApplicantDefaulted,
+		&i.RespondentDefaulted,
+		&i.DueAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CompensationTaker,
+	)
+	return i, err
+}
+
 const openWorkload = `-- name: OpenWorkload :many
 SELECT m.arbitrator_id, count(*)::bigint AS n
 FROM arbitration_members m JOIN arbitrations a ON a.id = m.arbitration_id
@@ -512,4 +822,65 @@ func (q *Queries) OpenWorkload(ctx context.Context, arbitratorIds []string) ([]O
 		return nil, err
 	}
 	return items, nil
+}
+
+const respondRound = `-- name: RespondRound :one
+UPDATE arbitration_rounds
+SET poster_resp = CASE WHEN $1::text = 'poster' THEN $2::text ELSE poster_resp END,
+    taker_resp  = CASE WHEN $1::text = 'taker'  THEN $2::text ELSE taker_resp END,
+    updated_at = $3
+WHERE id = $4
+  AND (($1::text = 'poster' AND poster_resp IS NULL) OR ($1::text = 'taker' AND taker_resp IS NULL))
+RETURNING id, arbitration_id, n, ratio, poster_resp, taker_resp, deadline, created_at, updated_at
+`
+
+type RespondRoundParams struct {
+	Side     string
+	Response string
+	Now      time.Time
+	ID       string
+}
+
+// respondMediation: one answer per party and round, never edited; no row = that party has answered this round.
+func (q *Queries) RespondRound(ctx context.Context, arg RespondRoundParams) (ArbitrationRound, error) {
+	row := q.db.QueryRow(ctx, respondRound,
+		arg.Side,
+		arg.Response,
+		arg.Now,
+		arg.ID,
+	)
+	var i ArbitrationRound
+	err := row.Scan(
+		&i.ID,
+		&i.ArbitrationID,
+		&i.N,
+		&i.Ratio,
+		&i.PosterResp,
+		&i.TakerResp,
+		&i.Deadline,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const retireSeat = `-- name: RetireSeat :execrows
+UPDATE arbitration_members SET status = 'recused', recuse_reason = $1::text, updated_at = $2
+WHERE id = $3 AND status = 'active' AND vote IS NULL
+`
+
+type RetireSeatParams struct {
+	Reason string
+	Now    time.Time
+	ID     string
+}
+
+// The deciding expiry (A7, CI-007): an active seat without a vote is retired (recused, permanent for the case) so a
+// replacement can be drawn. 0 rows = the seat voted or is already recused.
+func (q *Queries) RetireSeat(ctx context.Context, arg RetireSeatParams) (int64, error) {
+	result, err := q.db.Exec(ctx, retireSeat, arg.Reason, arg.Now, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

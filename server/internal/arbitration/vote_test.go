@@ -133,6 +133,11 @@ func (f fakeParams) Int(_ context.Context, key string) (int64, error) {
 	return v, nil
 }
 
+// JSON: fakeParams holds integers only (mediationParams adds the ratio list).
+func (f fakeParams) JSON(_ context.Context, key string, _ any) error {
+	return errors.New("missing " + key)
+}
+
 // The seeded configuration loads; a panel size other than 3 or a statement period of 0 hours is refused.
 func TestFR_AR_2_LoadConfig(t *testing.T) {
 	ok := fakeParams{KeyPanelSize: 3, KeyMinReputation: 80, KeyMinReviews: 5, KeyStatementHours: 48}

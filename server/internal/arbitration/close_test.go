@@ -25,7 +25,7 @@ func TestFR_AR_5_CloseRefusesWithoutInput(t *testing.T) {
 	ok := CompensationConfig{PctTaker: 10, PctArbitrators: 9}
 	broken := CompensationConfig{err: errors.New("config arbitration.compensation_pct_taker: missing")}
 
-	_, err := s.closeBounty(context.Background(), nil, a, three, OutcomeTaker, ClosedByVote, broken, time.Now())
+	_, err := s.closeBounty(context.Background(), nil, a, three, caseClose{Outcome: OutcomeTaker, ClosedBy: ClosedByVote, Pay: broken}, time.Now())
 	require.ErrorContains(t, err, "compensation percentages")
 
 	for name, ms := range map[string][]arbitrationdb.ArbitrationMember{
@@ -33,7 +33,7 @@ func TestFR_AR_5_CloseRefusesWithoutInput(t *testing.T) {
 		"two active, 1 recused": {three[0], three[1], member("A3", MemberRecused)},
 		"four active":           append(append([]arbitrationdb.ArbitrationMember{}, three...), member("A4", MemberActive)),
 	} {
-		_, err := s.closeBounty(context.Background(), nil, a, ms, OutcomeTaker, ClosedByVote, ok, time.Now())
+		_, err := s.closeBounty(context.Background(), nil, a, ms, caseClose{Outcome: OutcomeTaker, ClosedBy: ClosedByVote, Pay: ok}, time.Now())
 		require.ErrorIs(t, err, errNotThreeArbitrators, name)
 	}
 }

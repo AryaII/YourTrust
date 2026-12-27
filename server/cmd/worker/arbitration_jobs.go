@@ -20,8 +20,39 @@ const arbitrationAssignEvery = time.Minute
 // arbitrationScanBatch is the page size of the scan; each case gets its own short transaction.
 const arbitrationScanBatch = 100
 
+// arbitrationDueEvery is how often the 48 h deadlines are checked (FR-AR-4: A3d, the deemed acceptance of A4, the
+// deciding expiry). A case is handled at most this long after its deadline.
+const arbitrationDueEvery = time.Minute
+
 func init() {
 	register(Job{Name: "arbitration-assign-scan", Run: runArbitrationAssign})
+	register(Job{Name: "arbitration-due-scan", Run: runArbitrationDue})
+}
+
+// runArbitrationDue runs arbitration.Service.ScanDue every arbitrationDueEvery until ctx ends. A failed run is logged
+// and retried on the next tick. Two workers running it at once handle each case once (SKIP LOCKED, state in WHERE).
+func runArbitrationDue(ctx context.Context, d Deps) error {
+	log := d.Log.With("job", "arbitration-due-scan")
+	ad := arbitrationDeps(d, clock.Real{})
+	ad.Log = log
+	svc := arbitration.NewService(ad)
+	t := time.NewTicker(arbitrationDueEvery)
+	defer t.Stop()
+	for {
+		res, err := svc.ScanDue(ctx, d.Pool, arbitrationScanBatch)
+		if err != nil && ctx.Err() == nil {
+			log.ErrorContext(ctx, "arbitration due scan failed", "err", err.Error())
+		}
+		if res.Closed > 0 || res.Replaced > 0 || res.FewArbitrators > 0 {
+			log.InfoContext(ctx, "arbitration due scan", "checked", res.Checked, "closed", res.Closed,
+				"replaced", res.Replaced, "few_arbitrators", res.FewArbitrators)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
 }
 
 // arbitrationDeps is module arbitration as the worker composes it: the same adapters as cmd/api.
