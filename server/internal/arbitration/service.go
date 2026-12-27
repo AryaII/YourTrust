@@ -224,7 +224,8 @@ type viewer struct {
 //   - allowed_actions: what would succeed if the reader called now (CI-A-012 (2)): vote for an active arbitrator who
 //     has not voted, while a kind=bounty case is deciding; mediation_accept for a party that has not answered the
 //     current round of a mediating case, and mediation_reject as well while the round's deadline has not passed
-//     (Mediate). Statement and recusal ship with FR-AR-4 and FR-AR-6; an action whose endpoint does not exist is
+//     (Mediate); statement for a party of a kind=bounty case that has not stated, while the case awaits statements
+//     and its deadline has not passed (State). Recusal ships with FR-AR-6; an action whose endpoint does not exist is
 //     not offered;
 //   - dissent_decision: null; kind review is built with FR-RV-8.
 func (s *Service) view(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitration, members []arbitrationdb.ArbitrationMember, v viewer) (oapi.ArbitrationView, error) {
@@ -293,7 +294,9 @@ func (s *Service) view(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitrati
 			return oapi.ArbitrationView{}, fmt.Errorf("arbitration statements: %w", err)
 		}
 		open := a.Status != StatusAwaitingStatements
+		hasOwn := false
 		for _, st := range stmts {
+			hasOwn = hasOwn || st.UserID == v.id
 			if st.UserID != v.id && !open {
 				continue
 			}
@@ -304,6 +307,9 @@ func (s *Service) view(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitrati
 			case v.posterID != "" && st.UserID == v.posterID:
 				out.RespondentStatement = &body
 			}
+		}
+		if statementAction(a, v.role, hasOwn, s.now()) {
+			out.AllowedActions = append(out.AllowedActions, oapi.ArbitrationViewAllowedActionsStatement)
 		}
 	}
 	return out, nil

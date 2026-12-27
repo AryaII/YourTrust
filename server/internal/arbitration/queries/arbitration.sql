@@ -99,6 +99,41 @@ WHERE id = @id
   AND ((@side::text = 'poster' AND poster_resp IS NULL) OR (@side::text = 'taker' AND taker_resp IS NULL))
 RETURNING *;
 
+-- name: InsertStatement :one
+-- submitStatement: one statement per party and case (uq_arbitration_statements is the last guard).
+INSERT INTO arbitration_statements (id, arbitration_id, user_id, body, created_at, updated_at)
+VALUES (@id, @arbitration_id, @user_id, @body, @now, @now)
+RETURNING *;
+
+-- name: ListDue :many
+-- The 48 h scans (FR-AR-4): kind=bounty cases whose deadline has passed in a state with a deadline, oldest deadline
+-- first, after the cursor (due_at, id), so a deciding case that waits for replacement arbitrators cannot starve the
+-- others. idx_arbitrations_scan_due (due_at WHERE status <> 'closed').
+SELECT id, due_at::timestamptz AS due_at FROM arbitrations
+WHERE status IN ('awaiting_statements', 'mediating', 'deciding') AND kind = 'bounty' AND due_at <= @now::timestamptz
+  AND (due_at, id) > (@after_due::timestamptz, @after_id::text)
+ORDER BY due_at, id
+LIMIT @lim;
+
+-- name: LockDue :many
+-- The case row locked while its deadline has passed in a state with a deadline. SKIP LOCKED: a case another scanner or
+-- a party's request holds is skipped (docs/state-machines.md §0 rule 3); the state and due_at condition drops a case
+-- that a human action moved on.
+SELECT * FROM arbitrations
+WHERE id = @id AND status IN ('awaiting_statements', 'mediating', 'deciding') AND due_at <= @now::timestamptz
+FOR UPDATE SKIP LOCKED;
+
+-- name: MarkDefaulted :exec
+-- A3d: which party did not submit a statement by the deadline. Runs right before the case closes, in its transaction.
+UPDATE arbitrations SET applicant_defaulted = @applicant::boolean, respondent_defaulted = @respondent::boolean
+WHERE id = @id AND status = 'awaiting_statements';
+
+-- name: RetireSeat :execrows
+-- The deciding expiry (A7, CI-007): an active seat without a vote is retired (recused, permanent for the case) so a
+-- replacement can be drawn. 0 rows = the seat voted or is already recused.
+UPDATE arbitration_members SET status = 'recused', recuse_reason = @reason::text, updated_at = @now
+WHERE id = @id AND status = 'active' AND vote IS NULL;
+
 -- name: MediatedRatios :many
 -- The ratio of the accepted round of each closed, mediated kind=bounty case among bounty_ids (the reconciliation,
 -- B16).

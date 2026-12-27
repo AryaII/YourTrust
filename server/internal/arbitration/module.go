@@ -58,7 +58,7 @@ func Module(d Deps) httpx.Module {
 }
 
 // maxBody bounds the request bodies: requestArbitration has none (it is only part of the idempotency
-// fingerprint); a vote is at most 1000 characters of reason.
+// fingerprint); a vote is at most 1000 characters of reason, a statement 2000 (even fully \u-escaped, 12 000 bytes).
 const maxBody = 16 << 10
 
 type handlers struct {
@@ -74,6 +74,35 @@ func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.GET("/arbitrations/:arbitration_id", g.Required(), h.getArbitration)
 	r.API.POST("/arbitrations/:arbitration_id/vote", g.Active(), h.voteArbitration)
 	r.API.POST("/arbitrations/:arbitration_id/mediation", g.Active(), h.respondMediation)
+	r.API.POST("/arbitrations/:arbitration_id/statement", g.Active(), h.submitStatement)
+}
+
+// submitStatement: POST /arbitrations/{arbitration_id}/statement (x-idempotent), A3 by a party, 200 ArbitrationView.
+// The mediation parameters (the second statement opens round 1) are read before the transaction opens (AGENTS.md §8);
+// a read error is carried and fails only that second statement.
+func (h *handlers) submitStatement(c *gin.Context) {
+	body, err := idempotency.ReadBody(c, maxBody)
+	if err != nil {
+		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON"}))
+		return
+	}
+	cfg, err := h.svc.LoadMediation(c.Request.Context())
+	if err != nil {
+		cfg = MediationConfigError(err)
+	}
+	p, _ := auth.FromContext(c.Request.Context())
+	id := c.Param("arbitration_id")
+	h.idem.Handle(c, p.UserID, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+		text, err := ParseStatement(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		v, err := h.svc.State(ctx, tx, p.UserID, id, text, cfg, h.svc.now())
+		if err != nil {
+			return 0, nil, err
+		}
+		return http.StatusOK, v, nil
+	})
 }
 
 // respondMediation: POST /arbitrations/{arbitration_id}/mediation (x-idempotent), A4–A6 by a party, 200
