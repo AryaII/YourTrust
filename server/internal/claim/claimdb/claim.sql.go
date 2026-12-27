@@ -1352,24 +1352,71 @@ func (q *Queries) RecentEvidenceCounts(ctx context.Context, arg RecentEvidenceCo
 	return items, nil
 }
 
-const reopenCandidates = `-- name: ReopenCandidates :many
+const reopenFinal = `-- name: ReopenFinal :many
 SELECT c.id, c.due_at::timestamptz AS due_at
 FROM claims c
-WHERE c.status = 'normal' AND c.due_at IS NOT NULL
-  AND ((c.verdict_state = 'provisional' AND EXISTS (
-          SELECT 1 FROM evidences e WHERE e.claim_id = c.id AND e.status = 'active'
-            AND e.created_at > c.due_at - make_interval(hours => $1::integer)
-            AND e.created_at <= c.due_at AND e.created_at <= $2::timestamptz))
-    OR (c.verdict_state = 'final' AND EXISTS (
-          SELECT 1 FROM evidences e WHERE e.claim_id = c.id AND e.status = 'active' AND e.created_at > c.due_at
-            AND e.created_at <= $2::timestamptz)))
+WHERE c.verdict_state = 'final' AND c.status = 'normal' AND c.due_at IS NOT NULL
+  AND EXISTS (SELECT 1 FROM evidences e WHERE e.claim_id = c.id AND e.status = 'active' AND e.created_at > c.due_at
+                AND e.created_at <= $1::timestamptz)
+  AND ($2::timestamptz IS NULL
+       OR (c.due_at, c.id) > ($2::timestamptz, $3::bpchar))
+ORDER BY c.due_at, c.id
+LIMIT $4
+`
+
+type ReopenFinalParams struct {
+	Now      time.Time
+	AfterDue *time.Time
+	AfterID  *string
+	Lim      int32
+}
+
+type ReopenFinalRow struct {
+	ID    string
+	DueAt time.Time
+}
+
+// C6: an item created after due_at (the cut-off of the evidence the final verdict judged).
+func (q *Queries) ReopenFinal(ctx context.Context, arg ReopenFinalParams) ([]ReopenFinalRow, error) {
+	rows, err := q.db.Query(ctx, reopenFinal,
+		arg.Now,
+		arg.AfterDue,
+		arg.AfterID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReopenFinalRow
+	for rows.Next() {
+		var i ReopenFinalRow
+		if err := rows.Scan(&i.ID, &i.DueAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const reopenProvisional = `-- name: ReopenProvisional :many
+
+SELECT c.id, c.due_at::timestamptz AS due_at
+FROM claims c
+WHERE c.verdict_state = 'provisional' AND c.status = 'normal' AND c.due_at IS NOT NULL
+  AND EXISTS (SELECT 1 FROM evidences e WHERE e.claim_id = c.id AND e.status = 'active'
+                AND e.created_at > c.due_at - make_interval(hours => $1::integer)
+                AND e.created_at <= c.due_at AND e.created_at <= $2::timestamptz)
   AND ($3::timestamptz IS NULL
        OR (c.due_at, c.id) > ($3::timestamptz, $4::bpchar))
 ORDER BY c.due_at, c.id
 LIMIT $5
 `
 
-type ReopenCandidatesParams struct {
+type ReopenProvisionalParams struct {
 	ObservationHours int32
 	Now              time.Time
 	AfterDue         *time.Time
@@ -1377,20 +1424,23 @@ type ReopenCandidatesParams struct {
 	Lim              int32
 }
 
-type ReopenCandidatesRow struct {
+type ReopenProvisionalRow struct {
 	ID    string
 	DueAt time.Time
 }
 
-// The reopen scan (C5, C6; FR-RV-5): normal claims with new active evidence after their verdict. Provisional: an item
-// created during the current observation (after due_at - @observation_hours, at or before due_at); a claim whose
-// observation is paused by a review arbitration has due_at NULL and is never listed (C5 is suppressed, CI-021).
-// Final: an item created after due_at (the cut-off of the evidence the final verdict judged). Oldest due_at first,
-// keyset paging on (due_at, id) so claims skipped every run (too few reviewers) cannot starve the others. Only items
-// created at or before the scan's clock @now count. No lock: the review module locks each claim in its own
-// transaction and checks again.
-func (q *Queries) ReopenCandidates(ctx context.Context, arg ReopenCandidatesParams) ([]ReopenCandidatesRow, error) {
-	rows, err := q.db.Query(ctx, reopenCandidates,
+// The reopen scan (C5, C6; FR-RV-5) lists normal claims with new active evidence after their verdict, oldest due_at
+// first, keyset paging on (due_at, id) so claims skipped every run (too few reviewers) cannot starve the others. Only
+// items created at or before the scan's clock @now count. No lock: the review module locks each claim in its own
+// transaction and checks again. Two halves, merged by claim.ReopenCandidates (CI-B-021 (9)): each walks its own
+// partial index (idx_claims_provisional_due, idx_claims_final_due) in (due_at, id) order and stops at @lim, where the
+// single query with an OR had to probe the evidence of every final claim before sorting (testdata/
+// explain_reopen_candidates.sql: 270 ms against 48 ms for the first page at 50 000 final claims).
+// C5: an item created during the current observation (after due_at - @observation_hours, at or before due_at); a
+// claim whose observation is paused by a review arbitration has due_at NULL and is never listed (C5 is suppressed,
+// CI-021).
+func (q *Queries) ReopenProvisional(ctx context.Context, arg ReopenProvisionalParams) ([]ReopenProvisionalRow, error) {
+	rows, err := q.db.Query(ctx, reopenProvisional,
 		arg.ObservationHours,
 		arg.Now,
 		arg.AfterDue,
@@ -1401,9 +1451,9 @@ func (q *Queries) ReopenCandidates(ctx context.Context, arg ReopenCandidatesPara
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ReopenCandidatesRow
+	var items []ReopenProvisionalRow
 	for rows.Next() {
-		var i ReopenCandidatesRow
+		var i ReopenProvisionalRow
 		if err := rows.Scan(&i.ID, &i.DueAt); err != nil {
 			return nil, err
 		}

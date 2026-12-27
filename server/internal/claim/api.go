@@ -392,25 +392,64 @@ func ObservationDue(ctx context.Context, q claimdb.DBTX, now time.Time, limit in
 // observation (observation long, ending at due_at; a paused one, due_at NULL, is never listed, CI-021) and final claims
 // with an active item created after due_at; only items created at or before now count. It returns the cursor for the
 // next call: the zero cursor (start again) when fewer than limit claims were left. q is the pool or a transaction.
+// The two halves are read separately, each at most limit after cursor in (due_at, id) order, and merged (CI-B-021
+// (9)): the first limit of the merge are the first limit of the union, so the paging is the single query's.
 func ReopenCandidates(ctx context.Context, q claimdb.DBTX, now time.Time, observation time.Duration, limit int32, cursor ObservationCursor) ([]string, ObservationCursor, error) {
-	p := claimdb.ReopenCandidatesParams{ObservationHours: int32(observation / time.Hour), Now: now, Lim: limit} //nolint:gosec // ≤ 24*365 h (review.LoadConfig)
+	var after *time.Time
+	var afterID *string
 	if cursor.ID != "" {
-		p.AfterDue, p.AfterID = &cursor.Due, &cursor.ID
+		after, afterID = &cursor.Due, &cursor.ID
 	}
-	rows, err := claimdb.New(q).ReopenCandidates(ctx, p)
+	db := claimdb.New(q)
+	prov, err := db.ReopenProvisional(ctx, claimdb.ReopenProvisionalParams{
+		ObservationHours: int32(observation / time.Hour), Now: now, AfterDue: after, AfterID: afterID, Lim: limit, //nolint:gosec // ≤ 24*365 h (review.LoadConfig)
+	})
 	if err != nil {
-		return nil, ObservationCursor{}, fmt.Errorf("reopen candidates: %w", err)
+		return nil, ObservationCursor{}, fmt.Errorf("reopen candidates (provisional): %w", err)
 	}
-	out := make([]string, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, r.ID)
+	fin, err := db.ReopenFinal(ctx, claimdb.ReopenFinalParams{Now: now, AfterDue: after, AfterID: afterID, Lim: limit})
+	if err != nil {
+		return nil, ObservationCursor{}, fmt.Errorf("reopen candidates (final): %w", err)
+	}
+	a := make([]ObservationCursor, len(prov))
+	for i, r := range prov {
+		a[i] = ObservationCursor{Due: r.DueAt, ID: r.ID}
+	}
+	b := make([]ObservationCursor, len(fin))
+	for i, r := range fin {
+		b[i] = ObservationCursor{Due: r.DueAt, ID: r.ID}
+	}
+	rows := mergeByDue(a, b, int(limit))
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = r.ID
 	}
 	next := ObservationCursor{}
 	if len(rows) == int(limit) && len(rows) > 0 {
-		last := rows[len(rows)-1]
-		next = ObservationCursor{Due: last.DueAt, ID: last.ID}
+		next = rows[len(rows)-1]
 	}
 	return out, next, nil
+}
+
+// mergeByDue merges two lists sorted by (Due, ID) into the first limit of their union, in that order. A claim is in at
+// most one list (its verdict_state decides), so nothing is dropped as a duplicate. IDs are ULIDs (0-9 and upper-case
+// letters), whose byte order is PostgreSQL's order of the bpchar column.
+func mergeByDue(a, b []ObservationCursor, limit int) []ObservationCursor {
+	out := make([]ObservationCursor, 0, min(limit, len(a)+len(b)))
+	less := func(x, y ObservationCursor) bool {
+		if !x.Due.Equal(y.Due) {
+			return x.Due.Before(y.Due)
+		}
+		return x.ID < y.ID
+	}
+	for len(out) < limit && (len(a) > 0 || len(b) > 0) {
+		if len(b) == 0 || (len(a) > 0 && less(a[0], b[0])) {
+			out, a = append(out, a[0]), a[1:]
+		} else {
+			out, b = append(out, b[0]), b[1:]
+		}
+	}
+	return out
 }
 
 // Independence is the independent evidence of a claim (C1, CI-B-018; the note after docs/state-machines.md §3): among

@@ -391,24 +391,36 @@ SELECT id, author_id, stance, created_at FROM evidences
 WHERE claim_id = @claim_id AND status = 'active' AND created_at <= @cutoff
 ORDER BY created_at, id;
 
--- name: ReopenCandidates :many
--- The reopen scan (C5, C6; FR-RV-5): normal claims with new active evidence after their verdict. Provisional: an item
--- created during the current observation (after due_at - @observation_hours, at or before due_at); a claim whose
--- observation is paused by a review arbitration has due_at NULL and is never listed (C5 is suppressed, CI-021).
--- Final: an item created after due_at (the cut-off of the evidence the final verdict judged). Oldest due_at first,
--- keyset paging on (due_at, id) so claims skipped every run (too few reviewers) cannot starve the others. Only items
--- created at or before the scan's clock @now count. No lock: the review module locks each claim in its own
--- transaction and checks again.
+-- The reopen scan (C5, C6; FR-RV-5) lists normal claims with new active evidence after their verdict, oldest due_at
+-- first, keyset paging on (due_at, id) so claims skipped every run (too few reviewers) cannot starve the others. Only
+-- items created at or before the scan's clock @now count. No lock: the review module locks each claim in its own
+-- transaction and checks again. Two halves, merged by claim.ReopenCandidates (CI-B-021 (9)): each walks its own
+-- partial index (idx_claims_provisional_due, idx_claims_final_due) in (due_at, id) order and stops at @lim, where the
+-- single query with an OR had to probe the evidence of every final claim before sorting (testdata/
+-- explain_reopen_candidates.sql: 270 ms against 48 ms for the first page at 50 000 final claims).
+
+-- name: ReopenProvisional :many
+-- C5: an item created during the current observation (after due_at - @observation_hours, at or before due_at); a
+-- claim whose observation is paused by a review arbitration has due_at NULL and is never listed (C5 is suppressed,
+-- CI-021).
 SELECT c.id, c.due_at::timestamptz AS due_at
 FROM claims c
-WHERE c.status = 'normal' AND c.due_at IS NOT NULL
-  AND ((c.verdict_state = 'provisional' AND EXISTS (
-          SELECT 1 FROM evidences e WHERE e.claim_id = c.id AND e.status = 'active'
-            AND e.created_at > c.due_at - make_interval(hours => @observation_hours::integer)
-            AND e.created_at <= c.due_at AND e.created_at <= @now::timestamptz))
-    OR (c.verdict_state = 'final' AND EXISTS (
-          SELECT 1 FROM evidences e WHERE e.claim_id = c.id AND e.status = 'active' AND e.created_at > c.due_at
-            AND e.created_at <= @now::timestamptz)))
+WHERE c.verdict_state = 'provisional' AND c.status = 'normal' AND c.due_at IS NOT NULL
+  AND EXISTS (SELECT 1 FROM evidences e WHERE e.claim_id = c.id AND e.status = 'active'
+                AND e.created_at > c.due_at - make_interval(hours => @observation_hours::integer)
+                AND e.created_at <= c.due_at AND e.created_at <= @now::timestamptz)
+  AND (sqlc.narg('after_due')::timestamptz IS NULL
+       OR (c.due_at, c.id) > (sqlc.narg('after_due')::timestamptz, sqlc.narg('after_id')::bpchar))
+ORDER BY c.due_at, c.id
+LIMIT @lim;
+
+-- name: ReopenFinal :many
+-- C6: an item created after due_at (the cut-off of the evidence the final verdict judged).
+SELECT c.id, c.due_at::timestamptz AS due_at
+FROM claims c
+WHERE c.verdict_state = 'final' AND c.status = 'normal' AND c.due_at IS NOT NULL
+  AND EXISTS (SELECT 1 FROM evidences e WHERE e.claim_id = c.id AND e.status = 'active' AND e.created_at > c.due_at
+                AND e.created_at <= @now::timestamptz)
   AND (sqlc.narg('after_due')::timestamptz IS NULL
        OR (c.due_at, c.id) > (sqlc.narg('after_due')::timestamptz, sqlc.narg('after_id')::bpchar))
 ORDER BY c.due_at, c.id
