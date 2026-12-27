@@ -79,8 +79,8 @@ func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 }
 
 // recuseArbitrator: POST /arbitrations/{arbitration_id}/recuse (x-idempotent), A8 by an active arbitrator, 200 Ok.
-// The arbitration parameters (the replacement is drawn as in A2) are read before the transaction opens (AGENTS.md
-// §8); a read error is carried and fails only a recusal that would draw.
+// The arbitration parameters (the replacement is drawn as in A2) and deciding_hours are read before the transaction
+// opens (AGENTS.md §8); a read error is carried and fails only a recusal that would need it.
 func (h *handlers) recuseArbitrator(c *gin.Context) {
 	body, err := idempotency.ReadBody(c, maxBody)
 	if err != nil {
@@ -91,6 +91,10 @@ func (h *handlers) recuseArbitrator(c *gin.Context) {
 	if err != nil {
 		cfg = ConfigError(err)
 	}
+	med, err := h.svc.LoadMediation(c.Request.Context()) // deciding_hours: a recusal in deciding restarts due_at
+	if err != nil {
+		med = MediationConfigError(err)
+	}
 	p, _ := auth.FromContext(c.Request.Context())
 	id := c.Param("arbitration_id")
 	h.idem.Handle(c, p.UserID, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
@@ -98,7 +102,7 @@ func (h *handlers) recuseArbitrator(c *gin.Context) {
 		if err != nil {
 			return 0, nil, err
 		}
-		ok, err := h.svc.Recuse(ctx, tx, p.UserID, id, reason, cfg, h.svc.now())
+		ok, err := h.svc.Recuse(ctx, tx, p.UserID, id, reason, cfg, med, h.svc.now())
 		if err != nil {
 			return 0, nil, err
 		}

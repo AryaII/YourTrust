@@ -195,29 +195,42 @@ func TestFR_AR_6_E10_RecuseRules_Integration(t *testing.T) {
 		{"stranger", h.user(), c.arb, reasonRecuse, http.StatusForbidden},
 		{"reason too short", got[0], c.arb, " 四个字啊 ", http.StatusBadRequest},
 		{"reason too long", got[0], c.arb, strings.Repeat("长", 501), http.StatusBadRequest},
+		{"reason too long as sent, short enough trimmed", got[0], c.arb, strings.Repeat("长", 499) + "   ", http.StatusBadRequest},
 	} {
 		w := h.recuse(e, tc.user, ids.NewULID(), tc.arb, tc.reason)
 		assert.Equal(t, tc.want, w.Code, "%s: %s", tc.name, w.Body.String())
 	}
+	w := h.recuse(e, got[0], "", c.arb, reasonRecuse) // conventions §6: a POST that changes state needs the key
+	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	code, _ := errReason(t, w)
+	assert.Equal(t, string(oapi.IDEMPOTENCYKEYREQUIRED), code)
 	after, seatsAfter := h.panel(c.arb)
 	assert.Equal(t, before, after)
 	assert.Equal(t, seats, seatsAfter)
 
 	require.Equal(t, http.StatusOK, h.vote(got[0], ids.NewULID(), c.arb, "poster", reasonPoster).Code)
-	w := h.recuse(e, got[0], ids.NewULID(), c.arb, reasonRecuse)
+	w = h.recuse(e, got[0], ids.NewULID(), c.arb, reasonRecuse)
 	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	_, reason := errReason(t, w)
 	assert.Equal(t, "already_voted", reason)
 	assert.NotContains(t, arbView(t, h.getArb(got[0], c.arb)).AllowedActions, oapi.ArbitrationViewAllowedActionsRecuse)
 
+	// In deciding due_at is the arbitrators' voting deadline: one hour before it a recusal restarts it at now +
+	// deciding_hours, so the replacement has the full time to vote (review finding 1).
+	med, err := h.asvc.LoadMediation(context.Background())
+	require.NoError(t, err)
+	h.clk.Advance(47 * time.Hour)
 	require.Equal(t, http.StatusOK, h.recuse(e, got[1], ids.NewULID(), c.arb, reasonRecuse).Code, "deciding, not voted")
-	assert.Equal(t, "deciding", h.str(`SELECT status FROM arbitrations WHERE id = $1`, c.arb))
+	assert.Equal(t, "deciding|3", h.str(`SELECT status || '|' || round FROM arbitrations WHERE id = $1`, c.arb))
+	var dueAt time.Time
+	require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT due_at FROM arbitrations WHERE id = $1`, c.arb).Scan(&dueAt))
+	assert.True(t, h.clk.Now().Add(med.DecidingTime).Equal(dueAt), "due_at %v, want now + %v", dueAt, med.DecidingTime)
 	assert.Equal(t, int64(3), h.count(`SELECT count(*) FROM arbitration_members WHERE arbitration_id = $1 AND status = 'active'`, c.arb))
 
 	h.exec(`UPDATE arbitrations SET status = 'closed', outcome = 'poster', closed_by = 'vote', due_at = NULL WHERE id = $1`, c.arb)
 	w = h.recuse(e, got[2], ids.NewULID(), c.arb, reasonRecuse)
 	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
-	code, _ := errReason(t, w)
+	code, _ = errReason(t, w)
 	assert.Equal(t, string(oapi.ILLEGALSTATETRANSITION), code)
 
 	h.accts.Ban(got[2])
@@ -305,10 +318,12 @@ func TestFR_AR_6_OneConnection_Integration(t *testing.T) {
 	svc := arbitration.NewService(ad)
 	cfg, err := svc.LoadConfig(context.Background()) // before the transaction, as the handler does
 	require.NoError(t, err)
+	med, err := svc.LoadMediation(context.Background())
+	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	require.NoError(t, db.InTx(ctx, h.pool, func(tx pgx.Tx) error {
-		_, err := svc.Recuse(ctx, tx, arbs[0], c.arb, reasonRecuse, cfg, h.clk.Now())
+		_, err := svc.Recuse(ctx, tx, arbs[0], c.arb, reasonRecuse, cfg, med, h.clk.Now())
 		return err
 	}))
 	assert.Equal(t, "active", h.str(`SELECT status FROM arbitration_members WHERE arbitration_id = $1 AND arbitrator_id = $2`, c.arb, extra))

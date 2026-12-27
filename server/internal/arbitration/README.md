@@ -247,7 +247,11 @@ draw. In the idempotency transaction:
    `alert=arbitration_recusal_no_replacement`, nothing written: a case never drops to two active seats, which B14
    could not pay (CI-A-026 (2));
 5. the seat becomes `recused` (`recuse_reason` = the caller's reason), the replacement gets an `active` seat, the case's
-   `version` goes up by one (`TouchArbitration`); status, round and `due_at` stay. 200 `{"ok": true}`.
+   `version` goes up by one; status and round stay. In `awaiting_statements` and `mediating` `due_at` stays (the
+   parties' deadline; `TouchArbitration`); in `deciding` it is the arbitrators' voting deadline and restarts at now +
+   `arbitration.deciding_hours` (read before the transaction; `MoveArbitration` deciding → deciding), as for the
+   deciding expiry's replacements, so a replacement is never retired as idle minutes after it was seated (review
+   finding 1). 200 `{"ok": true}`.
 
 No event and no ledger posting (a panel change is no state change, as the deciding expiry, CI-A-025 (4)). Lock order:
 the case row only. `allowed_actions` offers `recuse` to an active arbitrator who has not voted while a kind=bounty
@@ -263,11 +267,13 @@ Tests (`cmd/api/fr_ar_6_integration_test.go`; replacements are drawn among the t
 - `TestFR_AR_6_E10_RecusedNeverDrawnAgain_Integration`: A → D, D → E with A still allowed but never drawn; then nobody
   is left: 409 `no_replacement`, nothing written.
 - `TestFR_AR_6_E10_RecuseRules_Integration`: guest 401, malformed and unknown id 404, poster, taker and stranger 403,
-  reason too short or too long 400, an accepted case (no seat) 403, a voted seat 409 `already_voted`, a closed case
-  409, a banned arbitrator `ACCOUNT_BANNED`; refusals write nothing.
+  reason too short or too long (also > 500 as sent but ≤ 500 trimmed) 400, no `Idempotency-Key` 400
+  `IDEMPOTENCY_KEY_REQUIRED`, an accepted case (no seat) 403, a voted seat 409 `already_voted`, a recusal one hour
+  before the deciding deadline restarts `due_at` at now + `deciding_hours`, a closed case 409, a banned arbitrator
+  `ACCOUNT_BANNED`; refusals write nothing.
 - `TestFR_AR_6_OneVotePerSeat_Integration`: a recusal in deciding after one vote; the replacement's vote closes for the
   taker; no seat holds two votes, the recused seat has no vote and compensation 0, the three active seats get 6 each,
-  the five users reconcile clean.
+  the parties and the four members (six users) reconcile clean.
 - `TestFR_AR_6_E10_ConcurrentRecusals_Integration`: 12 recusals on a pool of 2 connections: 3 × 200, 9 × 403, three
   recused and three active seats.
 - `TestFR_AR_6_OneConnection_Integration`: `Recuse` completes on a pool of 1 (no second connection, AGENTS.md §8).

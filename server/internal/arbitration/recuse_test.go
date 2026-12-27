@@ -25,6 +25,8 @@ func TestFR_AR_6_ParseRecuse(t *testing.T) {
 	for _, body := range []string{
 		``, `[]`, `{}`, `{"reason":1}`, `{"reason":"四个字啊"}`, `{"reason":"    四个字啊    "}`,
 		`{"reason":"` + strings.Repeat("避", 501) + `"}`, `{"reason":"包含控制\u0007字符"}`,
+		`{"reason":"` + strings.Repeat("避", 499) + `   "}`, // maxLength 500 applies to the value as sent
+
 	} {
 		_, err := ParseRecuse([]byte(body))
 		var pe *yterr.Error

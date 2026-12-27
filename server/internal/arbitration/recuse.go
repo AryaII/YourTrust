@@ -48,7 +48,8 @@ func recusable(status string) bool {
 	return status == StatusAwaitingStatements || status == StatusMediating || status == StatusDeciding
 }
 
-// ParseRecuse validates the body of recuseArbitrator: a JSON object whose reason is 5–500 characters after trimming,
+// ParseRecuse validates the body of recuseArbitrator: a JSON object whose reason is at most 500 characters as sent and
+// at least 5 after trimming,
 // CRLF turned into LF, no control characters except line break and tab. Anything else is 400 VALIDATION_FAILED.
 func ParseRecuse(body []byte) (string, error) {
 	obj, ok := jsonx.Object(body)
@@ -58,6 +59,9 @@ func ParseRecuse(body []byte) (string, error) {
 	msg := fmt.Sprintf("回避理由须为 %d 到 %d 个字", minRecuseReason, maxRecuseReason)
 	r, ok := jsonx.String(obj["reason"])
 	if !ok {
+		return "", yterr.Validation(msg, yterr.FieldError{Field: "reason", Rule: "length", Message: msg})
+	}
+	if utf8.RuneCountInString(r) > maxRecuseReason { // RecuseRequest.maxLength applies to the value as sent
 		return "", yterr.Validation(msg, yterr.FieldError{Field: "reason", Rule: "length", Message: msg})
 	}
 	r = strings.ReplaceAll(strings.TrimSpace(r), "\r\n", "\n")
@@ -86,11 +90,14 @@ func ConfigError(err error) Config { return Config{err: err} }
 //     excluded, the caller included; one seat, plus any seat the case is already short of three. Too few eligible →
 //     409 (details.reason no_replacement), WARN alert arbitration_recusal_no_replacement, nothing written;
 //  5. the seat becomes recused with the caller's reason, the replacements get active seats, the case row's version
-//     goes up; state, round and due_at stay (A8: same state; the parties' deadlines are not the arbitrators').
+//     goes up; state and round stay (A8: same state). In awaiting_statements and mediating due_at stays (it is the
+//     parties' deadline); in deciding it is the arbitrators' voting deadline and restarts at now + deciding_hours
+//     (med, read before tx opened), as for the deciding expiry's replacements, so a replacement always has the full
+//     time to vote (review finding 1; CI-A-026 (2)).
 //
 // No event: the panel change is no state change, as the deciding expiry's replacement (CI-A-025 (4)). Lock order: the
 // case row only (the bounty row is read without a lock).
-func (s *Service) Recuse(ctx context.Context, tx pgx.Tx, callerID, id, reason string, cfg Config, now time.Time) (oapi.Ok, error) {
+func (s *Service) Recuse(ctx context.Context, tx pgx.Tx, callerID, id, reason string, cfg Config, med MediationConfig, now time.Time) (oapi.Ok, error) {
 	if !ids.ValidULID(id) {
 		return oapi.Ok{}, yterr.ErrNotFound
 	}
@@ -130,6 +137,9 @@ func (s *Service) Recuse(ctx context.Context, tx pgx.Tx, callerID, id, reason st
 	if cfg.err != nil {
 		return oapi.Ok{}, fmt.Errorf("arbitration %s: arbitration config: %w", a.ID, cfg.err)
 	}
+	if a.Status == StatusDeciding && med.err != nil {
+		return oapi.Ok{}, fmt.Errorf("arbitration %s: mediation config: %w", a.ID, med.err)
+	}
 
 	p, err := s.Bounties.Parties(ctx, tx, *a.BountyID)
 	if err != nil {
@@ -157,12 +167,26 @@ func (s *Service) Recuse(ctx context.Context, tx pgx.Tx, callerID, id, reason st
 			return oapi.Ok{}, fmt.Errorf("arbitration %s: insert member: %w", a.ID, err)
 		}
 	}
-	touched, err := q.TouchArbitration(ctx, arbitrationdb.TouchArbitrationParams{ID: a.ID, Status: a.Status, Version: a.Version, Now: now})
-	if err != nil {
-		return oapi.Ok{}, fmt.Errorf("arbitration %s: touch: %w", a.ID, err)
-	}
-	if touched != 1 {
-		return oapi.Ok{}, errVersionConflict
+	if a.Status == StatusDeciding {
+		// In deciding, due_at is the arbitrators' voting deadline: the replacement gets the full deciding time, as the
+		// deciding expiry's replacements do (replaceNonVoters), so the expiry scan cannot retire it minutes after it
+		// was seated. The other seats get the same new deadline (one due_at per case).
+		if _, err := q.MoveArbitration(ctx, arbitrationdb.MoveArbitrationParams{
+			ID: a.ID, FromStatus: StatusDeciding, Version: a.Version, Now: now,
+			ToStatus: StatusDeciding, Round: a.Round, DueAt: now.Add(med.DecidingTime),
+		}); errors.Is(err, pgx.ErrNoRows) {
+			return oapi.Ok{}, errVersionConflict
+		} else if err != nil {
+			return oapi.Ok{}, fmt.Errorf("arbitration %s: restart deciding: %w", a.ID, err)
+		}
+	} else {
+		touched, err := q.TouchArbitration(ctx, arbitrationdb.TouchArbitrationParams{ID: a.ID, Status: a.Status, Version: a.Version, Now: now})
+		if err != nil {
+			return oapi.Ok{}, fmt.Errorf("arbitration %s: touch: %w", a.ID, err)
+		}
+		if touched != 1 {
+			return oapi.Ok{}, errVersionConflict
+		}
 	}
 	s.log().InfoContext(ctx, "arbitration: arbitrator recused, replacement drawn", "arbitration_id", a.ID,
 		"status", a.Status, "replacements", len(picked))

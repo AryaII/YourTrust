@@ -1391,7 +1391,7 @@
       },
       "passes": true,
       "evidence": {
-        "commit": "FR-AR-6 commit on agent/a-ledger (see the PR)",
+        "commit": "85a6dcb",
         "tests": [
           "TestFR_AR_6_ParseRecuse",
           "TestFR_AR_6_Recusable",
