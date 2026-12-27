@@ -352,6 +352,15 @@ const WEB_SETTINGS: Settings = {
   is_arbitrator: false,
 };
 
+/** A notification (FR-AC-5); the contract gives no payload shape, so the payload is empty. */
+const notice = (n: number, type: string, readAt: string | null, at: string) => ({
+  id: `01HZ8K3M5Q7R9T1V3X5Z7B9N${String(n).padStart(2, '0')}`,
+  type,
+  payload: {},
+  read_at: readAt,
+  created_at: at,
+});
+
 const web: ScreenCase[] = [
   {
     file: 'web-home',
@@ -1286,6 +1295,32 @@ const web: ScreenCase[] = [
     signedIn: true,
     routes: { 'GET /api/v1/settings': { body: WEB_SETTINGS } },
     ready: '浏览器插件：隐私与偏好',
+  },
+  // 通知中心 (FR-AC-5, Notice.dc.html): unread rows with the header's red dot, and the empty list.
+  {
+    file: 'web-notifications',
+    app: 'web',
+    path: '/notifications',
+    signedIn: true,
+    routes: {
+      'GET /api/v1/notifications': {
+        body: page([
+          notice(1, 'arbitration.assigned', null, '2026-12-24T01:30:00Z'),
+          notice(2, 'bounty.pending_acceptance', null, '2026-12-24T00:40:00Z'),
+          notice(3, 'certification.more_material', '2026-12-23T08:00:00Z', '2026-12-23T07:30:00Z'),
+          notice(4, 'claim.verdict', '2026-12-23T08:00:00Z', '2026-12-10T02:00:00Z'),
+        ]),
+      },
+    },
+    ready: '2 条未读',
+  },
+  {
+    file: 'web-notifications-empty',
+    app: 'web',
+    path: '/notifications',
+    signedIn: true,
+    routes: {},
+    ready: '还没有通知',
   },
   { file: 'web-login-prompt', app: 'web', path: '/wallet', routes: {}, ready: '完整功能请登录' },
   { file: 'web-not-found', app: 'web', path: '/no-such-page', routes: {}, ready: '页面不存在' },

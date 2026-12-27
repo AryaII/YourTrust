@@ -345,7 +345,6 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
 
   it.each([
     ['favs', '我的收藏（仅自己可见）'],
-    ['notice', '通知（仅自己可见）'],
     ['shop', '积分商城（仅自己可见）'],
   ])('the tab %s is shown with one line 即将开放 and asks for nothing', async (id, label) => {
     const api = signedIn();
@@ -353,9 +352,12 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
     await header();
     await waitFor(() => expect(pressed()).toEqual([label]));
     expect(screen.getByTestId(`soon-tab-${id}`)).toHaveTextContent(/^即将开放$/);
-    expect(api.calls.filter((c) => c.path !== '/api/v1/events' && c.path !== '/api/v1/auth/refresh')).toEqual(
-      [expect.objectContaining({ path: `/api/v1/users/${USER.id}` })],
-    );
+    // the header's red dot (FR-AC-5) reads the notifications on every signed-in page
+    const own = (p: string) =>
+      !['/api/v1/events', '/api/v1/auth/refresh', '/api/v1/notifications'].includes(p);
+    expect(api.calls.filter((c) => own(c.path))).toEqual([
+      expect.objectContaining({ path: `/api/v1/users/${USER.id}` }),
+    ]);
   });
 });
 
