@@ -44,7 +44,10 @@ type JudgeCandidate struct {
 }
 
 // JudgeInput is what the AI is asked: the page title and snippet (untrusted text, never logged) and the candidates.
+// URLHash is the client's JudgeRequest.url_hash, already checked (64 lower-case hex), passed to ai-service as is so it
+// can cache the answer (CI-B-022 (1)); nil when the client sent none, and ai-service then does not cache.
 type JudgeInput struct {
+	URLHash    *string
 	Title      string
 	Snippet    string
 	Candidates []JudgeCandidate
@@ -100,11 +103,11 @@ func (a AIJudge) Judge(ctx context.Context, in JudgeInput) (JudgeAnswer, error) 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	body, err := json.Marshal(struct {
-		URLHash    *string          `json:"url_hash"` // the public request has no URL (CI-B-022 (1)): ai-service does not cache
+		URLHash    *string          `json:"url_hash"` // null when the client sent none: ai-service does not cache
 		Title      string           `json:"title"`
 		Snippet    string           `json:"snippet,omitempty"`
 		Candidates []JudgeCandidate `json:"candidates"`
-	}{Title: in.Title, Snippet: in.Snippet, Candidates: in.Candidates})
+	}{URLHash: in.URLHash, Title: in.Title, Snippet: in.Snippet, Candidates: in.Candidates})
 	if err != nil {
 		return JudgeAnswer{}, fmt.Errorf("judge: encode: %w", err)
 	}
@@ -166,13 +169,30 @@ type judgeRequest struct {
 	CandidateIDs *[]string `json:"candidate_ids"`
 	Title        *string   `json:"title"`
 	Snippet      *string   `json:"snippet"`
+	URLHash      *string   `json:"url_hash"`
 }
 
-// JudgeParsed is a valid JudgeRequest: the distinct candidate ids in the order sent, the title and the snippet.
+// JudgeParsed is a valid JudgeRequest: the distinct candidate ids in the order sent, the title, the snippet and the
+// url_hash (nil when not sent).
 type JudgeParsed struct {
 	IDs     []string
 	Title   string
 	Snippet string
+	URLHash *string
+}
+
+// validURLHash is JudgeRequest.url_hash's pattern ^[0-9a-f]{64}$ (the LookupResponse.url_hash form: SHA-256 in
+// lower-case hex).
+func validURLHash(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // ParseJudge validates a judgeSameClaim body (JudgeRequest). A repeated id is kept once, at its first place. Messages
@@ -222,6 +242,14 @@ func ParseJudge(body []byte) (JudgeParsed, error) {
 	}
 	out.Title = text("title", req.Title, MaxTitle, "页面标题不能超过 200 个字")
 	out.Snippet = text("snippet", req.Snippet, MaxSnippet, "正文片段不能超过 500 个字")
+	if req.URLHash != nil { // optional; JSON null counts as not sent
+		if validURLHash(*req.URLHash) {
+			h := *req.URLHash
+			out.URLHash = &h
+		} else {
+			bad("url_hash", "pattern", "页面标识格式不正确")
+		}
+	}
 	if len(fields) > 0 {
 		return JudgeParsed{}, yterr.Validation("请求参数不正确", fields...)
 	}
