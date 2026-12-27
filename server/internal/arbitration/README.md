@@ -43,7 +43,7 @@ Readers: the parties (kind `bounty`: poster → `my_role=poster`, taker → `tak
 **active** arbitrators (`arbitrator`). Anyone else, a recused arbitrator included (A8: permanent), gets 403
 `FORBIDDEN`; an unknown or malformed id 404.
 
-- `members`: nickname, `active`/`recused`, `voted`; never the vote itself.
+- `members`: nickname, `active`/`recused`, `voted`; `vote` and `reason` null until the case is closed, then each member's vote and signed reason (CI-A-023 (2)).
 - `rounds`: `my_response` / `other_response` from the reader's side; an arbitrator or a dissenter sees neither.
 - Statements: the applicant's (`requested_by`) and the respondent's (the poster). A reader always sees their own; the
   other party's, and both for an arbitrator, only after the case has left `accepted` and `awaiting_statements`
@@ -62,7 +62,7 @@ per case, in its own transaction (parameters read before it opens, AGENTS.md §8
 1. lock the case while it is `accepted` (`FOR UPDATE SKIP LOCKED`; a case another scanner holds, or that has moved on,
    is skipped: two scanners assign once);
 2. exclude the poster, the taker and every earlier member of the case (recused ones included); related accounts are
-   not excluded, there is no data for them (as CI-B-017 (1)); the conflict-of-interest definition is CI-A-023 (1);
+   not excluded, there is no data for them (as CI-B-017 (1)); the conflict of interest of a bounty case is exactly this set (CI-A-023 (1), decided 2026-12-27);
 3. `Arbitrators.Eligible` (module B's tables, `cmd/internal/adapters.Arbitrators`): human, status `normal`, reviewer
    and arbitrator switches on, reputation ≥ `arbitration.min_reputation` (80) in the **claim's** domain, ≥
    `arbitration.min_reviews` (5) review votes cast on **closed** panels (reviews completed);
@@ -72,7 +72,7 @@ per case, in its own transaction (parameters read before it opens, AGENTS.md §8
 5. otherwise `Draw` 3 by weighted random, weight `1/(1+open seats)` where an open seat is an `active` seat without a
    vote in a case that is not `closed` (Efraimidis–Spirakis, the algorithm of the review draw); insert the 3 seats,
    move the case to `awaiting_statements` with `due_at = now + arbitration.statement_hours` (48 h; version in WHERE)
-   and write `arbitration.status_changed` (`accepted` → `awaiting_statements`, round 0).
+   and write `arbitration.status_changed` (`accepted` → `awaiting_statements`, round 0, `arbitrator_ids` = the three drawn, CI-A-023 (3)).
 
 Scan cost: `ListAssignable` filters `status='accepted' AND due_at IS NULL`, which the partial index
 `idx_arbitrations_scan_due` (`WHERE status <> 'closed'`) can serve; the set is small (cases between A1 and A2).
@@ -123,9 +123,11 @@ random rewards, holds and percentages: never negative, never above the percentag
 `TestFR_AR_5_E9_WorkedExamples`, `TestFR_AR_5_CompensatePostingShape`, `TestFR_AR_5_PostingReplay_PCompensate`.
 Bounty: `TestFR_AR_5_B14Postings`, `TestFR_AR_5_B14RefusesBadInput`.
 
-200 with the arbitrator's `ArbitrationView`. Votes stay hidden: no answer contains a vote or a reason, only
-`members[].voted` (publication: CI-A-023 (2)). Lock order everywhere: the arbitration row, then the bounty row. Kind
-`review` answers 409 until FR-RV-8. `ruling` stays null (CI-A-023 (2)).
+200 with the arbitrator's `ArbitrationView`. Votes stay hidden until the case is closed: before that every answer has
+`members[].voted` and a null `vote` and `reason`, for every reader, the voter included; once the case is closed, the
+readers of the case (the parties and the active arbitrators; anyone else is 403) see each member's vote and signed
+reason under the nickname (A7, CI-A-023 (2)). Lock order everywhere: the arbitration row, then the bounty row. Kind
+`review` answers 409 until FR-RV-8. `ruling` is never set (deprecated, CI-A-023 (2); the owner removes it).
 
 ## Offered to other modules (`api.go`)
 

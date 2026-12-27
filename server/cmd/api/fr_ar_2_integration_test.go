@@ -191,7 +191,9 @@ func TestFR_AR_2_Assign_Integration(t *testing.T) {
 	require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT due_at FROM arbitrations WHERE id = $1`, c.arb).Scan(&gotDue))
 	assert.True(t, due.Equal(gotDue), "due_at = now + arbitration.statement_hours: %v vs %v", due, gotDue)
 	assert.Equal(t, [4]int64{before[0], before[1], before[2] + 1, before[3]}, h.written(c.id), "one outbox row, no bounty event, no money")
-	assert.Equal(t, `{"round": 0, "bounty_id": "`+c.id+`", "to_status": "awaiting_statements", "from_status": "accepted", "arbitration_id": "`+c.arb+`"}`,
+	// arbitrator_ids: the three assigned, so the notification consumer knows whom to tell (CI-A-023 (3))
+	assert.JSONEq(t, `{"round": 0, "bounty_id": "`+c.id+`", "to_status": "awaiting_statements", "from_status": "accepted", "arbitration_id": "`+c.arb+`",
+		"arbitrator_ids": ["`+strings.Join(res.ArbitratorIDs, `", "`)+`"]}`,
 		h.str(`SELECT (payload->'payload')::text FROM outbox_events WHERE aggregate_id = $1 AND event_type = 'arbitration.status_changed'`, c.id))
 	assert.Equal(t, "bounty.events|"+c.id+"|bounty", h.str(`SELECT topic || '|' || partition_key || '|' || aggregate_type
 		FROM outbox_events WHERE aggregate_id = $1 AND event_type = 'arbitration.status_changed'`, c.id))
@@ -419,8 +421,12 @@ func TestFR_AR_2_VotePosterWins_Integration(t *testing.T) {
 			if m.Voted {
 				voted++
 			}
+			assert.Nil(t, m.Vote, "vote is null before the case closes, for %s", u)
+			assert.Nil(t, m.Reason, "reason is null before the case closes, for %s", u)
 		}
 		assert.Equal(t, 1, voted)
+		assert.Contains(t, w.Body.String(), `"vote":null`, u)
+		assert.Contains(t, w.Body.String(), `"reason":null`, u)
 	}
 	assert.Equal(t, []oapi.ArbitrationViewAllowedActions{oapi.ArbitrationViewAllowedActionsVote}, arbView(t, h.getArb(arbs[1], c.arb)).AllowedActions)
 	assert.Empty(t, arbView(t, h.getArb(c.poster, c.arb)).AllowedActions)
@@ -469,6 +475,25 @@ func TestFR_AR_2_VotePosterWins_Integration(t *testing.T) {
 	// closed: nobody may vote any more, and the parties read the result
 	assert.Equal(t, http.StatusConflict, h.vote(arbs[1], ids.NewULID(), c.arb, "poster", reasonPoster).Code)
 	assert.Equal(t, oapi.ArbitrationViewStatusClosed, arbView(t, h.getArb(c.taker, c.arb)).Status)
+
+	// closed: every reader of the case (the parties, the active arbitrators) sees each vote and its reason, signed with
+	// the arbitrator's nickname (A7, CI-A-023 (2)); anyone else is still 403 and sees nothing
+	want := map[string]string{}
+	for i, vr := range [][2]string{{"poster", reasonPoster}, {"taker", reasonTaker}, {"poster", reasonPoster + "（第三票）"}} {
+		want[h.str(`SELECT nickname FROM users WHERE id = $1`, arbs[i])] = vr[0] + "|" + vr[1]
+	}
+	for _, u := range []string{c.poster, c.taker, arbs[0], arbs[1], arbs[2]} {
+		got := map[string]string{}
+		for _, m := range arbView(t, h.getArb(u, c.arb)).Members {
+			require.NotNil(t, m.Vote, u)
+			require.NotNil(t, m.Reason, u)
+			got[m.Nickname] = string(*m.Vote) + "|" + *m.Reason
+		}
+		assert.Equal(t, want, got, u)
+	}
+	stranger := h.getArb(h.user(), c.arb)
+	assert.Equal(t, http.StatusForbidden, stranger.Code)
+	assert.NotContains(t, stranger.Body.String(), reasonPoster)
 }
 
 // TestFR_AR_2_TwoVotesClose_Integration: two identical votes close at once; the third arbitrator can no longer vote
