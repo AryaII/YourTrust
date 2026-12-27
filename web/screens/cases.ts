@@ -285,6 +285,63 @@ const HOME_BOUNTIES = {
   },
 };
 
+type ReviewTask = components['schemas']['ReviewTask'];
+
+function reviewTask(n: number, over: Partial<ReviewTask> = {}): ReviewTask {
+  return {
+    id: `01HZ8K3M5Q7R9T1V3X5Z7B9V0${n}`,
+    panel_id: `01HZ8K3M5Q7R9T1V3X5Z7B9P0${n}`,
+    claim: claim(1, { id: CLAIM_ID, title: '喝咖啡会导致骨质疏松', evidence_count: 2 }),
+    evidence_count: 2,
+    due_at: '2026-12-26T02:00:00Z',
+    panel_status: 'open',
+    my_decision: null,
+    can_request_arbitration: false,
+    dissent_until: null,
+    arbitration_id: null,
+    ...over,
+  };
+}
+
+/** The review page (`listAssignedReviews`): two open tasks, one closed; the first task's evidence is EVIDENCES. */
+const REVIEW_ROUTES: Routes = {
+  'GET /api/v1/reviews/assigned': (req) =>
+    req.query.get('status') === 'closed'
+      ? {
+          body: page(
+            [
+              reviewTask(3, {
+                panel_status: 'closed',
+                due_at: null,
+                my_decision: 'refuted',
+                claim: claim(3, {
+                  title: '隔夜菜致癌，一口都不能吃',
+                  verdict_state: 'provisional',
+                  verdict: 'refuted',
+                }),
+              }),
+            ],
+            1,
+            false,
+            1,
+          ),
+        }
+      : {
+          body: page(
+            [
+              reviewTask(1),
+              reviewTask(2, {
+                claim: claim(2, { title: '本市本周末全城停水 48 小时', domain: 'livelihood' }),
+              }),
+            ],
+            1,
+            false,
+            2,
+          ),
+        },
+  [`GET /api/v1/claims/${CLAIM_ID}/evidences`]: { body: EVIDENCES },
+};
+
 const web: ScreenCase[] = [
   {
     file: 'web-home',
@@ -398,6 +455,49 @@ const web: ScreenCase[] = [
     },
     ready: '第 2 轮评审 · 结果：不实',
     afterReady: '营养师小李',
+  },
+  {
+    // FR-RV-1 (Review.dc.html): the reviewer's open task, two tasks waiting, nothing chosen yet.
+    file: 'web-reviews',
+    app: 'web',
+    path: '/reviews',
+    signedIn: true,
+    routes: REVIEW_ROUTES,
+    ready: '评审标准：',
+    afterReady: '营养师小李',
+  },
+  {
+    // The same task with a choice and a reason typed, before 提交评审.
+    file: 'web-reviews-filled',
+    app: 'web',
+    path: '/reviews',
+    signedIn: true,
+    routes: REVIEW_ROUTES,
+    ready: '营养师小李',
+    act: async (p) => {
+      await p.getByTestId('review-decisions').getByRole('button', { name: '不实' }).click();
+      await p
+        .getByRole('textbox', { name: '评审理由' })
+        .fill('营养师小李的荟萃分析显示钙摄入充足时没有关联，读者老王的研究只说明相关。');
+    },
+    afterReady: '你：已选择，未提交',
+  },
+  {
+    // FR-RV-2: 最近结束, my decision and the link to the signed reasons.
+    file: 'web-reviews-closed',
+    app: 'web',
+    path: '/reviews?tab=closed',
+    signedIn: true,
+    routes: REVIEW_ROUTES,
+    ready: '全部理由已公开',
+  },
+  {
+    file: 'web-reviews-empty',
+    app: 'web',
+    path: '/reviews',
+    signedIn: true,
+    routes: { 'GET /api/v1/reviews/assigned': { body: page([], 1, false, 0) } },
+    ready: '现在没有待你投票的评审。',
   },
   {
     file: 'web-claim-not-voted',
