@@ -409,6 +409,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me/claims": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 我发起的说法
+         * @description The caller's own claims, newest first, folded ones included (the author sees their folded claims). For 「我发起的」 on the profile (FR-AC-7, CI-B-025 (1)).
+         */
+        get: operations["listMyClaims"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/arbitrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 我的仲裁案件（仲裁员或当事人）
+         * @description The cases the caller takes part in, those with something for the caller to do first, then newest first. `role=arbitrator`: cases where the caller is or was a member (a recused member sees the row, not the case). `role=party`: cases where the caller is the poster, the taker or the dissenter. This is how an arbitrator finds an assigned case before notifications exist (FR-AC-7, CI-B-025 (1)).
+         */
+        get: operations["listMyArbitrations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/favourites": {
         parameters: {
             query?: never;
@@ -419,7 +459,10 @@ export interface paths {
         /** 我的收藏 */
         get: operations["listFavourites"];
         put?: never;
-        /** 收藏 */
+        /**
+         * 收藏
+         * @description An unknown target, or a folded claim that is not the caller's own, is 400 `VALIDATION_FAILED` on `target_id` (rule `exists`); a bounty in any state may be saved. Saving a target that is already saved answers 201 with the existing row and writes nothing (CI-B-023).
+         */
         post: operations["addFavourite"];
         delete?: never;
         options?: never;
@@ -437,7 +480,10 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** 取消收藏 */
+        /**
+         * 取消收藏
+         * @description Only one's own favourite. An unknown id, one already removed and another user's all answer 404, the same answer (CI-B-023).
+         */
         delete: operations["removeFavourite"];
         options?: never;
         head?: never;
@@ -1032,7 +1078,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 评审员开关 */
+        /**
+         * 评审员开关
+         * @description Eligible: reputation ≥ `review.min_reputation` in at least one domain. Switching the reviewer switch off also switches the arbitrator switch off. Switching on checks the part that does not depend on a claim; the draws still check the claim's domain. Not eligible is 403 `FORBIDDEN` with a message naming every gap and `details.gaps` (see `ErrorResponse.details`); nothing is written. An AI account is 403. Switching off is always allowed and changes nothing for a panel or a case the user already sits on; a switch already in the requested state answers 200 and writes nothing; a `restricted` or `muted` user may switch on (the draws exclude them) (CI-B-024).
+         */
         post: operations["switchReviewer"];
         delete?: never;
         options?: never;
@@ -1049,7 +1098,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 仲裁员开关 */
+        /**
+         * 仲裁员开关
+         * @description Eligible: the reviewer switch is on, reputation ≥ `arbitration.min_reputation` in at least one domain, and at least `arbitration.min_reviews` votes cast on closed review panels. Switching on checks the part that does not depend on a claim; the draws still check the claim's domain. Not eligible is 403 `FORBIDDEN` with a message naming every gap and `details.gaps` (see `ErrorResponse.details`); nothing is written. An AI account is 403. Switching off is always allowed and changes nothing for a panel or a case the user already sits on; a switch already in the requested state answers 200 and writes nothing; a `restricted` or `muted` user may switch on (the draws exclude them) (CI-B-024).
+         */
         post: operations["switchArbitrator"];
         delete?: never;
         options?: never;
@@ -1694,7 +1746,7 @@ export interface components {
             /** @description 中文，可直接展示 */
             message: string;
             request_id: string;
-            /** @description code-specific object; VALIDATION_FAILED -> {fields: [{field, rule, message}]}; REPUTATION_TOO_LOW -> {required, current, missing} */
+            /** @description code-specific object; VALIDATION_FAILED -> {fields: [{field, rule, message}]}; REPUTATION_TOO_LOW -> {required, current, missing}; FORBIDDEN from switchReviewer and switchArbitrator -> {gaps: [{requirement: reviewer|reputation|reviews, domain?, required?, current?, missing?}]}, every gap at once (CI-B-024) */
             details?: unknown;
         };
         /** @description Public user reference */
@@ -1740,6 +1792,8 @@ export interface components {
                 type: "real_name" | "domain" | "media";
                 domain: components["schemas"]["Domain"] | null;
             }[];
+            /** @description For the red dot on the 仲裁 entry: cases where the caller is an active arbitrator who has not voted in `deciding`, or a party who still owes a statement or an answer to the open mediation round. Absent = 0 (CI-B-025 (1)). */
+            pending_arbitrations?: number;
             /** Format: date-time */
             created_at: string;
         };
@@ -1750,14 +1804,24 @@ export interface components {
             expires_in: number;
             user: components["schemas"]["UserMe"];
         };
-        /** @description Public profile (FR-AC-6/7, P2) */
+        /** @description Public profile (FR-AC-7, P2). Guests may read it. A banned user's profile is shown as usual and the ban is not revealed; folded claims and evidence on them are not counted (CI-B-025). */
         PublicProfile: {
             id: components["schemas"]["Ulid"];
             nickname: string;
             reputation: components["schemas"]["Reputation"][];
             claims_count: number;
             evidences_count: number;
+            /**
+             * @deprecated
+             * @description Deprecated: each approved certification type once (`real_name`, `domain`, `media`). Use `certification_details`; deleted from the contract once the server and the pages use it (CI-B-025 (2)).
+             */
             certifications: string[];
+            /** @description The approved certifications, a domain certification with its domain (CI-B-025 (2)). */
+            certification_details?: {
+                /** @description `real_name`, `domain` or `media`: the values of `UserMe.certifications[].type`. No enum here on purpose: one more copy of this enum made the generated Go code fail to compile. */
+                type: string;
+                domain: components["schemas"]["Domain"] | null;
+            }[];
         };
         ClaimSummary: {
             id: components["schemas"]["Ulid"];
@@ -2177,6 +2241,29 @@ export interface components {
             /** @description The signed reason of the vote; null until the case is closed, like `vote` */
             reason?: string | null;
         };
+        ArbitrationPage: {
+            items: {
+                id: components["schemas"]["Ulid"];
+                /** @description `bounty` or `review`, as `ArbitrationView.kind` (no enum here: see `PublicProfile.certification_details`). */
+                kind: string;
+                bounty_id: components["schemas"]["Ulid"] | null;
+                claim_id: components["schemas"]["Ulid"] | null;
+                /** @description The title of the claim the case is about. */
+                title: string;
+                /** @description The values of `ArbitrationView.status`. */
+                status: string;
+                /** @description The values of `ArbitrationView.my_role`. */
+                my_role: string;
+                /** @description true when the caller has something to do now (a statement, an answer to the open mediation round, a vote); counted in `UserMe.pending_arbitrations`. */
+                pending: boolean;
+                due_at: string | null;
+                /** Format: date-time */
+                created_at: string;
+            }[];
+            page: number;
+            page_size: number;
+            total: number;
+        };
         ArbitrationView: {
             id: components["schemas"]["Ulid"];
             /**
@@ -2457,6 +2544,8 @@ export interface components {
                 /** @enum {string} */
                 target_type: "claim" | "bounty";
                 target_id: components["schemas"]["Ulid"];
+                /** @description The claim's title, or the title of the bounty's claim, so that the list needs no request per row (CI-B-023 (4)). */
+                title?: string;
                 /** Format: date-time */
                 created_at: string;
             }[];
@@ -3608,6 +3697,58 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             503: components["responses"]["Unavailable"];
+        };
+    };
+    listMyClaims: {
+        parameters: {
+            query?: {
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClaimPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    listMyArbitrations: {
+        parameters: {
+            query: {
+                /** @description `arbitrator` or `party`; anything else is 400 `VALIDATION_FAILED`. */
+                role: string;
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArbitrationPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
         };
     };
     listFavourites: {
