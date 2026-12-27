@@ -55,7 +55,7 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
   `candidate_ids` in the order sent (PRD: 前 3 条) minus those that do not exist or are folded; no later id moves up.
   None left → 400 on `candidate_ids`. Their titles go with the page title (`""` when absent, ai-service requires it)
   and snippet to ai-service `/v1/judge-same-claim` (`api/ai-service.openapi.yaml`) with `X-Internal-Token`, 3 s
-  limit (CI-D-004 (1)), no retry, `url_hash: null` (the public request has no URL, CI-B-022 (1)), no
+  limit (CI-D-004 (1)), no retry, no redirect followed (the token and page text never go to another address), `url_hash: null` (the public request has no URL, CI-B-022 (1)), no
   `evidence_digest` (architecture §9 step 6 sends titles only). The answer is advice: nothing is bound, written or
   cached here (the cache is ai-service's, CI-D-004 (2)).
   **Answer.** `verdict` is passed through (CI-D-011 (1)); the server trusts only that `same_claim_id` is one of the
@@ -81,7 +81,7 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
   `_E26_AllFoldedIsMiss_`, `_RelatedByTitleAndSnippet_`, `_E29_BelowThresholdIsNone_`, `_E25_URLOnly_`,
   `_E26_ManyFoldedBindings_`, `_CacheAndNewBinding_`, `_E13_RedisDown_`, `_E13_DatabaseDown_`,
   `_PoolOfTwo_Integration`; `internal/lookup/cache_integration_test.go`: `TestFR_PL_1_CacheRaceKeepsNewBinding_Integration`.
-- Judge (`judge_test.go`, fake `Claims`, fake `Judge` or an httptest ai-service): `TestFR_PL_6_SameNamesSentCandidate`,
+- Judge (`judge_test.go`, fake `Claims`, fake `Judge` or an httptest ai-service): `TestFR_PL_6_SameNamesSentCandidate`, `_RedirectNotFollowed`,
   `_DifferentAndUnsurePassThrough`, `_OnlyFirstThreeSent`, `_SameMustNameSentCandidate`, `_InvalidAnswersAreUnavailable`,
   `_AIJudgeRequest`, `_E15_Timeout`, `_E15_AIServiceAnswers`, `_E15_NotConfigured`, `_NoLiveCandidate`,
   `_E13_DatabaseFails503`, `_GuestBannedAndBadToken`, `_Validation`, `_PageTextNeverLogged`; integration

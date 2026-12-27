@@ -78,6 +78,14 @@ type AIJudge struct {
 	Timeout time.Duration // 0 = JudgeTimeout
 }
 
+// judgeHTTP is the default client: its own connection pool (not http.DefaultTransport's 2 idle connections per host)
+// and no redirects, so neither X-Internal-Token nor the page text is ever sent to another address (review finding 1);
+// a redirect answer is a non-200 status and counts as unavailable.
+var judgeHTTP = &http.Client{
+	Transport:     &http.Transport{Proxy: nil, MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
 var errJudgeNotConfigured = errors.New("judge: ai-service not configured (YT_AI_SERVICE_URL or AI_SERVICE_TOKEN empty)")
 
 // Judge implements Judge.
@@ -108,7 +116,7 @@ func (a AIJudge) Judge(ctx context.Context, in JudgeInput) (JudgeAnswer, error) 
 	req.Header.Set("X-Internal-Token", a.Token)
 	client := a.Client
 	if client == nil {
-		client = http.DefaultClient
+		client = judgeHTTP
 	}
 	resp, err := client.Do(req)
 	if err != nil {

@@ -355,6 +355,21 @@ func TestFR_PL_6_E15_NotConfigured(t *testing.T) {
 	require.Equal(t, oapi.JudgeResponseResultUnavailable, decodeJudge(t, h.post(judgeBody(t, cs, "标题", ""), user())).Result)
 }
 
+// TestFR_PL_6_RedirectNotFollowed: an ai-service address that answers 307 to another host is unavailable, and the
+// other host never sees the request (no X-Internal-Token, no page text leaves for it).
+func TestFR_PL_6_RedirectNotFollowed(t *testing.T) {
+	f, cs := claimsOf(1)
+	other := newFakeAIService(t, http.StatusOK, `{"result":"ok","verdict":"different"}`)
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.srv.URL+"/v1/judge-same-claim", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redir.Close)
+	h := newJudgeHarness(t, f, AIJudge{URL: redir.URL, Token: testAIToken})
+	r := decodeJudge(t, h.post(judgeBody(t, cs, "标题", "片段"), user()))
+	require.Equal(t, oapi.JudgeResponseResultUnavailable, r.Result)
+	require.Zero(t, other.calls.Load())
+}
+
 // TestFR_PL_6_NoLiveCandidate: none of the first three ids is an unfolded claim → 400 on candidate_ids, no AI call.
 func TestFR_PL_6_NoLiveCandidate(t *testing.T) {
 	f, cs := claimsOf(1)
