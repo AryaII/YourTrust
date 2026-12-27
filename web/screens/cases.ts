@@ -10,6 +10,7 @@ import {
   topupOrder,
   viewOf,
 } from '../src/test/bounties';
+import { ARB_ID, arbitration, member } from '../src/test/arbitrations';
 import { USER, tokenPair } from '../src/test/users';
 import type { ChromeStubInit } from './chromeStub';
 import type { Routes } from './router';
@@ -1088,6 +1089,93 @@ const web: ScreenCase[] = [
         .click(),
     afterReady: '请输入昵称',
   },
+  // The arbitration page (Arbitration.dc.html): the taker writing a statement, the poster in mediation round 2, an
+  // arbitrator before voting, and a closed case with each member's signed vote.
+  ...(
+    [
+      ['statement', arbitration({ allowed_actions: ['statement'] }), '提交陈述'],
+      [
+        'mediation',
+        arbitration({
+          status: 'mediating',
+          round: 2,
+          my_role: 'poster',
+          due_at: '2026-12-25T14:00:00Z',
+          rounds: [
+            {
+              n: 1,
+              ratio: 70,
+              my_response: 'reject',
+              other_response: 'reject',
+              deadline: '2026-12-23T14:00:00Z',
+            },
+            {
+              n: 2,
+              ratio: 60,
+              my_response: null,
+              other_response: 'reject',
+              deadline: '2026-12-25T14:00:00Z',
+            },
+          ],
+          applicant_statement: '我提交了供水公司公告截图，写明了东区两个片区和停水时间。',
+          respondent_statement: '公告没有写明具体到小时的时间段，不满足验收标准。',
+          allowed_actions: ['mediation_accept', 'mediation_reject'],
+        }),
+        '接受调解',
+      ],
+      [
+        'vote',
+        arbitration({
+          status: 'deciding',
+          round: 3,
+          my_role: 'arbitrator',
+          applicant_statement: '我提交了供水公司公告截图，写明了东区两个片区和停水时间。',
+          respondent_statement: '公告没有写明具体到小时的时间段，不满足验收标准。',
+          members: [member('小明'), member('仲裁员乙', { voted: true }), member('仲裁员丙')],
+          allowed_actions: ['vote', 'recuse'],
+        }),
+        '提交裁决',
+      ],
+      [
+        'closed',
+        arbitration({
+          status: 'closed',
+          due_at: null,
+          outcome: 'taker',
+          closed_by: 'vote',
+          compensation: 40,
+          applicant_statement: '我提交了供水公司公告截图，写明了东区两个片区和停水时间。',
+          respondent_statement: '公告没有写明具体到小时的时间段，不满足验收标准。',
+          members: [
+            member('仲裁员甲', {
+              voted: true,
+              vote: 'taker',
+              reason: '公告写明了范围和时间（8:00–20:00），满足验收标准。',
+            }),
+            member('仲裁员乙', { voted: true, vote: 'taker', reason: '验收标准没有要求具体到小时以下。' }),
+            member('仲裁员丙', {
+              voted: true,
+              vote: 'poster',
+              reason: '公告的时间段只写了白天，没有写夜间是否供水。',
+            }),
+          ],
+        }),
+        '裁决结果',
+      ],
+    ] as const
+  ).map(
+    ([state, view, ready]): ScreenCase => ({
+      file: `web-arbitration-${state}`,
+      app: 'web',
+      path: `/arbitrations/${ARB_ID}`,
+      signedIn: true,
+      routes: {
+        [`GET /api/v1/arbitrations/${ARB_ID}`]: { body: view },
+        [BOUNTY]: { body: viewOf('arbitrating', 'other', []) },
+      },
+      ready,
+    }),
+  ),
   { file: 'web-login-prompt', app: 'web', path: '/wallet', routes: {}, ready: '完整功能请登录' },
   { file: 'web-not-found', app: 'web', path: '/no-such-page', routes: {}, ready: '页面不存在' },
 ];
