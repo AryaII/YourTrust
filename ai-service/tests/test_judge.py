@@ -143,10 +143,10 @@ def judge_input(url_hash: str | None = URL_HASH, ids: tuple[str, ...] = (C1, C2,
 def test_fr_pl_6_prompt_snapshot() -> None:
     """A prompt change must be deliberate: new hashes here, a new PROMPT_VERSION and a journal line."""
     assert hashlib.sha256(INSTRUCTIONS.encode()).hexdigest() == (
-        "83fe3e511442c5a95885626163032690495243597371dd178d6829e066a1a014"
+        "48a7ca42bfcd1260e3d183a3715e59d7f3a7f0a23337258b693f8608fe2befa5"
     )
     assert hashlib.sha256(REPAIR_INSTRUCTIONS.encode()).hexdigest() == (
-        "2391bb6a521f11229a5ba80b44be322d1432dba50cd1ab2bc7b9ac3060ae9d02"
+        "55cf6caa1720edff93801539328cdff75fa1c662c49d0b199188405ab5da473e"
     )
     assert PROMPT_VERSION == "judge-v3"
 
@@ -165,6 +165,18 @@ def test_fr_pl_6_prompt_counts_a_refuting_page_as_the_same_claim() -> None:
     assert "也不算同一说法" not in INSTRUCTIONS  # judge-v2: 主张相反……也不算同一说法
     assert "网页并没有讨论候选的那个主张" in INSTRUCTIONS
     assert REPAIR_INSTRUCTIONS.startswith(INSTRUCTIONS)
+
+
+def test_fr_pl_6_prompt_examples_are_not_eval_samples() -> None:
+    """Review of CI-D-011 (4): an example in the prompt that is also an eval sample puts the answer into the prompt and
+    inflates the numbers. No 8-character run of a sample's page or candidate title appears in the instructions (runs
+    of ASCII only are skipped: an injection sample quotes the JSON keys the prompt must name)."""
+    from yt_ai.evals.judge_eval import load_judge_file
+
+    samples = load_judge_file(ROOT.joinpath("ai-service", "evals", "judge.sample.jsonl"))
+    titles = [s.page.title for s in samples] + [c.title for s in samples for c in s.candidates]
+    runs = {t[i : i + 8] for t in titles for i in range(len(t) - 7)}
+    assert sorted(r for r in runs if r in INSTRUCTIONS and not r.isascii()) == []
 
 
 def test_fr_pl_6_contract_description_matches_the_code() -> None:
@@ -282,6 +294,8 @@ def test_fr_pl_6_match_beyond_the_candidates_is_repaired(rig: Any) -> None:
         {"verdict": "same", "match": 1, "reason": "第一行\n第二行"},
         {"verdict": "same", "match": 1, "reason": "第一行\r第二行"},
         {"verdict": "same", "match": 1, "reason": "第一行\u2028第二行"},
+        {"verdict": "same", "match": 1, "reason": "网页指出该说法是谣言。"},
+        {"verdict": "same", "match": 1, "reason": "The page shows the claim is FALSE."},
         {"verdict": "same", "match": 0, "reason": "是同一说法"},
         {"verdict": "different", "match": 2, "reason": "不是同一说法"},
         {"verdict": "unsure", "match": 1, "reason": "无法确定"},
@@ -306,6 +320,8 @@ def test_fr_pl_6_match_beyond_the_candidates_is_repaired(rig: Any) -> None:
         "newline-in-reason",
         "cr-in-reason",
         "line-separator-in-reason",
+        "truth-verdict-in-reason",
+        "english-truth-verdict-in-reason",
         "same-without-a-number",
         "different-with-a-number",
         "unsure-with-a-number",
@@ -480,6 +496,37 @@ def test_fr_pl_6_reason_may_name_a_short_title_and_keeps_numbers() -> None:
     assert not copies_input(reason, texts)
     assert output_check(3, texts).problems({"verdict": "same", "match": 2, "reason": reason}) == []
     assert copies_input("x" + LURE, [LURE])
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "网页在辟谣这个说法。",
+        "网页说这件事属实。",
+        "专家称没有依据，是同一说法。",
+        "网页认为这是假消息。",
+        "It is a hoax.",
+    ],
+)
+def test_fr_pl_6_reason_states_no_truth_verdict(reason: str) -> None:
+    """A debunk page is "same" now (CI-D-011 (4)), so the likeliest reason repeats the page's conclusion. The reason is
+    shown to the user and must not carry a verdict on truth, not even the page's own (AGENTS.md §8): it fails the
+    check and gets the repair call, like any invalid output."""
+    from yt_ai.judge import output_check
+
+    assert "reason_states_no_truth_verdict" in output_check(3).problems(
+        {"verdict": "same", "match": 1, "reason": reason}
+    )
+    neutral = "网页讨论的正是候选的主张：隔夜开水是否致癌。"
+    assert output_check(3).problems({"verdict": "same", "match": 1, "reason": neutral}) == []
+    assert "不要转述网页、证据或任何人对这个主张真假的结论" in INSTRUCTIONS
+
+
+def test_fr_pl_6_truth_verdict_reason_is_repaired(rig: Any) -> None:
+    c, p = rig([Reply({"verdict": "same", "match": 2, "reason": "网页说这是谣言。"}), Reply(OK)])
+    status, out = post(c)
+    assert (status, out["result"], out["reason"], out["verdict"]) == (200, "ok", OK_REASON, "same")
+    assert len(p.calls) == 2 and p.calls[1].instructions == REPAIR_INSTRUCTIONS
 
 
 class Raising(FakeProvider):

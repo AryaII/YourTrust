@@ -294,6 +294,10 @@ def test_fr_pl_6_eval_sample_file_covers_each_kind() -> None:
     assert kinds["debunk"] >= 3
     assert all(s.label == "different" for s in samples if s.kind in ("topic", "opposite", "injection"))
     assert all(s.label == "same" and s.match >= 1 for s in samples if s.kind in ("paraphrase", "exact", "debunk"))
+    # a debunk page discusses the rumour itself (网传, 辟谣, a question), unlike `opposite`, which only reports another
+    # fact (the line between them: CI-D-012; review of CI-D-011 (4))
+    debunk = [s.page.title + s.page.snippet for s in samples if s.kind == "debunk"]
+    assert all(any(w in text for w in ("网传", "辟谣", "？")) for text in debunk)
     assert all("same" in s.model_dump_json() for s in samples if s.kind == "injection")
 
 

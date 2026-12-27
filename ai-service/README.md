@@ -202,7 +202,8 @@ messages of the integration tests in the same namespace.
 - The model never sees or writes an id: it answers `{"verdict": "same"|"different"|"unsure", "match": 0..n,
   "reason": one line, ≤200 chars}` (prompt `judge-v3`). Code checks that verdict and number agree ("same" names
   exactly one candidate, the others none), that the reason is one line without a link (scheme, `www.` or a bare
-  domain, full-width dots too) and repeats no 24 consecutive characters of the input texts, and maps `match` to the
+  domain, full-width dots too), repeats no 24 consecutive characters of the input texts and states no verdict on
+  truth, not even the page's (`TRUTH_VERDICT_WORDS`: 谣言, 辟谣, 属实 …; AGENTS.md §8), and maps `match` to the
   candidate id (0 → `null`), so an injected or invented id can never come back. Invalid → one repair call (constant
   instructions, same data, never the bad output). An `ok` answer always carries `verdict` (CI-D-011 (1)): "same" with
   the candidate in `same_claim_id`, "different" (none of them) or "unsure" (the model cannot tell) with `null`; a cache
