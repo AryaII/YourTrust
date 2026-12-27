@@ -47,7 +47,7 @@ Generated from `db/migrations/0001_init.up.sql` + `0002_seed_config.up.sql` afte
 | `processed_events` | P0 | A 账本与悬赏 | 3 | 消费者幂等表 |
 | `reports` | P1 | B 内容与社区 | 10 | 举报明细（对被举报方匿名），同对象合并到同一工单 |
 | `reputation_events` | P1 | B 内容与社区 | 9 | 信誉流水，只追加；重算写新事件 |
-| `review_panels` | P1 | B 内容与社区 | 11 | 评审团（3 人），同一说法同时只有一个进行中；2:1（属实对不实）时记录落单评审员及其投票作为异议资格 |
+| `review_panels` | P1 | B 内容与社区 | 13 | 评审团（3 人），同一说法同时只有一个进行中；2:1（属实对不实）时记录落单评审员及其投票作为异议资格 |
 | `review_votes` | P1 | B 内容与社区 | 9 | 评审员投票和署名理由 |
 | `service_ratings` | P1 | A 账本与悬赏 | 8 | 悬赏验收后互评的服务评分，不影响信誉 |
 | `shop_items` | P2 | A 账本与悬赏 | 7 | 积分商城虚拟商品（不限量） |
@@ -67,7 +67,7 @@ Priority is the first milestone in which the table is written by application cod
 
 ## Seed data (0002)
 
-- `config_params` / `config_versions`: 92 parameters (hot-score weights, bounty limits, arbitration ratios and deadlines, reputation deltas, ticket SLAs, lookup threshold, AI model names, rate limits). Descriptions starting with `[PROPOSED]` are values the spec does not define; see `docs/contract-issues.md`.
+- `config_params` / `config_versions`: 93 parameters (hot-score weights, bounty limits, arbitration ratios and deadlines, reputation deltas, ticket SLAs, lookup threshold, AI model names, rate limits). Descriptions starting with `[PROPOSED]` are values the spec does not define; see `docs/contract-issues.md`.
 - `ledger_accounts`: platform income, platform payable, external top-up source.
 - `shop_items`: three virtual items (P2).
 
