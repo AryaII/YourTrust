@@ -8,6 +8,8 @@ package reviewdb
 import (
 	"context"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const castVote = `-- name: CastVote :execrows
@@ -298,6 +300,32 @@ func (q *Queries) LastPanel(ctx context.Context, claimID string) (LastPanelRow, 
 	return i, err
 }
 
+const latestClosedPanel = `-- name: LatestClosedPanel :many
+SELECT id FROM review_panels WHERE claim_id = $1 AND status = 'closed' ORDER BY round DESC LIMIT 1
+`
+
+// The claim's newest closed panel (highest round): while a claim is provisional or final it is the panel whose C2
+// made the verdict (C8 and C9 open no panel). Empty when the claim has none.
+func (q *Queries) LatestClosedPanel(ctx context.Context, claimID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, latestClosedPanel, claimID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listClosedTasks = `-- name: ListClosedTasks :many
 SELECT v.id, v.panel_id, p.claim_id, p.status AS panel_status, p.due_at, v.decision,
        p.dissent_reviewer_id, p.dissent_until
@@ -446,6 +474,36 @@ func (q *Queries) LockOpenPanel(ctx context.Context, id string) (LockOpenPanelRo
 	return i, err
 }
 
+const lockPanelForArbitration = `-- name: LockPanelForArbitration :one
+SELECT id, claim_id, status, dissent_reviewer_id, dissent_decision, dissent_until
+FROM review_panels WHERE id = $1 FOR UPDATE
+`
+
+type LockPanelForArbitrationRow struct {
+	ID                string
+	ClaimID           string
+	Status            string
+	DissentReviewerID *string
+	DissentDecision   *string
+	DissentUntil      *time.Time
+}
+
+// The facts R2 checks (FR-RV-8, a1's arbitration.Reviews): the panel row FOR UPDATE first, then the claim, the lock
+// order of voteReview and the deadline scan (CI-A-022 (2)).
+func (q *Queries) LockPanelForArbitration(ctx context.Context, id string) (LockPanelForArbitrationRow, error) {
+	row := q.db.QueryRow(ctx, lockPanelForArbitration, id)
+	var i LockPanelForArbitrationRow
+	err := row.Scan(
+		&i.ID,
+		&i.ClaimID,
+		&i.Status,
+		&i.DissentReviewerID,
+		&i.DissentDecision,
+		&i.DissentUntil,
+	)
+	return i, err
+}
+
 const lockVotePanel = `-- name: LockVotePanel :one
 SELECT v.id, v.panel_id, v.reviewer_id, v.status, p.claim_id, p.status AS panel_status, p.version AS panel_version
 FROM review_votes v JOIN review_panels p ON p.id = v.panel_id
@@ -478,6 +536,26 @@ func (q *Queries) LockVotePanel(ctx context.Context, id string) (LockVotePanelRo
 		&i.PanelVersion,
 	)
 	return i, err
+}
+
+const markSettlementProcessed = `-- name: MarkSettlementProcessed :execrows
+INSERT INTO processed_events (consumer_group, event_id, processed_at) VALUES ($1, $2, $3)
+ON CONFLICT DO NOTHING
+`
+
+type MarkSettlementProcessedParams struct {
+	ConsumerGroup string
+	EventID       uuid.UUID
+	Now           time.Time
+}
+
+// The reputation-settler's processed_events row, on the transaction of the settlement; 0 rows = handled before.
+func (q *Queries) MarkSettlementProcessed(ctx context.Context, arg MarkSettlementProcessedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markSettlementProcessed, arg.ConsumerGroup, arg.EventID, arg.Now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const panelVotes = `-- name: PanelVotes :many

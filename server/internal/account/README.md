@@ -84,7 +84,8 @@ Then duplicates are removed (the first keeps its
   identified by `(user, domain, reason, ref_type, ref_id, verdict_seq)` (`uq_reputation_events_dedupe`): applying it
   again writes nothing and returns `Applied=false` with the current score, so a redelivered event or a resumed
   recompute counts once; a new `verdict_seq` (§3 C6) is a new event, and old events are never edited (the table is
-  append-only by trigger). An unknown reason, domain or id is an error and nothing is written; only the twelve §8 reasons pass, even when a
+  append-only by trigger). The six verdict rules must carry `verdict_seq` (≥ 0; the first round of a claim is 0) and the
+  other rules must not, because the index reads a NULL `verdict_seq` as 0 (FR-RV-4, CI-B-020 (3)). An unknown reason, domain or id is an error and nothing is written; only the twelve §8 reasons pass, even when a
   caller builds its own `Steps`, and no step may exceed ±`MaxReputationStep` (1000). No endpoint writes
   reputation: nothing buys, transfers or exchanges it (`TestFR_RV_6_*` walks the API and the sources).
 - **`bounty_accepted`** (`bounty_reputation.go`): `BountyAcceptedHandler` gives the taker +5 when

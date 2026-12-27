@@ -602,8 +602,24 @@
         "go": "TestFR_RV_2",
         "ts": "describe('FR-RV-2'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "65b2142",
+        "tests": [
+          "TestFR_RV_2_OpenPanelIsNeverListed_Integration",
+          "TestFR_RV_2_TwoRoundsNewestFirst_Integration",
+          "TestFR_RV_2_ClosedRoundListedWhileNextIsOpen_Integration",
+          "TestFR_RV_2_ReplacedReviewerNotListed_Integration",
+          "TestFR_RV_2_FoldedUnknownAndBadRequests_Integration",
+          "TestFR_RV_2_PoolOfTwo_TwelveConcurrentReads_Integration",
+          "TestFR_RV_2_ReasonSignedAndStored_Integration",
+          "TestFR_RV_2_BuildClaimReviews",
+          "TestFR_RV_2_ParseVote",
+          "describe('FR-RV-2 the claim page shows the closed review panels with signed reasons') (web, a4, #177)"
+        ],
+        "output": "test-fr FR-RV-2: go TestFR_RV_2 passed=9 failed=0 skipped=0 ok; ts: web vitest not installed in the agent sandbox, the page test of #177 is green in CI on main",
+        "journal": "docs/journal/entries/20261226-2330-b-content-public-review-reasons.md"
+      }
     },
     {
       "id": "FR-RV-3",
@@ -651,8 +667,31 @@
         "python": "test_fr_rv_4",
         "ts": "describe('FR-RV-4'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "78f1d8f",
+        "tests": [
+          "TestFR_RV_4_ObservationEnds_FinalAndSettlementRequested_Integration",
+          "TestFR_RV_4_PausedClaimIsSkipped_Integration",
+          "TestFR_RV_4_NewEvidenceDuringObservation_Integration",
+          "TestFR_RV_4_PoolOfTwo_TwelveConcurrentFinalize_Integration",
+          "TestFR_RV_4_Scan_Integration",
+          "TestFR_RV_4_Settle_Rules_Integration",
+          "TestFR_RV_4_Settle_ReplayAndSameKey_Integration",
+          "TestFR_RV_4_Settle_PoolOfTwoTwelveConcurrent_Integration",
+          "TestFR_RV_4_Settle_RefusesWhatCannotBeSettled_Integration",
+          "TestFR_RV_4_ArbitrationPausesAndRestartsObservation_Integration",
+          "TestFR_RV_4_FlipVerdict_SettlesTheDissentersVote_Integration",
+          "TestFR_RV_4_DissentFacts_Integration",
+          "TestFR_RV_4_PoolOfTwo_PauseRacesFinalize_Integration",
+          "TestFR_RV_4_SettleChanges",
+          "TestFR_RV_4_SettlerRefusesMalformedEvents",
+          "TestFR_RV_4_SettlementProductionWiring_Integration",
+          "TestFR_RV_4_ObservationScanAndSettlerRegistered"
+        ],
+        "output": "test-fr FR-RV-4: go TestFR_RV_4 passed=17 failed=0 skipped=0 ok (python and ts: no test in those layers; FR-RV-4 has no AI or page part yet)",
+        "journal": "docs/journal/entries/20261227-1400-b-content-observation-settlement.md"
+      }
     },
     {
       "id": "FR-RV-5",

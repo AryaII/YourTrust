@@ -25,6 +25,10 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   `Verdicts.Transition` applies one §3 transition (state and `version` in `WHERE`, `version + 1`) with its
   `claim.status_changed` outbox row on the caller's transaction, 0 rows → `ErrVerdictConflict`.
   `ReviewEntryCandidates` and `ActiveEvidenceCounts` serve the review entry scan and `ReviewTask.evidence_count`.
+  FR-RV-4: `Verdicts.TryLock` (the same with `SKIP LOCKED`, for the observation scan), `ActiveEvidenceAfter` (C4's "no
+  new evidence"), `SetDue` (C7, C8: only `due_at`, `version + 1`, no event), `Settle` (the claim `FOR SHARE` with the
+  active evidence created up to `due_at`, for the reputation settlement) and `ObservationDue` (provisional claims past
+  `due_at`, keyset cursor; `due_at` NULL is never listed). `ReviewClaim.DueAt` carries `claims.due_at`.
   `createEvidence` calls `Deps.Reviews.AfterEvidence` (module review, wired in `cmd/api`) **after** its commit, also on
   a replay; never inside the evidence transaction, which holds the claim's `FOR SHARE` lock (40P01). It never fails the
   answer. See `internal/review/README.md`.

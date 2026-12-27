@@ -126,3 +126,19 @@ WHERE id = @id AND status = 'assigned';
 -- After a replacement: a new deadline of review.vote_hours for the panel; state and version in WHERE.
 UPDATE review_panels SET due_at = @due_at, version = version + 1, updated_at = @now
 WHERE id = @id AND status = 'open' AND version = @version;
+
+-- name: LatestClosedPanel :many
+-- The claim's newest closed panel (highest round): while a claim is provisional or final it is the panel whose C2
+-- made the verdict (C8 and C9 open no panel). Empty when the claim has none.
+SELECT id FROM review_panels WHERE claim_id = @claim_id AND status = 'closed' ORDER BY round DESC LIMIT 1;
+
+-- name: MarkSettlementProcessed :execrows
+-- The reputation-settler's processed_events row, on the transaction of the settlement; 0 rows = handled before.
+INSERT INTO processed_events (consumer_group, event_id, processed_at) VALUES (@consumer_group, @event_id, @now)
+ON CONFLICT DO NOTHING;
+
+-- name: LockPanelForArbitration :one
+-- The facts R2 checks (FR-RV-8, a1's arbitration.Reviews): the panel row FOR UPDATE first, then the claim, the lock
+-- order of voteReview and the deadline scan (CI-A-022 (2)).
+SELECT id, claim_id, status, dissent_reviewer_id, dissent_decision, dissent_until
+FROM review_panels WHERE id = @id FOR UPDATE;

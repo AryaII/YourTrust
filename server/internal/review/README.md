@@ -1,8 +1,9 @@
-# internal/review — review panels and reviewer votes (agent B, FR-RV-1, FR-RV-2, FR-RV-3)
+# internal/review — review panels, reviewer votes, final verdicts and their reputation (agent B, FR-RV-1 to FR-RV-4)
 
 Tables: `review_panels`, `review_votes` (this module); it changes `claims.verdict_state` only through `claim.Verdicts`
 (`claim/api.go`) and reads reviewer eligibility through `account.EligibleReviewers` (`account/api.go`).
-Contract: `docs/state-machines.md` §3 (C1, C2, C3) and §2.1 (R1); open questions in `docs/contract-issues.md` CI-B-017.
+Contract: `docs/state-machines.md` §3 (C1–C4, C7–C9), §2.1 (R1, R2's facts) and §8 (settlement); open questions in
+`docs/contract-issues.md` CI-B-017, CI-B-020.
 
 ## Endpoints
 
@@ -69,14 +70,46 @@ Contract: `docs/state-machines.md` §3 (C1, C2, C3) and §2.1 (R1); open questio
 - **Hidden votes.** No answer of this module contains another reviewer's decision or reason; `review.vote_cast` carries
   only who voted. The votes of an open panel are never returned to anyone; once the panel closes, `listClaimReviews`
   makes every vote and signed reason public (CI-B-017 (2)).
+- **C4 (final, FR-RV-4).** `Service.Finalize(claimID)` in one transaction: lock the claim `FOR NO KEY UPDATE SKIP
+  LOCKED` (`claim.Verdicts.TryLock`, §0 rule 3), check under the lock that it is provisional, `due_at` is set (NULL =
+  paused by a review arbitration, C7) and passed, and no active evidence was created during the current observation
+  (`due_at − review.provisional_observation_hours < created_at ≤ due_at`; that item waits for C5, FR-RV-5; an item
+  after `due_at` neither stops C4 nor is settled; evidence from before a pause is not seen after C8 or C9, CI-B-020
+  (6)); then `final` (verdict
+  and `due_at` kept: `due_at` is the cut-off of the settled evidence), `claim.status_changed` and
+  `reputation.settlement_requested {claim_id, verdict_seq, kind: settle}` in the same transaction; the claim page is
+  dropped after the commit. The worker job `review-observation-scan` (`cmd/worker/review_observation_job.go`, every
+  minute, 100 claims, oldest `due_at` first, keyset cursor) runs `ScanObservation`. Two scanners, or a scan racing a
+  pause: SKIP LOCKED and the re-check under the lock let one win.
+- **Settlement (§8).** The consumer group `reputation-settler` (`Settler`, registered in the same worker file) runs
+  `Service.Settle`: one transaction holds the `processed_events` row and the reputation changes
+  (`account.ApplyReputation`), with the claim read `FOR SHARE` (`claim.Verdicts.Settle`). Rules (`SettleChanges`,
+  CI-B-020): +3 `evidence_supported_verdict` once per author whose active item (created ≤ `due_at`) has the stance of
+  the verdict (`ref claim`); per cast vote of the deciding panel (the newest closed one) +2 `review_agreed` or −1
+  `review_disagreed` (`insufficient` differs; recused: nothing). Every change carries `verdict_seq`, so a redelivered
+  event is a duplicate and a second event with the same key writes no row (`uq_reputation_events_dedupe`). A round
+  older than the claim's is skipped (FR-RV-5's C6 must settle round n in its own transaction before it bumps
+  `verdict_seq`, CI-B-020 (7)); an unknown claim, a future round, a non-final round and `kind: recompute` (until
+  FR-RV-5; replay with `make dlq-replay`) are dead letters. Logs carry ids and counts.
+- **The claim side of review arbitration (C7, C8, C9; for a1's `arbitration.Reviews`, CI-A-022 (2)).**
+  `ArbitrationSide` (`api.go`, `arbitration.go`), all on the caller's transaction, lock order panel → claim:
+  `DissentFacts(panelID)` (R2's facts; `ErrPanelNotFound` for an unknown or open panel), `PauseObservation(claimID)`
+  (C7: `due_at` NULL), `ResumeObservation(claimID, now)` (C8: `due_at` = now + observation, the parameter read on the
+  caller's transaction), `FlipVerdict(panelID, now)` (C9: verdict := the panel's `dissent_decision`, new `due_at`,
+  `claim.status_changed`; the panel must be the newest closed one), `Forget(claimID)` after the caller's commit. C7
+  and C8 write no event. A claim in the wrong state → `claim.ErrVerdictConflict` (409), nothing written. cmd/ adapts
+  it to `arbitration.Reviews` when a1 declares the interface (FR-RV-8).
 - **Caches.** After a commit that changed `verdict_state`, the claim page cache is dropped (`claim.PageCache.Forget`);
   ES follows `claim.status_changed` and the `version` bump. Hot list and search read `verdict_state` from PostgreSQL.
 - Parameters are read before any transaction (AGENTS.md §8); `review.panel_size` must be 3 (event contract).
 
-## Not built (CI-B-017)
+## Not built (CI-B-017, FR-RV-5)
 
 A recusal operation by the reviewer (FR-RV-2 stays `passes: false` until a4's page shows the reasons), a notification to
-a replacement reviewer (notifications are not built), `arbitration_id` and the full R2 check (a1's interface).
+a replacement reviewer (notifications are not built), `arbitration_id` and the full R2 check (a1's interface), C5, C6
+and the overturn recompute (`kind: recompute`, FR-RV-5; until then a claim with evidence during its observation stays
+provisional). FR-RV-5 must: settle round n in C6's transaction before `verdict_seq + 1` (CI-B-020 (7)), and let C5
+reopen only while `now < due_at`.
 
 ## Tests
 
@@ -103,3 +136,14 @@ candidate → nothing written, a second candidate → both replaced (all or noth
 excluded from the next panel (deterministic threshold); a vote racing the scan on 2 connections → exactly one wins
 (6 rounds); 12 concurrent scanners on 2 connections → replaced once; the scan (one with `due_at` NULL) before and
 after the deadline; the worker registers `review-deadline-scan` (`cmd/worker`).
+FR-RV-4 (`observation_integration_test.go`, `settlement_test.go`, fake clock, fixtures with the tests' own users):
+1 ms before the end of the observation nothing, 1 ms after final with the verdict and `due_at` kept, both events, once;
+a paused claim never listed nor finalized; evidence during the observation stops C4, older or folded evidence does
+not; 12 concurrent C4 on 2 connections → one final, one request; two concurrent scans (clock 400 days back) finalize
+the due claims and skip the paused and not-due ones; the rules (per author once, other stance, folded, after the
+cut-off, agreed, differed at floor 0, recused); replay → duplicate, same key → no row; 12 concurrent settlements on 2
+connections → each change once; unknown claim, future round, not final → dead letter, older round → superseded; C7,
+C8 (before and after the restarted deadline) and conflicts on a final claim; C9 rewards the dissenter at C4; R2's
+facts and `ErrPanelNotFound`; 6 pauses racing 6 C4 on 2 connections → one or the other (4 rounds); malformed
+requests are permanent. `cmd/worker`: both jobs registered and the group on `claim.events`; the outbox envelope
+written by C4 settled by the production handler, redelivery changes nothing.
