@@ -24,10 +24,20 @@ export const DISSENT_CONFIRM =
  *   `REQUEST_IN_PROGRESS`), so pressing again cannot open a second case (docs/conventions.md §6).
  * - 201: the page goes to the new case (`/arbitrations/:id`), where the applicant writes the statement.
  * - 4xx (E63 `DISSENT_WINDOW_CLOSED`, `ARBITRATION_ALREADY_REQUESTED`, `FORBIDDEN`, ...): the server's message,
- *   and the review list and the claim are read again, so the button goes away (or the case link appears).
+ *   and the review list and the claim are read again, so the button goes away (or the case link appears); the
+ *   message stays after the button has gone (`offered` false), so the parent keeps this component mounted.
  * - An answer that arrives after a sign-out or an account switch is dropped.
  */
-export function DissentRequest({ claimId, dissentUntil }: { claimId: string; dissentUntil?: string | null }) {
+export function DissentRequest({
+  claimId,
+  offered,
+  dissentUntil,
+}: {
+  claimId: string;
+  /** The server's word that the request would succeed now; false hides the button but keeps a refusal shown. */
+  offered: boolean;
+  dissentUntil?: string | null;
+}) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const keys = useIntentKey();
@@ -80,24 +90,29 @@ export function DissentRequest({ claimId, dissentUntil }: { claimId: string; dis
   };
 
   const shown = error && error.owner === owner ? error : null;
+  if (!offered && !shown) return null;
   return (
     <Space direction="vertical" size={6} style={{ width: '100%' }} data-testid="dissent-request">
-      <Typography.Text type="secondary">
-        {dissentUntil
-          ? `这次评审是 2:1，你是唯一持不同结论的评审员，可以在 ${formatTime(dissentUntil)} 前申请异议仲裁。`
-          : '这次评审是 2:1，你是唯一持不同结论的评审员，可以申请异议仲裁。'}
-      </Typography.Text>
-      <Popconfirm
-        title={<div style={{ maxWidth: 320 }}>{DISSENT_CONFIRM}</div>}
-        okText="确定申请"
-        cancelText="再想想"
-        disabled={busy}
-        onConfirm={() => void request()}
-      >
-        <Button loading={busy} style={{ alignSelf: 'flex-start' }}>
-          申请异议仲裁
-        </Button>
-      </Popconfirm>
+      {offered && (
+        <>
+          <Typography.Text type="secondary">
+            {dissentUntil
+              ? `这次评审是 2:1，你是唯一持不同结论的评审员，可以在 ${formatTime(dissentUntil)} 前申请异议仲裁。`
+              : '这次评审是 2:1，你是唯一持不同结论的评审员，可以申请异议仲裁。'}
+          </Typography.Text>
+          <Popconfirm
+            title={<div style={{ maxWidth: 320 }}>{DISSENT_CONFIRM}</div>}
+            okText="确定申请"
+            cancelText="再想想"
+            disabled={busy}
+            onConfirm={() => void request()}
+          >
+            <Button loading={busy} style={{ alignSelf: 'flex-start' }}>
+              申请异议仲裁
+            </Button>
+          </Popconfirm>
+        </>
+      )}
       {shown && <Alert type="error" showIcon role="alert" message={shown.text} data-testid="dissent-error" />}
     </Space>
   );

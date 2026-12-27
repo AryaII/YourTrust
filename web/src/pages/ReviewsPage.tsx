@@ -95,7 +95,11 @@ function ClosedRow({ t }: { t: ReviewTask }) {
           查看异议仲裁
         </Link>
       ) : (
-        t.can_request_arbitration && <DissentRequest claimId={t.claim.id} dissentUntil={t.dissent_until} />
+        <DissentRequest
+          claimId={t.claim.id}
+          offered={t.can_request_arbitration}
+          dissentUntil={t.dissent_until}
+        />
       )}
     </article>
   );

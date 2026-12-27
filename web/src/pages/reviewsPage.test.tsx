@@ -559,7 +559,7 @@ describe('FR-RV-8 the lone reviewer of a 2:1 panel requests a dissent arbitratio
     expect(within(row).queryByRole('button', { name: '申请异议仲裁' })).toBeNull();
   });
 
-  it('E63: the server message is shown, the list is read again and the button goes away', async () => {
+  it('E63: the list is read again, the button goes away and the server message stays', async () => {
     const m = signedIn([open([dissent()]), open([dissent({ can_request_arbitration: false })])], {
       [REQUEST]: E63,
     });
@@ -567,6 +567,8 @@ describe('FR-RV-8 the lone reviewer of a 2:1 panel requests a dissent arbitratio
     await press();
     await waitFor(() => expect(m.to('GET', '/api/v1/reviews/assigned').length).toBeGreaterThan(1));
     await waitFor(() => expect(screen.queryByRole('button', { name: '申请异议仲裁' })).toBeNull());
+    expect(screen.getByTestId('dissent-error')).toHaveTextContent('已过申请期或无申请资格');
+    expect(screen.queryByText(/唯一持不同结论/)).toBeNull();
     expect(screen.getByTestId('location')).toHaveTextContent('/reviews?tab=closed');
   });
 

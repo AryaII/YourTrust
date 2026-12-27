@@ -493,6 +493,31 @@ const web: ScreenCase[] = [
     ready: '全部理由已公开',
   },
   {
+    // FR-RV-8: the claim page of the lone reviewer of a 2:1 panel, 申请异议仲裁 above 评审记录.
+    file: 'web-claim-dissent',
+    app: 'web',
+    path: `/claims/${CLAIM_ID}`,
+    signedIn: true,
+    routes: {
+      ...claimRoutes(
+        detail({
+          claim: claim(1, {
+            id: CLAIM_ID,
+            title: '喝咖啡会导致骨质疏松',
+            evidence_count: 2,
+            comment_count: 1,
+            verdict_state: 'provisional',
+            verdict: 'refuted',
+          }),
+          allowed_actions: ['vote', 'comment', 'add_evidence', 'request_review_arbitration'],
+        }),
+      ),
+      [`GET /api/v1/claims/${CLAIM_ID}/reviews`]: { body: { items: REVIEW_PANELS } },
+    },
+    ready: '申请异议仲裁',
+    afterReady: '第 2 轮评审 · 结果：不实',
+  },
+  {
     // FR-RV-8: 最近结束 with a 2:1 panel I can still dispute, and one whose dissent case is open.
     file: 'web-reviews-dissent',
     app: 'web',

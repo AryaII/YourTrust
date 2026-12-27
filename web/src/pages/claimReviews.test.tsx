@@ -1,8 +1,9 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { components } from '../api/schema';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
-import { CLAIM_ID, comment, detail, evidence, page } from '../test/claims';
+import { ARB_ID, arbitration } from '../test/arbitrations';
+import { CLAIM_ID, claim, comment, detail, evidence, page } from '../test/claims';
 import { apiError, json, mockFetch, tokenPair, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
 
@@ -169,5 +170,82 @@ describe('FR-RV-2 the claim page shows the closed review panels with signed reas
     expect(vote.compareDocumentPosition(record) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // Not inside the evidence or comment tabs.
     expect(screen.getByTestId('evidence-section').contains(record)).toBe(false);
+  });
+});
+
+describe('FR-RV-8 the claim page offers 申请异议仲裁 when allowed_actions has request_review_arbitration', () => {
+  const REQUEST_PATH = `/api/v1/claims/${CLAIM_ID}/review-arbitration`;
+  const DISSENTER = detail({
+    claim: claim(1, {
+      id: CLAIM_ID,
+      title: '喝咖啡会导致骨质疏松',
+      verdict_state: 'provisional',
+      verdict: 'refuted',
+    }),
+    allowed_actions: ['vote', 'comment', 'request_review_arbitration'],
+  });
+  const reviewCase = arbitration({
+    kind: 'review',
+    bounty_id: null,
+    claim_id: CLAIM_ID,
+    my_role: 'dissenter',
+    compensation_hold: 0,
+    dissent_decision: 'supported',
+    allowed_actions: ['statement'],
+  });
+
+  function signedIn(details: Handler | Handler[], extra: Record<string, Handler | Handler[]> = {}) {
+    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+    return mockFetch({
+      'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
+      ...claimPage(() => json(200, { items: [ROUND_2] }), { [DETAIL]: details, ...extra }),
+    });
+  }
+
+  async function press() {
+    fireEvent.click(await screen.findByRole('button', { name: '申请异议仲裁' }));
+    fireEvent.click(await screen.findByRole('button', { name: '确定申请' }));
+  }
+
+  it('the lone reviewer sees the button above 评审记录; confirming opens the new case', async () => {
+    const m = signedIn(() => json(200, DISSENTER), {
+      [`POST ${REQUEST_PATH}`]: () => json(201, reviewCase),
+      [`GET /api/v1/arbitrations/${ARB_ID}`]: () => json(200, reviewCase),
+    });
+    renderApp(PATH);
+    const box = await screen.findByTestId('dissent-request');
+    expect(box).toHaveTextContent('这次评审是 2:1，你是唯一持不同结论的评审员，可以申请异议仲裁。');
+    const record = await screen.findByTestId('review-record');
+    expect(box.compareDocumentPosition(record) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await press();
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/arbitrations/${ARB_ID}`));
+    const calls = m.to('POST', REQUEST_PATH);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.headers.get('Idempotency-Key')).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('no button without request_review_arbitration, and none for a guest', async () => {
+    const m = signedIn(() => json(200, detail({ allowed_actions: ['vote', 'comment'] })));
+    renderApp(PATH);
+    await loaded(m);
+    expect(screen.queryByTestId('dissent-request')).toBeNull();
+    cleanup();
+    localStorage.clear();
+    const g = mockFetch(claimPage(() => json(200, { items: [ROUND_2] })));
+    renderApp(PATH);
+    await loaded(g);
+    expect(screen.queryByTestId('dissent-request')).toBeNull();
+  });
+
+  it('E63: the claim is read again, the button goes away and the server message stays', async () => {
+    const m = signedIn([() => json(200, DISSENTER), () => json(200, detail({ allowed_actions: ['vote'] }))], {
+      [`POST ${REQUEST_PATH}`]: () => apiError(409, 'DISSENT_WINDOW_CLOSED', '已过申请期或无申请资格'),
+    });
+    renderApp(PATH);
+    await press();
+    await waitFor(() => expect(m.to('GET', `/api/v1/claims/${CLAIM_ID}`).length).toBeGreaterThan(1));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '申请异议仲裁' })).toBeNull());
+    expect(screen.getByTestId('dissent-error')).toHaveTextContent('已过申请期或无申请资格');
+    expect(screen.getByTestId('location')).toHaveTextContent(PATH);
   });
 });
