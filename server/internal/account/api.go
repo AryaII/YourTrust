@@ -171,6 +171,17 @@ func RoundCredits(ctx context.Context, tx pgx.Tx, reason, refType string, refIDs
 	return out, nil
 }
 
+// HeldEvidenceCredit returns, ascending, the users who hold an evidence_supported_verdict credit on claimID from the
+// rounds before beforeSeq (more of those rows than verdict_overturned_author rows), on the caller's transaction
+// (FR-RV-5, CI-B-021 (7)): a confirming round does not pay them again, and an overturn takes back exactly this credit.
+func HeldEvidenceCredit(ctx context.Context, tx pgx.Tx, claimID string, beforeSeq int32) ([]string, error) {
+	ids, err := accountdb.New(tx).HeldEvidenceCredit(ctx, accountdb.HeldEvidenceCreditParams{ClaimID: claimID, BeforeSeq: beforeSeq})
+	if err != nil {
+		return nil, fmt.Errorf("held evidence credit on claim %s: %w", claimID, err)
+	}
+	return ids, nil
+}
+
 // EligibleReviewers returns, in ascending id order, the users who may sit on a review panel of a claim in domain
 // (FR-RV-1, docs/state-machines.md §3 C1): human accounts whose status is normal (not banned, restricted or muted),
 // with the reviewer switch on (users.is_reviewer, switchReviewer) and a reputation of at least minScore in domain

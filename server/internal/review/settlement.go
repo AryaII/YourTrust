@@ -43,6 +43,10 @@ type SettleInput struct {
 	VerdictSeq int32
 	Evidence   []claim.SettlementItem // active items up to the end of the observation
 	Votes      []PanelVote            // the cast votes of the deciding panel
+	// Held are the authors who still hold evidence_supported_verdict on this claim from an earlier round that
+	// confirmed the same verdict: they are not paid again (CI-B-021 (7); otherwise any new item would let an author
+	// farm +3 per confirming round).
+	Held []string
 }
 
 // stanceOf is the evidence stance that supports a verdict.
@@ -63,8 +67,12 @@ func SettleChanges(in SettleInput) []account.ReputationChange {
 	var out []account.ReputationChange
 	want := stanceOf[in.Verdict]
 	authors := map[string]bool{}
+	held := make(map[string]bool, len(in.Held))
+	for _, h := range in.Held {
+		held[h] = true
+	}
 	for _, e := range in.Evidence {
-		if want != "" && e.Stance == want {
+		if want != "" && e.Stance == want && !held[e.AuthorID] {
 			authors[e.AuthorID] = true
 		}
 	}
@@ -206,20 +214,29 @@ func (s *Service) roundChanges(ctx context.Context, tx pgx.Tx, f claim.Settlemen
 			votes = append(votes, PanelVote{ID: r.ID, ReviewerID: r.ReviewerID, Decision: *r.Decision})
 		}
 	}
-	changes = SettleChanges(SettleInput{
+	in := SettleInput{
 		ClaimID: f.ClaimID, Domain: f.Domain, Verdict: *f.Verdict, VerdictSeq: f.VerdictSeq, Evidence: f.Evidence,
 		Votes: votes,
-	})
+	}
 	if f.VerdictSeq == 0 {
-		return changes, false, nil
+		return SettleChanges(in), false, nil
 	}
 	prev, err := s.previousRound(ctx, tx, f.ClaimID, f.VerdictSeq-1)
 	if err != nil {
 		return nil, false, err
 	}
-	if prev.Verdict == *f.Verdict {
-		return changes, false, nil
+	// The authors who hold evidence_supported_verdict on this claim from the rounds before (credited and never taken
+	// back): a confirming round does not pay them again; an overturn takes back exactly that credit (CI-B-021 (7)).
+	held, err := account.HeldEvidenceCredit(ctx, tx, f.ClaimID, f.VerdictSeq)
+	if err != nil {
+		return nil, false, err
 	}
+	if prev.Verdict == *f.Verdict {
+		in.Held = held
+		return SettleChanges(in), false, nil
+	}
+	prev.Authors = held
+	changes = SettleChanges(in)
 	return append(changes, OverturnChanges(OverturnInput{
 		ClaimID: f.ClaimID, Domain: f.Domain, Verdict: *f.Verdict, VerdictSeq: f.VerdictSeq, Previous: prev,
 		Evidence: f.Evidence,
@@ -229,15 +246,15 @@ func (s *Service) roundChanges(ctx context.Context, tx pgx.Tx, f claim.Settlemen
 // PreviousRound is what the settlement of an earlier round credited: the facts an overturn takes back.
 type PreviousRound struct {
 	Verdict   string      // the round's final verdict
-	Authors   []string    // evidence_supported_verdict: the authors credited (ascending)
+	Authors   []string    // the authors holding evidence_supported_verdict on the claim (account.HeldEvidenceCredit)
 	Agreed    []PanelVote // review_agreed: the deciding panel's votes for that verdict
 	DecidedAt time.Time   // when the deciding panel closed (its newest vote)
 }
 
 // previousRound reads round seq of claimID from what its settlement wrote: the review_agreed rows of that round on the
 // claim's votes name the deciding panel and its verdict (a final round always has at least one: C2 needs two equal
-// votes, and after C9 the dissenter's vote is the verdict), and the evidence_supported_verdict rows name the authors.
-// The settlement of round seq has always run before round seq+1 exists (C6 settles it on its own transaction), and
+// votes, and after C9 the dissenter's vote is the verdict). Authors is filled by the caller (account.HeldEvidenceCredit).
+// DecidedAt is the close of the deciding panel, also after C9 (the flip time is not stored; CI-B-021 (3)). The settlement of round seq has always run before round seq+1 exists (C6 settles it on its own transaction), and
 // reputation_events is append-only, so the answer is the round as it was settled. No row → a permanent errSettlement.
 func (s *Service) previousRound(ctx context.Context, tx pgx.Tx, claimID string, seq int32) (PreviousRound, error) {
 	cast, err := reviewdb.New(tx).ClaimCastVotes(ctx, claimID)
@@ -270,13 +287,6 @@ func (s *Service) previousRound(ctx context.Context, tx pgx.Tx, claimID string, 
 			out.DecidedAt = v.VotedAt
 		}
 	}
-	authors, err := account.RoundCredits(ctx, tx, account.ReasonEvidenceSupportedVerdict, RefTypeClaim, []string{claimID}, seq)
-	if err != nil {
-		return PreviousRound{}, err
-	}
-	for _, a := range authors {
-		out.Authors = append(out.Authors, a.UserID)
-	}
 	return out, nil
 }
 
@@ -292,8 +302,8 @@ type OverturnInput struct {
 
 // OverturnChanges applies the overturn rules of §8 (FR-RV-5), all keyed by the new round, so the old round's events
 // stay as they are and a repeat writes nothing:
-//   - verdict_overturned_author (−3): every author the overturned round credited with evidence_supported_verdict
-//     (ref claim);
+//   - verdict_overturned_author (−3): every author who holds evidence_supported_verdict on the claim (credited in an
+//     earlier round and never taken back; one row per author, ref claim);
 //   - verdict_overturned_reviewer (−2): every reviewer whose vote the overturned round credited with review_agreed
 //     (ref review_vote: that old vote);
 //   - overturn_evidence_author (+3): every author of an active item with the new verdict's stance created after the

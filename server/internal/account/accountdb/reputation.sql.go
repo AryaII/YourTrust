@@ -77,6 +77,44 @@ func (q *Queries) EnsureReputationRow(ctx context.Context, arg EnsureReputationR
 	return err
 }
 
+const heldEvidenceCredit = `-- name: HeldEvidenceCredit :many
+SELECT user_id
+FROM reputation_events
+WHERE ref_type = 'claim' AND ref_id = $1 AND verdict_seq < $2::integer
+GROUP BY user_id
+HAVING count(*) FILTER (WHERE reason = 'evidence_supported_verdict')
+     > count(*) FILTER (WHERE reason = 'verdict_overturned_author')
+ORDER BY user_id
+`
+
+type HeldEvidenceCreditParams struct {
+	ClaimID   string
+	BeforeSeq int32
+}
+
+// The authors who hold an evidence_supported_verdict credit on claim @claim_id from rounds before @before_seq: more
+// such rows than verdict_overturned_author rows (FR-RV-5, CI-B-021 (7)). A confirming round does not pay them again,
+// and an overturn takes back exactly this credit.
+func (q *Queries) HeldEvidenceCredit(ctx context.Context, arg HeldEvidenceCreditParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, heldEvidenceCredit, arg.ClaimID, arg.BeforeSeq)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var user_id string
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertReputationEvent = `-- name: InsertReputationEvent :execrows
 INSERT INTO reputation_events (id, user_id, domain, delta, reason, ref_type, ref_id, verdict_seq, created_at)
 VALUES ($1, $2, $3::text, $4, $5, $6, $7, $8, $9)

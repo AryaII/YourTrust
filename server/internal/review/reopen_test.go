@@ -51,6 +51,14 @@ func TestFR_RV_5_OverturnChanges(t *testing.T) {
 		"deterministic")
 }
 
+// TestFR_RV_5_SettleChanges_HeldCreditNotPaidAgain: in a round that confirms the verdict, an author who still holds
+// evidence_supported_verdict from an earlier round is not paid again (CI-B-021 (7)); a new author is.
+func TestFR_RV_5_SettleChanges_HeldCreditNotPaidAgain(t *testing.T) {
+	ev := []claim.SettlementItem{{ID: "e1", AuthorID: "uA", Stance: "support"}, {ID: "e2", AuthorID: "uB", Stance: "support"}}
+	got := changesOf(t, SettleInput{ClaimID: "c", Domain: "health", Verdict: "supported", VerdictSeq: 1, Evidence: ev, Held: []string{"uA"}})
+	assert.Equal(t, []change{{"uB", account.ReasonEvidenceSupportedVerdict, RefTypeClaim, "c"}}, got)
+}
+
 // TestFR_RV_5_ByUser: the recompute's batches are one per user, users ascending, each batch in the order given (the
 // floor at 0 makes the order inside a user matter).
 func TestFR_RV_5_ByUser(t *testing.T) {

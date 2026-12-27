@@ -47,3 +47,15 @@ FROM reputation_events
 WHERE reason = @reason AND ref_type = @ref_type AND ref_id = ANY(@ref_ids::bpchar[])
   AND verdict_seq = @verdict_seq::integer
 ORDER BY user_id, ref_id;
+
+-- name: HeldEvidenceCredit :many
+-- The authors who hold an evidence_supported_verdict credit on claim @claim_id from rounds before @before_seq: more
+-- such rows than verdict_overturned_author rows (FR-RV-5, CI-B-021 (7)). A confirming round does not pay them again,
+-- and an overturn takes back exactly this credit.
+SELECT user_id
+FROM reputation_events
+WHERE ref_type = 'claim' AND ref_id = @claim_id AND verdict_seq < @before_seq::integer
+GROUP BY user_id
+HAVING count(*) FILTER (WHERE reason = 'evidence_supported_verdict')
+     > count(*) FILTER (WHERE reason = 'verdict_overturned_author')
+ORDER BY user_id;

@@ -100,19 +100,22 @@ Contract: `docs/state-machines.md` §3 (C1–C9), §2.1 (R1, R2's facts) and §8
   same transaction (`settleTx`, deduplicated by key) and then sets `verdict_seq + 1` (`claim.VerdictChange.NextRound`).
   Called after every `createEvidence` commit when C1 skips because the claim has a verdict (`AfterEvidence`), and by
   the worker job `review-reopen-scan` (`cmd/worker/review_reopen_job.go`, every minute, 100 claims, oldest `due_at`
-  first, keyset cursor; `claim.ReopenCandidates` counts only items created at or before the scan's clock). The C6
+  first, keyset cursor, each claim taken with SKIP LOCKED; `claim.ReopenCandidates` counts only items created at or before the scan's clock). The C6
   superadmin recompute (two-person approval) waits for FR-AD-7.
 - **Overturn recompute (§8, FR-RV-5).** C4 of round n+1 compares its verdict with round n's: different → the
   settlement request has `kind: recompute`, else `settle`. Both apply `roundChanges` = C4's rules plus, for an
   overturn, `OverturnChanges` (all keyed by round n+1, old events never edited): −3 `verdict_overturned_author` to the
-  authors round n credited with `evidence_supported_verdict`, −2 `verdict_overturned_reviewer` to the reviewers round
-  n credited with `review_agreed` (ref the old vote), +3 `overturn_evidence_author` once per author of an active item
-  with the new stance created after round n's deciding panel closed. Round n is read back from the append-only
-  `reputation_events` it wrote (`account.RoundCredits`; `previousRound`): no table records a round's verdict. A C3
-  in round n+1 is no overturn. `Service.Recompute` (kind recompute) is batched per user: the changes are read in one
+  authors who hold `evidence_supported_verdict` on the claim (credited, never taken back: `account.HeldEvidenceCredit`),
+  −2 `verdict_overturned_reviewer` to the reviewers round n credited with `review_agreed` (ref the old vote), +3
+  `overturn_evidence_author` once per author of an active item with the new stance created after round n's deciding
+  panel closed (after C9 too: the flip time is not stored). A round that confirms the verdict does not pay a holder
+  again (no farming by adding items after the final verdict, CI-B-021 (7)). Round n's verdict and deciding panel are
+  read back from the append-only `review_agreed` rows it wrote (`account.RoundCredits`; `previousRound`): no table
+  records a round's verdict. A C3 in round n+1 is no overturn. C6 settles round n in one transaction of its own; only
+  the consumer's recompute is batched. `Service.Recompute` (kind recompute) is batched per user: the changes are read in one
   transaction, each user's batch is applied in its own (claim `FOR SHARE`, round checked again), `processed_events`
   last; a run killed halfway is redelivered and the dedupe index makes the applied users no-ops, so the totals equal
-  one uninterrupted run; a C6 that moves the claim on meanwhile settled the whole round (superseded).
+  one uninterrupted run (as long as no evidence was folded in between: the rerun reads the evidence again); a C6 that moves the claim on meanwhile settled the whole round (superseded).
 - **The claim side of review arbitration (C7, C8, C9; for a1's `arbitration.Reviews`, CI-A-022 (2)).**
   `ArbitrationSide` (`api.go`, `arbitration.go`), all on the caller's transaction, lock order panel → claim:
   `DissentFacts(panelID)` (R2's facts; `ErrPanelNotFound` for an unknown or open panel), `PauseObservation(claimID)`
@@ -175,6 +178,7 @@ reopened; C6 (an item at the cut-off does not reopen, one after it does; round 0
 connections → one panel, round 0 once; the overturn through C4 (`kind: recompute`) and the production handler: the
 rules of both rounds, round-0 events unchanged, redelivery and a second request write nothing; a recompute killed
 after 3 users resumes to the totals of an uninterrupted twin; 12 concurrent recomputes on 2 connections → each change
-once; a confirming round is `kind: settle` without overturn rules; the reopen scan (clock 400 days back) reopens C5 and
+once; a confirming round is `kind: settle` without overturn rules and does not pay a holder again; `previousRound`
+after C9 with a later C3 panel; the scan skips a locked claim; the reopen scan (clock 400 days back) reopens C5 and
 C6 and skips paused and quiet claims; the rules (`OverturnChanges`, `byUser`). `cmd/worker`: `review-reopen-scan`
 registered.

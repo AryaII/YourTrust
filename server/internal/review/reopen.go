@@ -40,6 +40,14 @@ var endOfTime = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
 //
 // The C6 superadmin recompute (two-person approval, FR-AD-7) is not built: approval_requests has no executor yet.
 func (s *Service) Reopen(ctx context.Context, claimID string) (OpenResult, error) {
+	return s.reopen(ctx, claimID, false)
+}
+
+// SkipLocked is the reopen scan's skip reason for a claim another transaction holds: the next run retries (§0 rule 3).
+const SkipLocked = "locked"
+
+// reopen is Reopen; scan takes the claim with SKIP LOCKED (§0 rule 3) instead of waiting for it.
+func (s *Service) reopen(ctx context.Context, claimID string, scan bool) (OpenResult, error) {
 	cfg, err := s.LoadConfig(ctx)
 	if err != nil {
 		return OpenResult{}, err
@@ -52,7 +60,17 @@ func (s *Service) Reopen(ctx context.Context, claimID string) (OpenResult, error
 	var res OpenResult
 	err = db.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		res = OpenResult{}
-		c, err := s.Claims.Lock(ctx, tx, claimID)
+		var c claim.ReviewClaim
+		if scan {
+			var ok bool
+			c, ok, err = s.Claims.TryLock(ctx, tx, claimID)
+			if err == nil && !ok {
+				res.Skip = SkipLocked
+				return nil
+			}
+		} else {
+			c, err = s.Claims.Lock(ctx, tx, claimID)
+		}
 		if errors.Is(err, claim.ErrNotFound) {
 			res.Skip = SkipNotFound
 			return nil
@@ -172,7 +190,7 @@ func (s *Service) ScanReopen(ctx context.Context, limit int32, cursor claim.Obse
 		if ctx.Err() != nil {
 			return out, ctx.Err()
 		}
-		res, err := s.Reopen(ctx, id)
+		res, err := s.reopen(ctx, id, true)
 		out.Checked++
 		if err != nil {
 			s.warn(ctx, "reopen scan: reopen failed", "claim_id", id, "err", err.Error())

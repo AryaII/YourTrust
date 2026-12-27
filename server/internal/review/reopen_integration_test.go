@@ -341,6 +341,7 @@ func (h *harness) overturnedClaim() overturned {
 	h.evidenceAt(o.claim, o.b, "refute", t0.Add(-2*time.Hour))
 	due0 := t0.Add(observation)
 	h.evidenceAt(o.claim, o.n, "refute", due0.Add(time.Hour))
+	h.evidenceAt(o.claim, o.a1, "refute", due0.Add(time.Hour)) // a1 changed sides: a negative and two positive rules
 	// round 0 as C6 settled it: the claim was final at due0
 	h.exec(`UPDATE claims SET due_at = $2 WHERE id = $1`, o.claim, due0)
 	steps, err := account.LoadSteps(ctx, h.svc.Params)
@@ -379,14 +380,15 @@ func (o overturned) everyone() []string {
 // the dissenter of round 0 untouched, the new reviewers +2; every rule once in round 1.
 func (h *harness) expectOverturn(o overturned) {
 	h.t.Helper()
-	want := map[string]int{o.a1: 0, o.a2: 0, o.b: 3, o.n: 6, o.old[0]: 0, o.old[1]: 0, o.old[2]: 0}
+	want := map[string]int{o.a1: 6, o.a2: 0, o.b: 3, o.n: 6, o.old[0]: 0, o.old[1]: 0, o.old[2]: 0}
 	for _, r := range o.new {
 		want[r] = 2
 	}
 	for u, s := range want {
 		assert.Equal(h.t, s, h.scoreIn("health", u), "score of %s", u)
 	}
-	assert.Equal(h.t, map[string]int{account.ReasonVerdictOverturnedAuthor: 1}, h.roundRows(o.a1, 1))
+	assert.Equal(h.t, map[string]int{account.ReasonVerdictOverturnedAuthor: 1, account.ReasonEvidenceSupportedVerdict: 1,
+		account.ReasonOverturnEvidenceAuthor: 1}, h.roundRows(o.a1, 1), "a1: 3 + 3 − 3 + 3, in that order per user")
 	assert.Equal(h.t, map[string]int{account.ReasonVerdictOverturnedAuthor: 1}, h.roundRows(o.a2, 1))
 	assert.Equal(h.t, map[string]int{account.ReasonEvidenceSupportedVerdict: 1}, h.roundRows(o.b, 1))
 	assert.Equal(h.t, map[string]int{account.ReasonEvidenceSupportedVerdict: 1, account.ReasonOverturnEvidenceAuthor: 1}, h.roundRows(o.n, 1))
@@ -525,8 +527,75 @@ func TestFR_RV_5_SameVerdictAgain_NoOverturn_Integration(t *testing.T) {
 			t.Errorf("no overturn rule when the verdict stays: %+v", a)
 		}
 	}
-	assert.Equal(t, map[string]int{account.ReasonEvidenceSupportedVerdict: 1}, h.roundRows(o.a1, 1))
+	assert.Empty(t, h.roundRows(o.a1, 1), "a1 holds round 0's credit: not paid again (no farming by new items)")
+	assert.Empty(t, h.roundRows(o.a2, 1))
+	assert.Equal(t, 3, h.scoreIn("health", o.a1))
 	assert.Empty(t, h.roundRows(o.n, 1), "refute: the other stance")
+	for _, r := range o.new {
+		assert.Equal(t, map[string]int{account.ReasonReviewAgreed: 1}, h.roundRows(r, 1), "a new panel's work is paid")
+	}
+}
+
+// TestFR_RV_5_PreviousRound_AfterC9AndC3_Integration: round 0 made final by C9 (the dissenter's refuted, settled as
+// such), followed by a C3 panel that decided nothing: previousRound names refuted, the dissenter as the only agreed
+// vote, and the C9 panel (not the later C3 one) as the deciding panel.
+func TestFR_RV_5_PreviousRound_AfterC9AndC3_Integration(t *testing.T) {
+	h := newHarness(t, 0)
+	due := h.clk.Now().Add(observation)
+	d := h.decidedClaim("final", "refuted", &due, [3]string{"supported", "supported", "refuted"}, 2)
+	steps, err := account.LoadSteps(context.Background(), h.svc.Params)
+	require.NoError(t, err)
+	require.NoError(t, db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
+		_, err := h.svc.settleTx(context.Background(), tx, steps, d.claim, 0)
+		return err
+	}))
+	c3 := ids.NewULID()
+	later := h.clk.Now().Add(2 * observation)
+	h.exec(`INSERT INTO review_panels (id, claim_id, status, round, created_at, updated_at) VALUES ($1, $2, 'closed', 2, $3, $3)`,
+		c3, d.claim, later)
+	for i, dec := range []string{"supported", "refuted", "insufficient"} {
+		h.exec(`INSERT INTO review_votes (id, panel_id, reviewer_id, status, decision, reason, voted_at)
+			VALUES ($1, $2, $3, 'voted', $4, '固定数据的署名理由，十个字以上', $5)`, ids.NewULID(), c3, h.users(1)[0], dec, later.Add(time.Duration(i)))
+	}
+	var prev PreviousRound
+	require.NoError(t, db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
+		var err error
+		prev, err = h.svc.previousRound(context.Background(), tx, d.claim, 0)
+		return err
+	}))
+	assert.Equal(t, "refuted", prev.Verdict)
+	assert.Equal(t, []PanelVote{{ID: d.votes[d.reviewers[2]], ReviewerID: d.reviewers[2], Decision: "refuted"}}, prev.Agreed)
+	assert.True(t, prev.DecidedAt.Before(later), "the C9 panel decided, not the C3 one")
+}
+
+// TestFR_RV_5_ReopenScan_SkipsLockedClaim_Integration: the scan takes the claim with SKIP LOCKED (§0 rule 3): while
+// another transaction holds it, the scan skips it without waiting; Reopen outside the scan waits and reopens.
+func TestFR_RV_5_ReopenScan_SkipsLockedClaim_Integration(t *testing.T) {
+	h := newHarness(t, 0)
+	for range 3 {
+		h.reviewer("health", 80)
+	}
+	closed := h.clk.Now()
+	due := closed.Add(observation)
+	d := h.decidedClaim("provisional", "supported", &due, [3]string{"supported", "supported", "supported"}, -1)
+	ev := h.users(3)
+	h.evidenceAt(d.claim, ev[0], "support", closed.Add(-2*time.Hour))
+	h.evidenceAt(d.claim, ev[1], "support", closed.Add(-2*time.Hour))
+	h.evidenceAt(d.claim, ev[2], "refute", closed.Add(time.Hour))
+	h.clk.Set(closed.Add(2 * time.Hour))
+
+	ctx := context.Background()
+	tx, err := h.pool.Begin(ctx)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `SELECT 1 FROM claims WHERE id = $1 FOR NO KEY UPDATE`, d.claim)
+	require.NoError(t, err)
+	res, err := h.svc.reopen(ctx, d.claim, true)
+	require.NoError(t, err)
+	assert.Equal(t, SkipLocked, res.Skip)
+	require.NoError(t, tx.Rollback(ctx))
+	res, err = h.svc.reopen(ctx, d.claim, true)
+	require.NoError(t, err)
+	assert.Equal(t, RuleC5, res.Rule, res.Skip)
 }
 
 // TestFR_RV_5_ReopenScan_Integration: with the clock 400 days back (so only this test's claims qualify), one scan
