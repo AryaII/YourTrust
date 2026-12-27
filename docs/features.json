@@ -1323,8 +1323,7 @@
       "spec": "PRD 3.5 FR-AR-4",
       "related_exceptions": [
         "E7",
-        "E8",
-        "E64"
+        "E8"
       ],
       "test_pattern": {
         "go": "TestFR_AR_4",
@@ -2312,8 +2311,9 @@
       "title_en": "Telemetry pipeline",
       "priority": "P1",
       "milestone": "M7",
-      "owner": "A",
+      "owner": "D",
       "supporting": [
+        "A",
         "B",
         "C"
       ],
@@ -2333,8 +2333,10 @@
       "title_en": "Performance report",
       "priority": "P1",
       "milestone": "M8",
-      "owner": "A",
-      "supporting": [],
+      "owner": "D",
+      "supporting": [
+        "A"
+      ],
       "spec": "PRD 9 性能",
       "related_exceptions": [],
       "test_pattern": {

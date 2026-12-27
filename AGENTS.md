@@ -35,9 +35,9 @@ yourself**: write the problem to `docs/contract-issues.md` and carry on with som
 2. **Stay in your directory** (§3). Out-of-scope commits are sent back.
 3. **One agent = one full clone folder + one branch**, inside its own sandbox container (§10): `agent/a-ledger`, `agent/b-content`, `agent/c-frontend`, `agent/d-ai`. Not a git worktree: a worktree points back to files outside its folder. One feature per commit series; commit messages say what and why.
 4. **Merge order**: contracts → A → B → D → C. Backend before frontend. CI green + review pass before merge.
-   Merge policy (owner): squash-merge only, so one batch (one to three features, see `/next-feature`) is one commit on `main` and its message names every feature; merge only when CI is green and every review finding is fixed or answered in the PR; delete the agent branch after the merge; the next feature starts from the latest `main`.
+   Merge policy (owner): squash-merge only, so one batch (one to five items, see `/next-feature`) is one commit on `main` and its message names every feature; merge only when CI is green and every review finding is fixed or answered in the PR; delete the agent branch after the merge; the next feature starts from the latest `main`.
 5. **Definition of done** (§6) is checked per feature, not per day.
-6. **Boot routine** (§1) every session; one feature at a time **inside a batch of up to three** (owner decision 2026-12-27): finish one, with its commit, tests, evidence and journal entry, before you start the next; one pull request per batch.
+6. **Boot routine** (§1) every session; one feature at a time **inside a batch** (owner decision 2026-12-27: up to two items that move points, change a state machine or need a new table, up to three ordinary features, up to five small items; at most about 2 500 changed lines; see `/next-feature`): finish one, with its commit, tests, evidence and journal entry, before you start the next; one pull request per batch.
 7. **No new dependency or middleware** unless approved via `docs/contract-issues.md`.
 8. **Secrets only via environment variables.** Only `.env.example` is committed.
 9. **Follow `docs/conventions.md`** (money, time, errors, ids, logging, naming, paging, idempotency).
@@ -55,7 +55,8 @@ yourself**: write the problem to `docs/contract-issues.md` and carry on with som
 | `server/cmd/worker/` | A (outbox relay, timeout scans, reconcile)  (outbox relay and ai-task-dispatcher: D, a3, since 2026-12-22) and B (cache/ES consumers) — separate files | one `main`, each module registers via `Register(...)` |
 | `ai-service/` | **D** | FastAPI, model adapter, search adapter, evals |
 | `web/`, `extension/` | **C** | React + TS; generated API client from `api/openapi.yaml`. From 2026-12-25, **D** (a3) may also change the page files that an Update in its brief names, to bring them in line with `docs/prototype/`; everything shared (theme, layout, navigation, shared components, test setup, `web/screens/`, `extension/`) stays with C, and D asks C for changes there |
-| `tests/e2e/`, `perf/` | **Owner + test agent** (phase 2 and 4) | Testcontainers, k6 |
+| `tests/e2e/`, `perf/` | **Owner + test agent** (phase 2 and 4); `perf/` also **D** (a3) from 2026-12-27 (NFR-PERF scripts) | Testcontainers, k6 |
+| `server/internal/telemetry/` (new) | **D** (a3) from 2026-12-27 | NFR-EVT: the telemetry path (batch upload, validation, idempotent insert, daily partitions); what it needs from `platform/` goes through A or a `CI-D-*` entry |
 | `docs/journal/`, `docs/interview/` | each agent writes entries; **journal agent** curates | see §7 |
 
 Modules never import each other's packages or read each other's tables. A and B talk through
