@@ -2324,8 +2324,36 @@
         "python": "test_nfr_evt",
         "ts": "describe('NFR-EVT'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "053bd89",
+        "tests": [
+          "TestNfrEvt_SchemaIsTheContract",
+          "TestNfrEvt_SchemaListsEveryEvent",
+          "TestNfrEvt_SchemaRefusesUnknownKeywords",
+          "TestNfrEvt_NumberLiteralsAreBounded",
+          "TestNfrEvt_ValidatorAcceptsEachEventAndRefusesEachMutation",
+          "TestNfrEvt_ParseBatchShape",
+          "TestNfrEvt_AcceptProducesValidEvents",
+          "TestNfrEvt_AcceptDropsAndCounts",
+          "TestNfrEvt_AcceptQueueUnavailable",
+          "TestNfrEvt_PostEvents",
+          "TestNfrEvt_WriterBatchInsertsAndCommitsPerPartition",
+          "TestNfrEvt_WriterPoisonGoesToDLQAndTheRestIsWritten",
+          "TestNfrEvt_WriterWaitsOutAnOutage",
+          "TestNfrEvt_WriterRunBatches",
+          "TestNfrEvt_WriterIsIdempotent_Integration",
+          "TestNfrEvt_WriterPoisonRow_Integration",
+          "TestNfrEvt_PartitionsCreatedAhead_Integration",
+          "TestNfrEvt_DayBoundary_Integration",
+          "TestNfrEvt_DefaultRowsMovedIntoNewPartition_Integration",
+          "TestNfrEvt_RetentionDropsOldDays_Integration",
+          "TestNfrEvt_PoolOfTwoTwelveConcurrent_Integration",
+          "TestNfrEvt_EndToEndThroughKafka_Integration"
+        ],
+        "output": "make test-fr FR=NFR-EVT: go TestNfrEvt passed=22 failed=0 skipped=0 ok (PostgreSQL and Kafka of namespace a3; includes the end-to-end POST -> telemetry.events -> telemetry-writer -> telemetry_events, the UTC day boundary, pool of 2 x 12 on both write paths); python test_nfr_evt matched no test (no Python part by design: the owner removes the pattern, CI-A-020); ts describe('NFR-EVT') is C's (a4), not part of this flip. Mutation: 7 of 7 caught (no ON CONFLICT, rows not moved out of default, one day less ahead, data exception not permanent, body user_id kept, server-only accepted, unevaluatedProperties ignored). Validator corpus of 793 cases vs Python jsonschema 4.23: 766 agree, 27 differ only because Python skips date-time without rfc3339-validator. Clean-context review: 0 bugs, 4 risks and 5 nits: 5 fixed (lock_timeout, assert in goroutines, no client key in logs, no double drop log, README notes), 2 recorded in CI-D-013 (7)(8), 1 answered (23514 during a concurrent partition creation is absorbed by the one-by-one path, documented), 1 not applicable (comment placement).",
+        "journal": "docs/journal/entries/20261227-1900-d-ai-telemetry-pipeline.md"
+      }
     },
     {
       "id": "NFR-PERF",
