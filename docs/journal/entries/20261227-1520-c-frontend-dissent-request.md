@@ -1,0 +1,7 @@
+# 异议仲裁按钮只在服务端说可以时出现，幂等键按用户和说法生成 / The dissent button follows the server; the key is per user and claim
+- agent: c-frontend · feature: FR-RV-8（E63，评审页「最近结束」）· type: trade-off
+- context / 背景: 2:1 评审团里落单的评审员申请异议仲裁（`requestReviewArbitration`），服务端还没有这个接口（a1），按 mock 做。/ The lone reviewer of a 2:1 panel asks for a dissent case; the server route is a1's and not built yet, so this is built against the mock.
+- decision / 决定: 只看 `can_request_arbitration`，不在页面上自己比较 `dissent_until` 和现在时间（CI-A-012 (2)：`allowed_actions` 就是「现在能成功」）；截止时间只作提示。键按 `{用户, 说法}` 生成，只在 5xx、网络错误、`REQUEST_IN_PROGRESS` 后保留。没有选按评审团生成：页面不知道 `panel_id` 以外的轮次，而一个说法同一时间最多一个可申请的评审团。/ Only `can_request_arbitration` decides; the page does not compare `dissent_until` with the clock (CI-A-012 (2)); the deadline is a hint. The key comes from `{user, claim}` and is kept only after a 5xx, a network error or `REQUEST_IN_PROGRESS`; not per panel, since a claim has at most one disputable panel at a time.
+- how found / 证据: 变异：去掉同一用户判断 → 换账号用例失败；去掉 `inFlight` → 没有用例失败，因为确认框在 `busy` 时已禁用，第二次点击打不开它，所以这个 ref 只是第二道保护。/ Mutation: without the same-user check the account-switch case fails; without `inFlight` nothing fails, because the confirm is disabled while busy, so the ref is a second guard only.
+- result / 结果: `reviewsPage.test.tsx` 33 个测试通过（新增 11 个 `FR-RV-8`）；截图用例 `web-reviews-dissent`。/ 33 tests pass (11 new); screenshot case `web-reviews-dissent`.
+- follow-up / 后续: 说法页同样的按钮（本批第 2 项）。/ The same box on the claim page (item 2 of this batch).
