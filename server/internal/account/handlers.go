@@ -30,6 +30,8 @@ type handlers struct {
 func (h *handlers) routes(r *httpx.Routes, v auth.Verifier, g auth.Gates) {
 	r.API.GET("/settings", g.Required(), h.getSettings)
 	r.API.PUT("/settings", g.Active(), h.updateSettings)
+	r.API.POST("/settings/reviewer", g.Active(), h.switchRole(false))                     // FR-AC-6
+	r.API.POST("/settings/arbitrator", g.Active(), h.switchRole(true))                    // FR-AC-6
 	r.API.POST("/auth/register", ipLimit(h.ipLimit, h.params, "register_ip"), h.register) // security: []; auth.ip_per_minute per address
 	r.API.POST("/auth/login", ipLimit(h.ipLimit, h.params, "login_ip"), h.login)          // security: []; counted apart from register
 	r.API.POST("/auth/refresh", h.refresh)                                                // security: [] — the refresh token is the credential
@@ -182,6 +184,35 @@ func (h *handlers) updateSettings(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, s)
+}
+
+// switchRole: POST /settings/reviewer and POST /settings/arbitrator → 200 Settings. Turning on without the
+// eligibility → 403 FORBIDDEN with details.gaps; an AI account → 403 FORBIDDEN (roles.go).
+func (h *handlers) switchRole(arbitrator bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxBody))
+		if err != nil {
+			httpx.WriteError(c, badJSON())
+			return
+		}
+		enabled, err := ParseRoleSwitch(raw)
+		if err != nil {
+			httpx.WriteError(c, err)
+			return
+		}
+		p, _ := auth.FromContext(c.Request.Context())
+		var s oapi.Settings
+		if arbitrator {
+			s, err = h.svc.SwitchArbitrator(c.Request.Context(), p.UserID, enabled)
+		} else {
+			s, err = h.svc.SwitchReviewer(c.Request.Context(), p.UserID, enabled)
+		}
+		if err != nil {
+			httpx.WriteError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, s)
+	}
 }
 
 // getMe: GET /me → 200 UserMe.

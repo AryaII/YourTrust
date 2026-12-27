@@ -163,6 +163,20 @@ func (q *Queries) ClosedPanelVotes(ctx context.Context, claimID string) ([]Close
 	return items, nil
 }
 
+const completedReviews = `-- name: CompletedReviews :one
+SELECT count(*) FROM review_votes v JOIN review_panels p ON p.id = v.panel_id
+WHERE v.reviewer_id = $1 AND v.status = 'voted' AND p.status = 'closed'
+`
+
+// A user's completed reviews (FR-AC-6, the arbitrator switch; the same count as A2's eligibility, CI-A-023 (6)): votes
+// cast on review panels that have closed. A vote on an open panel is not a completed review yet.
+func (q *Queries) CompletedReviews(ctx context.Context, reviewerID string) (int64, error) {
+	row := q.db.QueryRow(ctx, completedReviews, reviewerID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countClosedTasks = `-- name: CountClosedTasks :one
 SELECT count(*)::bigint
 FROM review_votes v JOIN review_panels p ON p.id = v.panel_id

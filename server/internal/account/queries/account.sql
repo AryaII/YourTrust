@@ -23,3 +23,19 @@ WHERE user_id = @user_id AND status = 'approved' ORDER BY created_at, id;
 -- Directory.Nicknames: public nicknames of a page of authors in one read (listComments). bpchar[] matches the
 -- char(26) primary key, so the index is used (text[] would cast the column).
 SELECT id, nickname FROM users WHERE id = ANY(@ids::bpchar[]);
+
+-- name: LockUserRoles :one
+-- switchReviewer and switchArbitrator (FR-AC-6): the row is locked so two switches of one user apply one after the
+-- other and the eligibility read below sees the switches they decide on.
+SELECT kind, is_reviewer, is_arbitrator FROM users WHERE id = @id FOR UPDATE;
+
+-- name: BestReputation :one
+-- The caller's highest domain score (ties: the first domain by name), for the eligibility of a switch; no row when the
+-- user has no reputation row yet (score 0 everywhere).
+SELECT domain::text AS domain, score FROM user_domain_reputation WHERE user_id = @user_id
+ORDER BY score DESC, domain LIMIT 1;
+
+-- name: SetUserRoles :exec
+-- ck_users_arbitrator_is_reviewer and ck_users_ai_roles stay the last guard.
+UPDATE users SET is_reviewer = @is_reviewer, is_arbitrator = @is_arbitrator, version = version + 1, updated_at = @now
+WHERE id = @id;

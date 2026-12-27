@@ -48,6 +48,7 @@ type Service struct {
 	Params  *params.Reader
 	Clock   clock.Clock
 	Log     *slog.Logger
+	Reviews ReviewCounts // switchArbitrator (FR-AC-6); NoReviewCounts when not wired
 }
 
 // authConfig is the config_params of this module (seed 0002: auth.*).
