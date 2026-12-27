@@ -84,9 +84,10 @@ func ConfigError(err error) Config { return Config{err: err} }
 //     are serialised;
 //  2. the caller must hold an active seat of the case: a party, a stranger and a seat already recused get 403
 //     FORBIDDEN (E10: a recused arbitrator never re-enters the case);
-//  3. kind review → 409 until FR-RV-8; a case that is not awaiting_statements, mediating or deciding → 409
-//     ILLEGAL_STATE_TRANSITION; a seat that has voted → 409 (details.reason already_voted);
-//  4. draw the replacement as A2 does (cfg, read before tx opened): the parties and every member the case ever had are
+//  3. a case that is not awaiting_statements, mediating or deciding → 409 ILLEGAL_STATE_TRANSITION (both kinds; kind
+//     review is never mediating); a seat that has voted → 409 (details.reason already_voted);
+//  4. draw the replacement as A2 (R3) does (cfg, read before tx opened): the conflicts of the case (kind bounty: the
+//     parties; kind review: the panel's reviewers and the claim's creator) and every member the case ever had are
 //     excluded, the caller included; one seat, plus any seat the case is already short of three. Too few eligible →
 //     409 (details.reason no_replacement), WARN alert arbitration_recusal_no_replacement, nothing written;
 //  5. the seat becomes recused with the caller's reason, the replacements get active seats, the case row's version
@@ -125,9 +126,6 @@ func (s *Service) Recuse(ctx context.Context, tx pgx.Tx, callerID, id, reason st
 	if seat < 0 {
 		return oapi.Ok{}, yterr.ErrForbidden
 	}
-	if a.Kind != KindBounty || a.BountyID == nil {
-		return oapi.Ok{}, errReviewNotYet
-	}
 	if !recusable(a.Status) {
 		return oapi.Ok{}, errNotRecusable
 	}
@@ -141,12 +139,8 @@ func (s *Service) Recuse(ctx context.Context, tx pgx.Tx, callerID, id, reason st
 		return oapi.Ok{}, fmt.Errorf("arbitration %s: mediation config: %w", a.ID, med.err)
 	}
 
-	p, err := s.Bounties.Parties(ctx, tx, *a.BountyID)
-	if err != nil {
-		return oapi.Ok{}, fmt.Errorf("arbitration %s: bounty parties: %w", a.ID, err)
-	}
 	fill := PanelSize - (active - 1) // the caller's seat, and any seat lost before and not yet replaced
-	picked, n, err := s.drawSeats(ctx, tx, a, p, members, fill, cfg)
+	picked, n, err := s.drawSeats(ctx, tx, a, members, fill, cfg)
 	if err != nil {
 		return oapi.Ok{}, err
 	}

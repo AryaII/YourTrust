@@ -21,6 +21,17 @@ func (q *Queries) ArbitrationIDForBounty(ctx context.Context, bountyID string) (
 	return id, err
 }
 
+const arbitrationIDForPanel = `-- name: ArbitrationIDForPanel :one
+SELECT id FROM arbitrations WHERE panel_id = $1::char(26)
+`
+
+func (q *Queries) ArbitrationIDForPanel(ctx context.Context, panelID string) (string, error) {
+	row := q.db.QueryRow(ctx, arbitrationIDForPanel, panelID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const assignArbitration = `-- name: AssignArbitration :one
 UPDATE arbitrations
 SET status = 'awaiting_statements', due_at = $1::timestamptz, version = version + 1, updated_at = $2
@@ -330,6 +341,55 @@ func (q *Queries) InsertMember(ctx context.Context, arg InsertMemberParams) erro
 	return err
 }
 
+const insertReviewArbitration = `-- name: InsertReviewArbitration :one
+INSERT INTO arbitrations (id, kind, claim_id, panel_id, requested_by, status, created_at, updated_at)
+VALUES ($1, 'review', $2::char(26), $3::char(26), $4::char(26), 'accepted', $5, $5)
+RETURNING id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at, compensation_taker
+`
+
+type InsertReviewArbitrationParams struct {
+	ID          string
+	ClaimID     string
+	PanelID     string
+	RequestedBy string
+	Now         time.Time
+}
+
+// R2 (FR-RV-8): A1 for kind=review, in the transaction that checked R2's facts with the panel and the claim locked.
+// The unique key on panel_id is the last guard of "once per panel" (E63 "已申请").
+func (q *Queries) InsertReviewArbitration(ctx context.Context, arg InsertReviewArbitrationParams) (Arbitration, error) {
+	row := q.db.QueryRow(ctx, insertReviewArbitration,
+		arg.ID,
+		arg.ClaimID,
+		arg.PanelID,
+		arg.RequestedBy,
+		arg.Now,
+	)
+	var i Arbitration
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.BountyID,
+		&i.ClaimID,
+		&i.PanelID,
+		&i.RequestedBy,
+		&i.Status,
+		&i.Round,
+		&i.Outcome,
+		&i.ClosedBy,
+		&i.CompensationHold,
+		&i.Compensation,
+		&i.ApplicantDefaulted,
+		&i.RespondentDefaulted,
+		&i.DueAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CompensationTaker,
+	)
+	return i, err
+}
+
 const insertRound = `-- name: InsertRound :one
 INSERT INTO arbitration_rounds (id, arbitration_id, n, ratio, deadline, created_at, updated_at)
 VALUES ($1, $2, $3::smallint, $4::smallint, $5::timestamptz, $6, $6)
@@ -508,7 +568,7 @@ func (q *Queries) ListArbitrationStatements(ctx context.Context, arbitrationID s
 
 const listAssignable = `-- name: ListAssignable :many
 SELECT id, created_at FROM arbitrations
-WHERE kind = 'bounty' AND status = 'accepted' AND due_at IS NULL
+WHERE status = 'accepted' AND due_at IS NULL
   AND (created_at, id) > ($1::timestamptz, $2::text)
 ORDER BY created_at, id
 LIMIT $3
@@ -525,7 +585,7 @@ type ListAssignableRow struct {
 	CreatedAt time.Time
 }
 
-// A2 scan: kind=bounty cases still waiting for their arbitrators, oldest first, after the cursor (created_at, id). A
+// A2 scan (R3 for kind=review): cases of both kinds still waiting for their arbitrators, oldest first, after the cursor (created_at, id). A
 // case without enough eligible arbitrators stays accepted (docs/state-machines.md §2 A2), so the scan pages on through
 // the whole set instead of retrying the first page. due_at IS NULL holds for every accepted case (A1 leaves it unset,
 // A2 sets it) and lets the planner use idx_arbitrations_scan_due.
@@ -551,7 +611,7 @@ func (q *Queries) ListAssignable(ctx context.Context, arg ListAssignableParams) 
 
 const listDue = `-- name: ListDue :many
 SELECT id, due_at::timestamptz AS due_at FROM arbitrations
-WHERE status IN ('awaiting_statements', 'mediating', 'deciding') AND kind = 'bounty' AND due_at <= $1::timestamptz
+WHERE status IN ('awaiting_statements', 'mediating', 'deciding') AND due_at <= $1::timestamptz
   AND (due_at, id) > ($2::timestamptz, $3::text)
 ORDER BY due_at, id
 LIMIT $4
@@ -569,7 +629,7 @@ type ListDueRow struct {
 	DueAt time.Time
 }
 
-// The 48 h scans (FR-AR-4): kind=bounty cases whose deadline has passed in a state with a deadline, oldest deadline
+// The 48 h scans (FR-AR-4; R3d and the deciding expiry of kind=review, FR-RV-8): cases of both kinds whose deadline has passed in a state with a deadline, oldest deadline
 // first, after the cursor (due_at, id), so a deciding case that waits for replacement arbitrators cannot starve the
 // others. idx_arbitrations_scan_due (due_at WHERE status <> 'closed').
 func (q *Queries) ListDue(ctx context.Context, arg ListDueParams) ([]ListDueRow, error) {
@@ -897,6 +957,39 @@ func (q *Queries) OpenWorkload(ctx context.Context, arbitratorIds []string) ([]O
 	for rows.Next() {
 		var i OpenWorkloadRow
 		if err := rows.Scan(&i.ArbitratorID, &i.N); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const panelArbitrations = `-- name: PanelArbitrations :many
+SELECT panel_id::text AS panel_id, id FROM arbitrations
+WHERE panel_id = ANY($1::bpchar[])
+ORDER BY panel_id
+`
+
+type PanelArbitrationsRow struct {
+	PanelID string
+	ID      string
+}
+
+// For module B (listAssignedReviews, R2's "no arbitration for this panel yet", CI-B-017 (5)): the arbitration of each
+// panel among panel_ids that has one. uq on arbitrations.panel_id.
+func (q *Queries) PanelArbitrations(ctx context.Context, panelIds []string) ([]PanelArbitrationsRow, error) {
+	rows, err := q.db.Query(ctx, panelArbitrations, panelIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PanelArbitrationsRow
+	for rows.Next() {
+		var i PanelArbitrationsRow
+		if err := rows.Scan(&i.PanelID, &i.ID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

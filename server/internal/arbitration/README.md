@@ -10,8 +10,8 @@ arbitration event table: B13 writes its `bounty_events` row, and every arbitrati
 
 Built so far: FR-AR-1, FR-AR-2 (A2 and A7; outcome `poster` → B15), FR-AR-5 (outcome `taker` → B14,
 `P-COMPENSATE`), FR-AR-3 (mediation A4–A6, outcome `mediated` → B16, `P-MEDIATE`), FR-AR-4 for kind `bounty`
-(statements A3, the 48 h scans A3d, A4 by deadline, the deciding expiry; R3d and E64 come with FR-RV-8, CI-A-025 (1)),
-FR-AR-6 (recusal A8, E10). Next: FR-RV-8 (kind `review`).
+(statements A3, the 48 h scans A3d, A4 by deadline, the deciding expiry), FR-AR-6 (recusal A8, E10), FR-RV-8 (kind
+`review`: R2–R5, E63, E64; section "Review-dissent arbitration" below).
 
 ## Request arbitration, B13 + A1 (FR-AR-1, E6) — `POST /api/v1/bounties/{bounty_id}/arbitration`
 
@@ -54,7 +54,8 @@ Readers: the parties (kind `bounty`: poster → `my_role=poster`, taker → `tak
   `mediating` case, and `mediation_reject` too while the round's deadline has not passed; `statement` for a party of a
   kind=bounty case without one while the case is `awaiting_statements` and before `due_at`. Recusal ships with FR-AR-6
   and is never offered before its endpoint exists.
-- `dissent_decision`: null until FR-RV-8.
+- `dissent_decision`: kind `review`, the dissenter's own vote (read through `Reviews.Panel`, no lock); null for kind
+  `bounty`.
 
 ## Draw the arbitrators, A2 (FR-AR-2) — worker job `arbitration-assign-scan`
 
@@ -133,8 +134,8 @@ modules"), never from the ledger; a recorded split that differs from what was pa
 `Gates.Active()`, then `platform/idempotency`; the mediation parameters are read before the transaction (the second
 statement opens round 1; a read error fails only that one). `ParseStatement`: `text` 10–2000 characters after trimming,
 CRLF → LF, no control characters but line break and tab (400). `Service.State` (`statement.go`), one transaction: lock
-the case row (404) → the poster or the taker of a kind=bounty case, else 403 (the dissenter of kind `review`: 409 until
-FR-RV-8 builds R3a) → `awaiting_statements` (409) → before `due_at` (at or after it 409, nothing written: A3d decides;
+the case row (404) → the poster or the taker of a kind=bounty case, else 403 (kind `review`: R3a, below) →
+`awaiting_statements` (409) → before `due_at` (at or after it 409, nothing written: A3d decides;
 CI-A-025 (3)) → no statement of the caller yet (409; one each, never edited) → insert. The second statement is **A3**:
 round 1 at the first ratio with a deadline of `mediation_round_hours`, the case `mediating`, round 1, `due_at` = that
 deadline, `arbitration.status_changed` (`openMediation`). The other party's statement stays hidden until both are in.
@@ -160,7 +161,7 @@ one a party has moved on is dropped (§0 rule 3); then the same functions the hu
   `due_at` restarts at now + `deciding_hours`; votes already cast stay; **the scan never decides**. Too few eligible
   users → nothing written, retried next run. A WARN line `alert=arbitration_deciding_expired` either way. No event.
 
-Kind `review` cases are skipped (R3d with FR-RV-8). Tests (`cmd/api/fr_ar_4_integration_test.go`):
+Kind `review` cases: R3d and the deciding expiry (below). Tests (`cmd/api/fr_ar_4_integration_test.go`):
 `TestFR_AR_4_Statements_Integration` (visibility, A3, round 1 at 70 %, the event), `TestFR_AR_4_StatementRules_Integration`
 (403, 404, 401, 400, 409 before A2, twice, at the deadline; replay), `TestFR_AR_4_E7_PosterDefaulted_Integration` (one
 second early nothing; then B14: 200 → taker 220, each arbitrator 6, platform 2; a second run writes nothing),
@@ -224,8 +225,8 @@ Bounty: `TestFR_AR_5_B14Postings`, `TestFR_AR_5_B14RefusesBadInput`.
 200 with the arbitrator's `ArbitrationView`. Votes stay hidden until the case is closed: before that every answer has
 `members[].voted` and a null `vote` and `reason`, for every reader, the voter included; once the case is closed, the
 readers of the case (the parties and the active arbitrators; anyone else is 403) see each member's vote and signed
-reason under the nickname (A7, CI-A-023 (2)). Lock order everywhere: the arbitration row, then the bounty row. Kind
-`review` answers 409 until FR-RV-8. `ruling` is gone (CI-A-023 (2), dropped by migration 0013).
+reason under the nickname (A7, CI-A-023 (2)). Lock order everywhere: the arbitration row, then the bounty row (kind
+`review`: R3v, below). `ruling` is gone (CI-A-023 (2), dropped by migration 0013).
 
 ## Recusal, A8 (FR-AR-6, E10) — `POST /api/v1/arbitrations/{arbitration_id}/recuse`
 
@@ -238,7 +239,7 @@ draw. In the idempotency transaction:
 1. lock the case row `FOR UPDATE` (unknown or malformed id → 404);
 2. the caller must hold an `active` seat: the parties, a stranger and a recused seat get 403 `FORBIDDEN` — E10, a
    recused arbitrator never re-enters the case (no read, no vote, no second recusal);
-3. kind `review` → 409 until FR-RV-8; a case that is not `awaiting_statements`, `mediating` or `deciding` → 409
+3. a case (either kind) that is not `awaiting_statements`, `mediating` or `deciding` → 409
    `ILLEGAL_STATE_TRANSITION`; a seat that has voted → 409 with `details.reason = already_voted` (a cast vote is never
    changed and a recused seat holds none, `ck_arbitration_members_vote`; CI-A-026 (1));
 4. draw the replacement as A2 does (`drawSeats`: eligible in the claim's domain, weighted by open workload; the
@@ -279,7 +280,86 @@ Tests (`cmd/api/fr_ar_6_integration_test.go`; replacements are drawn among the t
 - `TestFR_AR_6_OneConnection_Integration`: `Recuse` completes on a pool of 1 (no second connection, AGENTS.md §8).
 - Unit: `TestFR_AR_6_ParseRecuse`, `TestFR_AR_6_Recusable`.
 
+## Review-dissent arbitration, kind `review` (FR-RV-8, E63, E64) — `POST /api/v1/claims/{claim_id}/review-arbitration`
+
+`docs/state-machines.md` §2.1 R1–R5 and §3 C7–C9. The claim side is module B's (`review.ArbitrationSide`), reached
+through the `Reviews` interface of `api.go` and adapted in `cmd/internal/adapters/reviews.go`. No points, no hold, no
+mediation; events `review.arbitration_*` on `claim.events` (aggregate and partition key the claim).
+
+**R2, request** (`Gates.Active()`, idempotency key required, no body; `Service.RequestReview` in `review.go`), one
+transaction:
+
+1. the claim's newest closed panel (`Reviews.LatestClosedPanel`, no lock; unknown or malformed claim 404; none → 403);
+2. `Reviews.DissentFacts` locks that panel `FOR UPDATE` and then the claim `FOR NO KEY UPDATE` (B's lock order), so a
+   concurrent C4, C5, a second request or a vote waits; the time is read again after the locks;
+3. the caller is not the panel's dissenter (or the panel has none: a third vote `insufficient`) → 403 `FORBIDDEN`
+   "已过申请期或无申请资格" (E63);
+4. the panel already has a case (open or closed) → 409 `ARBITRATION_ALREADY_REQUESTED` "已申请过异议仲裁，不能重复申请";
+   the unique key `arbitrations_panel_id_key` answers the same;
+5. `now > dissent_until` (at `dissent_until` exactly it is accepted: R2 "now ≤ dissent_until"), the claim not
+   `provisional`, or the panel no longer the newest closed one → 409 `DISSENT_WINDOW_CLOSED` "已过申请期或无申请资格";
+6. A1: the case row (kind `review`, `accepted`, claim, panel, `requested_by` = the dissenter), the ticket (`NoTickets`
+   today), C7 through `Reviews.PauseObservation` (`claims.due_at = NULL`, verdict unchanged, B's `version + 1`) and
+   `review.arbitration_opened {arbitration_id, claim_id, panel_id}`.
+
+201 with the dissenter's view (`my_role=dissenter`, `dissent_decision`). After the commit the handler calls
+`Reviews.Forget(claim)` (the claim page shows the observation). A newer closed panel makes the old dissenter a
+non-dissenter of the panel R2 judges, so that case answers 403, not 409.
+
+**R3** (the A2 scan): the same draw, excluding the panel's three reviewers (the dissenter among them), the claim's
+creator and every earlier member; the reputation is counted in the claim's domain. `due_at` = now +
+`statement_hours`; `review.arbitration_status_changed` (its schema has no `arbitrator_ids`, CI-A-027 (2)). A8 and the
+deciding expiry use the same exclusions (`conflicts` in `review.go`).
+
+**R3a** (`submitStatement`, `stateReview`): only the dissenter (anyone else 403), while `awaiting_statements` and
+before `due_at` (409 otherwise), once; the statement moves the case to `deciding` with `due_at` = now +
+`deciding_hours`. `respondMediation` is 409 for the dissenter (kind `review` never mediates). **R3d (E64)** (the due
+scan, `reviewByDefault`): at `due_at` without a statement → `applicant_defaulted`, `closed` `dismissed` by `default` →
+R4. **R3v** (`voteArbitration`): `uphold` / `dismiss` (a bounty vote is 422); 2 of 3 close the case.
+
+**Closing** (`closeReview`, in the closing transaction): the case row (`closed`, `due_at` cleared, state and version
+in `WHERE`); then `upheld` → R5 through `Reviews.FlipVerdict` (C9: verdict := the dissenter's vote, B writes
+`claim.status_changed`), `dismissed` → R4 through `Reviews.ResumeObservation` (C8: no claim event); both restart the
+48 h observation at now and get the time the case was accepted (`arbitrations.created_at`, CI-B-020 (6)); then
+`review.arbitration_closed {…, outcome, closed_by, verdict}` with the verdict after the case. A claim B refuses
+(`ErrVerdictConflict`) is 409 `ILLEGAL_STATE_TRANSITION` and rolls everything back. The vote handler and the due scan
+drop the claim page after the commit. Lock order: the case row, then the panel (C9), then the claim.
+
+Open: module B's `ResumeObservation` and `FlipVerdict` do not take the acceptance time yet; the adapter drops it until
+they do (CI-A-027 (3)). `LatestClosedPanel` and `Panel` are read-only SQL in the adapter until B exports them
+(CI-A-027 (1)).
+
+Tests (`cmd/api/fr_rv_8_integration_test.go`, fixtures: a provisional claim with a closed 2:1 panel written by SQL, the
+rest through the endpoints and the scans):
+
+- `TestFR_RV_8_Request_Integration`: both directions; the case row, C7, the exact event, the replay, who reads.
+- `TestFR_RV_8_E63_Refusals_Integration`: every refusal above with its code and E63 text, nothing written; the
+  `dissent_until` boundary; once per panel, also after the close.
+- `TestFR_RV_8_E63_ConcurrentRequests_Integration`: 12 requests on a 2-connection pool → one 201, eleven 409.
+- `TestFR_RV_8_Assign_Integration`: the panel and the creator are eligible and never drawn; too few → stays
+  `accepted`; the event's exact keys; the dissenter is offered `statement`, an arbitrator `recuse`.
+- `TestFR_RV_8_Statement_Integration`: R3a, 403 for anyone else, 409 twice, mediation 409.
+- `TestFR_RV_8_UpheldFlipsVerdict_Integration` (both directions), `TestFR_RV_8_DismissedKeepsVerdict_Integration`
+  (replayed closing vote writes nothing more): the claim's verdict, state and `due_at`; events; votes published after
+  the close; no ledger entry for anyone involved.
+- `TestFR_RV_8_E64_StatementTimeout_Integration`: one second early nothing; at the deadline a statement is 409 and two
+  concurrent scans close the case once; R4 on the claim.
+- `TestFR_RV_8_RecuseAndExpiry_Integration`: A8 and the deciding expiry with R3's exclusions; the scan never decides.
+- `TestFR_RV_8_PanelArbitrations_Integration`: the two functions for B, on the pool and on a transaction; the
+  adapter's `Panel`.
+- `TestFR_RV_8_ConcurrentWrites_Integration`: on a 2-connection pool, 12 statements (one 200) and then 12 uphold
+  votes of the three arbitrators (two 200, one close, one event of each kind, the verdict flipped once).
+- `TestFR_RV_8_ClaimMovedRollsBack_Integration`: B refuses C8 (the claim is no longer provisional) → the closing vote
+  is 409 and neither the vote, the close nor an event is written.
+
+Mutation check: dropping the panel reviewers from the exclusions fails `Assign` and `RecuseAndExpiry`.
+
 ## Offered to other modules (`api.go`)
+
+For module B (CI-B-017 (5)), read-only and lock-free on a `Querier` (the pool or the caller's transaction):
+`PanelArbitrations(ctx, q, panelIDs) (map[string]string, error)` (panel → arbitration id, for
+`ReviewTask.arbitration_id`) and `PanelHasArbitration(ctx, q, panelID) (bool, error)` (R2's "no arbitration for this
+panel yet", for `can_request_arbitration`). Malformed ids are skipped.
 
 `ForBounty(ctx, tx, bountyID) (string, error)`: the arbitration id of a bounty, `""` when none; read-only, on the
 caller's transaction. Module bounty uses it for `BountyDetail.arbitration_id` (through its own `Arbitrations`
@@ -303,6 +383,7 @@ snapshot; AGENTS.md §8):
 |---|---|---|
 | `Bounties` | `adapters.ArbitrationBounties{bounty.NewArbitrationSide(...)}` | B13, B14–B16 (with the split paid) and the parties of a bounty, on the caller's transaction |
 | `Arbitrators` | `adapters.Arbitrators{}` (temporary read-only adapter, `cmd/internal/adapters`) | A2 eligibility in module B's tables |
+| `Reviews` | `adapters.Reviews{review.NewArbitrationSide(...)}` (`cmd/api`, `cmd/worker`) | kind `review`: R2's facts, C7–C9, the claim page (FR-RV-8) |
 | `Users` | `account.Directory{}` | nicknames of the arbitrators |
 | `Tickets` | `NoTickets{}` (a2 implements it, CI-A-022) | the `arbitration_request` ticket, on the caller's transaction |
 

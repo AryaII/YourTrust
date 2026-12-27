@@ -4,13 +4,18 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/AryaII/yourtrust/server/cmd/internal/adapters"
 	"github.com/AryaII/yourtrust/server/internal/account"
 	"github.com/AryaII/yourtrust/server/internal/arbitration"
 	"github.com/AryaII/yourtrust/server/internal/bounty"
+	"github.com/AryaII/yourtrust/server/internal/claim"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	"github.com/AryaII/yourtrust/server/internal/platform/ns"
+	ytredis "github.com/AryaII/yourtrust/server/internal/platform/redis"
+	"github.com/AryaII/yourtrust/server/internal/review"
 )
 
 // arbitrationAssignEvery is how often accepted cases get their three arbitrators (A2, FR-AR-2). A new case waits at
@@ -35,6 +40,10 @@ func runArbitrationDue(ctx context.Context, d Deps) error {
 	log := d.Log.With("job", "arbitration-due-scan")
 	ad := arbitrationDeps(d, clock.Real{})
 	ad.Log = log
+	// R3d (FR-RV-8) restarts a claim's observation: the claim page is dropped after the commit.
+	rdb := ytredis.New(ytredis.Options{Addr: d.Cfg.RedisAddr, Username: d.Cfg.RedisUsername, Password: d.Cfg.RedisPassword})
+	defer func() { _ = rdb.Close() }()
+	ad.Reviews = reviewSide(d, clock.Real{}, claim.PageCache{Redis: rdb, NS: ns.NS(d.Cfg.NS), Log: log}, log)
 	svc := arbitration.NewService(ad)
 	t := time.NewTicker(arbitrationDueEvery)
 	defer t.Stop()
@@ -61,8 +70,14 @@ func arbitrationDeps(d Deps, clk clock.Clock) arbitration.Deps {
 	return arbitration.Deps{
 		Pool: d.Pool, Clock: clk, Log: d.Log,
 		Bounties: adapters.ArbitrationBounties{Side: bounty.NewArbitrationSide(bd)}, Users: account.Directory{},
-		Tickets: arbitration.NoTickets{}, Arbitrators: adapters.Arbitrators{},
+		Reviews: reviewSide(d, clk, nil, d.Log), Tickets: arbitration.NoTickets{}, Arbitrators: adapters.Arbitrators{},
 	}
+}
+
+// reviewSide is module B's claim side of review arbitration (FR-RV-8); pages nil = no claim-page cache to drop (the
+// A2 scan changes no claim).
+func reviewSide(d Deps, clk clock.Clock, pages review.ClaimPages, log *slog.Logger) adapters.Reviews {
+	return adapters.Reviews{Side: review.NewArbitrationSide(review.Deps{Pool: d.Pool, Clock: clk, Log: log, Pages: pages})}
 }
 
 // runArbitrationAssign runs arbitration.Service.ScanAssign every arbitrationAssignEvery until ctx ends. A failed run

@@ -17,6 +17,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
 	"github.com/AryaII/yourtrust/server/internal/platform/idempotency"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
+	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
 	"github.com/AryaII/yourtrust/server/internal/platform/params"
 )
@@ -30,6 +31,7 @@ type Deps struct {
 	Gates    auth.Gates // Required on reads, Active (ban check) on writes
 	Log      *slog.Logger
 	Bounties Bounties // module bounty's ArbitrationSide, adapted in cmd/api
+	Reviews  Reviews  // kind review (FR-RV-8): module B's review.ArbitrationSide, adapted in cmd/internal/adapters
 	Users    Users    // nicknames of the arbitrators (module account)
 	Tickets  Tickets  // the arbitration_request ticket (module B, CI-A-022); nil means NoTickets
 	// Arbitrators gives A2 the eligible arbitrators (module B's tables; cmd/internal/adapters.Arbitrators).
@@ -41,7 +43,7 @@ type Deps struct {
 // the server as a producer of bounty.events; the worker's A2 scan writes through the same outbox).
 func NewService(d Deps) *Service {
 	return &Service{
-		Bounties: d.Bounties, Users: d.Users, Tickets: d.Tickets, Arbitrators: d.Arbitrators,
+		Bounties: d.Bounties, Reviews: d.Reviews, Users: d.Users, Tickets: d.Tickets, Arbitrators: d.Arbitrators,
 		Params: params.New(d.Pool, d.Clock), Clock: d.Clock, Log: d.Log, Rand: d.Rand,
 		Out: outbox.Writer{Producer: outbox.ProducerServer, Clock: d.Clock},
 	}
@@ -71,6 +73,7 @@ type handlers struct {
 // idempotency or transaction work (CI-B-001). The read needs a login (conventions §7: arbitration is not guest-callable).
 func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.POST("/bounties/:bounty_id/arbitration", g.Active(), h.requestArbitration)
+	r.API.POST("/claims/:claim_id/review-arbitration", g.Active(), h.requestReviewArbitration)
 	r.API.GET("/arbitrations/:arbitration_id", g.Required(), h.getArbitration)
 	r.API.POST("/arbitrations/:arbitration_id/vote", g.Active(), h.voteArbitration)
 	r.API.POST("/arbitrations/:arbitration_id/mediation", g.Active(), h.respondMediation)
@@ -182,7 +185,9 @@ func (h *handlers) voteArbitration(c *gin.Context) {
 	}
 	p, _ := auth.FromContext(c.Request.Context())
 	id := c.Param("arbitration_id")
+	var closedClaim string // kind review closed by this vote (R4/R5 changed the claim)
 	h.idem.Handle(c, p.UserID, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+		closedClaim = ""
 		req, err := ParseVote(body)
 		if err != nil {
 			return 0, nil, err
@@ -191,8 +196,44 @@ func (h *handlers) voteArbitration(c *gin.Context) {
 		if err != nil {
 			return 0, nil, err
 		}
+		if v.Kind == oapi.ArbitrationViewKindReview && v.Status == oapi.ArbitrationViewStatusClosed && v.ClaimId != nil {
+			closedClaim = *v.ClaimId
+		}
 		return http.StatusOK, v, nil
 	})
+	h.forgetAfterCommit(c, closedClaim)
+}
+
+// forgetAfterCommit drops the cached claim page once the request that changed the claim (C7, C8, C9) has committed:
+// only on a 2xx answer, so a rolled-back transaction leaves the cache alone (dropping it would be harmless anyway).
+func (h *handlers) forgetAfterCommit(c *gin.Context, claimID string) {
+	if claimID == "" || h.svc.Reviews == nil || c.Writer.Status() < 200 || c.Writer.Status() > 299 {
+		return
+	}
+	h.svc.Reviews.Forget(c.Request.Context(), claimID)
+}
+
+// requestReviewArbitration: POST /claims/{claim_id}/review-arbitration (x-idempotent), R2 by the dissenter (FR-RV-8),
+// 201 ArbitrationView. The request has no body (it is part of the idempotency fingerprint). No config_params are read:
+// the transaction uses only its own connection (AGENTS.md §8). The claim page is dropped after the commit (C7).
+func (h *handlers) requestReviewArbitration(c *gin.Context) {
+	body, err := idempotency.ReadBody(c, maxBody)
+	if err != nil {
+		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON"}))
+		return
+	}
+	p, _ := auth.FromContext(c.Request.Context())
+	id := c.Param("claim_id")
+	var paused string
+	h.idem.Handle(c, p.UserID, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+		v, err := h.svc.RequestReview(ctx, tx, p.UserID, id, h.svc.Clock.Now())
+		if err != nil {
+			return 0, nil, err
+		}
+		paused = id
+		return http.StatusCreated, v, nil
+	})
+	h.forgetAfterCommit(c, paused)
 }
 
 // requestArbitration: POST /bounties/{bounty_id}/arbitration (x-idempotent), B13 + A1 by the taker, 201

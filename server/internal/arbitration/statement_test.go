@@ -52,5 +52,9 @@ func TestFR_AR_4_StatementAction(t *testing.T) {
 	assert.False(t, statementAction(m, oapi.ArbitrationViewMyRolePoster, false, now))
 	r := a
 	r.Kind = KindReview
-	assert.False(t, statementAction(r, oapi.ArbitrationViewMyRoleDissenter, false, now), "R3a ships with FR-RV-8")
+	assert.True(t, statementAction(r, oapi.ArbitrationViewMyRoleDissenter, false, now), "R3a (FR-RV-8)")
+	assert.False(t, statementAction(r, oapi.ArbitrationViewMyRoleDissenter, true, now), "R3a: once")
+	assert.False(t, statementAction(r, oapi.ArbitrationViewMyRoleDissenter, false, due), "R3a: at the deadline")
+	assert.False(t, statementAction(r, oapi.ArbitrationViewMyRolePoster, false, now), "kind review has no poster")
+	assert.False(t, statementAction(r, oapi.ArbitrationViewMyRoleArbitrator, false, now))
 }

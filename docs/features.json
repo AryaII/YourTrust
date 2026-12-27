@@ -836,8 +836,26 @@
         "python": "test_fr_rv_8",
         "ts": "describe('FR-RV-8'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "5c6d158",
+        "tests": [
+          "TestFR_AR_4_StatementAction",
+          "TestFR_RV_8_Request_Integration",
+          "TestFR_RV_8_E63_Refusals_Integration",
+          "TestFR_RV_8_E63_ConcurrentRequests_Integration",
+          "TestFR_RV_8_Assign_Integration",
+          "TestFR_RV_8_Statement_Integration",
+          "TestFR_RV_8_UpheldFlipsVerdict_Integration",
+          "TestFR_RV_8_DismissedKeepsVerdict_Integration",
+          "TestFR_RV_8_E64_StatementTimeout_Integration",
+          "TestFR_RV_8_RecuseAndExpiry_Integration",
+          "TestFR_RV_8_PanelArbitrations_Integration",
+          "TestFR_RV_8_ConcurrentWrites_Integration",
+          "TestFR_RV_8_ClaimMovedRollsBack_Integration"
+        ],
+        "output": "go test -tags integration -race -count=2 -v -run 'TestFR_RV_8|TestFR_AR_4_StatementAction' ./internal/arbitration/ ./cmd/api/ -> 13 PASS x2 (26), 0 FAIL; ok internal/arbitration 1.0s, ok cmd/api 19.5s (R2 by the dissenter in both directions with C7 and review.arbitration_opened; E63: 403 not the dissenter / no dissenter / no closed panel, 409 DISSENT_WINDOW_CLOSED after dissent_until or a claim no longer provisional, 409 ARBITRATION_ALREADY_REQUESTED once per panel, 12 requests on a 2-connection pool -> one 201; R3 never draws the panel or the claim's creator; R3a only the dissenter -> deciding; R5 flips the verdict to the dissenter's vote, R4 keeps it, both restart the 48 h observation; E64: two concurrent scans close the case dismissed by default once; no ledger entry for anyone involved). make test-fr FR=FR-RV-8: go passed, ts 22 passed (a4, #194), python matched no test (FR-RV-8 has no AI part; removal of python from test_pattern asked in the PR)."
+      }
     },
     {
       "id": "FR-BT-1",

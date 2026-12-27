@@ -24,12 +24,12 @@ SELECT * FROM arbitration_rounds WHERE arbitration_id = @arbitration_id ORDER BY
 SELECT * FROM arbitration_statements WHERE arbitration_id = @arbitration_id ORDER BY created_at, id;
 
 -- name: ListAssignable :many
--- A2 scan: kind=bounty cases still waiting for their arbitrators, oldest first, after the cursor (created_at, id). A
+-- A2 scan (R3 for kind=review): cases of both kinds still waiting for their arbitrators, oldest first, after the cursor (created_at, id). A
 -- case without enough eligible arbitrators stays accepted (docs/state-machines.md §2 A2), so the scan pages on through
 -- the whole set instead of retrying the first page. due_at IS NULL holds for every accepted case (A1 leaves it unset,
 -- A2 sets it) and lets the planner use idx_arbitrations_scan_due.
 SELECT id, created_at FROM arbitrations
-WHERE kind = 'bounty' AND status = 'accepted' AND due_at IS NULL
+WHERE status = 'accepted' AND due_at IS NULL
   AND (created_at, id) > (@after_created::timestamptz, @after_id::text)
 ORDER BY created_at, id
 LIMIT @lim;
@@ -106,11 +106,11 @@ VALUES (@id, @arbitration_id, @user_id, @body, @now, @now)
 RETURNING *;
 
 -- name: ListDue :many
--- The 48 h scans (FR-AR-4): kind=bounty cases whose deadline has passed in a state with a deadline, oldest deadline
+-- The 48 h scans (FR-AR-4; R3d and the deciding expiry of kind=review, FR-RV-8): cases of both kinds whose deadline has passed in a state with a deadline, oldest deadline
 -- first, after the cursor (due_at, id), so a deciding case that waits for replacement arbitrators cannot starve the
 -- others. idx_arbitrations_scan_due (due_at WHERE status <> 'closed').
 SELECT id, due_at::timestamptz AS due_at FROM arbitrations
-WHERE status IN ('awaiting_statements', 'mediating', 'deciding') AND kind = 'bounty' AND due_at <= @now::timestamptz
+WHERE status IN ('awaiting_statements', 'mediating', 'deciding') AND due_at <= @now::timestamptz
   AND (due_at, id) > (@after_due::timestamptz, @after_id::text)
 ORDER BY due_at, id
 LIMIT @lim;
@@ -186,3 +186,20 @@ WHERE a.kind = 'bounty' AND a.status = 'closed' AND a.outcome = 'taker' AND m.co
   AND (sqlc.narg('user_ids')::bpchar[] IS NULL OR m.arbitrator_id = ANY(sqlc.narg('user_ids')::bpchar[]))
 GROUP BY m.arbitrator_id
 ORDER BY m.arbitrator_id;
+
+-- name: InsertReviewArbitration :one
+-- R2 (FR-RV-8): A1 for kind=review, in the transaction that checked R2's facts with the panel and the claim locked.
+-- The unique key on panel_id is the last guard of "once per panel" (E63 "已申请").
+INSERT INTO arbitrations (id, kind, claim_id, panel_id, requested_by, status, created_at, updated_at)
+VALUES (@id, 'review', @claim_id::char(26), @panel_id::char(26), @requested_by::char(26), 'accepted', @now, @now)
+RETURNING *;
+
+-- name: ArbitrationIDForPanel :one
+SELECT id FROM arbitrations WHERE panel_id = @panel_id::char(26);
+
+-- name: PanelArbitrations :many
+-- For module B (listAssignedReviews, R2's "no arbitration for this panel yet", CI-B-017 (5)): the arbitration of each
+-- panel among panel_ids that has one. uq on arbitrations.panel_id.
+SELECT panel_id::text AS panel_id, id FROM arbitrations
+WHERE panel_id = ANY(@panel_ids::bpchar[])
+ORDER BY panel_id;

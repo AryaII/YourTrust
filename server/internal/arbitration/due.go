@@ -1,10 +1,11 @@
 package arbitration
 
-// due.go: FR-AR-4, the 48 h scans of a kind=bounty case (docs/state-machines.md §2; PRD FR-AR-4, E7, E8):
+// due.go: FR-AR-4 and FR-RV-8, the 48 h scans of a case (docs/state-machines.md §2, §2.1; PRD FR-AR-4, E7, E8, E64):
 //
 //   - awaiting_statements past its deadline → A3d: a party without a statement loses by default and the case closes at
 //     once, no mediation (only the poster missing → outcome taker, B14 with the compensation shared by the three
-//     arbitrators, CI-019; the taker missing, or both → outcome poster, B15; CI-018);
+//     arbitrators, CI-019; the taker missing, or both → outcome poster, B15; CI-018). Kind review → R3d (E64): the
+//     dissenter loses, outcome dismissed → R4 (the verdict stays, the observation restarts);
 //   - mediating past the round's deadline → A4: the silent party is deemed to accept, the case closes at the round's
 //     ratio (B16, E8);
 //   - deciding past its deadline → the arbitrators who have not voted are replaced (their seats recused, new ones drawn
@@ -60,7 +61,6 @@ const (
 	DueRestarted     = "restarted"           // deciding: no seat to fill (cannot happen with 2-of-3), the deadline restarted
 	DueFewReplace    = "too_few_arbitrators" // deciding: not enough eligible arbitrators; nothing written, alerted
 	DueBusyOrMoved   = "busy_or_moved"       // another transaction holds the case, or it is no longer due
-	DueReviewNotYet  = "kind_review"         // kind review (R3d) is built with FR-RV-8 (CI-A-025 (1))
 	dueNoStatusMatch = "no_status"
 )
 
@@ -69,6 +69,7 @@ type DueResult struct {
 	Did      string
 	Outcome  string   // DueClosed: the case's outcome
 	Replaced []string // DueReplaced: the new arbitrators, ascending id
+	ClaimID  string   // kind review closed (R3d): the claim whose cached page the caller drops after the commit
 }
 
 // HandleDue applies the scan rule of the case id at now, in its own transaction (see the file comment).
@@ -86,20 +87,25 @@ func (s *Service) HandleDue(ctx context.Context, pool db.Beginner, id string, dc
 			return nil
 		}
 		a := rows[0]
-		if a.Kind != KindBounty || a.BountyID == nil {
-			res.Did = DueReviewNotYet
-			return nil
+		if a.Kind == KindBounty && a.BountyID == nil {
+			return fmt.Errorf("arbitration %s: kind bounty without bounty_id", a.ID)
 		}
 		members, err := q.ListArbitrationMembers(ctx, a.ID)
 		if err != nil {
 			return fmt.Errorf("arbitration members: %w", err)
 		}
-		switch a.Status {
-		case StatusAwaitingStatements:
+		switch {
+		case a.Kind == KindReview && a.Status == StatusAwaitingStatements:
+			res, err = s.reviewByDefault(ctx, tx, a, now)
+		case a.Kind == KindReview && a.Status == StatusDeciding:
+			res, err = s.replaceNonVoters(ctx, tx, a, members, dc, now)
+		case a.Kind == KindReview: // mediating never happens for kind review (ck_arbitrations_review_no_mediation)
+			res.Did = dueNoStatusMatch
+		case a.Status == StatusAwaitingStatements:
 			res, err = s.closeByDefault(ctx, tx, a, members, dc, now)
-		case StatusMediating:
+		case a.Status == StatusMediating:
 			res, err = s.deemAccepted(ctx, tx, a, now)
-		case StatusDeciding:
+		case a.Status == StatusDeciding:
 			res, err = s.replaceNonVoters(ctx, tx, a, members, dc, now)
 		default:
 			res.Did = dueNoStatusMatch
@@ -147,6 +153,28 @@ func (s *Service) closeByDefault(ctx context.Context, tx pgx.Tx, a arbitrationdb
 	return DueResult{Did: DueClosed, Outcome: outcome}, nil
 }
 
+// reviewByDefault is R3d (E64) on the locked kind=review case a: the dissenter has not stated by the deadline, is
+// deemed to lose (applicant_defaulted), and the case closes at once as dismissed (closed_by default) → R4: the verdict
+// stays and the 48 h observation restarts (C8). No points. The caller drops the cached claim page after the commit
+// (DueResult.ClaimID).
+func (s *Service) reviewByDefault(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitration, now time.Time) (DueResult, error) {
+	q := arbitrationdb.New(tx)
+	stmts, err := q.ListArbitrationStatements(ctx, a.ID)
+	if err != nil {
+		return DueResult{}, fmt.Errorf("arbitration statements: %w", err)
+	}
+	if len(stmts) > 0 { // R3a moves the case on with the statement: cannot happen
+		return DueResult{}, fmt.Errorf("arbitration %s: the dissenter stated but the case still awaits statements", a.ID)
+	}
+	if err := q.MarkDefaulted(ctx, arbitrationdb.MarkDefaultedParams{ID: a.ID, Applicant: true, Respondent: false}); err != nil {
+		return DueResult{}, fmt.Errorf("arbitration %s: mark defaulted: %w", a.ID, err)
+	}
+	if _, _, err := s.closeReview(ctx, tx, a, OutcomeDismissed, ClosedByDefault, now); err != nil {
+		return DueResult{}, err
+	}
+	return DueResult{Did: DueClosed, Outcome: OutcomeDismissed, ClaimID: *a.ClaimID}, nil
+}
+
 // deemAccepted is A4 by the deadline on the locked mediating case a: the round's ratio is accepted for the silent
 // party (E8) and the case closes as an acceptance does (B16).
 func (s *Service) deemAccepted(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitration, now time.Time) (DueResult, error) {
@@ -190,11 +218,8 @@ func (s *Service) replaceNonVoters(ctx context.Context, tx pgx.Tx, a arbitration
 	q := arbitrationdb.New(tx)
 	var picked []string
 	if fill > 0 {
-		p, err := s.Bounties.Parties(ctx, tx, *a.BountyID)
-		if err != nil {
-			return DueResult{}, fmt.Errorf("arbitration %s: bounty parties: %w", a.ID, err)
-		}
-		picked, _, err = s.drawSeats(ctx, tx, a, p, members, fill, dc.Arb)
+		var err error
+		picked, _, err = s.drawSeats(ctx, tx, a, members, fill, dc.Arb)
 		if err != nil {
 			return DueResult{}, err
 		}
@@ -233,9 +258,9 @@ type DueScanResult struct {
 	Checked, Closed, Replaced, FewArbitrators int
 }
 
-// ScanDue is the worker's 48 h scan: HandleDue on every kind=bounty case whose deadline has passed, oldest deadline
+// ScanDue is the worker's 48 h scan: HandleDue on every case (both kinds) whose deadline has passed, oldest deadline
 // first, page by page (limit per page). The configuration is read once per run, before any transaction. One failing
-// case is logged and the others go on. A deciding expiry is alerted (WARN, alert=arbitration_deciding_expired) whether
+// case is logged and the others go on. A kind=review case closed by R3d has its claim page dropped after the commit. A deciding expiry is alerted (WARN, alert=arbitration_deciding_expired) whether
 // or not replacements were found. Running it twice, or on two workers at once, handles each case once.
 func (s *Service) ScanDue(ctx context.Context, pool db.Beginner, limit int32) (DueScanResult, error) {
 	dc := s.LoadDue(ctx)
@@ -263,6 +288,9 @@ func (s *Service) ScanDue(ctx context.Context, pool db.Beginner, limit int32) (D
 				s.log().WarnContext(ctx, "arbitration due scan: case failed", "arbitration_id", r.ID, "err", err.Error())
 			case res.Did == DueClosed:
 				out.Closed++
+				if res.ClaimID != "" && s.Reviews != nil { // R3d committed: the claim's observation restarted (C8)
+					s.Reviews.Forget(ctx, res.ClaimID)
+				}
 			case res.Did == DueReplaced:
 				out.Replaced++
 				s.log().WarnContext(ctx, "arbitration: deciding period expired; non-voting arbitrators replaced",
