@@ -413,7 +413,7 @@ func TestFR_AR_2_VotePosterWins_Integration(t *testing.T) {
 		w := h.getArb(u, c.arb)
 		require.Equal(t, http.StatusOK, w.Code)
 		assert.NotContains(t, w.Body.String(), reasonPoster, u)
-		assert.NotContains(t, w.Body.String(), `"vote":`, u)
+		assert.NotContains(t, w.Body.String(), `"vote":"`, u) // the contract now has ArbMember.vote: null until the case closes (CI-A-023 (2))
 		voted := 0
 		for _, m := range arbView(t, w).Members {
 			if m.Voted {
