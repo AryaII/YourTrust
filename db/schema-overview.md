@@ -20,7 +20,7 @@ Generated from `db/migrations/0001_init.up.sql` + `0002_seed_config.up.sql` afte
 | `ai_summary_tasks` | P0 | B 内容（claim） | 12 | AI 总结任务与结果，按说法和证据哈希 |
 | `ai_traces` | P0 | D AI 服务（经 A 的消费者落库） | 11 | AI 核实完整轨迹与成本，仅后台可读 |
 | `approval_requests` | P1 | B 内容与社区 | 15 | 二人审批：定论重算、强制结束、调账 |
-| `arbitration_members` | P1 | A 账本与悬赏 | 10 | 仲裁员及其投票、回避 |
+| `arbitration_members` | P1 | A 账本与悬赏 | 11 | 仲裁员及其投票、回避 |
 | `arbitration_rounds` | P1 | A 账本与悬赏 | 9 | 调解轮次（最多 3 轮，接单人比例 70/60/50） |
 | `arbitration_statements` | P1 | A 账本与悬赏 | 6 | 仲裁陈述，每方一份 |
 | `arbitrations` | P1 | A 账本与悬赏 | 19 | 仲裁：悬赏仲裁每单一次，评审异议仲裁每个评审团一次（`kind`）；状态机见 §2 |

@@ -8,6 +8,10 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-27, 4): no waiting for decisions
+From now on the owner starts your next batch as soon as your PR is merged, without waiting for the decisions on your open entries: go on with what you built and proposed; a decision that differs reaches you as an Update here, and you change it in your next PR. Stop and wait only for an entry you marked as blocking.
+Your next batch is unchanged: the judge button of FR-PL-6 with its three hints (against the mock), then the arbitration pages (`ArbitrationView.ruling` is gone from the contract; show each member's `vote` and `reason` after the case is closed).
+
 ## Update (owner, 2026-12-27, 3): three hints for the judge button; arbitration votes
 `JudgeResponse.verdict` (CI-D-011): the judge button of FR-PL-6 shows 「可能是第 N 条」 for `same`, 「都不是同一说法」 for `different` and 「AI 无法确定，请自己判断」 for `unsure`; `timeout` and `unavailable` stay as they are. Build it against the mock now (`describe('FR-PL-6'`); it goes live when a2's server half is merged. For the arbitration page later: `ArbMember.vote` and `reason` are null until the case is closed, then show each arbitrator's vote and reason with the nickname; do not use `ArbitrationView.ruling` (deprecated).
 
