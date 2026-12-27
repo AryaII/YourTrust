@@ -119,8 +119,11 @@ Contract: `docs/state-machines.md` §3 (C1–C9), §2.1 (R1, R2's facts) and §8
   when C9 flipped it, which no review table records (CI-B-026). A C3 in round n+1 is no overturn.
 - **Who is not drawn again (CI-B-021 (8)).** A new panel never includes the members of the panel whose verdict it
   judges again (`reexaminedPanel`): for C5 and C6 the claim's newest closed panel, for a C1 in a later round (round
-  n+1 ended in C3) round n's deciding panel; only that one panel, not every earlier one. With fewer than 3 eligible
-  reviewers left nothing is written and the scans try again. C6 settles round n in one transaction of its own; only
+  n+1 ended in C3) round n's deciding panel; only that one panel, not every earlier one. "Members" are every task row
+  of that panel: the reviewers who voted, plus the ones replaced after the deadline, who are `recused` and excluded
+  from the claim anyway. With fewer than 3 eligible reviewers left nothing is written and the scans try again. When
+  round n cannot be read for a C1 in round n+1 (old data without its settlement), nobody is excluded and a warning is
+  logged: the draw rule must not keep the claim from ever getting a panel. C6 settles round n in one transaction of its own; only
   the consumer's recompute is batched. `Service.Recompute` (kind recompute) is batched per user: the changes are read in one
   transaction, each user's batch is applied in its own (claim `FOR SHARE`, round checked again), `processed_events`
   last; a run killed halfway is redelivered and the dedupe index makes the applied users no-ops, so the totals equal

@@ -431,11 +431,13 @@ func ReopenCandidates(ctx context.Context, q claimdb.DBTX, now time.Time, observ
 	return out, next, nil
 }
 
-// mergeByDue merges two lists sorted by (Due, ID) into the first limit of their union, in that order. A claim is in at
-// most one list (its verdict_state decides), so nothing is dropped as a duplicate. IDs are ULIDs (0-9 and upper-case
-// letters), whose byte order is PostgreSQL's order of the bpchar column.
+// mergeByDue merges two lists sorted by (Due, ID) into the first limit of their union, in that order. The halves are
+// two statements without a shared snapshot, so a claim that went from provisional to final between them can be in
+// both: it is kept once. IDs are ULIDs (0-9 and upper-case letters, fixed length), whose byte order is PostgreSQL's
+// order of the bpchar column, so the cursor means the same on both sides.
 func mergeByDue(a, b []ObservationCursor, limit int) []ObservationCursor {
 	out := make([]ObservationCursor, 0, min(limit, len(a)+len(b)))
+	seen := make(map[string]bool, min(limit, len(a)+len(b)))
 	less := func(x, y ObservationCursor) bool {
 		if !x.Due.Equal(y.Due) {
 			return x.Due.Before(y.Due)
@@ -443,10 +445,15 @@ func mergeByDue(a, b []ObservationCursor, limit int) []ObservationCursor {
 		return x.ID < y.ID
 	}
 	for len(out) < limit && (len(a) > 0 || len(b) > 0) {
+		var next ObservationCursor
 		if len(b) == 0 || (len(a) > 0 && less(a[0], b[0])) {
-			out, a = append(out, a[0]), a[1:]
+			next, a = a[0], a[1:]
 		} else {
-			out, b = append(out, b[0]), b[1:]
+			next, b = b[0], b[1:]
+		}
+		if !seen[next.ID] {
+			seen[next.ID] = true
+			out = append(out, next)
 		}
 	}
 	return out

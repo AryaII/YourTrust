@@ -1435,7 +1435,7 @@ type ReopenProvisionalRow struct {
 // transaction and checks again. Two halves, merged by claim.ReopenCandidates (CI-B-021 (9)): each walks its own
 // partial index (idx_claims_provisional_due, idx_claims_final_due) in (due_at, id) order and stops at @lim, where the
 // single query with an OR had to probe the evidence of every final claim before sorting (testdata/
-// explain_reopen_candidates.sql: 270 ms against 48 ms for the first page at 50 000 final claims).
+// explain_reopen_candidates.sql: 251 ms against 39 + 44 ms for the first page at 50 000 final claims).
 // C5: an item created during the current observation (after due_at - @observation_hours, at or before due_at); a
 // claim whose observation is paused by a review arbitration has due_at NULL and is never listed (C5 is suppressed,
 // CI-021).

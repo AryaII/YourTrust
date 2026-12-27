@@ -26,4 +26,8 @@ func TestFR_RV_5_ReopenCandidates_MergeHalves(t *testing.T) {
 	assert.Equal(t, prov, mergeByDue(prov, nil, 10))
 	assert.Empty(t, mergeByDue(nil, nil, 10))
 	assert.Empty(t, mergeByDue(prov, fin, 0))
+	// a claim that changed state between the two statements is in both halves: kept once
+	moved := at(2, "01M")
+	assert.Equal(t, []ObservationCursor{at(1, "01A"), moved, at(3, "01B")},
+		mergeByDue([]ObservationCursor{at(1, "01A"), moved, at(3, "01B")}, []ObservationCursor{moved}, 3))
 }

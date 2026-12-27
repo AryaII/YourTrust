@@ -320,4 +320,72 @@ func TestFR_RV_5_ReopenCandidates_SplitHalvesPage_Integration(t *testing.T) {
 	assert.Equal(t, want, got)
 }
 
+// TestFR_RV_5_C1AfterC3InNextRound_ExcludesRoundNDecider_Integration: C1 → C2 → C4 → C6 → C3 → new item → C1. Round
+// 1's C1 leaves out round 0's deciding panel (p1), not round 1's C3 panel (p2), and records verdict_seq 1; with one
+// of p2 below the threshold nothing is written, and back above it the panel opens with p2's three.
+func TestFR_RV_5_C1AfterC3InNextRound_ExcludesRoundNDecider_Integration(t *testing.T) {
+	h := newHarness(t, 0)
+	own := make([]string, 6)
+	for i := range own {
+		own[i] = h.reviewer("health", 1)
+	}
+	threshold := h.aboveReviewers("health")
+	h.raise("health", threshold, own...)
+	svc := h.withParams(map[string]int64{KeyMinReputation: threshold})
+	ctx := context.Background()
+
+	c := testenv.NewClaim(t, h.pool, testenv.NewUser(t, h.pool, "human"), false).ID
+	h.evidence(c, testenv.NewUser(t, h.pool, "human"))
+	h.evidence(c, testenv.NewUser(t, h.pool, "human"))
+	res, err := svc.Open(ctx, c)
+	require.NoError(t, err)
+	require.NotEmpty(t, res.PanelID, res.Skip)
+	p1 := res.PanelID
+	h.voteEach(c, "supported")
+	_, _, due := h.state(c)
+	h.clk.Set(due.Add(time.Minute))
+	require.True(t, h.finalize(c).Finalized)
+
+	h.clk.Advance(time.Minute)
+	h.evidence(c, testenv.NewUser(t, h.pool, "human"))
+	res, err = svc.Reopen(ctx, c)
+	require.NoError(t, err)
+	require.Equal(t, RuleC6, res.Rule, res.Skip)
+	p2 := res.PanelID
+	tasks := h.tasks(c)
+	reviewers := make([]string, 0, 3)
+	for r := range tasks {
+		reviewers = append(reviewers, r)
+	}
+	sortStrings(reviewers)
+	for i, d := range []string{"supported", "refuted", "insufficient"} { // C3
+		w := h.vote(reviewers[i], tasks[reviewers[i]], d, "")
+		require.Equal(t, 200, w.Code, w.Body.String())
+	}
+	st, _, _ := h.state(c)
+	require.Equal(t, "no_verdict", st)
+	require.Equal(t, 1, h.seq(c))
+
+	h.clk.Advance(time.Minute)
+	h.evidence(c, testenv.NewUser(t, h.pool, "human"))
+	h.exec(`UPDATE user_domain_reputation SET score = 1 WHERE user_id = $1 AND domain = 'health'`, reviewers[0])
+	panels := h.count(`SELECT count(*) FROM review_panels WHERE claim_id = $1`, c)
+	res, err = svc.Open(ctx, c)
+	require.NoError(t, err)
+	assert.Equal(t, SkipFewCandidates, res.Skip, "p1 excluded and one of p2 below the threshold: two left")
+	assert.Equal(t, panels, h.count(`SELECT count(*) FROM review_panels WHERE claim_id = $1`, c))
+	st, _, _ = h.state(c)
+	assert.Equal(t, "no_verdict", st)
+
+	h.exec(`UPDATE user_domain_reputation SET score = $2 WHERE user_id = $1 AND domain = 'health'`, reviewers[0], threshold)
+	res, err = svc.Open(ctx, c)
+	require.NoError(t, err)
+	require.Equal(t, RuleC1, res.Rule, res.Skip)
+	assert.Equal(t, h.members(p2), res.ReviewerIDs, "round 0's deciding panel is left out, round 1's C3 panel is not")
+	for _, m := range h.members(p1) {
+		assert.NotContains(t, res.ReviewerIDs, m)
+	}
+	assert.EqualValues(t, 1, *h.panelRow(res.PanelID).seq)
+}
+
 func ptrTo[T any](v T) *T { return &v }

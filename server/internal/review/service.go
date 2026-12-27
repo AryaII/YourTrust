@@ -341,6 +341,13 @@ func (s *Service) reexaminedPanel(ctx context.Context, tx pgx.Tx, q *reviewdb.Qu
 		return latestClosed(ctx, q, c.ID)
 	case c.VerdictSeq > 0:
 		prev, err := s.previousRound(ctx, tx, c.ID, c.VerdictSeq-1)
+		if errors.Is(err, errSettlement) {
+			// The exclusion is a draw rule: a round that cannot be read (old data without its settlement) must not
+			// keep the claim from ever getting a panel. Nobody is excluded; the warning names the claim.
+			s.warn(ctx, "review: previous round unreadable, nobody excluded from the draw", "claim_id", c.ID,
+				"verdict_seq", c.VerdictSeq-1, "err", err.Error())
+			return "", nil
+		}
 		if err != nil {
 			return "", err
 		}
