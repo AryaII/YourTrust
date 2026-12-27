@@ -580,6 +580,16 @@ type NoReviews struct{}
 // AfterEvidence does nothing.
 func (NoReviews) AfterEvidence(context.Context, string) {}
 
+// AuthorCounts returns the public counts of userID for getUserProfile (FR-AC-7): claims created that are not folded,
+// and active evidence on claims that are not folded. One read on q (the pool or a transaction), no lock.
+func AuthorCounts(ctx context.Context, q claimdb.DBTX, userID string) (claims, evidences int64, err error) {
+	r, err := claimdb.New(q).AuthorCounts(ctx, userID)
+	if err != nil {
+		return 0, 0, fmt.Errorf("author counts: %w", err)
+	}
+	return r.Claims, r.Evidences, nil
+}
+
 // Favourite target types (api/openapi.yaml FavouriteRequest.target_type; FR-CL-7).
 const (
 	FavouriteClaim  = "claim"

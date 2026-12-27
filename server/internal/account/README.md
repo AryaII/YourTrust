@@ -113,6 +113,11 @@ Then duplicates are removed (the first keeps its
   `FORBIDDEN`, a message naming every gap and `details.gaps`; nothing is written. AI accounts → 403. Off is always
   allowed; reviewer off also turns arbitrator off. Parameters are read before the transaction; the user row is locked
   `FOR UPDATE`; an unchanged pair writes nothing. Panels already assigned are not touched.
+- **Public profile** (`profile.go`, FR-AC-7 server half, CI-B-025): `getUserProfile` (`GET /api/v1/users/{user_id}`,
+  `Gates.Optional()`: guests read it, a bad token is 401) → 200 `PublicProfile`: nickname, all 9 domain scores,
+  `claims_count` and `evidences_count` of what a visitor can open (module claim's `AuthorCounts` through `cmd/api`'s
+  `accountAuthors`, on the pool), the distinct approved certification types. Unknown or malformed id → 404. A banned
+  user's profile is shown without the ban. No contact data, roles, status or points.
 
 ## Not here yet
 
@@ -135,6 +140,11 @@ production).
 reviewer threshold with the highest domain, no reputation, the arbitrator's three gaps at once, off and cascade, AI
 refused, guest/banned/bad body, 12 concurrent switches on a pool of 2 never leaving arbitrator without reviewer);
 `cmd/api/account_reviews_integration_test.go` (the real review count: a recused task does not count).
+
+`go test -tags integration -run TestFR_AC_7 ./internal/account/ ./cmd/api/` — `profile_integration_test.go` (the
+fields, a pending certification hidden, no contact data, 404, bad token 401, a banned user) and
+`cmd/api/account_authors_integration_test.go` (the real counts: folded claims, folded evidence and evidence on a
+folded claim are not counted).
 
 `make test-fr FR=FR-AC-1` — unit (`account_test.go`) and integration (`account_integration_test.go`, `-tags integration`,
 needs `YT_TEST_PG_DSN` and `YT_TEST_REDIS_ADDR`; skips without them).

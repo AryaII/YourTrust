@@ -57,6 +57,7 @@ type opts struct {
 	maxConns    int32        // 0: sharedServerConns
 	brokenRedis bool         // a client that cannot connect: Redis outage
 	reviews     ReviewCounts // switchArbitrator's completed reviews; nil: NoReviewCounts
+	authors     AuthorCounts // getUserProfile's counts; nil: NoAuthorCounts
 }
 
 // sharedServerConns caps the harness pool: the dev PostgreSQL is shared by every namespace and agent (97 slots) and
@@ -94,6 +95,7 @@ func newHarness(t *testing.T, o opts) *harness {
 		JWTSecret: testSecret,
 		Hasher:    NewHasher(TestHashParams, 4),
 		Reviews:   o.reviews,
+		Authors:   o.authors,
 	})})
 	return &harness{t: t, pool: pool, rdb: rdb, ns: n, clk: clk, verifier: v, logs: logs, e: e}
 }

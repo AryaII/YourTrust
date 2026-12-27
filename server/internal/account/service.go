@@ -49,6 +49,7 @@ type Service struct {
 	Clock   clock.Clock
 	Log     *slog.Logger
 	Reviews ReviewCounts // switchArbitrator (FR-AC-6); NoReviewCounts when not wired
+	Authors AuthorCounts // getUserProfile (FR-AC-7); NoAuthorCounts when not wired
 }
 
 // authConfig is the config_params of this module (seed 0002: auth.*).
@@ -366,7 +367,8 @@ var domains = []oapi.Domain{
 	oapi.DomainCultureSports, oapi.DomainPolitics, oapi.DomainRuleOfLaw, oapi.DomainOther,
 }
 
-func userMe(u accountdb.User, reps []accountdb.ListReputationRow, certs []accountdb.ListApprovedCertificationsRow) oapi.UserMe {
+// allDomains is the score in every domain, in the order of the Domain enum (0 where there is no row).
+func allDomains(reps []accountdb.ListReputationRow) []oapi.Reputation {
 	score := map[string]int{}
 	for _, r := range reps {
 		score[r.Domain] = int(r.Score)
@@ -375,6 +377,11 @@ func userMe(u accountdb.User, reps []accountdb.ListReputationRow, certs []accoun
 	for _, d := range domains {
 		rep = append(rep, oapi.Reputation{Domain: d, Score: score[string(d)]})
 	}
+	return rep
+}
+
+func userMe(u accountdb.User, reps []accountdb.ListReputationRow, certs []accountdb.ListApprovedCertificationsRow) oapi.UserMe {
+	rep := allDomains(reps)
 	type cert = struct {
 		Domain *oapi.Domain                  `json:"domain"`
 		Type   oapi.UserMeCertificationsType `json:"type"`

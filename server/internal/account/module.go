@@ -30,6 +30,7 @@ type Deps struct {
 	Hasher    *Hasher      // nil: DefaultHashParams with GOMAXPROCS parallel hashes; tests pass TestHashParams
 	IPLimit   RateLimiter  // register and login: auth.ip_per_minute per client address, each (NFR-SEC); nil: no limit (module tests)
 	Reviews   ReviewCounts // switchArbitrator: completed reviews (module review through cmd/api); nil: NoReviewCounts
+	Authors   AuthorCounts // getUserProfile: claims_count, evidences_count (module claim through cmd/api); nil: NoAuthorCounts
 }
 
 // NewService builds the account service from deps.
@@ -43,8 +44,15 @@ func NewService(d Deps) *Service {
 		Revoked: &Revocations{Redis: d.Redis, NS: d.NS},
 		Guard:   &LoginGuard{Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log, Key: guardKey(d.JWTSecret)},
 		Params:  params.New(d.Pool, d.Clock), Clock: d.Clock, Log: d.Log,
-		Reviews: reviewCounts(d.Reviews),
+		Reviews: reviewCounts(d.Reviews), Authors: authorCounts(d.Authors),
 	}
+}
+
+func authorCounts(a AuthorCounts) AuthorCounts {
+	if a == nil {
+		return NoAuthorCounts{}
+	}
+	return a
 }
 
 func reviewCounts(r ReviewCounts) ReviewCounts {
