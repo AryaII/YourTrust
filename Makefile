@@ -20,7 +20,7 @@ SQLC         := github.com/sqlc-dev/sqlc/cmd/sqlc@v1.27.0
 GOLANGCI     ?= golangci-lint
 
 .PHONY: help up down migrate migrate-down gen gen-sqlc lint lint-deps test test-int test-fr smoke mock contract-check db-test \
-        dlq-replay es-reindex seed-reviewers perf screens infra-up infra-down infra-reset ns-create ns-drop certs deps
+        dlq-replay es-reindex seed-reviewers perf perf-seed perf-tokens screens infra-up infra-down infra-reset ns-create ns-drop certs deps
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -88,9 +88,39 @@ else
 	$(COMPOSE) run --rm --no-deps worker /app/worker seed-reviewers $(DOMAIN)
 endif
 
-perf: ## (docker) k6 scenarios in perf/ (owner / test agent, milestone M8)
-	@ls perf/*.js >/dev/null 2>&1 || { echo "perf: no k6 scenarios in perf/ yet"; exit 0; }
-	for f in perf/*.js; do docker run --rm -i --network host grafana/k6:0.55.0 run - < $$f; done
+# NFR-PERF (perf/README.md). k6 talks to the API server on the compose network, not through the edge: the edge
+# limits one address to ratelimit.ip_per_minute (1 200/min), which no load from one machine gets past.
+SCENARIOS    ?= s1_read s2_write s3_hot_vote
+PROFILE      ?= full
+PERF_API     ?= http://server:8080
+PERF_NETWORK ?= yourtrust_default
+K6_IMAGE     := grafana/k6:0.55.0
+PERF_SEED    := $(COMPOSE) run --rm --no-deps -u "$$(id -u):$$(id -g)" -v "$(CURDIR)/perf:/perf" worker /app/worker seed-perf \
+                -config /perf/config.json -out /perf/.data/seed.json
+
+perf-seed: ## (dev only) users, tokens, claims and likes for the k6 scenarios into perf/.data/seed.json [PERF_API=...]
+	mkdir -p perf/.data
+ifneq ($(strip $(YT_PG_DSN)),)
+	cd server && $(GOENV) $(GO) run ./cmd/worker seed-perf -api $(PERF_API) -config ../perf/config.json -out ../perf/.data/seed.json
+else
+	$(PERF_SEED) -api $(PERF_API)
+endif
+
+perf-tokens: ## (dev only) fresh 15-minute tokens in perf/.data/seed.json (make perf does it before every scenario)
+ifneq ($(strip $(YT_PG_DSN)),)
+	cd server && $(GOENV) $(GO) run ./cmd/worker seed-perf -tokens-only -out ../perf/.data/seed.json
+else
+	$(PERF_SEED) -tokens-only
+endif
+
+perf: ## (docker) k6: make perf [SCENARIOS="s1_read s2_write s3_hot_vote"] [PROFILE=full|smoke] (NFR-PERF, perf/README.md)
+	@test -f perf/.data/seed.json || { echo "perf: no perf/.data/seed.json: run make perf-seed first (perf/README.md)"; exit 1; }
+	rc=0; for s in $(SCENARIOS); do \
+	  $(MAKE) --no-print-directory perf-tokens || exit 1; \
+	  docker run --rm --network $(PERF_NETWORK) -u "$$(id -u):$$(id -g)" -v "$(CURDIR)/perf:/perf" \
+	    -e PROFILE=$(PROFILE) -e BASE_URL=$(PERF_API) $(K6_IMAGE) run \
+	    --summary-export /perf/.data/$$s-$(PROFILE).summary.json /perf/$$s.js || rc=1; \
+	done; exit $$rc
 
 # ── database ──────────────────────────────────────────────────────────────────────
 # With YT_PG_DSN set (agent sandbox, CI) the Go runner is used; otherwise the compose `migrate` service.
