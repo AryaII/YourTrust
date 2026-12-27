@@ -623,6 +623,75 @@ func TestFR_RV_8_PanelArbitrations_Integration(t *testing.T) {
 	// the production adapter's read-only facts (adapters.Reviews.Panel)
 	pf, err := adapters.Reviews{}.Panel(ctx, tx, c.panel)
 	require.NoError(t, err)
-	assert.Equal(t, arbitration.PanelFacts{ClaimID: c.claim, Decision: "refuted", ClaimCreatorID: c.creator,
-		PanelReviewerIDs: c.reviewers}, pf)
+	assert.Equal(t, arbitration.PanelFacts{ClaimID: c.claim, Decision: "refuted", Verdict: "supported",
+		ClaimCreatorID: c.creator, PanelReviewerIDs: c.reviewers}, pf)
+}
+
+// TestFR_RV_8_ConcurrentWrites_Integration: the write paths of kind review on a pool of 2 connections (AGENTS.md §8,
+// review finding 1). 12 statements by the dissenter with 12 keys: one 200, eleven 409, one move to deciding. Then 12
+// uphold votes (each of the three arbitrators with 4 keys) at once: exactly two 200 (the first two seats; the second
+// closes), the rest 409; one close, one review.arbitration_closed, one claim.status_changed (C9), the verdict flipped
+// once.
+func TestFR_RV_8_ConcurrentWrites_Integration(t *testing.T) {
+	h := newArbHarness(t, 2)
+	c, arbs, _ := h.reviewAwaiting("refuted")
+	run := func(n int, send func(i int) *httptest.ResponseRecorder) (ok, conflict int) {
+		codes := make([]int, n)
+		var wg sync.WaitGroup
+		for i := range codes {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				codes[i] = send(i).Code
+			}(i)
+		}
+		wg.Wait()
+		for _, code := range codes {
+			switch code {
+			case http.StatusOK:
+				ok++
+			case http.StatusConflict:
+				conflict++
+			default:
+				t.Errorf("unexpected status %d", code)
+			}
+		}
+		return ok, conflict
+	}
+	ok, conflict := run(12, func(int) *httptest.ResponseRecorder {
+		return h.send(http.MethodPost, "/api/v1/arbitrations/"+c.arb+"/statement", c.dissenter, ids.NewULID(),
+			`{"text":"我投的是少数意见，理由如下：证据二的来源不可靠。"}`)
+	})
+	assert.Equal(t, [2]int{1, 11}, [2]int{ok, conflict}, "statements")
+	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM arbitration_statements WHERE arbitration_id = $1`, c.arb))
+	assert.Len(t, h.rvEvents(c.claim, arbitration.EventReviewStatusChanged), 2)
+
+	ok, conflict = run(12, func(i int) *httptest.ResponseRecorder {
+		return h.vote(arbs[i%3], ids.NewULID(), c.arb, "uphold", "异议成立：证据二的来源确实不可靠。")
+	})
+	assert.Equal(t, [2]int{2, 10}, [2]int{ok, conflict}, "votes")
+	assert.Equal(t, "closed|upheld", h.str(`SELECT status || '|' || outcome FROM arbitrations WHERE id = $1`, c.arb))
+	assert.Equal(t, int64(2), h.count(`SELECT count(*) FROM arbitration_members WHERE arbitration_id = $1 AND vote IS NOT NULL`, c.arb))
+	assert.Len(t, h.rvEvents(c.claim, arbitration.EventReviewClosed), 1)
+	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM outbox_events WHERE aggregate_id = $1 AND event_type = 'claim.status_changed'`, c.claim))
+	assert.Equal(t, "provisional|refuted|"+h.clk.Now().Add(rvObservation).UTC().Format(time.RFC3339), h.claimState(c.claim))
+}
+
+// TestFR_RV_8_ClaimMovedRollsBack_Integration: when module B refuses the claim side of the close (the claim is no
+// longer provisional: ErrVerdictConflict), the closing vote is 409 ILLEGAL_STATE_TRANSITION and nothing is written —
+// not the vote, not the close, not an event (review finding 2). Today no path makes a paused claim final; the test
+// forces it by hand.
+func TestFR_RV_8_ClaimMovedRollsBack_Integration(t *testing.T) {
+	h := newArbHarness(t, 0)
+	c, arbs, _ := h.reviewDeciding("refuted")
+	h.step("/api/v1/arbitrations/"+c.arb+"/vote", arbs[0], `{"vote":"dismiss","reason":"多数意见的证据更可靠。"}`, http.StatusOK)
+	h.exec(`UPDATE claims SET verdict_state = 'final' WHERE id = $1`, c.claim)
+	state := h.claimState(c.claim)
+	w := h.vote(arbs[1], ids.NewULID(), c.arb, "dismiss", "驳回异议：两份证据互相印证。")
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	assert.Equal(t, string(oapi.ILLEGALSTATETRANSITION), errCodeOf(w.Body.String()))
+	assert.Equal(t, "deciding", h.str(`SELECT status FROM arbitrations WHERE id = $1`, c.arb))
+	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM arbitration_members WHERE arbitration_id = $1 AND vote IS NOT NULL`, c.arb))
+	assert.Empty(t, h.rvEvents(c.claim, arbitration.EventReviewClosed))
+	assert.Equal(t, state, h.claimState(c.claim))
 }

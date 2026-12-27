@@ -234,6 +234,7 @@ type DissentFacts struct {
 type PanelFacts struct {
 	ClaimID          string
 	Decision         string   // the dissenter's vote (supported | refuted)
+	Verdict          string   // the claim's current verdict ("" when it has none): review.arbitration_closed after R4
 	ClaimCreatorID   string   // excluded from the draw (R3)
 	PanelReviewerIDs []string // excluded from the draw (R3), the dissenter included; ascending
 }

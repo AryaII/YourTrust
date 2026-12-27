@@ -204,17 +204,16 @@ func (s *Service) Vote(ctx context.Context, tx pgx.Tx, callerID, id string, req 
 	members[seat].Reason = &req.Reason
 
 	if a.Kind == KindReview { // R3v: uphold → R5, dismiss → R4
+		var pf PanelFacts
 		if closes {
 			outcome := OutcomeDismissed
 			if req.Vote == VoteUphold {
 				outcome = OutcomeUpheld
 			}
-			if a, err = s.closeReview(ctx, tx, a, outcome, ClosedByVote, now); err != nil {
+			if a, pf, err = s.closeReview(ctx, tx, a, outcome, ClosedByVote, now); err != nil {
 				return oapi.ArbitrationView{}, err
 			}
-		}
-		pf, err := s.panelOf(ctx, tx, a)
-		if err != nil {
+		} else if pf, err = s.panelOf(ctx, tx, a); err != nil {
 			return oapi.ArbitrationView{}, err
 		}
 		return s.view(ctx, tx, a, members, viewer{id: callerID, role: oapi.ArbitrationViewMyRoleArbitrator, decision: pf.Decision})

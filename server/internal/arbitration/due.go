@@ -169,7 +169,7 @@ func (s *Service) reviewByDefault(ctx context.Context, tx pgx.Tx, a arbitrationd
 	if err := q.MarkDefaulted(ctx, arbitrationdb.MarkDefaultedParams{ID: a.ID, Applicant: true, Respondent: false}); err != nil {
 		return DueResult{}, fmt.Errorf("arbitration %s: mark defaulted: %w", a.ID, err)
 	}
-	if _, err := s.closeReview(ctx, tx, a, OutcomeDismissed, ClosedByDefault, now); err != nil {
+	if _, _, err := s.closeReview(ctx, tx, a, OutcomeDismissed, ClosedByDefault, now); err != nil {
 		return DueResult{}, err
 	}
 	return DueResult{Did: DueClosed, Outcome: OutcomeDismissed, ClaimID: *a.ClaimID}, nil

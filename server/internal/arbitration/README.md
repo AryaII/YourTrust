@@ -347,6 +347,10 @@ rest through the endpoints and the scans):
 - `TestFR_RV_8_RecuseAndExpiry_Integration`: A8 and the deciding expiry with R3's exclusions; the scan never decides.
 - `TestFR_RV_8_PanelArbitrations_Integration`: the two functions for B, on the pool and on a transaction; the
   adapter's `Panel`.
+- `TestFR_RV_8_ConcurrentWrites_Integration`: on a 2-connection pool, 12 statements (one 200) and then 12 uphold
+  votes of the three arbitrators (two 200, one close, one event of each kind, the verdict flipped once).
+- `TestFR_RV_8_ClaimMovedRollsBack_Integration`: B refuses C8 (the claim is no longer provisional) → the closing vote
+  is 409 and neither the vote, the close nor an event is written.
 
 Mutation check: dropping the panel reviewers from the exclusions fails `Assign` and `RecuseAndExpiry`.
 

@@ -77,10 +77,10 @@ func (r Reviews) DissentFacts(ctx context.Context, tx pgx.Tx, panelID string) (a
 // panel or one without a dissenter.
 func (Reviews) Panel(ctx context.Context, tx pgx.Tx, panelID string) (arbitration.PanelFacts, error) {
 	var f arbitration.PanelFacts
-	err := tx.QueryRow(ctx, `SELECT p.claim_id, p.dissent_decision, c.creator_id
+	err := tx.QueryRow(ctx, `SELECT p.claim_id, p.dissent_decision, COALESCE(c.verdict, ''), c.creator_id
 		FROM review_panels p JOIN claims c ON c.id = p.claim_id
 		WHERE p.id = $1 AND p.status = 'closed' AND p.dissent_decision IS NOT NULL`, panelID).
-		Scan(&f.ClaimID, &f.Decision, &f.ClaimCreatorID)
+		Scan(&f.ClaimID, &f.Decision, &f.Verdict, &f.ClaimCreatorID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return arbitration.PanelFacts{}, arbitration.ErrPanelNotFound
 	}

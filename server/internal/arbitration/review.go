@@ -212,35 +212,30 @@ func (s *Service) conflicts(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbi
 	return p.ClaimID, []string{p.PosterID, p.TakerID}, nil
 }
 
-// opposite is the other pole: the verdict a 2:1 panel made is the opposite of its dissenter's vote (R1).
-func opposite(v string) string {
-	if v == VerdictSupported {
-		return VerdictRefuted
-	}
-	return VerdictSupported
-}
-
 // closeReview closes the kind=review case a (locked FOR UPDATE by the caller in tx) with outcome and closedBy, all in
 // tx: the case row (closed, due_at cleared, state and version in WHERE); then the claim through Reviews: upheld → R5
 // (C9, FlipVerdict: the verdict becomes the dissenter's vote), dismissed → R4 (C8, ResumeObservation); both restart
 // the 48 h observation and get the time the case was accepted (CI-B-020 (6)); then review.arbitration_closed. No
 // points, no compensation. Lock order: the case row, then the panel (C9), then the claim. The caller drops the cached
 // claim page after the commit.
-func (s *Service) closeReview(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitration, outcome, closedBy string, now time.Time) (arbitrationdb.Arbitration, error) {
+//
+// It returns the closed case and the panel facts read before the close (the caller's view needs dissent_decision).
+// The dismissed verdict is the claim's own, read on tx, not derived from the dissenter's vote (review finding 6).
+func (s *Service) closeReview(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitration, outcome, closedBy string, now time.Time) (arbitrationdb.Arbitration, PanelFacts, error) {
 	p, err := s.panelOf(ctx, tx, a)
 	if err != nil {
-		return arbitrationdb.Arbitration{}, err
+		return arbitrationdb.Arbitration{}, PanelFacts{}, err
 	}
 	na, err := arbitrationdb.New(tx).CloseArbitration(ctx, arbitrationdb.CloseArbitrationParams{
 		ID: a.ID, FromStatus: a.Status, Version: a.Version, Outcome: outcome, ClosedBy: closedBy, Now: now,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return arbitrationdb.Arbitration{}, errVersionConflict
+		return arbitrationdb.Arbitration{}, PanelFacts{}, errVersionConflict
 	}
 	if err != nil {
-		return arbitrationdb.Arbitration{}, fmt.Errorf("close arbitration: %w", err)
+		return arbitrationdb.Arbitration{}, PanelFacts{}, fmt.Errorf("close arbitration: %w", err)
 	}
-	verdict := opposite(p.Decision)
+	verdict := p.Verdict
 	if outcome == OutcomeUpheld {
 		verdict = p.Decision
 		err = s.Reviews.FlipVerdict(ctx, tx, *a.PanelID, a.CreatedAt, now)
@@ -248,7 +243,10 @@ func (s *Service) closeReview(ctx context.Context, tx pgx.Tx, a arbitrationdb.Ar
 		err = s.Reviews.ResumeObservation(ctx, tx, p.ClaimID, a.CreatedAt, now)
 	}
 	if err != nil {
-		return arbitrationdb.Arbitration{}, claimErr(fmt.Sprintf("arbitration %s: claim outcome %s", a.ID, outcome), err)
+		return arbitrationdb.Arbitration{}, PanelFacts{}, claimErr(fmt.Sprintf("arbitration %s: claim outcome %s", a.ID, outcome), err)
+	}
+	if verdict != VerdictSupported && verdict != VerdictRefuted { // a provisional claim always has one (C8 checked it)
+		return arbitrationdb.Arbitration{}, PanelFacts{}, fmt.Errorf("arbitration %s: claim %s has no verdict", a.ID, p.ClaimID)
 	}
 	if _, err := s.Out.Write(ctx, tx, outbox.Event{
 		Topic: topicClaim, EventType: EventReviewClosed, AggregateType: aggregateClaim, AggregateID: p.ClaimID,
@@ -257,9 +255,9 @@ func (s *Service) closeReview(ctx context.Context, tx pgx.Tx, a arbitrationdb.Ar
 			ArbitrationID: na.ID, ClaimID: p.ClaimID, PanelID: *a.PanelID, Outcome: outcome, ClosedBy: closedBy, Verdict: verdict,
 		},
 	}); err != nil {
-		return arbitrationdb.Arbitration{}, fmt.Errorf("outbox %s: %w", EventReviewClosed, err)
+		return arbitrationdb.Arbitration{}, PanelFacts{}, fmt.Errorf("outbox %s: %w", EventReviewClosed, err)
 	}
-	return na, nil
+	return na, p, nil
 }
 
 // statusEvent writes the status-change event of the case na that moved from `from` without opening or closing:
