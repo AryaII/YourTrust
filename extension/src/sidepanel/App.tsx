@@ -17,11 +17,13 @@ import {
   runLookup,
   storeLookup,
 } from '../lookup/lookup';
+import { judgeRequest, runJudge } from '../lookup/judge';
 import { isSkipped, type PrivacySettings } from '../settings/privacy';
 import { theme } from '../shared/theme';
 import { CandidateList, MatchedList, type BindState } from './ClaimList';
 import type { CardLoginTrigger } from './MatchedClaim';
 import { CreateClaimForm } from './CreateClaimForm';
+import { JudgeBox, type JudgeState } from './JudgeBox';
 import { SkippedPageError, UnsupportedPageError, type PanelDeps } from './deps';
 import { LoginDialog } from './LoginDialog';
 import { SettingsDrawer } from './SettingsDrawer';
@@ -57,6 +59,8 @@ type Phase =
       withheld: 'too_long' | 'setting' | null;
       host: string;
       title: string;
+      /** The snippet the lookup sent; the AI judge sends the same title and snippet (FR-PL-6). */
+      snippet: string;
       tabId?: number;
       key: string;
     };
@@ -68,6 +72,9 @@ export default function App({ deps }: { deps: PanelDeps }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [phase, setPhase] = useState<Phase>({ kind: 'reading' });
   const [binds, setBinds] = useState<Record<string, BindState>>({});
+  const [judge, setJudge] = useState<JudgeState>({ kind: 'idle' });
+  /** Bumped by every lookup and every judge request: an answer for an older one is dropped. */
+  const judgeSeq = useRef(0);
   const [login, setLogin] = useState<{ open: boolean; prompted: boolean }>({ open: false, prompted: false });
   const [anonShort, setAnonShort] = useState('');
   const [unskipError, setUnskipError] = useState<UiError | null>(null);
@@ -86,6 +93,8 @@ export default function App({ deps }: { deps: PanelDeps }) {
     const started = performance.now();
     setPhase({ kind: 'reading' });
     setBinds({});
+    judgeSeq.current += 1;
+    setJudge({ kind: 'idle' });
     // FR-PL-4: the settings decide what is read and sent. A signed-in user's account settings are read first (at most
     // SETTINGS_WAIT_MS, then the local copy); that wait counts against the 3-second limit (E13).
     const privacy = await deps.settings.resolve();
@@ -132,6 +141,7 @@ export default function App({ deps }: { deps: PanelDeps }) {
         withheld: prep.withheld,
         host: prep.host,
         title: prep.request.title ?? '',
+        snippet: prep.request.snippet ?? '',
         tabId: tab.tabId,
         key: prep.key,
       });
@@ -180,6 +190,18 @@ export default function App({ deps }: { deps: PanelDeps }) {
     if (auth.status === 'user') void deps.settings.pull().catch(() => false);
   }, [auth.status, auth.user?.id, deps.settings]);
 
+  // FR-PL-6: the AI's answer belongs to the user who asked. When that user signs out or another account signs in,
+  // the hint goes (and a confirm is no longer `via: ai`); an answer still on its way is dropped.
+  const judgeUser = auth.status === 'user' ? auth.user.id : null;
+  const judgeAsker = useRef<string | null>(null);
+  useEffect(() => {
+    const before = judgeAsker.current;
+    judgeAsker.current = judgeUser;
+    if (before === null || before === judgeUser) return;
+    judgeSeq.current += 1;
+    setJudge({ kind: 'idle' });
+  }, [judgeUser]);
+
   // E11: once the current site is on the skip list, its result leaves the screen and nothing more is offered for it
   // (review 7a).
   useEffect(() => {
@@ -208,9 +230,11 @@ export default function App({ deps }: { deps: PanelDeps }) {
     const id = c.claim.id;
     if (binds[id]?.kind === 'pending' || binds[id]?.kind === 'done') return;
     setBinds((b) => ({ ...b, [id]: { kind: 'pending' } }));
+    // The user confirms the candidate the AI named: still the user's click, recorded as `ai` (13.1, chapter 12).
+    const via = judge.kind === 'ok' && judge.sameId === id ? 'ai' : 'manual';
     const r = await api.POST('/api/v1/claims/{claim_id}/sources', {
       path: { claim_id: id },
-      body: { url: phase.bindUrl, candidate_rank: c.rank, via: 'manual' },
+      body: { url: phase.bindUrl, candidate_rank: c.rank, via },
     });
     if (r.error) {
       setBinds((b) => ({
@@ -224,8 +248,38 @@ export default function App({ deps }: { deps: PanelDeps }) {
     await forgetLookup(deps.cache, phase.tabId);
     telemetry.track({
       name: 'lookup_bind_confirmed',
-      props: { claim_id: id, candidate_rank: c.rank, via: 'manual' },
+      props: { claim_id: id, candidate_rank: c.rank, via },
     });
+  }
+
+  /**
+   * 「AI 帮我判断」 (FR-PL-6): a guest gets the login prompt first and nothing is sent. The answer is dropped when a
+   * new lookup started or another user signed in meanwhile (the hint would point at another list or another person).
+   */
+  async function askJudge(shown: LookupCandidate[]) {
+    if (phase.kind !== 'done' || judge.kind === 'pending') return;
+    await session.init();
+    const user = session.getState();
+    if (user.status !== 'user') {
+      prompt('other'); // login_prompted has no judge trigger (CI-C-014)
+      return;
+    }
+    const seq = ++judgeSeq.current;
+    setJudge({ kind: 'pending' });
+    const body = judgeRequest(shown, { title: phase.title, snippet: phase.snippet });
+    const out = await runJudge(api, body);
+    if (seq !== judgeSeq.current) return; // a new lookup has already reset the box
+    const now = session.getState();
+    if (out.kind === 'login' || now.status !== 'user' || now.user.id !== user.user.id) {
+      setJudge({ kind: 'idle' });
+      return;
+    }
+    setJudge(out);
+    if (out.kind !== 'error')
+      telemetry.track({
+        name: 'ai_judge_requested',
+        props: { candidate_count: body.candidate_ids.length, result: out.kind === 'ok' ? 'ok' : out.result },
+      });
   }
 
   /** For the create form: a signed-in user goes on; a guest gets the login prompt (E14 / FR-AC-8). */
@@ -335,6 +389,8 @@ export default function App({ deps }: { deps: PanelDeps }) {
             deps={deps}
             auth={auth}
             binds={binds}
+            judge={judge}
+            onJudge={(shown) => void askJudge(shown)}
             bindBlocked={blocked ? BIND_BLOCKED[blocked] : null}
             onBind={(c) => void bind(c)}
             onCardLogin={prompt}
@@ -424,6 +480,8 @@ function Result({
   deps,
   auth,
   binds,
+  judge,
+  onJudge,
   bindBlocked,
   onBind,
   onCardLogin,
@@ -433,6 +491,8 @@ function Result({
   deps: PanelDeps;
   auth: SessionState;
   binds: Record<string, BindState>;
+  judge: JudgeState;
+  onJudge: (shown: LookupCandidate[]) => void;
   bindBlocked: string | null;
   onBind: (c: LookupCandidate) => void;
   onCardLogin: (trigger: CardLoginTrigger) => void;
@@ -470,7 +530,8 @@ function Result({
           />
         </div>
       );
-    case 'related':
+    case 'related': {
+      const shown = [...data.candidates].sort((a, b) => a.rank - b.rank).slice(0, 5);
       return (
         <>
           <div style={{ ...COLUMN, gap: 4 }}>
@@ -480,8 +541,9 @@ function Result({
           <div style={{ ...COLUMN, gap: 8 }}>
             <Typography.Text strong>可能相关的说法</Typography.Text>
             <Typography.Text type="secondary">仅为推荐，点「就是这条」后才关联到当前网址</Typography.Text>
+            <JudgeBox state={judge} shown={shown.map((c) => c.claim.id)} onJudge={() => onJudge(shown)} />
             <CandidateList
-              candidates={[...data.candidates].sort((a, b) => a.rank - b.rank).slice(0, 5)}
+              candidates={shown}
               binds={binds}
               onBind={onBind}
               bindDisabledReason={bindBlocked}
@@ -490,6 +552,7 @@ function Result({
           {createForm('都不是？发起核实')}
         </>
       );
+    }
   }
 }
 

@@ -1228,6 +1228,40 @@ const ext: ScreenCase[] = [
     ready: /可能相关的说法/,
   },
   {
+    // FR-PL-6: signed in, after 「AI 帮我判断」 — the hint 「可能是第 2 条」 and the AI's reason; nothing bound yet.
+    file: 'ext-related-judged',
+    app: 'ext',
+    path: '/sidepanel.html',
+    signedIn: true,
+    routes: {
+      [LOOKUP]: {
+        body: noneLookup({
+          result_type: 'related',
+          candidates: [
+            { claim: HOT[0]!, similarity: 0.91, rank: 1, basis: 'title' },
+            { claim: HOT[4]!, similarity: 0.83, rank: 2, basis: 'snippet' },
+          ],
+        }),
+      },
+      'POST /api/v1/claims/lookup/judge': {
+        body: {
+          result: 'ok',
+          verdict: 'same',
+          same_claim_id: HOT[4]!.id,
+          reason: '网页和第 2 条说的是同一件事：同一时间、同一地点的同一条传言。',
+        },
+      },
+      'GET /api/v1/settings': { body: SETTINGS },
+    },
+    ready: /可能相关的说法/,
+    act: async (p) => {
+      const ask = p.locator('button:not([disabled])', { hasText: 'AI 帮我判断' });
+      await p.getByText('小明').waitFor();
+      await ask.click();
+    },
+    afterReady: '可能是第 2 条',
+  },
+  {
     file: 'ext-none',
     app: 'ext',
     path: '/sidepanel.html',
