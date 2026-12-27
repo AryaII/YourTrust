@@ -535,7 +535,6 @@
       "related_exceptions": [],
       "test_pattern": {
         "go": "TestFR_CL_7",
-        "python": "test_fr_cl_7",
         "ts": "describe('FR-CL-7'"
       },
       "passes": true,
@@ -1747,7 +1746,6 @@
       "related_exceptions": [],
       "test_pattern": {
         "go": "TestFR_AC_6",
-        "python": "test_fr_ac_6",
         "ts": "describe('FR-AC-6'"
       },
       "passes": true,
@@ -1782,7 +1780,6 @@
       "related_exceptions": [],
       "test_pattern": {
         "go": "TestFR_AC_7",
-        "python": "test_fr_ac_7",
         "ts": "describe('FR-AC-7'"
       },
       "passes": false,
@@ -2447,9 +2444,7 @@
       "spec": "PRD 9 性能",
       "related_exceptions": [],
       "test_pattern": {
-        "go": "TestNfrPerf",
-        "python": "test_nfr_perf",
-        "ts": "describe('NFR-PERF'"
+        "go": "TestNfrPerf"
       },
       "passes": false,
       "evidence": null
