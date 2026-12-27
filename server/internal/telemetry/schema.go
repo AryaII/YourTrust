@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -91,9 +92,12 @@ func Compile(raw []byte) (*Schema, error) {
 	s := &Schema{root: root, byName: map[string]*node{}}
 	for i, b := range root.oneOf {
 		en := b.props["event_name"]
-		name, ok := en.constV.(string)
-		if en == nil || !en.hasConst || !ok {
+		if en == nil || !en.hasConst {
 			return nil, fmt.Errorf("oneOf/%d: no event_name const", i)
+		}
+		name, ok := en.constV.(string)
+		if !ok {
+			return nil, fmt.Errorf("oneOf/%d: event_name const is not a string", i)
 		}
 		s.byName[name] = b
 	}
@@ -399,6 +403,15 @@ func isType(v any, t string) bool {
 	return false
 }
 
+// Bounds on a number literal from a client, checked before big.Rat parses it: a literal like 1e999999999 would
+// otherwise make SetString build a number of millions of digits. No telemetry field needs more than these.
+const (
+	maxNumberLen = 64
+	maxExponent  = 400
+)
+
+// number returns v as an exact rational; false for a non-number and for a literal outside the bounds above (such a
+// value then fails its type check, so the event is dropped).
 func number(v any) (*big.Rat, bool) {
 	var s string
 	switch x := v.(type) {
@@ -409,7 +422,16 @@ func number(v any) (*big.Rat, bool) {
 	default:
 		return nil, false
 	}
-	r, ok := new(big.Rat).SetString(s)
+	if len(s) > maxNumberLen {
+		return nil, false
+	}
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		exp, err := strconv.Atoi(strings.TrimPrefix(s[i+1:], "+"))
+		if err != nil || exp > maxExponent || exp < -maxExponent {
+			return nil, false
+		}
+	}
+	r, ok := new(big.Rat).SetString(s) //nolint:gosec // G113: length and exponent bounded above
 	return r, ok
 }
 

@@ -45,6 +45,25 @@ func TestNfrEvt_SchemaListsEveryEvent(t *testing.T) {
 	require.False(t, Contract().Known("page_scrolled"))
 }
 
+// A number literal longer than 64 characters or with an exponent beyond ±400 is refused before it is parsed (no
+// huge allocation from 1e999999999); ordinary values, a negative exponent and 7.0 written for an integer pass.
+func TestNfrEvt_NumberLiteralsAreBounded(t *testing.T) {
+	ev := validEvent(t, "search_submitted")
+	for lit, ok := range map[string]bool{
+		"7": true, "7.0": true, "7e0": true, "70E-1": true, "1e2": true, "1e+2": true,
+		"1e999999999": false, "1e401": false, "1e-401": false, strings.Repeat("1", 65): false,
+	} {
+		m := clone(ev).(map[string]any)
+		m["props"].(map[string]any)["keyword_length"] = json.Number(lit)
+		err := Contract().Validate(m)
+		if ok {
+			require.NoError(t, err, lit)
+		} else {
+			require.Error(t, err, lit)
+		}
+	}
+}
+
 // A keyword the validator does not implement is refused when compiling, never ignored.
 func TestNfrEvt_SchemaRefusesUnknownKeywords(t *testing.T) {
 	for _, s := range []string{

@@ -34,7 +34,7 @@ func run(in, out string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(out, src, 0o644)
+	return os.WriteFile(out, src, 0o600)
 }
 
 // Render returns the Go source that holds raw as the variable schemaJSON.

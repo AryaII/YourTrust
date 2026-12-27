@@ -108,8 +108,8 @@ func TestNfrEvt_AcceptProducesValidEvents(t *testing.T) {
 	p := &fakeProducer{}
 	in := newIngest(p, nil)
 	a := panelOpened(uuidN(1))
-	a["user_id"] = "01JFZ8Q4W3T2V9X7Y6Z5A4B3C2"   // forged: replaced by the token's user
-	a["received_at"] = "2020-01-01T00:00:00Z" // forged: replaced by the server's time
+	a["user_id"] = "01JFZ8Q4W3T2V9X7Y6Z5A4B3C2" // forged: replaced by the token's user
+	a["received_at"] = "2020-01-01T00:00:00Z"   // forged: replaced by the server's time
 	b := map[string]any{"event_id": uuidN(2), "event_name": "search_submitted", "event_time": "2026-12-27T15:00:01.5+08:00",
 		"client": "web", "session_id": "s1", "app_version": "1.0.0", "props": map[string]any{"keyword_length": 4, "result_count": 0}}
 	uid := "01JG0000000000000000000000"
