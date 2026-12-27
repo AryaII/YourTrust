@@ -502,7 +502,8 @@ func TestNfrSkel_MigrationsArePairedAndReversible(t *testing.T) {
 }
 
 // TestNfrSkel_CIRunsTheSkeleton: CI proves what these file checks cannot: the db job rolls every migration back and
-// re-applies it, the compose-smoke job runs `make up` and `make smoke`, the server job runs the integration tests.
+// re-applies it, the compose-smoke job runs `make up` and `make smoke`, the server job runs the unit tests and the
+// server-integration job runs the integration tests (its own job since 2026-12-27, so that the two run side by side).
 func TestNfrSkel_CIRunsTheSkeleton(t *testing.T) {
 	ci := readRepoFile(t, ".github", "workflows", "ci.yml")
 	job := func(name string) string {
@@ -525,5 +526,6 @@ func TestNfrSkel_CIRunsTheSkeleton(t *testing.T) {
 	require.Contains(t, smoke, "run: make smoke")
 	require.Contains(t, smoke, "docker-compose|infra/|Makefile", "compose-smoke must run when the skeleton changes")
 
-	require.Contains(t, job("server"), "go test -tags integration")
+	require.Contains(t, job("server"), "go test -race ./...")
+	require.Contains(t, job("server-integration"), "go test -tags integration")
 }
