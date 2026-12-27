@@ -31,15 +31,19 @@ export type JudgeOutcome =
   /** 401 LOGIN_REQUIRED: the session hook has opened the login prompt; nothing is shown here. */
   | { kind: 'login' };
 
-/** The request for the candidates as the panel shows them (rank order): the first 3, with the lookup's title and snippet. */
+/**
+ * The request for the candidates as the panel shows them (rank order): the first 3, with the lookup's title and
+ * snippet, and the lookup's `url_hash` when it gave one (ai-service caches the answer by it, CI-B-022 (1)).
+ */
 export function judgeRequest(
   shown: readonly LookupCandidate[],
-  page: { title?: string; snippet?: string },
+  page: { title?: string; snippet?: string; urlHash?: string | null },
 ): JudgeRequest {
   return {
     candidate_ids: shown.slice(0, JUDGE_CANDIDATES).map((c) => c.claim.id),
     ...(page.title ? { title: page.title } : {}),
     ...(page.snippet ? { snippet: page.snippet } : {}),
+    ...(page.urlHash ? { url_hash: page.urlHash } : {}),
   };
 }
 

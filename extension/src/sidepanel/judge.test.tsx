@@ -189,7 +189,23 @@ describe('FR-PL-6', () => {
     expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
     expect(judges(t.calls)).toHaveLength(0);
     await waitFor(() => expect(events(t.calls, 'login_prompted')).toHaveLength(1));
-    expect(events(t.calls, 'login_prompted')[0]!.props).toEqual({ trigger: 'other' });
+    expect(events(t.calls, 'login_prompted')[0]!.props).toEqual({ trigger: 'ai_judge' }); // CI-C-014
+  });
+
+  it('sends the lookup url_hash with the candidates, so ai-service can cache the answer (CI-B-022 (1))', async () => {
+    const cs = candidates(2);
+    const hash = 'a'.repeat(64);
+    const t = setup({
+      signedIn: true,
+      routes: {
+        [LOOKUP]: () => json(200, lookup({ result_type: 'related', candidates: cs, url_hash: hash })),
+        [JUDGE]: () => json(200, { result: 'ok', verdict: 'different', same_claim_id: null, reason: null }),
+      },
+    });
+    render(<App deps={t.deps} />);
+    await ask();
+    expect(await within(box()).findByText('都不是同一说法')).toBeInTheDocument();
+    expect(judges(t.calls)[0]!.body).toMatchObject({ url_hash: hash });
   });
 
   it('a 401 LOGIN_REQUIRED opens the login prompt; the button can be used again', async () => {
