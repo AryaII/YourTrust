@@ -8,6 +8,7 @@ import type { components } from '../api/schema';
 import { useSession } from '../auth/useSession';
 import { QueryError } from '../components/QueryError';
 import { DECISION_LABEL } from '../components/claim/ReviewRecord';
+import { DissentRequest } from '../components/review/DissentRequest';
 import { ReviewTaskView } from '../components/review/ReviewTaskView';
 import { DOMAIN_LABEL, verdictText } from '../lib/claimLabels';
 import { pageParam } from '../lib/claimRules';
@@ -63,7 +64,10 @@ function TaskPick({ t, on, onPick }: { t: ReviewTask; on: boolean; onPick: () =>
   );
 }
 
-/** One row of 最近结束: the claim (a link to its 评审记录), my decision, and the claim's state today. */
+/**
+ * One row of 最近结束: the claim (a link to its 评审记录), my decision, the claim's state today, and the dissent
+ * request or the link to its case (FR-RV-8).
+ */
 function ClosedRow({ t }: { t: ReviewTask }) {
   const { token } = theme.useToken();
   return (
@@ -86,6 +90,13 @@ function ClosedRow({ t }: { t: ReviewTask }) {
       <Typography.Text type="secondary">
         {`${DOMAIN_LABEL[t.claim.domain] ?? t.claim.domain} · 全部理由已公开在说法页的「评审记录」里`}
       </Typography.Text>
+      {t.arbitration_id ? (
+        <Link to={`/arbitrations/${t.arbitration_id}`} data-testid="review-arbitration-link">
+          查看异议仲裁
+        </Link>
+      ) : (
+        t.can_request_arbitration && <DissentRequest claimId={t.claim.id} dissentUntil={t.dissent_until} />
+      )}
     </article>
   );
 }
@@ -100,8 +111,8 @@ function ClosedRow({ t }: { t: ReviewTask }) {
  * - 最近结束: `status=closed`, the panels I voted on that closed in the last 7 days, each with my decision and a link
  *   to the claim's 评审记录.
  *
- * Not built here: 申请异议仲裁 for the lone reviewer of a 2:1 panel (`can_request_arbitration`,
- * `requestReviewArbitration`, FR-RV-8): it comes with the arbitration pages, after a1's batches.
+ * - 申请异议仲裁 (FR-RV-8): a closed row with `can_request_arbitration` carries `DissentRequest` (the lone reviewer
+ *   of a 2:1 panel, until `dissent_until`); a row with `arbitration_id` links to the case instead.
  */
 export default function ReviewsPage() {
   const [params, setParams] = useSearchParams();
