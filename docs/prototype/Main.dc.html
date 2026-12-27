@@ -107,6 +107,8 @@
         <div style="display:flex;flex-direction:column;gap:8px">
           <b>可能相关的说法</b>
           <div style="color:#5b6873">仅为推荐，点「就是这条」后才关联到当前网址</div>
+          <div style="display:flex;gap:8px;align-items:center"><button style="flex:none;height:44px;padding:0 12px;border-radius:8px;border:1px solid #17324d;background:#fff;color:#17324d">AI 帮我判断</button><span style="color:#5b6873">AI 只看前 3 条，结果仅供参考</span></div>
+          <div style="color:#5b6873">AI 的回答显示在这里，三种之一：「可能是第 N 条」「都不是同一说法」「AI 无法确定，请自己判断」，下面一行「依据：……」</div>
           <sc-for list="{{related}}" as="r"><div style="display:flex;gap:8px;align-items:center;justify-content:space-between"><span>{{r.title}}<br><span style="color:#5b6873">{{r.meta}}</span></span><button onClick="{{r.link}}" aria-disabled="{{linkDisabled}}" style="{{linkStyle}}">就是这条</button></div></sc-for>
           <div role="status" style="color:#1e6b45">{{relMsg}}</div>
         </div>

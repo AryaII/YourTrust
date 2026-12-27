@@ -181,7 +181,7 @@ export interface paths {
         put?: never;
         /**
          * AI 判断候选是否同一说法（P1）
-         * @description Calls ai-service synchronously (8 s timeout). Never blocks manual confirm.
+         * @description Calls ai-service synchronously (3 s timeout) and never blocks manual confirm. Only the first 3 distinct `candidate_ids` are judged, minus folded and unknown ones, and no later id moves up; none left is 400 `VALIDATION_FAILED` on `candidate_ids` with no AI call. `url_hash`, when sent, goes to ai-service as is and lets it cache the answer. Every failure of ai-service (not configured, unreachable, 401, 503, 5xx, not JSON) is 200 `unavailable`; past 3 s it is 200 `timeout`; 503 `SERVICE_UNAVAILABLE` only when the candidate claims cannot be read (CI-B-022).
          */
         post: operations["judgeSameClaim"];
         delete?: never;
@@ -201,7 +201,7 @@ export interface paths {
         put?: never;
         /**
          * 批量上报埋点事件（最多 50 条）
-         * @description Unknown event names or non-conforming props are dropped and counted, never an error. Rate limited by IP at Nginx (429). Until NFR-EVT (M7) the server may accept (202) and discard; clients and the mock use it from M4 on.
+         * @description Unknown event names or non-conforming props are dropped and counted, never an error; so are events whose `event_time` is older than `telemetry.retain_days` or more than 24 h ahead of the server clock, and events that could not be handed to Kafka (the answer is still 202; `dropped` counts them). Rate limited by IP at Nginx (429). A token that is sent and invalid is 401 like on every route: the client resends the batch without the token (CI-D-013).
          */
         post: operations["postEvents"];
         delete?: never;
@@ -1973,7 +1973,10 @@ export interface components {
         BindSourceRequest: {
             url: string;
             candidate_rank?: number;
-            /** @enum {string} */
+            /**
+             * @description `ai` only when the AI judge answered `same` naming this candidate and the same user then confirmed that row; any other row, or after `different` or `unsure`, is `manual` (CI-C-014 (2)).
+             * @enum {string}
+             */
             via: "manual" | "ai";
         };
         BindSourceResponse: {
@@ -1985,6 +1988,8 @@ export interface components {
             title?: string;
             snippet?: string;
             candidate_ids: components["schemas"]["Ulid"][];
+            /** @description Optional. The `LookupResponse.url_hash` of the lookup that produced the candidates; passed to ai-service, which caches the answer per (url_hash, candidates, title and snippet) (CI-B-022 (1)). */
+            url_hash?: string;
         };
         JudgeResponse: {
             /** @enum {string} */
@@ -1997,7 +2002,7 @@ export interface components {
              */
             verdict?: "same" | "different" | "unsure";
         };
-        /** @description Strict schema: events/schemas/telemetry.v1.json. user_id comes from the token, never from the body. */
+        /** @description Strict schema: events/schemas/telemetry.v1.json. user_id comes from the token, never from the body. On a retry the client keeps both event_id and event_time unchanged: the server dedupes by the pair (CI-D-013 (8)). request_id may be sent, as the strict schema allows. */
         TelemetryEventIn: {
             /** Format: uuid */
             event_id: string;
@@ -3228,6 +3233,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             429: components["responses"]["TooMany"];
         };
     };
