@@ -979,10 +979,38 @@ type RetireSeatParams struct {
 	ID     string
 }
 
-// The deciding expiry (A7, CI-007): an active seat without a vote is retired (recused, permanent for the case) so a
-// replacement can be drawn. 0 rows = the seat voted or is already recused.
+// The deciding expiry (A7, CI-007) and a recusal (A8, FR-AR-6): an active seat without a vote is retired (recused,
+// permanent for the case) so a replacement can be drawn; reason is the system's text or the arbitrator's own. 0 rows =
+// the seat voted or is already recused.
 func (q *Queries) RetireSeat(ctx context.Context, arg RetireSeatParams) (int64, error) {
 	result, err := q.db.Exec(ctx, retireSeat, arg.Reason, arg.Now, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const touchArbitration = `-- name: TouchArbitration :execrows
+UPDATE arbitrations SET version = version + 1, updated_at = $1
+WHERE id = $2 AND status = $3::text AND version = $4
+`
+
+type TouchArbitrationParams struct {
+	Now     time.Time
+	ID      string
+	Status  string
+	Version int32
+}
+
+// A8 (FR-AR-6): the panel changed without a state change; version + 1 so the change is visible to readers that
+// compare versions. State and version in WHERE.
+func (q *Queries) TouchArbitration(ctx context.Context, arg TouchArbitrationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, touchArbitration,
+		arg.Now,
+		arg.ID,
+		arg.Status,
+		arg.Version,
+	)
 	if err != nil {
 		return 0, err
 	}

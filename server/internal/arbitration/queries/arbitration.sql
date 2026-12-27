@@ -128,9 +128,16 @@ FOR UPDATE SKIP LOCKED;
 UPDATE arbitrations SET applicant_defaulted = @applicant::boolean, respondent_defaulted = @respondent::boolean
 WHERE id = @id AND status = 'awaiting_statements';
 
+-- name: TouchArbitration :execrows
+-- A8 (FR-AR-6): the panel changed without a state change; version + 1 so the change is visible to readers that
+-- compare versions. State and version in WHERE.
+UPDATE arbitrations SET version = version + 1, updated_at = @now
+WHERE id = @id AND status = @status::text AND version = @version;
+
 -- name: RetireSeat :execrows
--- The deciding expiry (A7, CI-007): an active seat without a vote is retired (recused, permanent for the case) so a
--- replacement can be drawn. 0 rows = the seat voted or is already recused.
+-- The deciding expiry (A7, CI-007) and a recusal (A8, FR-AR-6): an active seat without a vote is retired (recused,
+-- permanent for the case) so a replacement can be drawn; reason is the system's text or the arbitrator's own. 0 rows =
+-- the seat voted or is already recused.
 UPDATE arbitration_members SET status = 'recused', recuse_reason = @reason::text, updated_at = @now
 WHERE id = @id AND status = 'active' AND vote IS NULL;
 

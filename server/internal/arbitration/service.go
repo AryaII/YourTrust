@@ -224,8 +224,9 @@ type viewer struct {
 //     has not voted, while a kind=bounty case is deciding; mediation_accept for a party that has not answered the
 //     current round of a mediating case, and mediation_reject as well while the round's deadline has not passed
 //     (Mediate); statement for a party of a kind=bounty case that has not stated, while the case awaits statements
-//     and its deadline has not passed (State). Recusal ships with FR-AR-6; an action whose endpoint does not exist is
-//     not offered;
+//     and its deadline has not passed (State); recuse for an active arbitrator who has not voted, while a kind=bounty
+//     case is awaiting_statements, mediating or deciding (Recuse; whether a replacement is eligible is known only when
+//     it is drawn, CI-A-026 (3));
 //   - dissent_decision: null; kind review is built with FR-RV-8.
 func (s *Service) view(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitration, members []arbitrationdb.ArbitrationMember, v viewer) (oapi.ArbitrationView, error) {
 	q := arbitrationdb.New(tx)
@@ -271,8 +272,13 @@ func (s *Service) view(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitrati
 			}
 			out.Members = append(out.Members, am)
 			if v.role == oapi.ArbitrationViewMyRoleArbitrator && m.ArbitratorID == v.id && m.Status == MemberActive &&
-				m.Vote == nil && a.Status == StatusDeciding && a.Kind == KindBounty {
-				out.AllowedActions = append(out.AllowedActions, oapi.ArbitrationViewAllowedActionsVote)
+				m.Vote == nil && a.Kind == KindBounty {
+				if a.Status == StatusDeciding {
+					out.AllowedActions = append(out.AllowedActions, oapi.ArbitrationViewAllowedActionsVote)
+				}
+				if recusable(a.Status) {
+					out.AllowedActions = append(out.AllowedActions, oapi.ArbitrationViewAllowedActionsRecuse)
+				}
 			}
 		}
 	}

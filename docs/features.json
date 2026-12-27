@@ -1389,8 +1389,21 @@
         "python": "test_fr_ar_6",
         "ts": "describe('FR-AR-6'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "FR-AR-6 commit on agent/a-ledger (see the PR)",
+        "tests": [
+          "TestFR_AR_6_ParseRecuse",
+          "TestFR_AR_6_Recusable",
+          "TestFR_AR_6_E10_RecuseAndReplace_Integration",
+          "TestFR_AR_6_E10_RecusedNeverDrawnAgain_Integration",
+          "TestFR_AR_6_E10_RecuseRules_Integration",
+          "TestFR_AR_6_OneVotePerSeat_Integration",
+          "TestFR_AR_6_E10_ConcurrentRecusals_Integration",
+          "TestFR_AR_6_OneConnection_Integration"
+        ],
+        "output": "go test -tags integration -race -count=2 -v -run 'TestFR_AR_6' ./internal/arbitration/ ./cmd/api/ -> 8 PASS x2 (16), 0 FAIL; ok internal/arbitration 1.0s, ok cmd/api 10.5s (A8: the seat recused with the caller's trimmed reason, one replacement drawn under A2's exclusions in the same transaction, state/round/due_at kept, version + 1, no posting, no event; the key replays without a second draw; E10: the recused arbitrator gets 403 on reading, voting and recusing again, and is never drawn again for the case; no eligible replacement -> 409 no_replacement, nothing written; a voted seat -> 409 already_voted; guest 401, unknown 404, parties and strangers 403, banned ACCOUNT_BANNED, closed case 409; after a recusal the replacement's vote closes for the taker, no seat holds two votes, the recused seat is paid 0 and the five users reconcile clean; 12 concurrent recusals on a pool of 2 -> 3 x 200, 9 x 403; Recuse completes on a pool of 1). Python: no test by design (no AI part); ts is a4's page. Open, not blocking: CI-A-026."
+      }
     },
     {
       "id": "FR-MD-1",

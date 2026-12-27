@@ -205,7 +205,7 @@ func TestFR_AR_3_RoundsThenDeciding_Integration(t *testing.T) {
 	assert.Equal(t, txns, h.count(`SELECT count(*) FROM ledger_txns WHERE ref_id = $1`, c.id), "no point moves")
 	assert.Equal(t, int64(120), h.balance(c.poster, "frozen"))
 	av := arbView(t, h.getArb(arbs[0], c.arb))
-	assert.Equal(t, []oapi.ArbitrationViewAllowedActions{"vote"}, av.AllowedActions)
+	assert.Equal(t, []oapi.ArbitrationViewAllowedActions{"vote", "recuse"}, av.AllowedActions)
 }
 
 // TestFR_AR_3_AcceptRound3_Integration: the third round offers 50 %. Reward 15, hold 3: the taker accepts, gets

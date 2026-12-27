@@ -75,6 +75,35 @@ func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.POST("/arbitrations/:arbitration_id/vote", g.Active(), h.voteArbitration)
 	r.API.POST("/arbitrations/:arbitration_id/mediation", g.Active(), h.respondMediation)
 	r.API.POST("/arbitrations/:arbitration_id/statement", g.Active(), h.submitStatement)
+	r.API.POST("/arbitrations/:arbitration_id/recuse", g.Active(), h.recuseArbitrator)
+}
+
+// recuseArbitrator: POST /arbitrations/{arbitration_id}/recuse (x-idempotent), A8 by an active arbitrator, 200 Ok.
+// The arbitration parameters (the replacement is drawn as in A2) are read before the transaction opens (AGENTS.md
+// §8); a read error is carried and fails only a recusal that would draw.
+func (h *handlers) recuseArbitrator(c *gin.Context) {
+	body, err := idempotency.ReadBody(c, maxBody)
+	if err != nil {
+		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON"}))
+		return
+	}
+	cfg, err := h.svc.LoadConfig(c.Request.Context())
+	if err != nil {
+		cfg = ConfigError(err)
+	}
+	p, _ := auth.FromContext(c.Request.Context())
+	id := c.Param("arbitration_id")
+	h.idem.Handle(c, p.UserID, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+		reason, err := ParseRecuse(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		ok, err := h.svc.Recuse(ctx, tx, p.UserID, id, reason, cfg, h.svc.now())
+		if err != nil {
+			return 0, nil, err
+		}
+		return http.StatusOK, ok, nil
+	})
 }
 
 // submitStatement: POST /arbitrations/{arbitration_id}/statement (x-idempotent), A3 by a party, 200 ArbitrationView.
