@@ -25,7 +25,7 @@ const assignArbitration = `-- name: AssignArbitration :one
 UPDATE arbitrations
 SET status = 'awaiting_statements', due_at = $1::timestamptz, version = version + 1, updated_at = $2
 WHERE id = $3 AND status = 'accepted' AND version = $4
-RETURNING id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, ruling, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at
+RETURNING id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at, compensation_taker
 `
 
 type AssignArbitrationParams struct {
@@ -56,7 +56,6 @@ func (q *Queries) AssignArbitration(ctx context.Context, arg AssignArbitrationPa
 		&i.Round,
 		&i.Outcome,
 		&i.ClosedBy,
-		&i.Ruling,
 		&i.CompensationHold,
 		&i.Compensation,
 		&i.ApplicantDefaulted,
@@ -65,6 +64,7 @@ func (q *Queries) AssignArbitration(ctx context.Context, arg AssignArbitrationPa
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CompensationTaker,
 	)
 	return i, err
 }
@@ -101,7 +101,7 @@ UPDATE arbitrations
 SET status = 'closed', outcome = $1::text, closed_by = $2::text, compensation = $3::bigint,
     due_at = NULL, version = version + 1, updated_at = $4
 WHERE id = $5 AND status = $6::text AND version = $7
-RETURNING id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, ruling, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at
+RETURNING id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at, compensation_taker
 `
 
 type CloseArbitrationParams struct {
@@ -139,7 +139,6 @@ func (q *Queries) CloseArbitration(ctx context.Context, arg CloseArbitrationPara
 		&i.Round,
 		&i.Outcome,
 		&i.ClosedBy,
-		&i.Ruling,
 		&i.CompensationHold,
 		&i.Compensation,
 		&i.ApplicantDefaulted,
@@ -148,12 +147,13 @@ func (q *Queries) CloseArbitration(ctx context.Context, arg CloseArbitrationPara
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CompensationTaker,
 	)
 	return i, err
 }
 
 const getArbitration = `-- name: GetArbitration :one
-SELECT id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, ruling, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at FROM arbitrations WHERE id = $1
+SELECT id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at, compensation_taker FROM arbitrations WHERE id = $1
 `
 
 func (q *Queries) GetArbitration(ctx context.Context, id string) (Arbitration, error) {
@@ -170,7 +170,6 @@ func (q *Queries) GetArbitration(ctx context.Context, id string) (Arbitration, e
 		&i.Round,
 		&i.Outcome,
 		&i.ClosedBy,
-		&i.Ruling,
 		&i.CompensationHold,
 		&i.Compensation,
 		&i.ApplicantDefaulted,
@@ -179,6 +178,7 @@ func (q *Queries) GetArbitration(ctx context.Context, id string) (Arbitration, e
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CompensationTaker,
 	)
 	return i, err
 }
@@ -213,7 +213,7 @@ const insertBountyArbitration = `-- name: InsertBountyArbitration :one
 
 INSERT INTO arbitrations (id, kind, bounty_id, requested_by, status, compensation_hold, created_at, updated_at)
 VALUES ($1, 'bounty', $2::char(26), $3::char(26),'accepted', $4, $5, $5)
-RETURNING id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, ruling, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at
+RETURNING id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at, compensation_taker
 `
 
 type InsertBountyArbitrationParams struct {
@@ -248,7 +248,6 @@ func (q *Queries) InsertBountyArbitration(ctx context.Context, arg InsertBountyA
 		&i.Round,
 		&i.Outcome,
 		&i.ClosedBy,
-		&i.Ruling,
 		&i.CompensationHold,
 		&i.Compensation,
 		&i.ApplicantDefaulted,
@@ -257,6 +256,7 @@ func (q *Queries) InsertBountyArbitration(ctx context.Context, arg InsertBountyA
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CompensationTaker,
 	)
 	return i, err
 }
@@ -359,7 +359,7 @@ func (q *Queries) InsertStatement(ctx context.Context, arg InsertStatementParams
 }
 
 const listArbitrationMembers = `-- name: ListArbitrationMembers :many
-SELECT id, arbitration_id, arbitrator_id, status, vote, reason, recuse_reason, voted_at, created_at, updated_at FROM arbitration_members WHERE arbitration_id = $1 ORDER BY created_at, id
+SELECT id, arbitration_id, arbitrator_id, status, vote, reason, recuse_reason, voted_at, created_at, updated_at, compensation FROM arbitration_members WHERE arbitration_id = $1 ORDER BY created_at, id
 `
 
 func (q *Queries) ListArbitrationMembers(ctx context.Context, arbitrationID string) ([]ArbitrationMember, error) {
@@ -382,6 +382,7 @@ func (q *Queries) ListArbitrationMembers(ctx context.Context, arbitrationID stri
 			&i.VotedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Compensation,
 		); err != nil {
 			return nil, err
 		}
@@ -550,7 +551,7 @@ func (q *Queries) ListDue(ctx context.Context, arg ListDueParams) ([]ListDueRow,
 }
 
 const lockArbitration = `-- name: LockArbitration :one
-SELECT id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, ruling, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at FROM arbitrations WHERE id = $1 FOR UPDATE
+SELECT id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at, compensation_taker FROM arbitrations WHERE id = $1 FOR UPDATE
 `
 
 // voteArbitration: the case row locked FOR UPDATE, so the votes of one case are serialised and it closes once.
@@ -568,7 +569,6 @@ func (q *Queries) LockArbitration(ctx context.Context, id string) (Arbitration, 
 		&i.Round,
 		&i.Outcome,
 		&i.ClosedBy,
-		&i.Ruling,
 		&i.CompensationHold,
 		&i.Compensation,
 		&i.ApplicantDefaulted,
@@ -577,12 +577,13 @@ func (q *Queries) LockArbitration(ctx context.Context, id string) (Arbitration, 
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CompensationTaker,
 	)
 	return i, err
 }
 
 const lockAssignable = `-- name: LockAssignable :many
-SELECT id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, ruling, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at FROM arbitrations WHERE id = $1 AND status = 'accepted' FOR UPDATE SKIP LOCKED
+SELECT id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at, compensation_taker FROM arbitrations WHERE id = $1 AND status = 'accepted' FOR UPDATE SKIP LOCKED
 `
 
 // A2: the case row locked, only while it is still accepted. SKIP LOCKED: a case another scanner holds is skipped
@@ -607,7 +608,6 @@ func (q *Queries) LockAssignable(ctx context.Context, id string) ([]Arbitration,
 			&i.Round,
 			&i.Outcome,
 			&i.ClosedBy,
-			&i.Ruling,
 			&i.CompensationHold,
 			&i.Compensation,
 			&i.ApplicantDefaulted,
@@ -616,6 +616,7 @@ func (q *Queries) LockAssignable(ctx context.Context, id string) ([]Arbitration,
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CompensationTaker,
 		); err != nil {
 			return nil, err
 		}
