@@ -1213,6 +1213,58 @@ func (q *Queries) LockTakerTake(ctx context.Context, takerID string) error {
 	return err
 }
 
+const reconcileCompensatedBounties = `-- name: ReconcileCompensatedBounties :many
+SELECT b.id, b.poster_id::text AS poster_id, COALESCE(b.taker_id, '')::text AS taker_id, b.hold_state,
+       b.compensation_hold FROM bounties b
+WHERE ($1::bpchar[] IS NULL
+       OR b.poster_id = ANY($1::bpchar[]) OR b.taker_id = ANY($1::bpchar[]))
+  AND b.status = 'completed'
+  AND (b.hold_state = 'consumed'
+       OR EXISTS (SELECT 1 FROM bounty_events e WHERE e.bounty_id = b.id AND e.to_status = 'arbitrating'))
+  AND NOT EXISTS (SELECT 1 FROM bounty_events e
+                  WHERE e.bounty_id = b.id AND e.to_status = 'completed' AND e.reason = 'mediated')
+ORDER BY b.id
+`
+
+type ReconcileCompensatedBountiesRow struct {
+	ID               string
+	PosterID         string
+	TakerID          string
+	HoldState        string
+	CompensationHold int64
+}
+
+// Completed bounties of a user (poster or taker) that went through arbitration, or consumed their hold, and were not
+// mediated (B14): their money also moved by P-COMPENSATE, whose split module arbitration records (arbitrations
+// compensation and compensation_taker, arbitration_members.compensation; CI-A-024, migration 0013); the caller joins it
+// (cmd/worker/reconcile). B15 (refund + release), B16 (ReconcileMediatedBounties) and live arbitrating bounties are
+// modelled elsewhere.
+func (q *Queries) ReconcileCompensatedBounties(ctx context.Context, userIds []string) ([]ReconcileCompensatedBountiesRow, error) {
+	rows, err := q.db.Query(ctx, reconcileCompensatedBounties, userIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReconcileCompensatedBountiesRow
+	for rows.Next() {
+		var i ReconcileCompensatedBountiesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PosterID,
+			&i.TakerID,
+			&i.HoldState,
+			&i.CompensationHold,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const reconcileMediatedBounties = `-- name: ReconcileMediatedBounties :many
 SELECT b.id, b.poster_id::text AS poster_id, COALESCE(b.taker_id, '')::text AS taker_id, b.reward FROM bounties b
 WHERE ($1::bpchar[] IS NULL
@@ -1247,47 +1299,6 @@ func (q *Queries) ReconcileMediatedBounties(ctx context.Context, userIds []strin
 			&i.TakerID,
 			&i.Reward,
 		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const reconcileUnjudgedBounties = `-- name: ReconcileUnjudgedBounties :many
-SELECT b.id, b.hold_state FROM bounties b
-WHERE ($1::bpchar[] IS NULL
-       OR b.poster_id = ANY($1::bpchar[]) OR b.taker_id = ANY($1::bpchar[]))
-  AND b.status = 'completed'
-  AND (b.hold_state = 'consumed'
-       OR EXISTS (SELECT 1 FROM bounty_events e WHERE e.bounty_id = b.id AND e.to_status = 'arbitrating'))
-  AND NOT EXISTS (SELECT 1 FROM bounty_events e
-                  WHERE e.bounty_id = b.id AND e.to_status = 'completed' AND e.reason = 'mediated')
-ORDER BY b.id
-`
-
-type ReconcileUnjudgedBountiesRow struct {
-	ID        string
-	HoldState string
-}
-
-// Completed bounties of a user (poster or taker) that went through arbitration and were not mediated (B14): their
-// money also moved by P-COMPENSATE, whose split is recorded only in the ledger (CI-A-024), so the reconciliation
-// reports them instead of guessing. B15 (refund + release), B16 (ReconcileMediatedBounties) and live arbitrating
-// bounties are modelled.
-func (q *Queries) ReconcileUnjudgedBounties(ctx context.Context, userIds []string) ([]ReconcileUnjudgedBountiesRow, error) {
-	rows, err := q.db.Query(ctx, reconcileUnjudgedBounties, userIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ReconcileUnjudgedBountiesRow
-	for rows.Next() {
-		var i ReconcileUnjudgedBountiesRow
-		if err := rows.Scan(&i.ID, &i.HoldState); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -110,17 +110,23 @@ holding the case row:
    eligible replacement has to hold the case (and alert, as A2) rather than let it decide with two (review finding 1).
    A failure to read the percentages is carried to this point and fails only a closing taker vote, never a replay,
    a 403 or a vote that does not pay;
-2. the case row: `closed`, `outcome=taker`, `closed_by`, `compensation` = the hold copied at A1, `due_at` null;
-3. `Bounties.CloseArbitration` → module bounty's B14: `arbitrating` → `completed`, `P-SETTLE` (reward to the taker)
+2. `Bounties.CloseArbitration` → module bounty's B14: `arbitrating` → `completed`, `P-SETTLE` (reward to the taker)
    and `P-COMPENSATE` of the whole hold (`hold_state=consumed`), split by `ledger.CompensationShares`
-   (conventions §3, integer floor, clamped to the hold; a leg of 0 points is left out); it returns the amount
-   consumed, which must equal the case's `compensation`;
+   (conventions §3, integer floor, clamped to the hold; a leg of 0 points is left out); it returns the split it paid
+   (`BountyPaid`: hold, taker, each arbitrator, platform), whose hold must equal the case's `compensation_hold` and
+   whose parts must make up the hold exactly;
+3. the case row (CI-A-024, migration 0013): `closed`, `outcome=taker`, `closed_by`, `compensation` = the hold,
+   `compensation_taker` = the taker's part, `due_at` null; then `arbitration_members.compensation` = each arbitrator's
+   part on the three `active` seats (exactly three rows, else the transaction rolls back); a recused seat keeps 0
+   (`ck_arbitration_members_comp`). The platform's part is the rest: `compensation − compensation_taker −
+   Σ members.compensation`;
 4. `arbitration.closed` (`compensation` = the hold).
 
-Lock order: case row → bounty row → ledger accounts in ascending id order. A replayed closing vote returns the
-stored answer; B14 applied twice is 409 and the posting keys (`bounty:{id}:settle`, `bounty:{id}:compensate`) post
-once. The reconciliation still reports such a bounty as `bounty_unjudged`: the split is stored only in the ledger
-(CI-A-024).
+Lock order: case row (held by the caller) → bounty row → ledger accounts in ascending id order. A replayed closing vote
+returns the stored answer; B14 applied twice is 409 and the posting keys (`bounty:{id}:settle`,
+`bounty:{id}:compensate`) post once. The reconciliation models B14 from the recorded split (below, "Offered to other
+modules"), never from the ledger; a recorded split that differs from what was paid is reported
+(`TestFR_AR_5_SplitRecorded_Integration`, `TestFR_AR_5_WrongSplitReported_Integration`).
 
 ## Statements, A3 (FR-AR-4) — `POST /api/v1/arbitrations/{arbitration_id}/statement`
 
@@ -219,7 +225,7 @@ Bounty: `TestFR_AR_5_B14Postings`, `TestFR_AR_5_B14RefusesBadInput`.
 `members[].voted` and a null `vote` and `reason`, for every reader, the voter included; once the case is closed, the
 readers of the case (the parties and the active arbitrators; anyone else is 403) see each member's vote and signed
 reason under the nickname (A7, CI-A-023 (2)). Lock order everywhere: the arbitration row, then the bounty row. Kind
-`review` answers 409 until FR-RV-8. `ruling` is never set (deprecated, CI-A-023 (2); the owner removes it).
+`review` answers 409 until FR-RV-8. `ruling` is gone (CI-A-023 (2), dropped by migration 0013).
 
 ## Offered to other modules (`api.go`)
 
@@ -227,11 +233,23 @@ reason under the nickname (A7, CI-A-023 (2)). Lock order everywhere: the arbitra
 caller's transaction. Module bounty uses it for `BountyDetail.arbitration_id` (through its own `Arbitrations`
 interface, filled in `cmd/api`).
 
+For the reconciliation (`cmd/worker/reconcile`), all read-only on the caller's transaction (the job's REPEATABLE READ
+snapshot; AGENTS.md §8):
+
+- `MediatedRatios(ctx, tx, bountyIDs)`: the accepted round's ratio of each mediated case (B16).
+- `CompensationSplits(ctx, tx, bountyIDs) (map[string]CompensationSplit, error)` (CI-A-024): for each bounty whose case
+  closed for the taker (B14), `compensation`, `compensation_taker` and Σ `arbitration_members.compensation`;
+  `Platform()` is the rest. The reconciliation takes the taker's and the arbitrators' parts out of the poster, counts
+  the platform's part as the poster's consumption and credits the taker; a B14 bounty without such a case, a
+  compensation that is not the bounty's hold or a negative platform part is `bounty_unjudged`.
+- `MemberCompensations(ctx, tx, userIDs) (map[string]int64, error)` (CI-A-024): Σ of each arbitrator's parts over the
+  cases closed for the taker (`userIDs` nil = every user), credited to the arbitrator whether or not it has a bounty.
+
 ## Needed from other modules (`api.go`, filled in `cmd/api`)
 
 | Interface | Implementation today | What |
 |---|---|---|
-| `Bounties` | `adapters.ArbitrationBounties{bounty.NewArbitrationSide(...)}` | B13, B15 and the parties of a bounty, on the caller's transaction |
+| `Bounties` | `adapters.ArbitrationBounties{bounty.NewArbitrationSide(...)}` | B13, B14–B16 (with the split paid) and the parties of a bounty, on the caller's transaction |
 | `Arbitrators` | `adapters.Arbitrators{}` (temporary read-only adapter, `cmd/internal/adapters`) | A2 eligibility in module B's tables |
 | `Users` | `account.Directory{}` | nicknames of the arbitrators |
 | `Tickets` | `NoTickets{}` (a2 implements it, CI-A-022) | the `arbitration_request` ticket, on the caller's transaction |

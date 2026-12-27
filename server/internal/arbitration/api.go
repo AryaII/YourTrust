@@ -77,9 +77,61 @@ type Bounties interface {
 	// CloseArbitration is the bounty side of a closed case (B14–B16): it locks the bounty row and applies the outcome
 	// with its bounty_events and outbox rows: OutcomePoster → B15 (P-REFUND + P-RELEASE), OutcomeTaker → B14 (P-SETTLE
 	// + P-COMPENSATE of the whole hold, shared as c says), OutcomeMediated → B16 (P-MEDIATE by c.Ratio + P-RELEASE).
-	// It returns the compensation paid (the hold for outcome taker, else 0). From any state but arbitrating it answers
-	// 409 ILLEGAL_STATE_TRANSITION. Lock order: the caller holds the arbitration row first.
-	CloseArbitration(ctx context.Context, tx pgx.Tx, bountyID string, c BountyClose, now time.Time) (int64, error)
+	// It returns the split P-COMPENSATE paid (outcome taker; the zero BountyPaid otherwise). From any state but
+	// arbitrating it answers 409 ILLEGAL_STATE_TRANSITION. Lock order: the caller holds the arbitration row first.
+	CloseArbitration(ctx context.Context, tx pgx.Tx, bountyID string, c BountyClose, now time.Time) (BountyPaid, error)
+}
+
+// BountyPaid is what P-COMPENSATE paid out of the hold (B14; docs/conventions.md §3): Taker to the taker, Each to each
+// of the three active arbitrators, Platform to platform_income; Taker + 3×Each + Platform = Hold. The case records it
+// (arbitrations.compensation and compensation_taker, arbitration_members.compensation; CI-A-024).
+type BountyPaid struct {
+	Hold, Taker, Each, Platform int64
+}
+
+// CompensationSplit is the split of P-COMPENSATE recorded for one bounty's case closed for the taker (B14).
+type CompensationSplit struct {
+	Compensation int64 // arbitrations.compensation: the whole hold paid
+	Taker        int64 // arbitrations.compensation_taker
+	Arbitrators  int64 // Σ arbitration_members.compensation of the case (recused seats hold 0)
+}
+
+// Platform is the platform's part: what the taker and the arbitrators did not get (migration 0013). Negative only when
+// a row was changed by hand; the reconciliation reports that.
+func (c CompensationSplit) Platform() int64 { return c.Compensation - c.Taker - c.Arbitrators }
+
+// CompensationSplits returns, for each id of bountyIDs whose kind=bounty case closed for the taker (B14), the split of
+// P-COMPENSATE the case recorded; other ids are absent. With MemberCompensations it lets the reconciliation
+// (cmd/worker/reconcile) rebuild P-COMPENSATE without reading the ledger (CI-A-024). Read-only, on the caller's
+// transaction tx (AGENTS.md §8).
+func CompensationSplits(ctx context.Context, tx pgx.Tx, bountyIDs []string) (map[string]CompensationSplit, error) {
+	out := map[string]CompensationSplit{}
+	if len(bountyIDs) == 0 {
+		return out, nil
+	}
+	rows, err := arbitrationdb.New(tx).CompensationSplits(ctx, bountyIDs)
+	if err != nil {
+		return nil, fmt.Errorf("compensation splits: %w", err)
+	}
+	for _, r := range rows {
+		out[r.BountyID] = CompensationSplit{Compensation: r.Compensation, Taker: r.CompensationTaker, Arbitrators: r.CompensationArbitrators}
+	}
+	return out, nil
+}
+
+// MemberCompensations returns, for each user of userIDs (nil = every user) who sat on a kind=bounty case closed for the
+// taker and was paid by its P-COMPENSATE, the sum of those parts (arbitration_members.compensation); users paid
+// nothing are absent. Read-only, on the caller's transaction tx (AGENTS.md §8).
+func MemberCompensations(ctx context.Context, tx pgx.Tx, userIDs []string) (map[string]int64, error) {
+	rows, err := arbitrationdb.New(tx).MemberCompensations(ctx, userIDs)
+	if err != nil {
+		return nil, fmt.Errorf("member compensations: %w", err)
+	}
+	out := make(map[string]int64, len(rows))
+	for _, r := range rows {
+		out[r.ArbitratorID] = r.Compensation
+	}
+	return out, nil
 }
 
 // BountyClose is a closed case as module bounty applies it.

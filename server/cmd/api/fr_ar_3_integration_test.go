@@ -64,10 +64,16 @@ func (h *arbHarness) respond(user, arb, resp string) oapi.ArbitrationView {
 // always expected exactly that much lower than it is. Any other difference, or a different amount, stays.
 func (h *arbHarness) reconciled(c arbCase) []string {
 	h.t.Helper()
+	return h.reconciledWith(c)
+}
+
+// reconciledWith is reconciled with more users in the run (the arbitrators of a case closed for the taker, B14).
+func (h *arbHarness) reconciledWith(c arbCase, more ...string) []string {
+	h.t.Helper()
 	reward := h.count(`SELECT reward FROM bounties WHERE id = $1`, c.id)
 	var out []string
 	require.NoError(h.t, db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
-		rep, err := wreconcile.InTx(context.Background(), tx, []string{c.poster, c.taker}, h.clk.Now())
+		rep, err := wreconcile.InTx(context.Background(), tx, append([]string{c.poster, c.taker}, more...), h.clk.Now())
 		funded := reward + 1 + reward*20/100
 		for _, d := range rep.Diffs {
 			if d.Kind == ledger.DiffAvailable && d.Ref == c.poster && d.Actual-d.Expected == funded {

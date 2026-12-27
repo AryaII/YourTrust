@@ -215,7 +215,6 @@ type viewer struct {
 //   - members: nickname, active or recused, and whether the member has voted. vote and reason are null for every
 //     reader, the voter included, until the case is closed; once it is, each member who voted shows the vote and the
 //     signed reason (A7; CI-A-023 (2)). Only the readers of the case get here (Get, Vote, Request);
-//   - ruling: never set (deprecated in the contract, CI-A-023 (2));
 //   - rounds: my_response and other_response from the reader's side (poster or taker); an arbitrator or a dissenter
 //     sees neither, as no party's answer is theirs;
 //   - statements: the applicant's (requested_by) and the respondent's (the poster; kind review has none). A reader

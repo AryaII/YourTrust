@@ -99,29 +99,32 @@ func (q *Queries) CastArbitrationVote(ctx context.Context, arg CastArbitrationVo
 const closeArbitration = `-- name: CloseArbitration :one
 UPDATE arbitrations
 SET status = 'closed', outcome = $1::text, closed_by = $2::text, compensation = $3::bigint,
-    due_at = NULL, version = version + 1, updated_at = $4
-WHERE id = $5 AND status = $6::text AND version = $7
+    compensation_taker = $4::bigint, due_at = NULL, version = version + 1, updated_at = $5
+WHERE id = $6 AND status = $7::text AND version = $8
 RETURNING id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at, compensation_taker
 `
 
 type CloseArbitrationParams struct {
-	Outcome      string
-	ClosedBy     string
-	Compensation int64
-	Now          time.Time
-	ID           string
-	FromStatus   string
-	Version      int32
+	Outcome           string
+	ClosedBy          string
+	Compensation      int64
+	CompensationTaker int64
+	Now               time.Time
+	ID                string
+	FromStatus        string
+	Version           int32
 }
 
-// A7 (closed_by vote) and, later, A3d and A4: the case closes with its outcome; due_at is cleared. compensation is
-// what P-COMPENSATE paid (the hold for outcome taker, else 0; ck_arbitrations_comp keeps it within the hold). State
-// and version in WHERE.
+// A7 (closed_by vote), A3d and A4: the case closes with its outcome; due_at is cleared. compensation is what
+// P-COMPENSATE paid (the hold for outcome taker, else 0; ck_arbitrations_comp keeps it within the hold) and
+// compensation_taker the taker's part of it (CI-A-024, migration 0013; 0 for any other outcome). State and version in
+// WHERE.
 func (q *Queries) CloseArbitration(ctx context.Context, arg CloseArbitrationParams) (Arbitration, error) {
 	row := q.db.QueryRow(ctx, closeArbitration,
 		arg.Outcome,
 		arg.ClosedBy,
 		arg.Compensation,
+		arg.CompensationTaker,
 		arg.Now,
 		arg.ID,
 		arg.FromStatus,
@@ -150,6 +153,50 @@ func (q *Queries) CloseArbitration(ctx context.Context, arg CloseArbitrationPara
 		&i.CompensationTaker,
 	)
 	return i, err
+}
+
+const compensationSplits = `-- name: CompensationSplits :many
+SELECT a.bounty_id::text AS bounty_id, a.compensation, a.compensation_taker,
+       COALESCE((SELECT SUM(m.compensation) FROM arbitration_members m WHERE m.arbitration_id = a.id), 0)::bigint
+         AS compensation_arbitrators
+FROM arbitrations a
+WHERE a.bounty_id = ANY($1::bpchar[]) AND a.kind = 'bounty' AND a.status = 'closed' AND a.outcome = 'taker'
+ORDER BY a.bounty_id
+`
+
+type CompensationSplitsRow struct {
+	BountyID                string
+	Compensation            int64
+	CompensationTaker       int64
+	CompensationArbitrators int64
+}
+
+// The recorded split of P-COMPENSATE of each kind=bounty case closed for the taker among bounty_ids (the
+// reconciliation, B14): the whole compensation, the taker's part and the arbitrators' parts summed; the platform's
+// part is the rest.
+func (q *Queries) CompensationSplits(ctx context.Context, bountyIds []string) ([]CompensationSplitsRow, error) {
+	rows, err := q.db.Query(ctx, compensationSplits, bountyIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CompensationSplitsRow
+	for rows.Next() {
+		var i CompensationSplitsRow
+		if err := rows.Scan(
+			&i.BountyID,
+			&i.Compensation,
+			&i.CompensationTaker,
+			&i.CompensationArbitrators,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getArbitration = `-- name: GetArbitration :one
@@ -733,6 +780,42 @@ func (q *Queries) MediatedRatios(ctx context.Context, bountyIds []string) ([]Med
 	return items, nil
 }
 
+const memberCompensations = `-- name: MemberCompensations :many
+SELECT m.arbitrator_id::text AS arbitrator_id, SUM(m.compensation)::bigint AS compensation
+FROM arbitration_members m JOIN arbitrations a ON a.id = m.arbitration_id
+WHERE a.kind = 'bounty' AND a.status = 'closed' AND a.outcome = 'taker' AND m.compensation > 0
+  AND ($1::bpchar[] IS NULL OR m.arbitrator_id = ANY($1::bpchar[]))
+GROUP BY m.arbitrator_id
+ORDER BY m.arbitrator_id
+`
+
+type MemberCompensationsRow struct {
+	ArbitratorID string
+	Compensation int64
+}
+
+// Σ of what each arbitrator was paid by P-COMPENSATE over the kind=bounty cases closed for the taker (the
+// reconciliation, B14), for the users in user_ids (NULL = every arbitrator). Members with 0 are left out.
+func (q *Queries) MemberCompensations(ctx context.Context, userIds []string) ([]MemberCompensationsRow, error) {
+	rows, err := q.db.Query(ctx, memberCompensations, userIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MemberCompensationsRow
+	for rows.Next() {
+		var i MemberCompensationsRow
+		if err := rows.Scan(&i.ArbitratorID, &i.Compensation); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const moveArbitration = `-- name: MoveArbitration :one
 UPDATE arbitrations
 SET status = $1::text, round = $2::smallint, due_at = $3::timestamptz, version = version + 1,
@@ -822,6 +905,27 @@ func (q *Queries) OpenWorkload(ctx context.Context, arbitratorIds []string) ([]O
 		return nil, err
 	}
 	return items, nil
+}
+
+const payActiveMembers = `-- name: PayActiveMembers :execrows
+UPDATE arbitration_members SET compensation = $1::bigint, updated_at = $2
+WHERE arbitration_id = $3 AND status = 'active'
+`
+
+type PayActiveMembersParams struct {
+	Each          int64
+	Now           time.Time
+	ArbitrationID string
+}
+
+// B14 (CI-A-024): each active arbitrator's part of P-COMPENSATE; a recused member keeps 0
+// (ck_arbitration_members_comp). The caller checks that exactly three rows changed.
+func (q *Queries) PayActiveMembers(ctx context.Context, arg PayActiveMembersParams) (int64, error) {
+	result, err := q.db.Exec(ctx, payActiveMembers, arg.Each, arg.Now, arg.ArbitrationID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const respondRound = `-- name: RespondRound :one

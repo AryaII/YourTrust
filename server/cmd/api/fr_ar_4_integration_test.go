@@ -182,6 +182,10 @@ func TestFR_AR_4_E7_PosterDefaulted_Integration(t *testing.T) {
 		assert.Equal(t, int64(6), h.balance(a, "available"))
 	}
 	assert.Equal(t, int64(0), h.balance(c.poster, "frozen"))
+	assert.Equal(t, "20|6,6,6", h.str(`SELECT a.compensation_taker || '|' || string_agg(m.compensation::text, ',')
+		FROM arbitrations a JOIN arbitration_members m ON m.arbitration_id = a.id AND m.status = 'active'
+		WHERE a.id = $1 GROUP BY a.compensation_taker`, c.arb), "the split is recorded on a default close too (CI-A-024)")
+	assert.Empty(t, h.reconciledWith(c, arbs...))
 	assert.Equal(t, "taker|default|null|0", h.str(`SELECT (payload->'payload'->>'outcome') || '|' || (payload->'payload'->>'closed_by')
 		|| '|' || COALESCE(payload->'payload'->>'ratio', 'null') || '|' || (payload->'payload'->>'rounds') FROM outbox_events
 		WHERE aggregate_id = $1 AND event_type = 'arbitration.closed'`, c.id))

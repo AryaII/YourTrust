@@ -63,11 +63,12 @@ type caseClose struct {
 // closeBounty closes the kind=bounty case a (locked FOR UPDATE by the caller in tx, read with its members) from its
 // current state as c says, all in tx:
 //
-//  1. the case row: closed, outcome, closed_by, compensation, due_at cleared (state and version in WHERE);
-//  2. the bounty through Bounties.CloseArbitration: outcome poster → B15; outcome taker → B14, P-SETTLE + P-COMPENSATE
+//  1. the bounty through Bounties.CloseArbitration: outcome poster → B15; outcome taker → B14, P-SETTLE + P-COMPENSATE
 //     of the whole hold, shared by the taker, the three active arbitrators (whether they voted or not, CI-019) and
 //     the platform with the percentages in c.Pay; outcome mediated → B16, P-MEDIATE of the reward by c.Ratio and
-//     P-RELEASE of the hold; the compensation it reports is what the case row stores;
+//     P-RELEASE of the hold; the split it reports is what the case stores;
+//  2. the case row: closed, outcome, closed_by, compensation, compensation_taker, due_at cleared (state and version in
+//     WHERE); for outcome taker each active seat's arbitration_members.compensation (CI-A-024, migration 0013);
 //  3. arbitration.closed on bounty.events (ratio set only for outcome mediated).
 //
 // Lock order: the case row (held by the caller), then the bounty row, then the ledger accounts in ascending id order.
@@ -107,9 +108,23 @@ func (s *Service) closeBounty(ctx context.Context, tx pgx.Tx, a arbitrationdb.Ar
 		compensation = a.CompensationHold
 	}
 
-	na, err := arbitrationdb.New(tx).CloseArbitration(ctx, arbitrationdb.CloseArbitrationParams{
+	// The bounty first, so the case row records the split it paid; the caller holds the case row's lock, so the
+	// order of the two writes changes no lock order, and any error rolls both back.
+	paid, err := s.Bounties.CloseArbitration(ctx, tx, *a.BountyID, bc, now)
+	if err != nil {
+		return arbitrationdb.Arbitration{}, fmt.Errorf("arbitration %s: bounty outcome %s: %w", a.ID, outcome, err)
+	}
+	// The hold copied at A1 is the hold the bounty consumed: they can only differ if a row was changed by hand.
+	if paid.Hold != compensation {
+		return arbitrationdb.Arbitration{}, fmt.Errorf("arbitration %s: bounty paid %d, case holds %d", a.ID, paid.Hold, compensation)
+	}
+	if paid.Taker+3*paid.Each+paid.Platform != paid.Hold || paid.Taker < 0 || paid.Each < 0 || paid.Platform < 0 {
+		return arbitrationdb.Arbitration{}, fmt.Errorf("arbitration %s: split %+v does not make up the hold", a.ID, paid)
+	}
+	q := arbitrationdb.New(tx)
+	na, err := q.CloseArbitration(ctx, arbitrationdb.CloseArbitrationParams{
 		ID: a.ID, FromStatus: a.Status, Version: a.Version, Outcome: outcome, ClosedBy: closedBy,
-		Compensation: compensation, Now: now,
+		Compensation: compensation, CompensationTaker: paid.Taker, Now: now,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return arbitrationdb.Arbitration{}, errVersionConflict
@@ -117,13 +132,16 @@ func (s *Service) closeBounty(ctx context.Context, tx pgx.Tx, a arbitrationdb.Ar
 	if err != nil {
 		return arbitrationdb.Arbitration{}, fmt.Errorf("close arbitration: %w", err)
 	}
-	paid, err := s.Bounties.CloseArbitration(ctx, tx, *a.BountyID, bc, now)
-	if err != nil {
-		return arbitrationdb.Arbitration{}, fmt.Errorf("arbitration %s: bounty outcome %s: %w", a.ID, outcome, err)
-	}
-	// The hold copied at A1 is the hold the bounty consumed: they can only differ if a row was changed by hand.
-	if paid != compensation {
-		return arbitrationdb.Arbitration{}, fmt.Errorf("arbitration %s: bounty paid %d, case holds %d", a.ID, paid, compensation)
+	// CI-A-024: each active seat records its part (the three that P-COMPENSATE paid); recused seats keep 0. The
+	// platform's part is the rest: compensation − compensation_taker − Σ members.
+	if outcome == OutcomeTaker {
+		n, err := q.PayActiveMembers(ctx, arbitrationdb.PayActiveMembersParams{ArbitrationID: a.ID, Each: paid.Each, Now: now})
+		if err != nil {
+			return arbitrationdb.Arbitration{}, fmt.Errorf("arbitration %s: member compensation: %w", a.ID, err)
+		}
+		if n != int64(len(bc.Arbitrators)) {
+			return arbitrationdb.Arbitration{}, fmt.Errorf("arbitration %s: %d active seats paid: %w", a.ID, n, errNotThreeArbitrators)
+		}
 	}
 	if _, err := s.Out.Write(ctx, tx, outbox.Event{
 		Topic: outbox.TopicBounty, EventType: EventClosed, AggregateType: aggregateBounty, AggregateID: *a.BountyID,
