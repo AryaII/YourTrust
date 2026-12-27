@@ -87,6 +87,7 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 	}, lookup.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Claims: claim.LookupReader{Pool: pool,
 			Counts: claim.SummaryCounts{Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Votes: claimVotes{}, Log: log}},
+		Judge: judgeClient(cfg.AIServiceToken, log),
 	}, ledger.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log,
 		GatewaySecret: []byte(cfg.GatewaySecret), PayURL: cfg.MockGatewayURL, MockGateway: cfg.MockGateway,

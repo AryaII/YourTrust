@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/auth"
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
+	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
 
 const (
@@ -35,11 +37,66 @@ type handlers struct {
 	svc     *Service
 	cfg     ConfigSource
 	timeout time.Duration
+	judge   Judge
 }
 
 func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	// security: [{}, bearerAuth]: guests may look up (FR-AC-8); a token that is sent must be valid (401).
 	r.API.POST("/claims/lookup", g.Optional(), h.lookupClaims)
+	// security: bearerAuth only: a guest gets 401 LOGIN_REQUIRED, a banned user 403 ACCOUNT_BANNED, and the per-user
+	// request limit applies (a call may cost a model call).
+	r.API.POST("/claims/lookup/judge", g.Active(), h.judgeSameClaim)
+}
+
+// judgeSameClaim: POST /claims/lookup/judge → 200 JudgeResponse (FR-PL-6, E15). Every failure of ai-service, and its
+// absence, is 200 with result timeout or unavailable (api/ai-service.openapi.yaml: the server treats any error as
+// unavailable), so the side panel shows 暂不可用 and manual confirmation is untouched. Only a failed candidate read is
+// 503 SERVICE_UNAVAILABLE. Nothing is written, nothing is cached here (CI-D-004 (2)); the title, the snippet and the
+// AI's reason are never logged.
+func (h *handlers) judgeSameClaim(c *gin.Context) {
+	body, err := io.ReadAll(io.LimitReader(c.Request.Body, maxBody+1))
+	if err != nil || len(body) == 0 {
+		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON 对象"}))
+		return
+	}
+	p, err := ParseJudge(body)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	readCtx, cancel := context.WithTimeout(c.Request.Context(), h.timeout)
+	sent, err := h.svc.JudgeCandidatesOf(readCtx, p)
+	cancel()
+	switch {
+	case errors.Is(err, errNoCandidate):
+		httpx.WriteError(c, err)
+		return
+	case err != nil:
+		h.fail(c.Request.Context(), c, err)
+		return
+	}
+	start := time.Now()
+	ans, callErr := h.judge.Judge(c.Request.Context(), JudgeInput{Title: p.Title, Snippet: p.Snippet, Candidates: sent})
+	res, refused := JudgeResult(ans, callErr, sent)
+	if h.svc.Log != nil {
+		attrs := []any{"result", string(res.Result), "candidates", len(sent), "latency_ms", time.Since(start).Milliseconds(),
+			"model", ans.Model, "tokens_in", ans.TokensIn, "tokens_out", ans.TokensOut}
+		if res.Verdict != nil {
+			attrs = append(attrs, "verdict", string(*res.Verdict))
+		}
+		if callErr != nil && !errors.Is(callErr, ErrJudgeTimeout) {
+			attrs = append(attrs, "err", callErr.Error())
+		}
+		if refused != "" {
+			attrs = append(attrs, "refused", refused)
+		}
+		level := slog.LevelInfo
+		if res.Result != oapi.JudgeResponseResultOk {
+			level = slog.LevelWarn
+		}
+		h.svc.Log.Log(c.Request.Context(), level, "judgeSameClaim", attrs...)
+	}
+	c.JSON(http.StatusOK, res)
 }
 
 // lookupRequest is LookupRequest with every field optional, so a missing field can be told from an empty one.
@@ -141,7 +198,7 @@ func (h *handlers) lookupClaims(c *gin.Context) {
 // and logs the cause; causes are database or config errors, never request text.
 func (h *handlers) fail(ctx context.Context, c *gin.Context, err error) {
 	if h.svc.Log != nil {
-		h.svc.Log.ErrorContext(ctx, "lookupClaims failed", "err", err.Error())
+		h.svc.Log.ErrorContext(ctx, "lookup request failed", "route", c.FullPath(), "err", err.Error())
 	}
 	var e *yterr.Error
 	if errors.As(err, &e) {

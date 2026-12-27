@@ -16,9 +16,11 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
 )
 
-// bWrites are the user writes of module B mounted so far. Each is behind auth.RequireActive (CI-B-001); logout is
-// exempt (a banned user must be able to leave).
-var bWrites = []string{"createClaim", "castVote", "removeLike", "createComment", "createEvidence", "presignUpload", "bindClaimSource"}
+// bWrites are the user writes of module B mounted so far, plus judgeSameClaim (no write, but each call may cost a
+// model call, FR-PL-6). Each is behind auth.RequireActive (CI-B-001); logout is exempt (a banned user must be able to
+// leave).
+var bWrites = []string{"createClaim", "castVote", "removeLike", "createComment", "createEvidence", "presignUpload", "bindClaimSource",
+	"judgeSameClaim"}
 
 // TestCI_B_001_BannedWritesRefused_Integration: on the production wiring, a banned account with a still-valid access
 // token gets 403 ACCOUNT_BANNED "账号已被封禁" on every write of module B, and nothing is stored (no idempotency key,
