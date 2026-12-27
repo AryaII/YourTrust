@@ -1,8 +1,8 @@
 """Deterministic search provider for tests and local development: no network.
 
-`canned` maps a normalised query to its hits; other queries get no hits. An ordered `script` overrides that per call:
-`Hits` (any list, including bad URLs and duplicates, to test `clean_hits`), `Fail` (raises SearchError) and `Wait`
-(blocks on an event, then runs its next step).
+`canned` maps a normalised query to its hits; other queries get `default` (no hits unless given). An ordered `script`
+overrides that per call: `Hits` (any list, including bad URLs and duplicates, to test `clean_hits`), `Fail` (raises
+SearchError) and `Wait` (blocks on an event, then runs its next step).
 """
 
 from __future__ import annotations
@@ -41,11 +41,13 @@ class FakeSearchProvider(SearchProvider):
         script: Iterable[Step] | None = None,
         name: str = "fake",
         ready: bool = True,
+        default: Sequence[SearchHit] = (),
     ) -> None:
         self.name = name
         self._canned = {k: list(v) for k, v in (canned or {}).items()}
         self._script: deque[Step] = deque(script or ())
         self._ready = ready
+        self._default = list(default)  # the hits of a query that is not in `canned`
         self.calls: list[tuple[str, int]] = []
 
     def push(self, *steps: Step) -> None:
@@ -64,4 +66,4 @@ class FakeSearchProvider(SearchProvider):
             raise SearchError(step.message)
         if isinstance(step, Hits):
             return list(step.hits)
-        return list(self._canned.get(query, []))
+        return list(self._canned.get(query, self._default))

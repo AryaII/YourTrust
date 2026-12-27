@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from ..config import Settings
@@ -21,6 +22,7 @@ __all__ = [
     "QwenProvider",
     "fake_judge",
     "fake_summary",
+    "fake_verify",
     "from_settings",
 ]
 
@@ -74,10 +76,70 @@ def fake_judge(req: CompletionRequest) -> dict[str, Any]:
     return {"verdict": "unsure", "match": 0, "reason": FAKE_JUDGE_UNSURE}
 
 
+# The dev/ci stand-in for the FR-BT-11 verifier: a fixed policy over the tool results in `data.history`, no model.
+# search the claim title once -> read up to FAKE_VERIFY_READS unread hits in order -> finish with one sentence of each
+# page read (the sentence that shares most words with the claim title), quoted verbatim. Stance is "refute" when that
+# sentence has a refuting word, else "support": a keyword baseline for the evaluation, not a judgement. It acts on
+# what the tools returned only, so a page cannot steer it to another URL, and every item it writes is grounded.
+FAKE_VERIFY_READS = 3
+FAKE_REFUTE_WORDS = (
+    "不实", "谣言", "辟谣", "虚假", "假的", "并非", "没有", "不是", "错误", "否认", "未发现", "不会",
+    "false", "fake", "hoax", "debunk", "not true", "no evidence", "misleading",
+)  # fmt: skip
+# A sentence ends at 。！？!? (Chinese and English), at a full stop followed by white space, or at a line break.
+_SENTENCE = re.compile(r"(?:[^。！？!?.\n]|\.(?!\s))+[。！？!?.]?")
+
+
+def _best_sentence(text: str, title: str) -> str | None:
+    from ..tasks.verify import tokens  # local import: tasks import providers
+
+    want = tokens(title)
+    best: tuple[int, str] | None = None
+    for raw in _SENTENCE.findall(text):
+        s = raw.strip()
+        if not 12 <= len(s) <= 300:
+            continue
+        score = len(tokens(s) & want)
+        if best is None or score > best[0]:
+            best = (score, s)
+    return best[1] if best else None
+
+
+def fake_verify(req: CompletionRequest) -> dict[str, Any]:
+    d = req.data
+    history = [h for h in d.get("history", []) if isinstance(h, dict)]
+    claim = d.get("claim")
+    title = str(claim.get("title", ""))[:200] if isinstance(claim, dict) else ""
+    searched = [h for h in history if h.get("action") == "search"]
+    reads = [h for h in history if h.get("action") == "read_page"]
+    if not d.get("must_finish"):
+        if not searched and title.strip():
+            return {"action": "search", "query": title}
+        tried = {str(h.get("url")) for h in reads}
+        pages_left = int((d.get("limits") or {}).get("pages_left", 0))
+        if len(reads) < FAKE_VERIFY_READS and pages_left > 0:
+            for h in searched:
+                for hit in (h.get("result") or {}).get("hits", []):
+                    if isinstance(hit, dict) and str(hit.get("url")) not in tried:
+                        return {"action": "read_page", "url": str(hit["url"])}
+    evidence = []
+    for h in reads:
+        r = h.get("result") or {}
+        sentence = _best_sentence(str(r.get("text", "")), title) if isinstance(r, dict) else None
+        if not sentence:
+            continue
+        low = sentence.casefold()
+        stance = "refute" if any(w in low for w in FAKE_REFUTE_WORDS) else "support"
+        url = str(h["url"])
+        evidence.append({"stance": stance, "body": "网页原文：" + sentence, "source_url": url, "quote": sentence})
+    return {"action": "finish", "evidence": evidence[:10]}
+
+
 FAKE_ANSWERS: dict[str, Canned] = {
     "precheck": {"result": "pass", "reasons": []},
     "summary": fake_summary,
     "judge_same_claim": fake_judge,
+    "verify": fake_verify,
 }
 
 

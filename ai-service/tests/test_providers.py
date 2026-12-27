@@ -16,7 +16,7 @@ from yt_ai.providers import (
     fake_summary,
     from_settings,
 )
-from yt_ai.tasks import precheck, summary
+from yt_ai.tasks import precheck, summary, verify
 
 REQ = CompletionRequest(task="summary", instructions="organise the evidence", data={"evidence": ["a", "b"]})
 
@@ -76,7 +76,12 @@ def test_load_reads_yt_env_fail_closed() -> None:
 @pytest.mark.parametrize("task", sorted(FAKE_ANSWERS))
 def test_fake_answers_pass_their_check_on_the_first_call(task: str) -> None:
     """The app's instance records no calls, so prove here that each canned answer needs no repair call."""
-    checks = {"precheck": precheck.CHECK, "summary": summary.CHECK, "judge_same_claim": output_check(1)}
+    checks = {
+        "precheck": precheck.CHECK,
+        "summary": summary.CHECK,
+        "judge_same_claim": output_check(1),
+        "verify": verify.CHECK,
+    }
     assert checks.keys() == FAKE_ANSWERS.keys()
     provider = FakeProvider(canned=FAKE_ANSWERS)
     for n in (0, 1, 3, 25):  # the summary answer depends on the shown items; 25 is above the 20-reference cap

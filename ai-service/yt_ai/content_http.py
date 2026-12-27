@@ -36,7 +36,7 @@ from typing import Any
 import httpx
 from jsonschema import Draft202012Validator
 
-from .content import ContentChanged, ContentUnavailable, EvidenceItem, PrecheckInput, PrecheckItem
+from .content import ContentChanged, ContentUnavailable, EvidenceItem, PrecheckInput, PrecheckItem, VerifyInput
 from .retry import infrastructure_cause
 
 log = logging.getLogger(__name__)
@@ -180,7 +180,14 @@ class HttpContentSource:
             raise self._bad("evidence", "schema")
         if body["claim_id"] != claim_id or body["evidence_hash"] != evidence_hash:
             raise self._bad("evidence", "ids")
-        return [EvidenceItem(i["evidence_id"], i["stance"], i["body"]) for i in body["items"]]
+        return [EvidenceItem(i["evidence_id"], i["stance"], i["body"], i.get("source_url")) for i in body["items"]]
+
+    async def verify_input(self, bounty_id: str) -> VerifyInput:
+        """FR-BT-11. `api/internal.openapi.yaml` has no route for the verifier's input yet (CI-D-015), so there is
+        nothing to call: an error that counts (3 retries, then `INPUT_UNAVAILABLE` + DLQ), replayable with
+        `make dlq-replay` once the route exists. Never guess a path that is not in the contract."""
+        log.warning("content route missing", extra={"route": "verify-input", "issue": "CI-D-015"})
+        raise ContentUnavailable("verify-input: no route in api/internal.openapi.yaml (CI-D-015)")
 
     async def _get(self, route: str, path: str, params: dict[str, str]) -> Any:
         req = self._client.build_request(

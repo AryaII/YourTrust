@@ -72,7 +72,7 @@ def test_fr_bt_5_app_wires_engine_to_the_internal_api(client: TestClient) -> Non
     assert isinstance(engine._content, HttpContentSource)
     assert engine._content._base == "http://server:8080"
     assert isinstance(engine._publisher, KafkaPublisher)
-    assert set(engine._handlers) == {"ai.precheck_requested", "ai.summary_requested"}
+    assert set(engine._handlers) == {"ai.precheck_requested", "ai.summary_requested", "ai.verify_requested"}
 
 
 @pytest.mark.parametrize("kw", [{"internal_token": ""}, {"content_base_url": ""}], ids=["no-token", "no-base-url"])
