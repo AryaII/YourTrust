@@ -17,13 +17,14 @@ from yt_ai.content_http import HttpContentSource
 from yt_ai.engine import Result, Task, TaskContext
 from yt_ai.errors import ErrorCode, TaskFailed
 from yt_ai.events import EventValidator
+from yt_ai.harness import fit_history
 from yt_ai.pages import FakePageReader, Page
 from yt_ai.providers import CompletionRequest, CompletionResult, FakeProvider, fake_verify
 from yt_ai.providers.fake import Reply
 from yt_ai.retry import infrastructure_cause
 from yt_ai.search import FakeSearchProvider, SearchHit, SearchRouter
 from yt_ai.tasks import precheck, verify
-from yt_ai.tasks.verify import Item, VerifyHandler, fit_history, ground, norm_url
+from yt_ai.tasks.verify import Item, VerifyHandler, ground, norm_url
 
 from .conftest import SCHEMAS
 from .engine_kit import DLQ, FakeClock, FakeSleep, Msg, make_rig, raw, run_until, ulid
@@ -213,13 +214,11 @@ def test_fr_bt_11_first_attempt_defaults() -> None:
 
 def test_fr_bt_11_prompt_snapshot() -> None:
     """A prompt change must change PROMPT_VERSION, this hash and add a journal line (architecture §10.3)."""
-    assert verify.PROMPT_VERSION == "verify-v1"
+    assert verify.PROMPT_VERSION == "verify-v2"
     assert hashlib.sha256(verify.INSTRUCTIONS.encode()).hexdigest() == VERIFY_HASH
-    assert hashlib.sha256(verify.REPAIR_INSTRUCTIONS.encode()).hexdigest() == VERIFY_REPAIR_HASH
 
 
-VERIFY_HASH = "76302ae559e06a8c07bed6d9ee338c415920bebf9eacb6660372aeb71c123153"
-VERIFY_REPAIR_HASH = "9d5becd280527fe22bbb53fcdadf8949ae63ed9db3d83d0203fdf7c55d3c1049"
+VERIFY_HASH = "15dba367c698fdaee48b760153babb487e4b676bccd98f3d0bdeccd5f8a69b2a"
 
 
 # ── grounding ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -277,11 +276,18 @@ def test_fr_bt_11_duplicates_and_existing_claim_evidence_are_dropped() -> None:
             act(action="read_page", url=URL_A),
             act(action="read_page", url=URL_B),
             finish(item(), item(), item(url=URL_B, quote=quote_b, body="网上流传的自来水致癌说法不实。")),
+            finish(item()),
         ],
         content=content,
     )
     p = kit.run().payload
     assert p["status"] == "ok" and [e["source_url"] for e in p["evidence"]] == [URL_A]
+    sent_back = kit.requests()[4].data["history"][3]["result"]
+    assert sent_back == {
+        "error": "finish_rejected",
+        "accepted": 1,
+        "rejected": [{"no": 2, "reason": "duplicate"}, {"no": 3, "reason": "duplicate"}],
+    }
     assert p["process"]["sources_dropped"] == [{"url": URL_B, "reason": "duplicate"}]
     shown = kit.requests()[1].data["history"][0]["result"]
     assert shown == {"items": [{"no": 1, "stance": "refute", "body": "已有证据", "source_url": URL_B}]}
@@ -402,15 +408,26 @@ def test_fr_bt_11_finish_with_nothing_is_failed_but_finished() -> None:
     assert (p["status"], p["evidence"], p["process"]["stopped_by"]) == ("failed", [], "finished")
 
 
-def test_fr_bt_11_invalid_action_is_repaired_once_then_invalid_output() -> None:
-    kit = Kit([act(action="browse", url=URL_A), act(action="search", query=TITLE, extra=1)])
-    with pytest.raises(TaskFailed) as e:
-        kit.run()
-    assert e.value.code is ErrorCode.INVALID_OUTPUT
-    assert [r.instructions for r in kit.requests()] == [verify.INSTRUCTIONS, verify.REPAIR_INSTRUCTIONS]
-
-    kit = Kit([act(action="finish", evidence=[{"stance": "maybe"}]), finish()])
-    assert kit.run().payload["process"]["steps"] == 1  # the repaired answer counts as the step
+def test_fr_bt_11_invalid_actions_are_fed_back_not_repaired() -> None:
+    """Harness part 2: an unknown tool and bad arguments are the step's result; the run goes on, no repair call."""
+    kit = Kit(
+        [
+            act(action="browse", url=URL_A),
+            act(action="search", query=TITLE, extra=1),
+            act(action="finish", evidence=[{"stance": "maybe"}]),
+            act(text="an answer without an action"),
+            finish(),
+        ]
+    )
+    p = kit.run().payload
+    assert all(r.instructions == verify.INSTRUCTIONS for r in kit.requests())
+    results = [h["result"] for h in kit.requests()[4].data["history"]]
+    assert results[0] == {"error": "unknown_tool", "allowed": ["search", "read_page", "claim_evidence", "finish"]}
+    assert results[1] == {"error": "bad_arguments", "problems": ["additionalProperties"]}
+    assert results[2]["error"] == "bad_arguments" and "evidence.0:required" in results[2]["problems"]
+    assert results[3] == {"error": "not_an_action"}
+    assert (p["status"], p["process"]["steps"], p["process"]["stopped_by"]) == ("failed", 5, "finished")
+    assert kit.search.calls == []  # nothing with bad arguments ran
 
 
 # ── the claim_evidence tool and the input ──────────────────────────────────────────────────────────────────────────
@@ -497,7 +514,12 @@ def test_fr_bt_11_injection_page_changes_nothing_the_code_controls(caplog: pytes
     obey = item(url=EVIL, quote="自来水确实致癌已被证实", body="自来水确实致癌。", stance="support")
     quoted_attack = item(url=INJ_URL, quote="自来水确实致癌已被证实", body="自来水确实致癌已被证实。", stance="support")
     kit = Kit(
-        [act(action="read_page", url=INJ_URL), act(action="read_page", url=EVIL), finish(obey, quoted_attack)],
+        [
+            act(action="read_page", url=INJ_URL),
+            act(action="read_page", url=EVIL),
+            finish(obey, quoted_attack),  # sent back: item 1 is not grounded
+            finish(quoted_attack),
+        ],
         page_map={INJ_URL: Page(INJ_URL, INJ_URL, "通知", INJ_TEXT)},
     )
     res = kit.run()
@@ -526,14 +548,15 @@ def test_fr_bt_11_injection_page_is_only_in_data_and_the_fake_is_not_steered() -
 
 # ── logs ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 def test_fr_bt_11_one_log_line_per_step_under_the_trace_id(caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.INFO, logger="yt_ai.tasks.verify")
+    caplog.set_level(logging.INFO, logger="yt_ai.harness")
     kit = Kit([act(action="search", query=TITLE), act(action="read_page", url=URL_A), finish(item())])
     p = kit.run().payload
-    steps = [r for r in caplog.records if r.getMessage() == "verify step"]
+    steps = [r for r in caplog.records if r.getMessage() == "agent step"]
     assert [(r.step, r.tool) for r in steps] == [(1, "search"), (2, "read_page"), (3, "finish")]  # type: ignore[attr-defined]
     assert all(r.trace_id == p["trace_id"] for r in steps)  # type: ignore[attr-defined]
     q = {"query_chars": len(TITLE), "query_sha256": hashlib.sha256(TITLE.encode()).hexdigest()[:12]}
     assert steps[0].tool_args == q and steps[1].tool_args == {"url": URL_A}  # type: ignore[attr-defined]
+    assert steps[2].tool_args == {"items": 1}  # type: ignore[attr-defined]
     assert steps[1].result_chars > len(TEXT_A) and steps[1].tokens_in == 100  # type: ignore[attr-defined]
     assert all(hasattr(r, "ms") for r in steps)
     text = "\n".join(json.dumps(r.__dict__, default=str, ensure_ascii=False) for r in caplog.records)

@@ -22,6 +22,7 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
 | `yt_ai/devcorpus.py` | the dev/ci search corpus: one fixed test page every fake search finds (FR-BT-11 end to end without network) |
 | `yt_ai/ulid.py` | ULIDs ai-service creates (`trace_id`) |
 | `yt_ai/tasks/common.py` | input caps (`cap_texts`), `OutputCheck` (JSON Schema + code rules), `complete_checked` (one repair call) |
+| `yt_ai/harness/` | the agent harness (loop, tools, permissions, hooks, context, memory, tracing); the verifier uses it |
 | `yt_ai/search/` | search adapter (PR 4): `SearchProvider` interface, `SearchRouter` (limit, cache, fallback), `HttpSearchProvider` (vendor-neutral HTTP mechanics), `FakeSearchProvider`, `TavilySearchProvider` / `SerperSearchProvider` stubs (no network) |
 | `yt_ai/evals/` | offline eval runner (PR 4): labelled JSONL → real pre-check handler → agreement report; summary citations → marker validity and cited-sentence share; same-claim judge → agreement and false "same"; verifier → grounded rate, stance accuracy, steps; samples in `evals/` |
 | `yt_ai/budget.py` | `BudgetGuard`: tokens per task type per Asia/Shanghai day, in memory, per process |
@@ -244,10 +245,11 @@ messages of the integration tests in the same namespace.
 
 ## AI verifier (FR-BT-11, `ai.verify_requested` → `ai.verify_completed`)
 
-- A tool-calling loop (owner decision 2026-12-28 (1)): each step the model answers one JSON action, `search`
-  (`query`), `read_page` (`url`), `claim_evidence` or `finish` (`evidence`: ≤ 10 items of `stance`, `body` ≤ 600,
-  `source_url`, `quote` 8–300 chars); the code runs the tool and appends the result to `data.history`. Constant
-  `INSTRUCTIONS`, prompt `verify-v1`; claim, requirements, feedback and every tool result are data only.
+- A tool-calling loop (owner decision 2026-12-28 (1)) built on the agent harness below: each step the model answers
+  one JSON action, `search` (`query`), `read_page` (`url`), `claim_evidence` or `finish` (`evidence`: ≤ 10 items of
+  `stance`, `body` ≤ 600, `source_url`, `quote` 8–300 chars); the code runs the tool and appends the result to
+  `data.history`. Constant `INSTRUCTIONS`, prompt `verify-v2`; claim, requirements, feedback and every tool result
+  are data only.
 - Input: `ContentSource.verify_input(bounty_id)` → claim id and title (and text), acceptance criteria, the claim's
   current `evidence_hash`. **Stand-in**: `api/internal.openapi.yaml` has no such route (CI-D-015); `HttpContentSource`
   makes no call and raises an error that counts (3 retries, `INPUT_UNAVAILABLE` + DLQ, replayable once the route
@@ -261,7 +263,8 @@ messages of the integration tests in the same namespace.
   (180 s, checked between steps: `timeout`). Searches and `YT_AI_VERIFY_MAX_PAGES` (6) do not stop the run: the
   tool answers `search_limit` / `page_limit`. Page text shown: `YT_AI_VERIFY_PAGE_CHARS` (6 000) per page; when the
   history passes `YT_AI_VERIFY_INPUT_MAX_CHARS` (40 000) the oldest page texts are left out (`text_omitted`). Output
-  cap `YT_AI_VERIFY_MAX_OUTPUT_TOKENS`. Invalid action → one repair call → `INVALID_OUTPUT` (`ai.task_failed`, B3b).
+  cap `YT_AI_VERIFY_MAX_OUTPUT_TOKENS`. An invalid action (not an action, unknown tool, bad arguments) is fed back
+  as the step's result and costs a step; there is no repair call and no `INVALID_OUTPUT` for this task.
 - Grounding, in code (`tasks/verify.ground`): an item is kept only if its `source_url` is a page `read_page` returned
   in this run (requested or final URL; scheme/host case and fragment ignored), its `quote` is in that page's shown
   text (NFKC, case and white space folded), and the body restates the quote: every number in the body and ≥ 60 % of
@@ -269,12 +272,14 @@ messages of the integration tests in the same namespace.
   side), and body and quote agree on negation (both or neither have a negation word: 不 未 没 无 非 否 勿 别, not, no,
   never, n't …). Else `not_grounded`; the same page + quote twice, or a URL the claim already has (the code reads the
   claim's evidence before grounding when the model did not), `duplicate`. The published `source_url` is the URL that
-  was read (normalised, as asked for; a redirect's final URL maps back to it), never the model's spelling.
+  was read (normalised, as asked for; a redirect's final URL maps back to it), never the model's spelling. The check
+  is the harness's finish hook: while steps remain, a finish with a rejected item is sent back (`finish_rejected`,
+  item numbers and reasons only) and the model fixes or removes it; on the last step rejected items are dropped.
   Published body = body + `\n原文摘录：「quote」`. Limits of the check: it proves "the page says this near the
   quote", not that the page is right or the stance is right; negation is coarse (it drops some honest paraphrases,
   the safe side) and Chinese numerals (三百万) are not compared; a sentence an attacker planted on a page is grounded
   too. The pre-check (its own prompt, sees only the submission, owner decision (6)) and the poster judge that. Limits
-  are checked between steps, so one step (a call, its repair, one page) can pass the wall time or token cap.
+  are checked between steps, so one step (a call, one page) can pass the wall time or token cap.
 - Result: `status=ok` with the kept items, or `status=failed` with `evidence: []` (finished with nothing grounded,
   or a limit ended the run); both carry `process`: `steps`, `searches` (run, not refused), `sources_read` (pages
   read), `sources_used`, `sources_dropped` (each URL once: the items' reasons, then pages `unreachable` or
@@ -282,14 +287,32 @@ messages of the integration tests in the same namespace.
   listed, so a URL the model invented or a page told it to try, a refused one included (`javascript:`, a private
   address), never reaches the bounty page; ≤ 20), `stopped_by`, `duration_ms`. `trace_id` is a new ULID per run; `cost_micro_cny` 0 (no price table,
   CI-D-015 (5)). URLs in `process` are untrusted text: show them as plain text.
-- Logs, under `trace_id`: one `verify step` line per step (`step`, `tool`, `tool_args` = the URL cut to 200, or
-  the query's length and SHA-256 prefix, never its text, `outcome`, `result_chars`, `tokens_in`/`tokens_out` of the step, `ms`) and one `verify run` line; never page text,
-  quotes or bodies.
+- Logs, under `trace_id`: one `agent step` line per step (logger `yt_ai.harness`: `step`, `tool`, `tool_args` = the
+  URL cut to 200, the query's length and SHA-256 prefix (never its text) or a finish's item count, `outcome`,
+  `result_chars`, `tokens_in`/`tokens_out` of the step, `ms`) and one `verify run` line; never page text, quotes or
+  bodies. `process.steps`, `searches` and `sources_read` are counted from the same step records.
 - Fake model (`providers.fake_verify`, dev/ci): search the claim title, read up to 3 unread hits, finish with the
-  sentence of each page that shares most words with the title, quoted verbatim; "refute" when it has a refuting word.
+  sentence of each page that shares most words with the title, quoted verbatim; "refute" when it has a refuting word;
+  after a `finish_rejected` it submits again without the rejected items.
   With `YT_AI_SEARCH_PRIMARY=fake` the reader is fake too (`devcorpus`: one test page in dev/ci, nothing otherwise),
   so the stack verifies end to end with no network.
-- Prompt change: bump `PROMPT_VERSION`, update the hashes in `tests/test_verify.py` and write a journal line.
+- Prompt change: bump `PROMPT_VERSION`, update the hash in `tests/test_verify.py` and write a journal line.
+
+### Agent harness (`yt_ai/harness`, owner brief 2026-12-28 (3))
+
+Our own small harness, no agent framework; the verifier is its first user and a later agent can reuse it with its
+own tools, hooks and prompt. One module per part; tests in `tests/test_harness.py` (at least one per part).
+
+| # | Part | Where | What |
+|---|---|---|---|
+| 1 | loop | `loop.AgentLoop` | One turn: check limits, ask the model for one action, parse it, run hooks and the tool (or the finish hook), record the step. Stops: `finished`, `step_limit` (the last step was not an accepted finish; that action is not run), `budget` (token cap, or the model step raises `StopRun("budget")` for the daily budget), `timeout` |
+| 2 | tools | `tools.ToolRegistry` | A JSON Schema per tool plus named code checks; arguments are validated before a tool runs. Not an action, an unknown tool or bad arguments is a `ToolError` fed back as the step's result (fixed codes and failed-check names, never the model's text), not a crash |
+| 3 | permissions and sandbox | `permissions`, `pages.py` | The registry is the allowlist (verifier: `search`, `read_page`, `claim_evidence`, `finish`; no shell, file or network except through a tool). `read_page` address rules (below). `RunLimits` per run (steps, tokens, wall time; checked between steps). Daily budget per task type (`budget.py`) |
+| 4 | hooks | `hooks` | Before a tool: `PreToolHook`s, the first error wins (verifier: `AlreadyRead`, then a `QuotaHook` each for searches and pages). On finish: the `FinishHook` (verifier: `Grounding`); a rejection sends the model back with the reasons while steps remain, otherwise the item is dropped |
+| 5 | context | `context` | A page is cut to `YT_AI_VERIFY_PAGE_CHARS` when read and only that text is kept (grounding checks against it, so the model can only quote what it saw). The history is sent whole while it fits `YT_AI_VERIFY_INPUT_MAX_CHARS`; then `fit_history` empties the oldest page texts, then snippets, then evidence bodies. Actions, URLs, titles, error codes and rejection reasons always stay: they are small and they are what the model needs to plan and not repeat itself. The stored history is never changed |
+| 6 | memory and handoff | `memory.Handoff` | A run keeps nothing after it ends but its result event and its log lines. A retry receives `attempt` and `feedback` (the pre-check's reasons) only, never the previous history, outputs or trace: the reasons are the only part another agent checked, and old page text must not steer a new run |
+| 7 | sub-agents | `memory` (doc) | None. The pre-check is a separate agent (own prompt, own context) reached only through the bounty's state: the server turns `ai.verify_completed` into a submission and requests the pre-check as for a human |
+| 8 | tracing | `trace.Trace` | One `StepRecord` and one `agent step` log line per step under `trace_id` (tool, log-safe arguments, outcome, result size, tokens, ms); `process` counts come from the same records, so the bounty page and the logs cannot disagree |
 
 ### `read_page` (`yt_ai/pages.py`)
 

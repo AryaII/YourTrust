@@ -132,7 +132,13 @@ def fake_verify(req: CompletionRequest) -> dict[str, Any]:
         stance = "refute" if any(w in low for w in FAKE_REFUTE_WORDS) else "support"
         url = str(h["url"])
         evidence.append({"stance": stance, "body": "网页原文：" + sentence, "source_url": url, "quote": sentence})
-    return {"action": "finish", "evidence": evidence[:10]}
+    evidence = evidence[:10]
+    for h in history:  # each rejected finish: leave out the items it rejected (numbers refer to that finish's list)
+        r = h.get("result")
+        if h.get("action") == "finish" and isinstance(r, dict) and r.get("error") == "finish_rejected":
+            gone = {x.get("no") for x in r.get("rejected", []) if isinstance(x, dict)}
+            evidence = [e for n, e in enumerate(evidence, start=1) if n not in gone]
+    return {"action": "finish", "evidence": evidence}
 
 
 FAKE_ANSWERS: dict[str, Canned] = {
