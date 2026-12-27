@@ -70,7 +70,7 @@ const constraintOneStatement = "uq_arbitration_statements"
 //  1. lock the case row FOR UPDATE (unknown or malformed id → 404), so the statements of one case are serialised and
 //     A3 happens once;
 //  2. the caller must be a party: the poster or the taker of a kind=bounty case, else 403 FORBIDDEN (the arbitrators
-//     included); the dissenter of a kind=review case gets 409 until FR-RV-8 builds R3a;
+//     included); a kind=review case goes to stateReview (R3a, FR-RV-8: only the dissenter);
 //  3. the case must be awaiting_statements (409 ILLEGAL_STATE_TRANSITION); at or after due_at → 409, nothing written
 //     (A3d decides; CI-A-025 (3)); a party that has a statement → 409 (one each, never edited);
 //  4. insert the statement; when both parties have one → A3: round 1 with the first ratio of cfg and a deadline of
@@ -90,11 +90,11 @@ func (s *Service) State(ctx context.Context, tx pgx.Tx, callerID, id, text strin
 		return oapi.ArbitrationView{}, fmt.Errorf("lock arbitration: %w", err)
 	}
 	now = s.afterLock(now)
-	if a.Kind != KindBounty || a.BountyID == nil {
-		if a.RequestedBy != nil && *a.RequestedBy == callerID {
-			return oapi.ArbitrationView{}, errReviewNotYet
-		}
-		return oapi.ArbitrationView{}, yterr.ErrForbidden
+	if a.Kind == KindReview {
+		return s.stateReview(ctx, tx, a, callerID, text, cfg, now)
+	}
+	if a.BountyID == nil {
+		return oapi.ArbitrationView{}, fmt.Errorf("arbitration %s: kind bounty without bounty_id", a.ID)
 	}
 	p, err := s.Bounties.Parties(ctx, tx, *a.BountyID)
 	if err != nil {
@@ -168,8 +168,63 @@ func (s *Service) openMediation(ctx context.Context, tx pgx.Tx, a arbitrationdb.
 	})
 }
 
+// stateReview is R3a on the kind=review case a, locked by State: only the dissenter (requested_by) states, else 403;
+// the case must await statements before its deadline (409 as for kind bounty) and have no statement yet; the
+// statement moves it to deciding with due_at = now + arbitration.deciding_hours (cfg.DecidingTime, read before tx
+// opened) and review.arbitration_status_changed. There is no respondent and no mediation.
+func (s *Service) stateReview(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitration, callerID, text string, cfg MediationConfig, now time.Time) (oapi.ArbitrationView, error) {
+	if a.RequestedBy == nil || *a.RequestedBy != callerID {
+		return oapi.ArbitrationView{}, yterr.ErrForbidden
+	}
+	if a.Status != StatusAwaitingStatements {
+		return oapi.ArbitrationView{}, errNotAwaiting
+	}
+	if a.DueAt == nil || !now.Before(*a.DueAt) {
+		return oapi.ArbitrationView{}, errStatementOver
+	}
+	q := arbitrationdb.New(tx)
+	stmts, err := q.ListArbitrationStatements(ctx, a.ID)
+	if err != nil {
+		return oapi.ArbitrationView{}, fmt.Errorf("arbitration statements: %w", err)
+	}
+	if len(stmts) > 0 { // cannot happen: the statement moves the case on
+		return oapi.ArbitrationView{}, errStated
+	}
+	if cfg.err != nil {
+		return oapi.ArbitrationView{}, fmt.Errorf("arbitration %s: deciding config: %w", a.ID, cfg.err)
+	}
+	_, err = q.InsertStatement(ctx, arbitrationdb.InsertStatementParams{
+		ID: ids.NewULID(), ArbitrationID: a.ID, UserID: callerID, Body: text, Now: now,
+	})
+	if db.HasCode(err, db.CodeUniqueViolation) && db.ConstraintName(err) == constraintOneStatement {
+		return oapi.ArbitrationView{}, errStated
+	}
+	if err != nil {
+		return oapi.ArbitrationView{}, fmt.Errorf("arbitration %s: insert statement: %w", a.ID, err)
+	}
+	na, err := s.move(ctx, tx, a, arbitrationdb.MoveArbitrationParams{
+		ID: a.ID, FromStatus: StatusAwaitingStatements, Version: a.Version, Now: now,
+		ToStatus: StatusDeciding, Round: 0, DueAt: now.Add(cfg.DecidingTime),
+	})
+	if err != nil {
+		return oapi.ArbitrationView{}, err
+	}
+	p, err := s.panelOf(ctx, tx, na)
+	if err != nil {
+		return oapi.ArbitrationView{}, err
+	}
+	members, err := q.ListArbitrationMembers(ctx, a.ID)
+	if err != nil {
+		return oapi.ArbitrationView{}, fmt.Errorf("arbitration members: %w", err)
+	}
+	return s.view(ctx, tx, na, members, viewer{id: callerID, role: oapi.ArbitrationViewMyRoleDissenter, decision: p.Decision})
+}
+
 // statementAction: a party may state while the case awaits statements, before the deadline, if it has none yet.
 func statementAction(a arbitrationdb.Arbitration, role oapi.ArbitrationViewMyRole, hasOwn bool, now time.Time) bool {
-	return a.Kind == KindBounty && a.Status == StatusAwaitingStatements && !hasOwn && a.DueAt != nil && now.Before(*a.DueAt) &&
-		(role == oapi.ArbitrationViewMyRolePoster || role == oapi.ArbitrationViewMyRoleTaker)
+	party := role == oapi.ArbitrationViewMyRolePoster || role == oapi.ArbitrationViewMyRoleTaker
+	if a.Kind == KindReview {
+		party = role == oapi.ArbitrationViewMyRoleDissenter
+	}
+	return party && a.Status == StatusAwaitingStatements && !hasOwn && a.DueAt != nil && now.Before(*a.DueAt)
 }

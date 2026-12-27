@@ -63,6 +63,7 @@ type openedPayload struct {
 // Service holds the dependencies of the arbitration use cases.
 type Service struct {
 	Bounties    Bounties
+	Reviews     Reviews // kind review: the claim side (module B), adapted in cmd/
 	Users       Users
 	Tickets     Tickets
 	Arbitrators Arbitrators // A2 eligibility (module B's tables, adapted in cmd/)
@@ -186,6 +187,11 @@ func (s *Service) Get(ctx context.Context, tx pgx.Tx, callerID, id string) (oapi
 			v.role = oapi.ArbitrationViewMyRoleTaker
 		}
 	case KindReview:
+		p, err := s.panelOf(ctx, tx, a)
+		if err != nil {
+			return oapi.ArbitrationView{}, err
+		}
+		v.decision = p.Decision
 		if a.RequestedBy != nil && *a.RequestedBy == callerID {
 			v.role = oapi.ArbitrationViewMyRoleDissenter
 		}
@@ -208,6 +214,7 @@ type viewer struct {
 	id       string
 	role     oapi.ArbitrationViewMyRole
 	posterID string // kind bounty: the respondent; "" for kind review
+	decision string // kind review: the dissenter's vote (dissent_decision); "" for kind bounty
 }
 
 // view builds the ArbitrationView of a for v. members nil means "not read yet" (Request: a new case has none).
@@ -221,13 +228,13 @@ type viewer struct {
 //     always sees their own statement; the other party's and, for arbitrators, both, only once the case has left
 //     accepted and awaiting_statements, so nobody writes their statement after reading the other side's;
 //   - allowed_actions: what would succeed if the reader called now (CI-A-012 (2)): vote for an active arbitrator who
-//     has not voted, while a kind=bounty case is deciding; mediation_accept for a party that has not answered the
+//     has not voted, while the case is deciding; mediation_accept for a party that has not answered the
 //     current round of a mediating case, and mediation_reject as well while the round's deadline has not passed
-//     (Mediate); statement for a party of a kind=bounty case that has not stated, while the case awaits statements
-//     and its deadline has not passed (State); recuse for an active arbitrator who has not voted, while a kind=bounty
-//     case is awaiting_statements, mediating or deciding (Recuse; whether a replacement is eligible is known only when
-//     it is drawn, CI-A-026 (3));
-//   - dissent_decision: null; kind review is built with FR-RV-8.
+//     (Mediate); statement for a party (kind bounty: poster or taker; kind review: the dissenter) that has not stated,
+//     while the case awaits statements and its deadline has not passed (State); recuse for an active arbitrator who
+//     has not voted, while the case is awaiting_statements, mediating or deciding (Recuse; whether a replacement is
+//     eligible is known only when it is drawn, CI-A-026 (3));
+//   - dissent_decision: kind review, the dissenter's own vote (the verdict asked for); null for kind bounty.
 func (s *Service) view(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitration, members []arbitrationdb.ArbitrationMember, v viewer) (oapi.ArbitrationView, error) {
 	q := arbitrationdb.New(tx)
 	out := oapi.ArbitrationView{
@@ -237,6 +244,10 @@ func (s *Service) view(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitrati
 		ApplicantDefaulted: a.ApplicantDefaulted, RespondentDefaulted: a.RespondentDefaulted,
 		CompensationHold: oapi.Points(a.CompensationHold), Compensation: oapi.Points(a.Compensation),
 		AllowedActions: []oapi.ArbitrationViewAllowedActions{},
+	}
+	if a.Kind == KindReview && v.decision != "" {
+		d := oapi.ArbitrationViewDissentDecision(v.decision)
+		out.DissentDecision = &d
 	}
 	if a.Outcome != nil {
 		o := oapi.ArbitrationViewOutcome(*a.Outcome)
@@ -272,7 +283,7 @@ func (s *Service) view(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitrati
 			}
 			out.Members = append(out.Members, am)
 			if v.role == oapi.ArbitrationViewMyRoleArbitrator && m.ArbitratorID == v.id && m.Status == MemberActive &&
-				m.Vote == nil && a.Kind == KindBounty {
+				m.Vote == nil {
 				if a.Status == StatusDeciding {
 					out.AllowedActions = append(out.AllowedActions, oapi.ArbitrationViewAllowedActionsVote)
 				}

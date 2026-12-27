@@ -20,7 +20,6 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/jsonx"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
-	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
 )
 
 // Answers to a mediation round (MediationRequest.response, arbitration_rounds.poster_resp / taker_resp).
@@ -260,14 +259,8 @@ func (s *Service) move(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitrati
 	if err != nil {
 		return arbitrationdb.Arbitration{}, fmt.Errorf("arbitration %s: %s → %s: %w", a.ID, m.FromStatus, m.ToStatus, err)
 	}
-	if _, err := s.Out.Write(ctx, tx, outbox.Event{
-		Topic: outbox.TopicBounty, EventType: EventStatusChanged, AggregateType: aggregateBounty,
-		AggregateID: *na.BountyID, PartitionKey: *na.BountyID,
-		Payload: statusChangedPayload{
-			ArbitrationID: na.ID, BountyID: *na.BountyID, FromStatus: m.FromStatus, ToStatus: na.Status, Round: na.Round,
-		},
-	}); err != nil {
-		return arbitrationdb.Arbitration{}, fmt.Errorf("outbox %s: %w", EventStatusChanged, err)
+	if err := s.statusEvent(ctx, tx, na, m.FromStatus, nil); err != nil {
+		return arbitrationdb.Arbitration{}, err
 	}
 	return na, nil
 }

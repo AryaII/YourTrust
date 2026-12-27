@@ -1,8 +1,8 @@
 package arbitration
 
 // api.go is the only part of this package other modules may use (make lint-deps). It also declares what this module
-// needs from others (Bounties, Users, Tickets): cmd/api fills them, so arbitration never imports another module's
-// package and never reads or writes another module's tables (AGENTS.md §3, the CI-040 pattern).
+// needs from others (Bounties, Reviews, Users, Tickets, Arbitrators): cmd/ fills them, so arbitration never imports
+// another module's package and never reads or writes another module's tables (AGENTS.md §3, the CI-040 pattern).
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/AryaII/yourtrust/server/internal/arbitration/arbitrationdb"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
@@ -200,3 +201,106 @@ type NoTickets struct{}
 
 // OpenArbitrationRequest writes nothing.
 func (NoTickets) OpenArbitrationRequest(context.Context, pgx.Tx, TicketRequest) error { return nil }
+
+// ── Kind review (FR-RV-8, docs/state-machines.md §2.1 R2–R5): the claim side is module B's ──
+
+// Errors a Reviews implementation returns (cmd/ maps module B's own errors to these, so this module never imports B).
+var (
+	// ErrPanelNotFound: the panel is unknown, still open, or (Panel) has no dissenter.
+	ErrPanelNotFound = errors.New("review panel not found")
+	// ErrClaimNotFound: the claim is unknown.
+	ErrClaimNotFound = errors.New("claim not found")
+	// ErrVerdictConflict: the claim is not in the state the transition needs (C7–C9 need provisional; C9 also needs
+	// the panel to be the claim's newest closed panel with a dissenter). 409 ILLEGAL_STATE_TRANSITION, nothing written.
+	ErrVerdictConflict = errors.New("claim verdict conflict")
+)
+
+// DissentFacts is what R2 checks about one closed panel, read with the panel and then its claim locked until the
+// caller's transaction ends (module B's review.DissentFacts).
+type DissentFacts struct {
+	PanelID             string
+	ClaimID             string
+	DissenterID         *string    // review_panels.dissent_reviewer_id; nil: the panel closed without a dissenter (R1)
+	Decision            *string    // the dissenter's own vote (supported | refuted): the verdict asked for
+	DissentUntil        *time.Time // the end of the dissent window
+	IsLatestClosedPanel bool       // the panel is the claim's newest closed panel
+	Provisional         bool       // the claim's verdict_state is provisional
+	ClaimCreatorID      string
+	PanelReviewerIDs    []string // everyone who held a task on the panel (voted or recused), ascending
+}
+
+// PanelFacts is what a case of kind review needs about its panel after R2, read without a lock: the dissenter's vote
+// (ArbitrationView.dissent_decision; the verdict R5 sets, the opposite of the one R4 keeps) and who R3 excludes.
+type PanelFacts struct {
+	ClaimID          string
+	Decision         string   // the dissenter's vote (supported | refuted)
+	ClaimCreatorID   string   // excluded from the draw (R3)
+	PanelReviewerIDs []string // excluded from the draw (R3), the dissenter included; ascending
+}
+
+// Reviews is the claim side of review-dissent arbitration (module B's review.ArbitrationSide, adapted in
+// cmd/internal/adapters; CI-A-022 (2), names agreed with a2). Every method runs on the caller's transaction and never
+// takes a second pool connection (AGENTS.md §8). Lock order: this module's case row (when one is held), then the panel
+// row, then the claim row (the order voteReview and module B's scans use).
+type Reviews interface {
+	// LatestClosedPanel returns the id of claimID's newest closed panel, "" when it has none. No lock: DissentFacts
+	// checks it again under its locks. ErrClaimNotFound when the claim does not exist.
+	LatestClosedPanel(ctx context.Context, tx pgx.Tx, claimID string) (string, error)
+	// DissentFacts locks the panel (FOR UPDATE) and then its claim (FOR NO KEY UPDATE) and returns what R2 checks.
+	DissentFacts(ctx context.Context, tx pgx.Tx, panelID string) (DissentFacts, error)
+	// Panel reads PanelFacts without a lock (a read-only transaction may call it).
+	Panel(ctx context.Context, tx pgx.Tx, panelID string) (PanelFacts, error)
+	// PauseObservation is C7 (R2): the provisional claim's due_at becomes NULL. Call DissentFacts first in tx.
+	PauseObservation(ctx context.Context, tx pgx.Tx, claimID string) error
+	// ResumeObservation is C8 (R4, dismissed): the verdict stays and the 48 h observation restarts at now. acceptedAt
+	// is when the case was accepted (R2, arbitrations.created_at): active evidence created after the deciding panel
+	// closed and before it sends the claim to C5 instead (CI-B-020 (6)).
+	ResumeObservation(ctx context.Context, tx pgx.Tx, claimID string, acceptedAt, now time.Time) error
+	// FlipVerdict is C9 (R5, upheld): verdict := the panel's dissent_decision (module B reads it), the observation
+	// restarts at now; acceptedAt as in ResumeObservation.
+	FlipVerdict(ctx context.Context, tx pgx.Tx, panelID string, acceptedAt, now time.Time) error
+	// Forget drops the cached claim page; call it after the transaction that changed the claim committed.
+	Forget(ctx context.Context, claimID string)
+}
+
+// Querier is a pool or a transaction (pgxpool.Pool and pgx.Tx both satisfy it).
+type Querier interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// PanelArbitrations returns, for each id of panelIDs that has a review-dissent arbitration (open or closed), the id of
+// that arbitration; other ids are absent (module B: ReviewTask.arbitration_id, CI-B-017 (5)). Read-only and lock-free,
+// on q: the pool for a read outside a transaction (listAssignedReviews), or the caller's transaction (AGENTS.md §8).
+func PanelArbitrations(ctx context.Context, q Querier, panelIDs []string) (map[string]string, error) {
+	out := map[string]string{}
+	valid := make([]string, 0, len(panelIDs))
+	for _, id := range panelIDs {
+		if ids.ValidULID(id) {
+			valid = append(valid, id)
+		}
+	}
+	if len(valid) == 0 {
+		return out, nil
+	}
+	rows, err := arbitrationdb.New(q).PanelArbitrations(ctx, valid)
+	if err != nil {
+		return nil, fmt.Errorf("panel arbitrations: %w", err)
+	}
+	for _, r := range rows {
+		out[r.PanelID] = r.ID
+	}
+	return out, nil
+}
+
+// PanelHasArbitration is R2's "no arbitration for this panel yet" (module B: ReviewTask.can_request_arbitration): true
+// when panelID already has a review-dissent arbitration, open or closed. Read-only, on q (pool or transaction).
+func PanelHasArbitration(ctx context.Context, q Querier, panelID string) (bool, error) {
+	m, err := PanelArbitrations(ctx, q, []string{panelID})
+	if err != nil {
+		return false, err
+	}
+	_, ok := m[panelID]
+	return ok, nil
+}

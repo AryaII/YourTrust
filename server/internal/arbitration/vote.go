@@ -65,8 +65,6 @@ var (
 	errVersionConflict = yterr.New(http.StatusConflict, oapi.VERSIONCONFLICT, "数据已被更新，请刷新后重试")
 	errAlreadyVoted    = yterr.New(http.StatusConflict, oapi.ILLEGALSTATETRANSITION, "你已经投过票，投票不能修改")
 	errNotDeciding     = yterr.New(http.StatusConflict, oapi.ILLEGALSTATETRANSITION, "案件当前不在裁决阶段，不能投票")
-	// errReviewNotYet: kind review (R3v) is built with FR-RV-8; no such case exists before it.
-	errReviewNotYet = yterr.New(http.StatusConflict, oapi.ILLEGALSTATETRANSITION, "评审异议仲裁尚未开放")
 )
 
 // errWrongKindVote is ArbVoteRequest: "a value of the wrong kind -> 422 VALIDATION_FAILED".
@@ -140,11 +138,13 @@ func voteFitsKind(kind, vote string) bool {
 //  5. store the vote and its signed reason. When it makes 2 identical votes the case closes (closed_by vote) through
 //     closeBounty, all in tx: outcome poster → B15 (P-REFUND + P-RELEASE, no compensation); outcome taker → B14
 //     (P-SETTLE + P-COMPENSATE of the whole hold with the percentages in pay, read before tx opened; the three active
-//     arbitrators share it); then arbitration.closed.
+//     arbitrators share it); then arbitration.closed. Kind review (R3v, FR-RV-8): uphold → upheld (R5, C9: the
+//     verdict becomes the dissenter's vote), dismiss → dismissed (R4, C8) through closeReview; no points.
 //
 // Votes stay hidden until the case is closed: before that the answer, like getArbitration, shows each member's voted
 // flag with a null vote and reason, the caller's own included; once closed, every vote and signed reason (CI-A-023
-// (2)). Lock order: the case row, then the bounty row, then the ledger accounts.
+// (2)). Lock order: the case row, then the bounty row, then the ledger accounts (kind review: the case row, the
+// panel, the claim).
 func (s *Service) Vote(ctx context.Context, tx pgx.Tx, callerID, id string, req VoteRequest, pay CompensationConfig, now time.Time) (oapi.ArbitrationView, error) {
 	if !ids.ValidULID(id) {
 		return oapi.ArbitrationView{}, yterr.ErrNotFound
@@ -179,8 +179,8 @@ func (s *Service) Vote(ctx context.Context, tx pgx.Tx, callerID, id string, req 
 	if members[seat].Vote != nil {
 		return oapi.ArbitrationView{}, errAlreadyVoted
 	}
-	if a.Kind != KindBounty || a.BountyID == nil {
-		return oapi.ArbitrationView{}, errReviewNotYet
+	if a.Kind == KindBounty && a.BountyID == nil {
+		return oapi.ArbitrationView{}, fmt.Errorf("arbitration %s: kind bounty without bounty_id", a.ID)
 	}
 
 	same := 1 // this vote
@@ -203,6 +203,22 @@ func (s *Service) Vote(ctx context.Context, tx pgx.Tx, callerID, id string, req 
 	members[seat].Vote = &req.Vote
 	members[seat].Reason = &req.Reason
 
+	if a.Kind == KindReview { // R3v: uphold → R5, dismiss → R4
+		if closes {
+			outcome := OutcomeDismissed
+			if req.Vote == VoteUphold {
+				outcome = OutcomeUpheld
+			}
+			if a, err = s.closeReview(ctx, tx, a, outcome, ClosedByVote, now); err != nil {
+				return oapi.ArbitrationView{}, err
+			}
+		}
+		pf, err := s.panelOf(ctx, tx, a)
+		if err != nil {
+			return oapi.ArbitrationView{}, err
+		}
+		return s.view(ctx, tx, a, members, viewer{id: callerID, role: oapi.ArbitrationViewMyRoleArbitrator, decision: pf.Decision})
+	}
 	if closes { // kind bounty: the vote taker|poster is the outcome
 		na, err := s.closeBounty(ctx, tx, a, members, caseClose{Outcome: req.Vote, ClosedBy: ClosedByVote, Pay: pay}, now)
 		if err != nil {

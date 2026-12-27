@@ -18,7 +18,6 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/arbitration/arbitrationdb"
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
-	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
 )
 
 // PanelSize is the number of arbitrators of a case; config_params arbitration.panel_size must say the same ("3 取 2").
@@ -92,7 +91,6 @@ func (s *Service) LoadConfig(ctx context.Context) (Config, error) {
 const (
 	SkipNone           = ""
 	SkipBusy           = "busy_or_moved"       // another scanner holds the case, or it is no longer accepted
-	SkipKind           = "kind_review"         // kind review is assigned with FR-RV-8 (R3)
 	SkipFewArbitrators = "too_few_arbitrators" // fewer than 3 eligible: the case stays accepted and an alert is logged
 )
 
@@ -104,10 +102,12 @@ type AssignResult struct {
 }
 
 // Assign applies A2 to the case id in its own transaction: lock it while it is accepted (FOR UPDATE SKIP LOCKED: a
-// case another scanner holds is skipped), exclude the poster, the taker and every earlier member of the case, ask
-// Arbitrators for the eligible users in the claim's domain, and when there are at least 3 draw 3 by weighted random
-// (Draw, weight 1/(1+open seats)); insert their seats, move the case to awaiting_statements with due_at = now +
-// arbitration.statement_hours (version in WHERE) and write arbitration.status_changed, all in that transaction.
+// case another scanner holds is skipped), exclude the conflicts (kind bounty: the poster and the taker; kind review,
+// R3: the panel's three reviewers and the claim's creator) and every earlier member of the case, ask Arbitrators for
+// the eligible users in the claim's domain, and when there are at least 3 draw 3 by weighted random (Draw, weight
+// 1/(1+open seats)); insert their seats, move the case to awaiting_statements with due_at = now +
+// arbitration.statement_hours (version in WHERE) and write arbitration.status_changed (kind review:
+// review.arbitration_status_changed), all in that transaction.
 // Fewer than 3 eligible is not an error: nothing is written and the result says SkipFewArbitrators (the caller
 // alerts). The parameters are read before the transaction opens and every read in it runs on it (AGENTS.md §8).
 //
@@ -133,19 +133,11 @@ func (s *Service) Assign(ctx context.Context, pool db.Beginner, id string) (Assi
 			return nil
 		}
 		a := rows[0]
-		if a.Kind != KindBounty || a.BountyID == nil {
-			res.Skip = SkipKind
-			return nil
-		}
-		p, err := s.Bounties.Parties(ctx, tx, *a.BountyID)
-		if err != nil {
-			return fmt.Errorf("arbitration %s: bounty parties: %w", a.ID, err)
-		}
 		members, err := q.ListArbitrationMembers(ctx, a.ID)
 		if err != nil {
 			return fmt.Errorf("arbitration members: %w", err)
 		}
-		picked, n, err := s.drawSeats(ctx, tx, a, p, members, PanelSize, cfg)
+		picked, n, err := s.drawSeats(ctx, tx, a, members, PanelSize, cfg)
 		res.Candidates = n
 		if err != nil {
 			return err
@@ -170,15 +162,8 @@ func (s *Service) Assign(ctx context.Context, pool db.Beginner, id string) (Assi
 		if err != nil {
 			return fmt.Errorf("arbitration %s: assign: %w", a.ID, err)
 		}
-		if _, err := s.Out.Write(ctx, tx, outbox.Event{
-			Topic: outbox.TopicBounty, EventType: EventStatusChanged, AggregateType: aggregateBounty,
-			AggregateID: *na.BountyID, PartitionKey: *na.BountyID,
-			Payload: statusChangedPayload{
-				ArbitrationID: na.ID, BountyID: *na.BountyID, ArbitratorIDs: picked,
-				FromStatus: StatusAccepted, ToStatus: na.Status, Round: na.Round,
-			},
-		}); err != nil {
-			return fmt.Errorf("outbox %s: %w", EventStatusChanged, err)
+		if err := s.statusEvent(ctx, tx, na, StatusAccepted, picked); err != nil {
+			return err
 		}
 		res.ArbitratorIDs = picked
 		return nil
@@ -189,18 +174,22 @@ func (s *Service) Assign(ctx context.Context, pool db.Beginner, id string) (Assi
 	return res, nil
 }
 
-// drawSeats draws k arbitrators for case a (A2, and the replacements of the deciding expiry): Arbitrators.Eligible in
-// the claim's domain, minus the poster, the taker and every member the case ever had (recused ones included), weighted
-// by open workload (Draw). It returns the k drawn in ascending id order, or nil when fewer than k are eligible, and the
-// number of eligible candidates. It writes nothing; every read runs on tx (AGENTS.md §8).
-func (s *Service) drawSeats(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitration, p BountyParties,
+// drawSeats draws k arbitrators for case a (A2 and R3, the replacements of A8 and of the deciding expiry):
+// Arbitrators.Eligible in the claim's domain, minus the conflicts of the case (kind bounty: the poster and the taker;
+// kind review: the panel's reviewers and the claim's creator, R3) and every member the case ever had (recused ones
+// included), weighted by open workload (Draw). It returns the k drawn in ascending id order, or nil when fewer than k
+// are eligible, and the number of eligible candidates. It writes nothing; every read runs on tx (AGENTS.md §8).
+func (s *Service) drawSeats(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitration,
 	members []arbitrationdb.ArbitrationMember, k int, cfg Config) ([]string, int, error) {
-	exclude := []string{p.PosterID, p.TakerID}
+	claimID, exclude, err := s.conflicts(ctx, tx, a)
+	if err != nil {
+		return nil, 0, err
+	}
 	for _, m := range members {
 		exclude = append(exclude, m.ArbitratorID)
 	}
 	cands, err := s.Arbitrators.Eligible(ctx, tx, ArbitratorFilter{
-		ClaimID: p.ClaimID, MinReputation: cfg.MinReputation, MinReviews: cfg.MinReviews, Exclude: sortedSet(exclude),
+		ClaimID: claimID, MinReputation: cfg.MinReputation, MinReviews: cfg.MinReviews, Exclude: sortedSet(exclude),
 	})
 	if err != nil {
 		return nil, 0, fmt.Errorf("arbitration %s: eligible arbitrators: %w", a.ID, err)
@@ -228,7 +217,7 @@ type ScanResult struct {
 // scanStart is before every created_at, so the first page of a scan starts at the oldest case.
 var scanStart = time.Unix(0, 0).UTC()
 
-// ScanAssign is the A2 scan: it runs Assign on every kind=bounty case that is still accepted, oldest first, page by
+// ScanAssign is the A2 scan (R3 for kind review): it runs Assign on every case that is still accepted, oldest first, page by
 // page (limit per page), so cases that wait for eligible arbitrators cannot starve the others. A case with fewer than
 // 3 eligible arbitrators is logged at WARN on every run (the alert of A2; an administrator's assignment, FR-AD-4, is
 // postponed) and stays accepted. One failing case is logged and the others go on. Running it twice, or on two workers

@@ -2,13 +2,20 @@ package main
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	goredis "github.com/redis/go-redis/v9"
 
 	"github.com/AryaII/yourtrust/server/cmd/internal/adapters"
 	"github.com/AryaII/yourtrust/server/internal/account"
 	"github.com/AryaII/yourtrust/server/internal/arbitration"
 	"github.com/AryaII/yourtrust/server/internal/bounty"
+	"github.com/AryaII/yourtrust/server/internal/claim"
+	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	"github.com/AryaII/yourtrust/server/internal/platform/ns"
+	"github.com/AryaII/yourtrust/server/internal/review"
 )
 
 // withArbitration returns bd with its Arbitrations reader set, and the deps of module arbitration built from the same
@@ -21,8 +28,17 @@ func withArbitration(bd bounty.Deps) (bounty.Deps, arbitration.Deps) {
 	return bd, arbitration.Deps{
 		Pool: bd.Pool, Redis: bd.Redis, NS: bd.NS, Clock: bd.Clock, Gates: bd.Gates, Log: bd.Log,
 		Bounties: adapters.ArbitrationBounties{Side: bounty.NewArbitrationSide(bd)}, Users: account.Directory{},
+		Reviews: arbitrationReviews(bd.Pool, bd.Redis, bd.NS, bd.Clock, bd.Log),
 		Tickets: arbitration.NoTickets{}, Arbitrators: adapters.Arbitrators{},
 	}
+}
+
+// arbitrationReviews is module B's claim side of review arbitration (FR-RV-8) with the claim-page cache it drops
+// after a C7, C8 or C9 commits.
+func arbitrationReviews(pool *pgxpool.Pool, rdb *goredis.Client, n ns.NS, clk clock.Clock, log *slog.Logger) adapters.Reviews {
+	return adapters.Reviews{Side: review.NewArbitrationSide(review.Deps{
+		Pool: pool, Clock: clk, Log: log, Pages: claim.PageCache{Redis: rdb, NS: n, Log: log},
+	})}
 }
 
 // bountyArbitrations gives module bounty the arbitration id of a bounty (BountyDetail.arbitration_id).
