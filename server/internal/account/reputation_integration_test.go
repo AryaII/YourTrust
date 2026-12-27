@@ -64,7 +64,7 @@ func TestFR_RV_7_FixedStepPerDomainFloorZero_Integration(t *testing.T) {
 	require.NoError(t, err)
 	u := testenv.NewUser(t, pool, "human")
 	ch := func(reason, domain string) ReputationChange {
-		return ReputationChange{UserID: u, Domain: domain, Reason: reason, RefType: "ticket", RefID: ids.NewULID()}
+		return ReputationChange{UserID: u, Domain: domain, Reason: reason, RefType: "ticket", RefID: ids.NewULID(), VerdictSeq: seqFor(reason)}
 	}
 	out := applyTx(t, pool, steps, ch(ReasonBountyAccepted, "health"), ch(ReasonReviewAgreed, "health"), ch(ReasonReviewAgreed, "finance"))
 	assert.Equal(t, []int64{5, 7, 2}, []int64{out[0].Score, out[1].Score, out[2].Score})
@@ -120,7 +120,7 @@ func TestFR_RV_7_Replay_SameChangeCountsOnce_Integration(t *testing.T) {
 func TestFR_RV_6_EventsAreAppendOnly_Integration(t *testing.T) {
 	pool := testenv.PG(t)
 	u := testenv.NewUser(t, pool, "human")
-	applyTx(t, pool, seededSteps, ReputationChange{UserID: u, Domain: "other", Reason: ReasonReviewAgreed, RefType: "review_vote", RefID: ids.NewULID()})
+	applyTx(t, pool, seededSteps, ReputationChange{UserID: u, Domain: "other", Reason: ReasonReviewAgreed, RefType: "review_vote", RefID: ids.NewULID(), VerdictSeq: seqFor(ReasonReviewAgreed)})
 	ctx := context.Background()
 	_, err := pool.Exec(ctx, `UPDATE reputation_events SET delta = 100 WHERE user_id = $1`, u)
 	assert.True(t, db.HasCode(err, db.CodeRestrict), "UPDATE refused: %v", err)
@@ -159,8 +159,8 @@ func TestFR_RV_7_Concurrent_ExactlyOnce_Integration(t *testing.T) {
 		}()
 		go func(i int) {
 			defer wg.Done()
-			a := ReputationChange{UserID: u1, Domain: "culture_sports", Reason: ReasonReviewAgreed, RefType: "review_vote", RefID: ids.NewULID()}
-			b := ReputationChange{UserID: u2, Domain: "culture_sports", Reason: ReasonReviewAgreed, RefType: "review_vote", RefID: ids.NewULID()}
+			a := ReputationChange{UserID: u1, Domain: "culture_sports", Reason: ReasonReviewAgreed, RefType: "review_vote", RefID: ids.NewULID(), VerdictSeq: seqFor(ReasonReviewAgreed)}
+			b := ReputationChange{UserID: u2, Domain: "culture_sports", Reason: ReasonReviewAgreed, RefType: "review_vote", RefID: ids.NewULID(), VerdictSeq: seqFor(ReasonReviewAgreed)}
 			changes := []ReputationChange{a, b}
 			if i%2 == 1 {
 				changes = []ReputationChange{b, a}

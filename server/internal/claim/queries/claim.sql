@@ -295,7 +295,7 @@ WHERE e.claim_id = ANY(@claim_ids::bpchar[]) AND e.status = 'active' AND e.creat
 -- name: LockClaimForReview :one
 -- Verdicts.Lock (api.go): FOR NO KEY UPDATE, because the caller then changes verdict_state (C1, C2, C3). It is taken
 -- in its own transaction, never in one that already holds the FOR SHARE lock of Directory.Claim (40P01).
-SELECT id, creator_id, domain::text AS domain, status, verdict_state, verdict, verdict_seq, version
+SELECT id, creator_id, domain::text AS domain, status, verdict_state, verdict, verdict_seq, version, due_at
 FROM claims WHERE id = @id FOR NO KEY UPDATE;
 
 -- name: ClaimEvidenceAuthors :many
@@ -348,3 +348,46 @@ SELECT claim_id, count(*)::bigint AS n
 FROM evidences
 WHERE claim_id = ANY(@claim_ids::bpchar[]) AND status = 'active'
 GROUP BY claim_id;
+
+-- name: ObservationDue :many
+-- The observation scan (C4, FR-RV-4): provisional claims whose 48 h observation has ended (due_at <= @now; a claim
+-- whose observation is paused by a review arbitration has due_at NULL and is never listed, C7). Oldest deadline first,
+-- keyset paging on (due_at, id) so claims skipped every run (new evidence waiting for C5) cannot starve the others. No
+-- lock: the scan locks each claim in its own transaction (TryLockClaimForReview).
+SELECT id, due_at::timestamptz AS due_at
+FROM claims
+WHERE verdict_state = 'provisional' AND due_at IS NOT NULL AND due_at <= @now::timestamptz
+  AND (sqlc.narg('after_due')::timestamptz IS NULL
+       OR (due_at, id) > (sqlc.narg('after_due')::timestamptz, sqlc.narg('after_id')::bpchar))
+ORDER BY due_at, id
+LIMIT @lim;
+
+-- name: TryLockClaimForReview :many
+-- Verdicts.TryLock: LockClaimForReview for a scan, with SKIP LOCKED (docs/state-machines.md §0 rule 3): a claim that
+-- another transaction holds is left for the next run. No row = unknown or locked. :many so "locked" is an empty
+-- result rather than an error.
+SELECT id, creator_id, domain::text AS domain, status, verdict_state, verdict, verdict_seq, version, due_at
+FROM claims WHERE id = @id FOR NO KEY UPDATE SKIP LOCKED;
+
+-- name: ActiveEvidenceAfter :one
+-- C4's "no new evidence" (FR-RV-4): active items created after @after (the start of the current observation).
+SELECT count(*)::bigint FROM evidences WHERE claim_id = @claim_id AND status = 'active' AND created_at > @after;
+
+-- name: LockClaimForSettlement :one
+-- The reputation settlement (§8, FR-RV-4) reads the verdict it settles under FOR SHARE: a transition of the claim
+-- (FOR NO KEY UPDATE) waits until the settlement commits, and two settlements of one claim run side by side.
+SELECT id, domain::text AS domain, verdict_state, verdict, verdict_seq, due_at
+FROM claims WHERE id = @id FOR SHARE;
+
+-- name: SettlementEvidence :many
+-- The evidence a settlement judges (§8 evidence_supported_verdict): active items created at or before @cutoff (the
+-- end of the observation that made the verdict final), oldest first.
+SELECT id, author_id, stance FROM evidences
+WHERE claim_id = @claim_id AND status = 'active' AND created_at <= @cutoff
+ORDER BY created_at, id;
+
+-- name: SetVerdictDue :execrows
+-- C7 and C8 (docs/state-machines.md §3): only due_at changes (observation paused, or restarted); the state and the
+-- version read under the lock are in WHERE; version + 1.
+UPDATE claims SET due_at = sqlc.narg('due_at'), version = version + 1, updated_at = @now
+WHERE id = @id AND verdict_state = @state AND version = @version;

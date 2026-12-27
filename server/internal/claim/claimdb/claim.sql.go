@@ -10,6 +10,23 @@ import (
 	"time"
 )
 
+const activeEvidenceAfter = `-- name: ActiveEvidenceAfter :one
+SELECT count(*)::bigint FROM evidences WHERE claim_id = $1 AND status = 'active' AND created_at > $2
+`
+
+type ActiveEvidenceAfterParams struct {
+	ClaimID string
+	After   time.Time
+}
+
+// C4's "no new evidence" (FR-RV-4): active items created after @after (the start of the current observation).
+func (q *Queries) ActiveEvidenceAfter(ctx context.Context, arg ActiveEvidenceAfterParams) (int64, error) {
+	row := q.db.QueryRow(ctx, activeEvidenceAfter, arg.ClaimID, arg.After)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const activeEvidenceCounts = `-- name: ActiveEvidenceCounts :many
 SELECT claim_id, count(*)::bigint AS n
 FROM evidences
@@ -1132,7 +1149,7 @@ func (q *Queries) ListVisibleComments(ctx context.Context, arg ListVisibleCommen
 }
 
 const lockClaimForReview = `-- name: LockClaimForReview :one
-SELECT id, creator_id, domain::text AS domain, status, verdict_state, verdict, verdict_seq, version
+SELECT id, creator_id, domain::text AS domain, status, verdict_state, verdict, verdict_seq, version, due_at
 FROM claims WHERE id = $1 FOR NO KEY UPDATE
 `
 
@@ -1145,6 +1162,7 @@ type LockClaimForReviewRow struct {
 	Verdict      *string
 	VerdictSeq   int32
 	Version      int32
+	DueAt        *time.Time
 }
 
 // Verdicts.Lock (api.go): FOR NO KEY UPDATE, because the caller then changes verdict_state (C1, C2, C3). It is taken
@@ -1161,8 +1179,90 @@ func (q *Queries) LockClaimForReview(ctx context.Context, id string) (LockClaimF
 		&i.Verdict,
 		&i.VerdictSeq,
 		&i.Version,
+		&i.DueAt,
 	)
 	return i, err
+}
+
+const lockClaimForSettlement = `-- name: LockClaimForSettlement :one
+SELECT id, domain::text AS domain, verdict_state, verdict, verdict_seq, due_at
+FROM claims WHERE id = $1 FOR SHARE
+`
+
+type LockClaimForSettlementRow struct {
+	ID           string
+	Domain       string
+	VerdictState string
+	Verdict      *string
+	VerdictSeq   int32
+	DueAt        *time.Time
+}
+
+// The reputation settlement (§8, FR-RV-4) reads the verdict it settles under FOR SHARE: a transition of the claim
+// (FOR NO KEY UPDATE) waits until the settlement commits, and two settlements of one claim run side by side.
+func (q *Queries) LockClaimForSettlement(ctx context.Context, id string) (LockClaimForSettlementRow, error) {
+	row := q.db.QueryRow(ctx, lockClaimForSettlement, id)
+	var i LockClaimForSettlementRow
+	err := row.Scan(
+		&i.ID,
+		&i.Domain,
+		&i.VerdictState,
+		&i.Verdict,
+		&i.VerdictSeq,
+		&i.DueAt,
+	)
+	return i, err
+}
+
+const observationDue = `-- name: ObservationDue :many
+SELECT id, due_at::timestamptz AS due_at
+FROM claims
+WHERE verdict_state = 'provisional' AND due_at IS NOT NULL AND due_at <= $1::timestamptz
+  AND ($2::timestamptz IS NULL
+       OR (due_at, id) > ($2::timestamptz, $3::bpchar))
+ORDER BY due_at, id
+LIMIT $4
+`
+
+type ObservationDueParams struct {
+	Now      time.Time
+	AfterDue *time.Time
+	AfterID  *string
+	Lim      int32
+}
+
+type ObservationDueRow struct {
+	ID    string
+	DueAt time.Time
+}
+
+// The observation scan (C4, FR-RV-4): provisional claims whose 48 h observation has ended (due_at <= @now; a claim
+// whose observation is paused by a review arbitration has due_at NULL and is never listed, C7). Oldest deadline first,
+// keyset paging on (due_at, id) so claims skipped every run (new evidence waiting for C5) cannot starve the others. No
+// lock: the scan locks each claim in its own transaction (TryLockClaimForReview).
+func (q *Queries) ObservationDue(ctx context.Context, arg ObservationDueParams) ([]ObservationDueRow, error) {
+	rows, err := q.db.Query(ctx, observationDue,
+		arg.Now,
+		arg.AfterDue,
+		arg.AfterID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ObservationDueRow
+	for rows.Next() {
+		var i ObservationDueRow
+		if err := rows.Scan(&i.ID, &i.DueAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const recentClaimParticipants = `-- name: RecentClaimParticipants :many
@@ -1399,6 +1499,74 @@ func (q *Queries) SetSimilarityThreshold(ctx context.Context, threshold string) 
 	return err
 }
 
+const setVerdictDue = `-- name: SetVerdictDue :execrows
+UPDATE claims SET due_at = $1, version = version + 1, updated_at = $2
+WHERE id = $3 AND verdict_state = $4 AND version = $5
+`
+
+type SetVerdictDueParams struct {
+	DueAt   *time.Time
+	Now     time.Time
+	ID      string
+	State   string
+	Version int32
+}
+
+// C7 and C8 (docs/state-machines.md §3): only due_at changes (observation paused, or restarted); the state and the
+// version read under the lock are in WHERE; version + 1.
+func (q *Queries) SetVerdictDue(ctx context.Context, arg SetVerdictDueParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setVerdictDue,
+		arg.DueAt,
+		arg.Now,
+		arg.ID,
+		arg.State,
+		arg.Version,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const settlementEvidence = `-- name: SettlementEvidence :many
+SELECT id, author_id, stance FROM evidences
+WHERE claim_id = $1 AND status = 'active' AND created_at <= $2
+ORDER BY created_at, id
+`
+
+type SettlementEvidenceParams struct {
+	ClaimID string
+	Cutoff  time.Time
+}
+
+type SettlementEvidenceRow struct {
+	ID       string
+	AuthorID string
+	Stance   string
+}
+
+// The evidence a settlement judges (§8 evidence_supported_verdict): active items created at or before @cutoff (the
+// end of the observation that made the verdict final), oldest first.
+func (q *Queries) SettlementEvidence(ctx context.Context, arg SettlementEvidenceParams) ([]SettlementEvidenceRow, error) {
+	rows, err := q.db.Query(ctx, settlementEvidence, arg.ClaimID, arg.Cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SettlementEvidenceRow
+	for rows.Next() {
+		var i SettlementEvidenceRow
+		if err := rows.Scan(&i.ID, &i.AuthorID, &i.Stance); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const similarClaims = `-- name: SimilarClaims :many
 SELECT c.id, c.title, c.domain::text AS domain, c.status, c.verdict_state, c.verdict, c.vote_count, c.evidence_count,
        c.comment_count, c.hot_score, c.last_activity_at, c.created_at, m.sim::float8 AS similarity,
@@ -1503,6 +1671,56 @@ func (q *Queries) SourceCounts(ctx context.Context, claimIds []string) ([]Source
 	for rows.Next() {
 		var i SourceCountsRow
 		if err := rows.Scan(&i.ClaimID, &i.N); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const tryLockClaimForReview = `-- name: TryLockClaimForReview :many
+SELECT id, creator_id, domain::text AS domain, status, verdict_state, verdict, verdict_seq, version, due_at
+FROM claims WHERE id = $1 FOR NO KEY UPDATE SKIP LOCKED
+`
+
+type TryLockClaimForReviewRow struct {
+	ID           string
+	CreatorID    string
+	Domain       string
+	Status       string
+	VerdictState string
+	Verdict      *string
+	VerdictSeq   int32
+	Version      int32
+	DueAt        *time.Time
+}
+
+// Verdicts.TryLock: LockClaimForReview for a scan, with SKIP LOCKED (docs/state-machines.md §0 rule 3): a claim that
+// another transaction holds is left for the next run. No row = unknown or locked. :many so "locked" is an empty
+// result rather than an error.
+func (q *Queries) TryLockClaimForReview(ctx context.Context, id string) ([]TryLockClaimForReviewRow, error) {
+	rows, err := q.db.Query(ctx, tryLockClaimForReview, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TryLockClaimForReviewRow
+	for rows.Next() {
+		var i TryLockClaimForReviewRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CreatorID,
+			&i.Domain,
+			&i.Status,
+			&i.VerdictState,
+			&i.Verdict,
+			&i.VerdictSeq,
+			&i.Version,
+			&i.DueAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

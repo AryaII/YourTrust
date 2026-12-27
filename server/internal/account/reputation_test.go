@@ -41,6 +41,15 @@ var seededSteps = map[string]int64{
 	ReasonPenaltyMaliciousReport: -3, ReasonPenaltyOther: -2,
 }
 
+// seqFor is the verdict_seq a test change needs: round 0 for the verdict rules, none for the others.
+func seqFor(reason string) *int32 {
+	if !verdictReasons[reason] {
+		return nil
+	}
+	z := int32(0)
+	return &z
+}
+
 func seededParams() mapParams {
 	m := mapParams{}
 	for r, v := range seededSteps {
@@ -116,7 +125,7 @@ func TestFR_RV_7_Apply_FloorZeroRecordsTheAppliedPart(t *testing.T) {
 	q := newFakeRepQ()
 	u := ids.NewULID()
 	ch := func(reason string) ReputationChange {
-		return ReputationChange{UserID: u, Domain: "health", Reason: reason, RefType: "ticket", RefID: ids.NewULID()}
+		return ReputationChange{UserID: u, Domain: "health", Reason: reason, RefType: "ticket", RefID: ids.NewULID(), VerdictSeq: seqFor(reason)}
 	}
 	out, err := applyReputation(context.Background(), q, seededSteps, time.Now(), []ReputationChange{
 		ch(ReasonPenaltyFakeEvidence), // 0 - 10 → 0, recorded as 0
@@ -145,10 +154,10 @@ func TestFR_RV_7_Apply_LocksInAscendingOrder(t *testing.T) {
 	a, b := "01J00000000000000000000002", "01J00000000000000000000001"
 	ref := ids.NewULID()
 	_, err := applyReputation(context.Background(), q, seededSteps, time.Now(), []ReputationChange{
-		{UserID: a, Domain: "technology", Reason: ReasonReviewAgreed, RefType: "review_vote", RefID: ref},
-		{UserID: a, Domain: "health", Reason: ReasonReviewAgreed, RefType: "review_vote", RefID: ref},
-		{UserID: b, Domain: "technology", Reason: ReasonReviewAgreed, RefType: "review_vote", RefID: ref},
-		{UserID: a, Domain: "health", Reason: ReasonReviewDisagreed, RefType: "review_vote", RefID: ref},
+		{UserID: a, Domain: "technology", Reason: ReasonReviewAgreed, RefType: "review_vote", RefID: ref, VerdictSeq: seqFor(ReasonReviewAgreed)},
+		{UserID: a, Domain: "health", Reason: ReasonReviewAgreed, RefType: "review_vote", RefID: ref, VerdictSeq: seqFor(ReasonReviewAgreed)},
+		{UserID: b, Domain: "technology", Reason: ReasonReviewAgreed, RefType: "review_vote", RefID: ref, VerdictSeq: seqFor(ReasonReviewAgreed)},
+		{UserID: a, Domain: "health", Reason: ReasonReviewDisagreed, RefType: "review_vote", RefID: ref, VerdictSeq: seqFor(ReasonReviewDisagreed)},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []repKey{{b, "technology"}, {a, "health"}, {a, "technology"}}, q.locked, "each (user, domain) once, ascending")
@@ -161,7 +170,7 @@ func TestFR_RV_7_Apply_ConfiguredStepIsUsed(t *testing.T) {
 	require.NoError(t, err)
 	q := newFakeRepQ()
 	out, err := applyReputation(context.Background(), q, steps, time.Now(), []ReputationChange{
-		{UserID: ids.NewULID(), Domain: "finance", Reason: ReasonReviewAgreed, RefType: "review_vote", RefID: ids.NewULID()},
+		{UserID: ids.NewULID(), Domain: "finance", Reason: ReasonReviewAgreed, RefType: "review_vote", RefID: ids.NewULID(), VerdictSeq: seqFor(ReasonReviewAgreed)},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, int64(7), out[0].Delta)
@@ -171,11 +180,13 @@ func TestFR_RV_6_Apply_RefusesWhatNoRuleNames(t *testing.T) {
 	ok := ReputationChange{UserID: ids.NewULID(), Domain: "health", Reason: ReasonBountyAccepted, RefType: "bounty", RefID: ids.NewULID()}
 	bad := map[string]func(c *ReputationChange){
 		"unknown reason (no 'buy' or 'transfer' rule)": func(c *ReputationChange) { c.Reason = "purchase" },
-		"bad domain":       func(c *ReputationChange) { c.Domain = "all" },
-		"bad user":         func(c *ReputationChange) { c.UserID = "x" },
-		"empty ref_type":   func(c *ReputationChange) { c.RefType = "" },
-		"bad ref":          func(c *ReputationChange) { c.RefID = "" },
-		"verdict_seq zero": func(c *ReputationChange) { z := int32(0); c.VerdictSeq = &z },
+		"bad domain":                       func(c *ReputationChange) { c.Domain = "all" },
+		"bad user":                         func(c *ReputationChange) { c.UserID = "x" },
+		"empty ref_type":                   func(c *ReputationChange) { c.RefType = "" },
+		"bad ref":                          func(c *ReputationChange) { c.RefID = "" },
+		"verdict_seq negative":             func(c *ReputationChange) { z := int32(-1); c.VerdictSeq = &z },
+		"bounty rule with a verdict_seq":   func(c *ReputationChange) { z := int32(0); c.VerdictSeq = &z },
+		"verdict rule without verdict_seq": func(c *ReputationChange) { c.Reason = ReasonReviewAgreed },
 	}
 	for name, mut := range bad {
 		t.Run(name, func(t *testing.T) {
@@ -214,7 +225,7 @@ func TestFR_RV_6_Apply_HandBuiltStepsCannotAddARule(t *testing.T) {
 	}
 	// A §8 reason with a step the owner configured differently still works (FR-AD-7).
 	_, err := applyReputation(context.Background(), newFakeRepQ(), Steps{ReasonReviewAgreed: 4}, time.Now(), []ReputationChange{{
-		UserID: u, Domain: "health", Reason: ReasonReviewAgreed, RefType: "review_vote", RefID: ref}})
+		UserID: u, Domain: "health", Reason: ReasonReviewAgreed, RefType: "review_vote", RefID: ref, VerdictSeq: seqFor(ReasonReviewAgreed)}})
 	require.NoError(t, err)
 }
 

@@ -203,6 +203,9 @@ type ReviewClaim struct {
 	LatestEvidenceAt time.Time
 	// EvidenceAuthors are the authors of every evidence item, folded or not (an interest in the claim, CI-B-017).
 	EvidenceAuthors []string
+	// DueAt is claims.due_at: the end of the observation of a provisional claim (nil while a review arbitration pauses
+	// it, C7) and, once final, the end of the observation that made it final (C4 keeps it, FR-RV-4); nil otherwise.
+	DueAt *time.Time
 }
 
 // VerdictChange is one transition of §3 on a claim locked by Verdicts.Lock.
@@ -225,21 +228,40 @@ type Verdicts struct {
 // Lock reads claimID with its evidence facts and locks the claim row FOR NO KEY UPDATE until tx ends. Unknown id →
 // ErrNotFound. Call it in a transaction that does not hold Directory.Claim's FOR SHARE lock on the same claim.
 func (Verdicts) Lock(ctx context.Context, tx pgx.Tx, claimID string) (ReviewClaim, error) {
-	db := claimdb.New(tx)
-	row, err := db.LockClaimForReview(ctx, claimID)
+	row, err := claimdb.New(tx).LockClaimForReview(ctx, claimID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ReviewClaim{}, ErrNotFound
 	}
 	if err != nil {
 		return ReviewClaim{}, fmt.Errorf("lock claim %s: %w", claimID, err)
 	}
-	ev, err := db.ClaimActiveEvidence(ctx, claimID)
+	return reviewClaim(ctx, tx, claimdb.TryLockClaimForReviewRow(row))
+}
+
+// TryLock is Lock for a scan (docs/state-machines.md §0 rule 3): FOR NO KEY UPDATE SKIP LOCKED. ok is false when the
+// claim is unknown or another transaction holds its lock (the next run retries); nothing is locked then.
+func (Verdicts) TryLock(ctx context.Context, tx pgx.Tx, claimID string) (c ReviewClaim, ok bool, err error) {
+	rows, err := claimdb.New(tx).TryLockClaimForReview(ctx, claimID)
 	if err != nil {
-		return ReviewClaim{}, fmt.Errorf("claim %s active evidence: %w", claimID, err)
+		return ReviewClaim{}, false, fmt.Errorf("try lock claim %s: %w", claimID, err)
 	}
-	authors, err := db.ClaimEvidenceAuthors(ctx, claimID)
+	if len(rows) == 0 {
+		return ReviewClaim{}, false, nil
+	}
+	c, err = reviewClaim(ctx, tx, rows[0])
+	return c, err == nil, err
+}
+
+// reviewClaim adds the evidence facts to a locked claim row.
+func reviewClaim(ctx context.Context, tx pgx.Tx, row claimdb.TryLockClaimForReviewRow) (ReviewClaim, error) {
+	db := claimdb.New(tx)
+	ev, err := db.ClaimActiveEvidence(ctx, row.ID)
 	if err != nil {
-		return ReviewClaim{}, fmt.Errorf("claim %s evidence authors: %w", claimID, err)
+		return ReviewClaim{}, fmt.Errorf("claim %s active evidence: %w", row.ID, err)
+	}
+	authors, err := db.ClaimEvidenceAuthors(ctx, row.ID)
+	if err != nil {
+		return ReviewClaim{}, fmt.Errorf("claim %s evidence authors: %w", row.ID, err)
 	}
 	latest := ev.Latest
 	if ev.N == 0 {
@@ -248,8 +270,116 @@ func (Verdicts) Lock(ctx context.Context, tx pgx.Tx, claimID string) (ReviewClai
 	return ReviewClaim{
 		ID: row.ID, CreatorID: row.CreatorID, Domain: row.Domain, Folded: row.Status == "folded",
 		VerdictState: row.VerdictState, Verdict: row.Verdict, VerdictSeq: row.VerdictSeq, Version: row.Version,
-		ActiveEvidence: ev.N, LatestEvidenceAt: latest, EvidenceAuthors: authors,
+		ActiveEvidence: ev.N, LatestEvidenceAt: latest, EvidenceAuthors: authors, DueAt: row.DueAt,
 	}, nil
+}
+
+// ActiveEvidenceAfter counts the active evidence items of claimID created after after, on tx (C4's "no new evidence",
+// FR-RV-4). Call it after Lock or TryLock.
+func (Verdicts) ActiveEvidenceAfter(ctx context.Context, tx pgx.Tx, claimID string, after time.Time) (int64, error) {
+	n, err := claimdb.New(tx).ActiveEvidenceAfter(ctx, claimdb.ActiveEvidenceAfterParams{ClaimID: claimID, After: after})
+	if err != nil {
+		return 0, fmt.Errorf("claim %s evidence after %s: %w", claimID, after, err)
+	}
+	return n, nil
+}
+
+// SetDue changes only claims.due_at of a claim locked by Lock (C7: nil pauses the observation; C8: the restarted
+// deadline), with the state and the version read under the lock in WHERE, and version + 1. No event: neither the
+// verdict state nor the verdict changes. 0 rows → ErrVerdictConflict, nothing written.
+func (Verdicts) SetDue(ctx context.Context, tx pgx.Tx, claimID, state string, version int32, due *time.Time, now time.Time) error {
+	n, err := claimdb.New(tx).SetVerdictDue(ctx, claimdb.SetVerdictDueParams{
+		DueAt: due, Now: now, ID: claimID, State: state, Version: version,
+	})
+	if err != nil {
+		return fmt.Errorf("claim %s due_at: %w", claimID, err)
+	}
+	if n == 0 {
+		return ErrVerdictConflict
+	}
+	return nil
+}
+
+// Settlement is what the reputation settlement of a verdict reads about the claim (docs/state-machines.md §8,
+// FR-RV-4).
+type Settlement struct {
+	ClaimID      string
+	Domain       string // yt_domain code
+	VerdictState string
+	Verdict      *string
+	VerdictSeq   int32
+	DueAt        *time.Time
+	// Evidence are the active items created at or before DueAt (the end of the observation that made the verdict
+	// final), oldest first; empty when DueAt is nil.
+	Evidence []SettlementItem
+}
+
+// SettlementItem is one evidence item a settlement judges.
+type SettlementItem struct {
+	ID       string
+	AuthorID string
+	Stance   string // support | refute
+}
+
+// Settle reads claimID for its reputation settlement on tx and holds the claim row FOR SHARE until tx ends: a
+// transition (FOR NO KEY UPDATE) waits for the settlement, two settlements of one claim do not wait for each other.
+// Unknown id → ErrNotFound.
+func (Verdicts) Settle(ctx context.Context, tx pgx.Tx, claimID string) (Settlement, error) {
+	db := claimdb.New(tx)
+	row, err := db.LockClaimForSettlement(ctx, claimID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Settlement{}, ErrNotFound
+	}
+	if err != nil {
+		return Settlement{}, fmt.Errorf("claim %s for settlement: %w", claimID, err)
+	}
+	out := Settlement{
+		ClaimID: row.ID, Domain: row.Domain, VerdictState: row.VerdictState, Verdict: row.Verdict,
+		VerdictSeq: row.VerdictSeq, DueAt: row.DueAt,
+	}
+	if row.DueAt == nil {
+		return out, nil
+	}
+	items, err := db.SettlementEvidence(ctx, claimdb.SettlementEvidenceParams{ClaimID: claimID, Cutoff: *row.DueAt})
+	if err != nil {
+		return Settlement{}, fmt.Errorf("claim %s settlement evidence: %w", claimID, err)
+	}
+	for _, it := range items {
+		out.Evidence = append(out.Evidence, SettlementItem{ID: it.ID, AuthorID: it.AuthorID, Stance: it.Stance})
+	}
+	return out, nil
+}
+
+// ObservationCursor is the position of the observation scan: the (due_at, id) of the last claim it listed. The zero
+// value starts from the oldest deadline.
+type ObservationCursor struct {
+	Due time.Time
+	ID  string
+}
+
+// ObservationDue lists up to limit provisional claims whose observation ended at or before now (C4), oldest deadline
+// first, after cursor, without locking them. A claim whose due_at is NULL (observation paused, C7) is never listed.
+// It returns the cursor for the next call: the zero cursor (start again) when fewer than limit claims were left. q is
+// the pool or a transaction.
+func ObservationDue(ctx context.Context, q claimdb.DBTX, now time.Time, limit int32, cursor ObservationCursor) ([]string, ObservationCursor, error) {
+	p := claimdb.ObservationDueParams{Now: now, Lim: limit}
+	if cursor.ID != "" {
+		p.AfterDue, p.AfterID = &cursor.Due, &cursor.ID
+	}
+	rows, err := claimdb.New(q).ObservationDue(ctx, p)
+	if err != nil {
+		return nil, ObservationCursor{}, fmt.Errorf("observation due: %w", err)
+	}
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.ID)
+	}
+	next := ObservationCursor{}
+	if len(rows) == int(limit) && len(rows) > 0 {
+		last := rows[len(rows)-1]
+		next = ObservationCursor{Due: last.DueAt, ID: last.ID}
+	}
+	return out, next, nil
 }
 
 // Independence is the independent evidence of a claim (C1, CI-B-018; the note after docs/state-machines.md §3): among

@@ -5,6 +5,8 @@ package review
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
@@ -27,6 +29,38 @@ const (
 	DecisionRefuted      = "refuted"
 	DecisionInsufficient = "insufficient"
 )
+
+// GroupReputationSettler is the consumer group of events/topics.yaml that settles a final verdict's reputation
+// (docs/state-machines.md §8, FR-RV-4): reputation.settlement_requested on claim.events, idempotent on
+// (claim_id, verdict_seq).
+const GroupReputationSettler = "reputation-settler"
+
+// ── The claim side of review-dissent arbitration (FR-RV-8, a1's arbitration.Reviews; CI-A-022 (2)) ──
+
+// ArbitrationSide is what module arbitration drives on a claim under review arbitration: the facts R2 checks and the
+// effects C7 (pause the observation), C8 (restart it) and C9 (flip the verdict and restart it). Every method runs on
+// the caller's transaction and takes no second pool connection (AGENTS.md §8); the caller drops the cached claim page
+// with Forget after its commit. cmd/ adapts it to arbitration.Reviews once a1 declares that interface.
+type ArbitrationSide struct{ svc *Service }
+
+// NewArbitrationSide builds the ArbitrationSide from the module's dependencies (Clock, Pages).
+func NewArbitrationSide(d Deps) ArbitrationSide { return ArbitrationSide{svc: NewService(d)} }
+
+// ErrPanelNotFound is returned by ArbitrationSide.DissentFacts and FlipVerdict for an unknown or still open panel.
+var ErrPanelNotFound = errors.New("review panel not found")
+
+// DissentFacts is what R2 checks (docs/state-machines.md §2.1), read with the panel and the claim locked.
+type DissentFacts struct {
+	PanelID             string
+	ClaimID             string
+	DissenterID         *string    // review_panels.dissent_reviewer_id; nil: no dissent (R1 did not fire)
+	Decision            *string    // the dissenter's own vote (supported | refuted)
+	DissentUntil        *time.Time // the end of the dissent window
+	IsLatestClosedPanel bool       // this is the claim's newest closed panel
+	Provisional         bool       // the claim's verdict_state is provisional
+	ClaimCreatorID      string
+	PanelReviewerIDs    []string // everyone who held a task on the panel (voted or recused), ascending
+}
 
 // Config keys read by this module (config_params, migration 0002).
 const (

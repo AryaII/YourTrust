@@ -1,0 +1,166 @@
+package review
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/AryaII/yourtrust/server/internal/claim"
+	"github.com/AryaII/yourtrust/server/internal/platform/params"
+	"github.com/AryaII/yourtrust/server/internal/review/reviewdb"
+)
+
+// ── The claim side of review-dissent arbitration: R2's facts and C7, C8, C9 (docs/state-machines.md §2.1, §3) ──
+//
+// Lock order everywhere: the panel row (FOR UPDATE) before the claim row (FOR NO KEY UPDATE), as voteReview and the
+// deadline scan take them; the reverse order could deadlock with a vote (CI-A-022 (2)). Every method runs on the
+// caller's transaction. Errors: ErrPanelNotFound (unknown or open panel), claim.ErrNotFound (unknown claim),
+// claim.ErrVerdictConflict (the claim is not in the state the transition needs: 409 ILLEGAL_STATE_TRANSITION, nothing
+// written).
+
+// DissentFacts reads what R2 checks about panelID, with the panel and then its claim locked until tx ends, so the
+// facts cannot change before the caller's arbitration row commits (a concurrent C4 waits for the claim lock).
+func (a ArbitrationSide) DissentFacts(ctx context.Context, tx pgx.Tx, panelID string) (DissentFacts, error) {
+	q := reviewdb.New(tx)
+	p, err := lockClosedPanel(ctx, q, panelID)
+	if err != nil {
+		return DissentFacts{}, err
+	}
+	c, err := a.svc.Claims.Lock(ctx, tx, p.ClaimID)
+	if err != nil {
+		return DissentFacts{}, err
+	}
+	latest, err := latestClosed(ctx, q, p.ClaimID)
+	if err != nil {
+		return DissentFacts{}, err
+	}
+	votes, err := q.PanelVotes(ctx, panelID)
+	if err != nil {
+		return DissentFacts{}, fmt.Errorf("panel votes: %w", err)
+	}
+	members := make([]string, 0, len(votes))
+	for _, v := range votes {
+		members = append(members, v.ReviewerID) // ascending (PanelVotes orders by reviewer_id)
+	}
+	return DissentFacts{
+		PanelID: panelID, ClaimID: p.ClaimID, DissenterID: p.DissentReviewerID, Decision: p.DissentDecision,
+		DissentUntil: p.DissentUntil, IsLatestClosedPanel: latest == panelID,
+		Provisional: c.VerdictState == claim.VerdictProvisional, ClaimCreatorID: c.CreatorID, PanelReviewerIDs: members,
+	}, nil
+}
+
+// PauseObservation is C7 (R2 accepted): the provisional claim's due_at becomes NULL, so the observation scan (C4)
+// skips it while the arbitration is open. version + 1, no event (the state and the verdict do not change). A claim
+// that is not provisional → claim.ErrVerdictConflict.
+func (a ArbitrationSide) PauseObservation(ctx context.Context, tx pgx.Tx, claimID string) error {
+	c, err := a.svc.Claims.Lock(ctx, tx, claimID)
+	if err != nil {
+		return err
+	}
+	if c.VerdictState != claim.VerdictProvisional {
+		return claim.ErrVerdictConflict
+	}
+	return a.svc.Claims.SetDue(ctx, tx, claimID, claim.VerdictProvisional, c.Version, nil, a.svc.now())
+}
+
+// ResumeObservation is C8 (R4, the arbitration dismissed): the verdict stays, due_at = now +
+// review.provisional_observation_hours (read on tx, not from the pool). version + 1, no event. A claim that is not
+// provisional → claim.ErrVerdictConflict.
+func (a ArbitrationSide) ResumeObservation(ctx context.Context, tx pgx.Tx, claimID string, now time.Time) error {
+	obs, err := observationOn(ctx, tx, a.svc)
+	if err != nil {
+		return err
+	}
+	c, err := a.svc.Claims.Lock(ctx, tx, claimID)
+	if err != nil {
+		return err
+	}
+	if c.VerdictState != claim.VerdictProvisional {
+		return claim.ErrVerdictConflict
+	}
+	due := now.Truncate(time.Microsecond).Add(obs)
+	return a.svc.Claims.SetDue(ctx, tx, claimID, claim.VerdictProvisional, c.Version, &due, now)
+}
+
+// FlipVerdict is C9 (R5, the arbitration upheld): verdict := the panel's dissent_decision (read here, so the caller
+// cannot pass a wrong one), due_at = now + review.provisional_observation_hours, verdict_seq unchanged, version + 1,
+// and claim.status_changed (provisional → provisional with the new verdict) for the search index. The panel must be
+// the claim's newest closed panel and have a dissenter, and the claim must be provisional; otherwise
+// claim.ErrVerdictConflict. The settlement at C4 then judges the flipped verdict.
+func (a ArbitrationSide) FlipVerdict(ctx context.Context, tx pgx.Tx, panelID string, now time.Time) error {
+	obs, err := observationOn(ctx, tx, a.svc)
+	if err != nil {
+		return err
+	}
+	q := reviewdb.New(tx)
+	p, err := lockClosedPanel(ctx, q, panelID)
+	if err != nil {
+		return err
+	}
+	if p.DissentDecision == nil {
+		return claim.ErrVerdictConflict
+	}
+	c, err := a.svc.Claims.Lock(ctx, tx, p.ClaimID)
+	if err != nil {
+		return err
+	}
+	latest, err := latestClosed(ctx, q, p.ClaimID)
+	if err != nil {
+		return err
+	}
+	if c.VerdictState != claim.VerdictProvisional || latest != panelID {
+		return claim.ErrVerdictConflict
+	}
+	now = now.Truncate(time.Microsecond)
+	verdict, due := *p.DissentDecision, now.Add(obs)
+	return a.svc.Claims.Transition(ctx, tx, claim.VerdictChange{
+		ClaimID: p.ClaimID, From: claim.VerdictProvisional, To: claim.VerdictProvisional, Verdict: &verdict, DueAt: &due,
+		Version: c.Version, VerdictSeq: c.VerdictSeq, Now: now,
+	})
+}
+
+// Forget drops the cached claim page after the caller's transaction committed a change above.
+func (a ArbitrationSide) Forget(ctx context.Context, claimID string) {
+	a.svc.Pages.Forget(ctx, claimID)
+}
+
+func lockClosedPanel(ctx context.Context, q *reviewdb.Queries, panelID string) (reviewdb.LockPanelForArbitrationRow, error) {
+	p, err := q.LockPanelForArbitration(ctx, panelID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return p, ErrPanelNotFound
+	}
+	if err != nil {
+		return p, fmt.Errorf("lock panel %s: %w", panelID, err)
+	}
+	if p.Status != "closed" {
+		return p, ErrPanelNotFound
+	}
+	return p, nil
+}
+
+func latestClosed(ctx context.Context, q *reviewdb.Queries, claimID string) (string, error) {
+	ids, err := q.LatestClosedPanel(ctx, claimID)
+	if err != nil {
+		return "", fmt.Errorf("latest closed panel: %w", err)
+	}
+	if len(ids) == 0 {
+		return "", nil
+	}
+	return ids[0], nil
+}
+
+// observationOn reads review.provisional_observation_hours on tx: the caller's transaction is open, so the pool may
+// not be used (AGENTS.md §8).
+func observationOn(ctx context.Context, tx pgx.Tx, s *Service) (time.Duration, error) {
+	h, err := params.New(tx, s.Clock).Int(ctx, KeyObservation)
+	if err != nil {
+		return 0, fmt.Errorf("config %s: %w", KeyObservation, err)
+	}
+	if h < 1 || h > 24*365 {
+		return 0, fmt.Errorf("config %s: %d is outside 1..%d", KeyObservation, h, 24*365)
+	}
+	return time.Duration(h) * time.Hour, nil
+}

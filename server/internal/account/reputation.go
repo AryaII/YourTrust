@@ -80,6 +80,12 @@ func ApplyDevSeedReputation(ctx context.Context, tx pgx.Tx, production bool, now
 	return out[0], nil
 }
 
+// verdictReasons are the §8 rules that settle a verdict round (§3 C4–C6): they are keyed by claims.verdict_seq.
+var verdictReasons = map[string]bool{
+	ReasonEvidenceSupportedVerdict: true, ReasonReviewAgreed: true, ReasonReviewDisagreed: true,
+	ReasonVerdictOverturnedAuthor: true, ReasonVerdictOverturnedReviewer: true, ReasonOverturnEvidenceAuthor: true,
+}
+
 func checkChange(steps Steps, allowed map[string]bool, c ReputationChange) error {
 	switch {
 	case !ids.ValidULID(c.UserID):
@@ -90,8 +96,12 @@ func checkChange(steps Steps, allowed map[string]bool, c ReputationChange) error
 		return fmt.Errorf("reputation change: empty ref_type")
 	case !ids.ValidULID(c.RefID):
 		return fmt.Errorf("reputation change: ref id %q is not a ULID", c.RefID)
-	case c.VerdictSeq != nil && *c.VerdictSeq < 1:
-		return fmt.Errorf("reputation change: verdict_seq %d < 1", *c.VerdictSeq)
+	case c.VerdictSeq != nil && *c.VerdictSeq < 0:
+		return fmt.Errorf("reputation change: verdict_seq %d < 0", *c.VerdictSeq)
+	case verdictReasons[c.Reason] != (c.VerdictSeq != nil):
+		// uq_reputation_events_dedupe reads a NULL verdict_seq as 0, and claims.verdict_seq starts at 0: a verdict rule
+		// always names its round and no other rule does, so the two can never meet in the index (FR-RV-4).
+		return fmt.Errorf("reputation change: %s with verdict_seq %v", c.Reason, c.VerdictSeq)
 	}
 	step, ok := steps[c.Reason]
 	if !ok || !allowed[c.Reason] {
