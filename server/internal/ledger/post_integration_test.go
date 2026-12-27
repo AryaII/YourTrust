@@ -125,6 +125,30 @@ func TestFR_AC_3_PostingReplay_PRelease(t *testing.T) {
 	requireLedgerInvariants(t, h.pool)
 }
 
+// FR-AR-5: B14's postings, P-SETTLE then P-COMPENSATE, replayed with the same key change no balance. Reward 200, hold
+// 40 = taker 20 + 3 arbitrators × 6 + platform 2 (conventions §3); the poster ends with nothing frozen.
+func TestFR_AR_5_PostingReplay_PCompensate(t *testing.T) {
+	h := newHarness(t)
+	poster, taker := h.user(), h.user()
+	arbs := [3]string{h.user(), h.user(), h.user()}
+	h.fund(poster, 25) // 250 ≥ 200 + 1 + 40
+	b := ids.NewULID()
+	_, err := h.post(PublishPosting(b, poster, 200, 1, 40))
+	require.NoError(t, err)
+	_, err = h.post(SettlePosting(b, poster, taker, 200))
+	require.NoError(t, err)
+	split, err := CompensationShares(200, 40, 10, 9)
+	require.NoError(t, err)
+	replayChangesNothing(t, h, CompensatePosting(b, poster, taker, arbs, split), poster, taker, arbs[0], arbs[1], arbs[2])
+	require.Zero(t, h.balance(poster, KindFrozen))
+	require.EqualValues(t, 250-201-40, h.balance(poster, KindAvailable))
+	require.EqualValues(t, 220, h.balance(taker, KindAvailable))
+	for _, a := range arbs {
+		require.EqualValues(t, 6, h.balance(a, KindAvailable))
+	}
+	requireLedgerInvariants(t, h.pool)
+}
+
 // A posting that would overdraw a user writes nothing (the transaction rolls back, key included), and the
 // same key can be posted once funds exist.
 func TestFR_AC_3_InsufficientFundsWritesNothing(t *testing.T) {

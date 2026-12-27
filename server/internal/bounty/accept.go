@@ -51,7 +51,16 @@ func (tm Timing) valid() bool {
 // Effects carries what ApplyWith writes besides status, hold and taker.
 type Effects struct {
 	Timing       Timing
-	RejectReason string // B11: validated by ParseReject
+	RejectReason string        // B11: validated by ParseReject
+	Compensation *Compensation // B14: who shares the hold and by which percentages (P-COMPENSATE)
+}
+
+// Compensation is the input of P-COMPENSATE (B14, outcome taker; docs/conventions.md §3). The percentages are those in
+// force at payout, read from config_params before the transaction opens (AGENTS.md §8).
+type Compensation struct {
+	Arbitrators    [3]string // the three active arbitrators of the case; they share it even when the case closed by default (CI-019)
+	PctTaker       int64     // arbitration.compensation_pct_taker (10)
+	PctArbitrators int64     // arbitration.compensation_pct_arbitrators (9, shared by the three)
 }
 
 // TimingConfig reads Timing. Call it BEFORE opening the transaction: params.Reader may query the pool.
