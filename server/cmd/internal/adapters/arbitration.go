@@ -40,9 +40,16 @@ func (ArbitrationBounties) Parties(ctx context.Context, tx pgx.Tx, bountyID stri
 	return partiesOf(p), nil
 }
 
-// CloseArbitration is B15 today (outcome poster); B14 and B16 come with FR-AR-5 and FR-AR-3.
-func (a ArbitrationBounties) CloseArbitration(ctx context.Context, tx pgx.Tx, bountyID, outcome string, now time.Time) error {
-	return a.Side.CloseArbitration(ctx, tx, bountyID, outcome, now)
+// CloseArbitration is B15 (outcome poster) and B14 (outcome taker, with the compensation input); B16 comes with
+// FR-AR-3.
+func (a ArbitrationBounties) CloseArbitration(ctx context.Context, tx pgx.Tx, bountyID string, c arbitration.BountyClose, now time.Time) (int64, error) {
+	bc := bounty.ArbitrationClose{Outcome: c.Outcome}
+	if c.Outcome == arbitration.OutcomeTaker {
+		bc.Compensation = &bounty.Compensation{
+			Arbitrators: c.Arbitrators, PctTaker: c.Pay.PctTaker, PctArbitrators: c.Pay.PctArbitrators,
+		}
+	}
+	return a.Side.CloseArbitration(ctx, tx, bountyID, bc, now)
 }
 
 func partiesOf(p bounty.ArbitrationParties) arbitration.BountyParties {

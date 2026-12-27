@@ -8,9 +8,9 @@ Tables (owner A): `arbitrations`, `arbitration_members`, `arbitration_rounds`, `
 `queries/arbitration.sql`, generated into `arbitrationdb` by `make gen-sqlc` (never edited by hand). There is no
 arbitration event table: B13 writes its `bounty_events` row, and every arbitration change goes to the outbox.
 
-Built so far: FR-AR-1, FR-AR-2 (A2 and A7; outcome `poster` → B15; the publication of the signed reasons waits for
-CI-A-023 (2), so FR-AR-2 is not flipped yet). Next: FR-AR-4 (statements and the 48 h scans), FR-AR-3 (mediation,
-`P-MEDIATE`), FR-AR-5 (outcome `taker`, `P-COMPENSATE`), FR-AR-6 (recusal), FR-RV-8 (kind `review`).
+Built so far: FR-AR-1, FR-AR-2 (A2 and A7; outcome `poster` → B15), FR-AR-5 (outcome `taker` → B14,
+`P-COMPENSATE`). Next: FR-AR-4 (statements and the 48 h scans), FR-AR-3 (mediation, `P-MEDIATE`), FR-AR-6 (recusal),
+FR-RV-8 (kind `review`).
 
 ## Request arbitration, B13 + A1 (FR-AR-1, E6) — `POST /api/v1/bounties/{bounty_id}/arbitration`
 
@@ -43,7 +43,7 @@ Readers: the parties (kind `bounty`: poster → `my_role=poster`, taker → `tak
 **active** arbitrators (`arbitrator`). Anyone else, a recused arbitrator included (A8: permanent), gets 403
 `FORBIDDEN`; an unknown or malformed id 404.
 
-- `members`: nickname, `active`/`recused`, `voted`; never the vote itself.
+- `members`: nickname, `active`/`recused`, `voted`; `vote` and `reason` null until the case is closed, then each member's vote and signed reason (CI-A-023 (2)).
 - `rounds`: `my_response` / `other_response` from the reader's side; an arbitrator or a dissenter sees neither.
 - Statements: the applicant's (`requested_by`) and the respondent's (the poster). A reader always sees their own; the
   other party's, and both for an arbitrator, only after the case has left `accepted` and `awaiting_statements`
@@ -62,7 +62,7 @@ per case, in its own transaction (parameters read before it opens, AGENTS.md §8
 1. lock the case while it is `accepted` (`FOR UPDATE SKIP LOCKED`; a case another scanner holds, or that has moved on,
    is skipped: two scanners assign once);
 2. exclude the poster, the taker and every earlier member of the case (recused ones included); related accounts are
-   not excluded, there is no data for them (as CI-B-017 (1)); the conflict-of-interest definition is CI-A-023 (1);
+   not excluded, there is no data for them (as CI-B-017 (1)); the conflict of interest of a bounty case is exactly this set (CI-A-023 (1), decided 2026-12-27);
 3. `Arbitrators.Eligible` (module B's tables, `cmd/internal/adapters.Arbitrators`): human, status `normal`, reviewer
    and arbitrator switches on, reputation ≥ `arbitration.min_reputation` (80) in the **claim's** domain, ≥
    `arbitration.min_reviews` (5) review votes cast on **closed** panels (reviews completed);
@@ -72,7 +72,7 @@ per case, in its own transaction (parameters read before it opens, AGENTS.md §8
 5. otherwise `Draw` 3 by weighted random, weight `1/(1+open seats)` where an open seat is an `active` seat without a
    vote in a case that is not `closed` (Efraimidis–Spirakis, the algorithm of the review draw); insert the 3 seats,
    move the case to `awaiting_statements` with `due_at = now + arbitration.statement_hours` (48 h; version in WHERE)
-   and write `arbitration.status_changed` (`accepted` → `awaiting_statements`, round 0).
+   and write `arbitration.status_changed` (`accepted` → `awaiting_statements`, round 0, `arbitrator_ids` = the three drawn, CI-A-023 (3)).
 
 Scan cost: `ListAssignable` filters `status='accepted' AND due_at IS NULL`, which the partial index
 `idx_arbitrations_scan_due` (`WHERE status <> 'closed'`) can serve; the set is small (cases between A1 and A2).
@@ -91,15 +91,47 @@ after trimming, CRLF turned into LF, a control character other than line break a
    - `poster` → the case is closed (`outcome=poster`, compensation 0, `due_at` null; version in WHERE), B15 through
      `Bounties.CloseArbitration` (`P-REFUND` + `P-RELEASE`: reward and whole hold back to the poster, fee kept), and
      `arbitration.closed` (`ratio` null, `rounds` = the case's round), all in the same transaction;
-   - every `taker` vote, first or closing, → 409 `ILLEGAL_STATE_TRANSITION` "「支持接单人」的裁决结算尚未开放" and
-     nothing is written, until FR-AR-5 builds B14 (settle + compensation from the hold). Refusing only the closing one
-     would tell the caller that another arbitrator voted `taker` (A7; clean-context review). So no path into
-     `deciding` (A6, FR-AR-3) may ship before FR-AR-5, or a case whose arbitrators find for the taker cannot close
-     (CI-A-023 (5)).
+   - `taker` → B14 (FR-AR-5, below).
+   Both go through `closeBounty` (`close.go`), which A3d (`closed_by=default`, FR-AR-4) will call as well.
 
-200 with the arbitrator's `ArbitrationView`. Votes stay hidden: no answer contains a vote or a reason, only
-`members[].voted` (publication: CI-A-023 (2)). Lock order everywhere: the arbitration row, then the bounty row. Kind
-`review` answers 409 until FR-RV-8. `ruling` stays null (CI-A-023 (2)).
+## Outcome taker, B14 and `P-COMPENSATE` (FR-AR-5, E9) — `close.go`
+
+The percentages are read **before** the transaction opens (`LoadCompensation`: `arbitration.compensation_pct_taker`
+and `arbitration.compensation_pct_arbitrators`, each 0..100 or the request fails with 500 and nothing is written;
+`compensation_pct_platform` is not read, the platform takes the remainder). `closeBounty`, in the closing transaction,
+holding the case row:
+
+1. outcome `taker` needs exactly three `active` members; they all share the compensation whatever they voted, and
+   also when the case closes by default without a vote (CI-019). Anything else is an error and nothing is written,
+   so **FR-AR-6 (A8) must never leave a case with two active seats in a state that can close**: a recusal without an
+   eligible replacement has to hold the case (and alert, as A2) rather than let it decide with two (review finding 1).
+   A failure to read the percentages is carried to this point and fails only a closing taker vote, never a replay,
+   a 403 or a vote that does not pay;
+2. the case row: `closed`, `outcome=taker`, `closed_by`, `compensation` = the hold copied at A1, `due_at` null;
+3. `Bounties.CloseArbitration` → module bounty's B14: `arbitrating` → `completed`, `P-SETTLE` (reward to the taker)
+   and `P-COMPENSATE` of the whole hold (`hold_state=consumed`), split by `ledger.CompensationShares`
+   (conventions §3, integer floor, clamped to the hold; a leg of 0 points is left out); it returns the amount
+   consumed, which must equal the case's `compensation`;
+4. `arbitration.closed` (`compensation` = the hold).
+
+Lock order: case row → bounty row → ledger accounts in ascending id order. A replayed closing vote returns the
+stored answer; B14 applied twice is 409 and the posting keys (`bounty:{id}:settle`, `bounty:{id}:compensate`) post
+once. The reconciliation still reports such a bounty as `bounty_unjudged`: the split is stored only in the ledger
+(CI-A-024).
+
+Tests (`cmd/api/fr_ar_5_integration_test.go`): `TestFR_AR_5_E9_VoteTakerWins_Integration` (200 → 20 + 3×6 + 2, the
+poster-voting arbitrator paid too), `TestFR_AR_5_E9_SmallestReward_Integration` (10 → 1 + 0 + 1, two legs),
+`TestFR_AR_5_ReplayedClosePostsOnce_Integration`, `TestFR_AR_5_ConcurrentTakerVotes_Integration` (12 votes, a
+2-connection pool), `TestFR_AR_5_OutcomesKeepInvariants_Integration`. Ledger: `TestFR_AR_5_SharesSumToTheHold` (200 000
+random rewards, holds and percentages: never negative, never above the percentage, sum = hold),
+`TestFR_AR_5_E9_WorkedExamples`, `TestFR_AR_5_CompensatePostingShape`, `TestFR_AR_5_PostingReplay_PCompensate`.
+Bounty: `TestFR_AR_5_B14Postings`, `TestFR_AR_5_B14RefusesBadInput`.
+
+200 with the arbitrator's `ArbitrationView`. Votes stay hidden until the case is closed: before that every answer has
+`members[].voted` and a null `vote` and `reason`, for every reader, the voter included; once the case is closed, the
+readers of the case (the parties and the active arbitrators; anyone else is 403) see each member's vote and signed
+reason under the nickname (A7, CI-A-023 (2)). Lock order everywhere: the arbitration row, then the bounty row. Kind
+`review` answers 409 until FR-RV-8. `ruling` is never set (deprecated, CI-A-023 (2); the owner removes it).
 
 ## Offered to other modules (`api.go`)
 
@@ -160,7 +192,7 @@ through a fixture `UPDATE` until A3–A6 exist):
 - `TestFR_AR_2_Eligibility_Integration`: the unscoped adapter; one user per rule that fails it.
 - `TestFR_AR_2_VotePosterWins_Integration`: votes hidden from everyone, 1 : 1 stays open, 2 of 3 `poster` closes:
   balances, `refunded|released`, the bounty event, both ledger keys once, the exact `arbitration.closed`.
-- `TestFR_AR_2_TwoVotesClose_Integration`, `TestFR_AR_2_TakerVotesWaitForFRAR5_Integration` (any taker vote 409, nothing written),
+- `TestFR_AR_2_TwoVotesClose_Integration`,
   `TestFR_AR_2_VoteReplay_Integration` (same key replays; new key 409, never edited),
   `TestFR_AR_2_WhoMayVote_Integration`, `TestFR_AR_2_VoteValidation_Integration` (400 and 422),
   `TestFR_AR_2_VoteIllegalStates_Integration`, `TestFR_AR_2_ConcurrentVotes_Integration` (12 votes on a 2-connection

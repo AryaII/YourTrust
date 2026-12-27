@@ -28,7 +28,7 @@ import (
 // FR-AR-2 (PRD 3.5; docs/state-machines.md §2 A2, A7, §1 B15): three arbitrators drawn by weighted random among the
 // eligible users, the parties and earlier members excluded; fewer than three eligible leaves the case accepted with an
 // alert; a signed vote per seat, 2 of 3 identical votes close the case; outcome poster refunds the reward and releases
-// the hold (B15) in the same transaction. Outcome taker (B14) is FR-AR-5.
+// the hold (B15) in the same transaction. Outcome taker (B14): fr_ar_5_integration_test.go.
 //
 // The dev database is shared by every package and agent, so other tests leave eligible arbitrators in every domain.
 // The A2 tests therefore use the production adapter (adapters.Arbitrators, the real SQL) scoped to the users each test
@@ -191,7 +191,9 @@ func TestFR_AR_2_Assign_Integration(t *testing.T) {
 	require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT due_at FROM arbitrations WHERE id = $1`, c.arb).Scan(&gotDue))
 	assert.True(t, due.Equal(gotDue), "due_at = now + arbitration.statement_hours: %v vs %v", due, gotDue)
 	assert.Equal(t, [4]int64{before[0], before[1], before[2] + 1, before[3]}, h.written(c.id), "one outbox row, no bounty event, no money")
-	assert.Equal(t, `{"round": 0, "bounty_id": "`+c.id+`", "to_status": "awaiting_statements", "from_status": "accepted", "arbitration_id": "`+c.arb+`"}`,
+	// arbitrator_ids: the three assigned, so the notification consumer knows whom to tell (CI-A-023 (3))
+	assert.JSONEq(t, `{"round": 0, "bounty_id": "`+c.id+`", "to_status": "awaiting_statements", "from_status": "accepted", "arbitration_id": "`+c.arb+`",
+		"arbitrator_ids": ["`+strings.Join(res.ArbitratorIDs, `", "`)+`"]}`,
 		h.str(`SELECT (payload->'payload')::text FROM outbox_events WHERE aggregate_id = $1 AND event_type = 'arbitration.status_changed'`, c.id))
 	assert.Equal(t, "bounty.events|"+c.id+"|bounty", h.str(`SELECT topic || '|' || partition_key || '|' || aggregate_type
 		FROM outbox_events WHERE aggregate_id = $1 AND event_type = 'arbitration.status_changed'`, c.id))
@@ -389,7 +391,7 @@ func TestFR_AR_2_Eligibility_Integration(t *testing.T) {
 }
 
 // TestFR_AR_2_VotePosterWins_Integration: A7 then B15. The first vote (poster) is stored and hidden from the other
-// arbitrators and the parties; a taker vote is refused until FR-AR-5; the next poster vote makes 2 of 3 and closes the
+// arbitrators and the parties; a taker vote is stored and 1:1 closes nothing; the next poster vote makes 2 of 3 and closes the
 // case: outcome poster, closed_by vote, no compensation; the bounty is refunded (P-REFUND) and the whole hold is
 // released (P-RELEASE) in the same transaction; arbitration.closed and bounty.status_changed are written.
 func TestFR_AR_2_VotePosterWins_Integration(t *testing.T) {
@@ -419,16 +421,20 @@ func TestFR_AR_2_VotePosterWins_Integration(t *testing.T) {
 			if m.Voted {
 				voted++
 			}
+			assert.Nil(t, m.Vote, "vote is null before the case closes, for %s", u)
+			assert.Nil(t, m.Reason, "reason is null before the case closes, for %s", u)
 		}
 		assert.Equal(t, 1, voted)
+		assert.Contains(t, w.Body.String(), `"vote":null`, u)
+		assert.Contains(t, w.Body.String(), `"reason":null`, u)
 	}
 	assert.Equal(t, []oapi.ArbitrationViewAllowedActions{oapi.ArbitrationViewAllowedActionsVote}, arbView(t, h.getArb(arbs[1], c.arb)).AllowedActions)
 	assert.Empty(t, arbView(t, h.getArb(c.poster, c.arb)).AllowedActions)
 
 	ledgerBefore := h.written(c.id)[3]
 	w = h.vote(arbs[1], ids.NewULID(), c.arb, "taker", reasonTaker)
-	require.Equal(t, http.StatusConflict, w.Code, "taker votes wait for FR-AR-5: %s", w.Body.String())
-	assert.Equal(t, "deciding", h.str(`SELECT status FROM arbitrations WHERE id = $1`, c.arb), "one vote does not close")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "deciding", h.str(`SELECT status FROM arbitrations WHERE id = $1`, c.arb), "1:1 does not close")
 	assert.Equal(t, ledgerBefore, h.written(c.id)[3], "no money moved yet")
 
 	before := h.written(c.id)
@@ -469,6 +475,25 @@ func TestFR_AR_2_VotePosterWins_Integration(t *testing.T) {
 	// closed: nobody may vote any more, and the parties read the result
 	assert.Equal(t, http.StatusConflict, h.vote(arbs[1], ids.NewULID(), c.arb, "poster", reasonPoster).Code)
 	assert.Equal(t, oapi.ArbitrationViewStatusClosed, arbView(t, h.getArb(c.taker, c.arb)).Status)
+
+	// closed: every reader of the case (the parties, the active arbitrators) sees each vote and its reason, signed with
+	// the arbitrator's nickname (A7, CI-A-023 (2)); anyone else is still 403 and sees nothing
+	want := map[string]string{}
+	for i, vr := range [][2]string{{"poster", reasonPoster}, {"taker", reasonTaker}, {"poster", reasonPoster + "（第三票）"}} {
+		want[h.str(`SELECT nickname FROM users WHERE id = $1`, arbs[i])] = vr[0] + "|" + vr[1]
+	}
+	for _, u := range []string{c.poster, c.taker, arbs[0], arbs[1], arbs[2]} {
+		got := map[string]string{}
+		for _, m := range arbView(t, h.getArb(u, c.arb)).Members {
+			require.NotNil(t, m.Vote, u)
+			require.NotNil(t, m.Reason, u)
+			got[m.Nickname] = string(*m.Vote) + "|" + *m.Reason
+		}
+		assert.Equal(t, want, got, u)
+	}
+	stranger := h.getArb(h.user(), c.arb)
+	assert.Equal(t, http.StatusForbidden, stranger.Code)
+	assert.NotContains(t, stranger.Body.String(), reasonPoster)
 }
 
 // TestFR_AR_2_TwoVotesClose_Integration: two identical votes close at once; the third arbitrator can no longer vote
@@ -488,31 +513,6 @@ func TestFR_AR_2_TwoVotesClose_Integration(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, w.Code)
 	assert.Equal(t, string(oapi.ILLEGALSTATETRANSITION), errCodeOf(w.Body.String()))
 	assert.Equal(t, snap, h.caseWritten(c))
-}
-
-// TestFR_AR_2_TakerVotesWaitForFRAR5_Integration: until FR-AR-5 builds B14 (settle + compensation from the hold) every
-// taker vote is refused (409) and writes nothing: the first one and one cast after a poster vote get the same answer,
-// so the refusal never reveals how another arbitrator voted (A7). Poster votes still work.
-func TestFR_AR_2_TakerVotesWaitForFRAR5_Integration(t *testing.T) {
-	h := newArbHarness(t, 0)
-	c := h.accepted(100)
-	arbs := h.deciding(c, h.arbitrators(3))
-	snap := h.caseWritten(c)
-	first := h.vote(arbs[0], ids.NewULID(), c.arb, "taker", reasonTaker)
-	assert.Equal(t, http.StatusConflict, first.Code, first.Body.String())
-	assert.Equal(t, string(oapi.ILLEGALSTATETRANSITION), errCodeOf(first.Body.String()))
-	assert.Equal(t, snap, h.caseWritten(c), "nothing written")
-
-	require.Equal(t, http.StatusOK, h.vote(arbs[1], ids.NewULID(), c.arb, "poster", reasonPoster).Code)
-	snap = h.caseWritten(c)
-	after := h.vote(arbs[2], ids.NewULID(), c.arb, "taker", reasonTaker)
-	assert.Equal(t, first.Code, after.Code)
-	assert.Equal(t, errCodeOf(first.Body.String()), errCodeOf(after.Body.String()))
-	assert.Equal(t, snap, h.caseWritten(c), "nothing written")
-	assert.Equal(t, "deciding", h.str(`SELECT status FROM arbitrations WHERE id = $1`, c.arb))
-	assert.Equal(t, "arbitrating|held", h.str(`SELECT status || '|' || hold_state FROM bounties WHERE id = $1`, c.id))
-	require.Equal(t, http.StatusOK, h.vote(arbs[0], ids.NewULID(), c.arb, "poster", reasonPoster).Code, "poster votes still close")
-	assert.Equal(t, "closed|poster", h.str(`SELECT status || '|' || outcome FROM arbitrations WHERE id = $1`, c.arb))
 }
 
 // TestFR_AR_2_VoteReplay_Integration: the same Idempotency-Key replays the first answer and writes nothing; a new key

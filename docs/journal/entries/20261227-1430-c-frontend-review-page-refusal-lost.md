@@ -1,0 +1,8 @@
+# 评审页的拒绝原因在重读列表后消失；审查发现后改由页面保存 / The review page lost a refusal when the list was read again; the page keeps it now
+- agent: c-frontend · feature: FR-RV-1（评审页 / review page）· type: bug
+- context / 背景: 投票被拒（403、404、409）后页面重读待评审列表；服务端不再列出已投、已结束或已转交的任务。/ After a refused vote (403, 404, 409) the page reads the open list again; the server no longer lists a voted, closed or handed-on task.
+- problem / 问题: 任务从列表消失，表单组件按任务 id 重新挂载，错误文字随之丢失，读者只看到页面跳到另一个任务。另外：幂等键和草稿放在组件里，切换任务再切回来会换新键；第 2 页的最后一个任务投完后，空页没有「上一页」。/ The task left the list, the form remounted by task id and lost the message: the reader saw only a jump to another task. Also: the key and draft lived in the component, so switching tasks and back made a new key; an emptied page 2 had no 上一页.
+- how found / 证据: 规则 10 的独立审查（只读）。原来的 409 测试在重读后仍返回同一任务，所以没有发现。/ The rule-10 clean-context review (read-only). The old 409 test returned the same task on the re-read, so it could not see this.
+- fix / 修复: 拒绝原因放在页面顶部（`review-refused`，按用户保存）；草稿和键按任务保存在页面的 `ReviewDrafts` 里；空的后续页保留翻页。证据不再编号（说法页的 [n] 是 AI 摘要的引用，公开理由里写「见 [2]」会指错）。测试改为重读后任务消失；换账号的测试加上“没有重读”断言，单独去掉同一用户判断时会失败。/ The refusal goes to the top of the page (`review-refused`, per user); drafts and keys per task in the page's `ReviewDrafts`; an empty later page keeps the pager. Evidence is no longer numbered (the claim page's [n] are AI-summary references; 「见 [2]」 in a public reason would point elsewhere). Tests now drop the task on the re-read; the account-switch test asserts no re-read and fails when the same-user check alone is removed.
+- result / 结果: `reviewsPage.test.tsx` 22 个测试通过。/ `reviewsPage.test.tsx`, 22 tests pass.
+- follow-up / 后续: 无 / none

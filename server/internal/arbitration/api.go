@@ -56,9 +56,30 @@ type Bounties interface {
 	// Parties reads the poster, the taker and the hold of bountyID without a lock (ErrBountyNotFound when absent).
 	Parties(ctx context.Context, tx pgx.Tx, bountyID string) (BountyParties, error)
 	// CloseArbitration is the bounty side of a closed case (B14–B16): it locks the bounty row and applies the outcome
-	// (today only OutcomePoster: B15, P-REFUND + P-RELEASE) with its bounty_events and outbox rows; from any state but
-	// arbitrating it answers 409 ILLEGAL_STATE_TRANSITION. Lock order: the caller holds the arbitration row first.
-	CloseArbitration(ctx context.Context, tx pgx.Tx, bountyID, outcome string, now time.Time) error
+	// with its bounty_events and outbox rows: OutcomePoster → B15 (P-REFUND + P-RELEASE), OutcomeTaker → B14 (P-SETTLE
+	// + P-COMPENSATE of the whole hold, shared as c says). It returns the compensation paid (the hold for outcome
+	// taker, else 0). From any state but arbitrating it answers 409 ILLEGAL_STATE_TRANSITION. Lock order: the caller
+	// holds the arbitration row first.
+	CloseArbitration(ctx context.Context, tx pgx.Tx, bountyID string, c BountyClose, now time.Time) (int64, error)
+}
+
+// BountyClose is a closed case as module bounty applies it.
+type BountyClose struct {
+	Outcome string // OutcomeTaker | OutcomePoster
+	// Outcome taker only (P-COMPENSATE, docs/conventions.md §3): the three active arbitrators, who share the
+	// compensation whether they voted or not (A3d, CI-019), and the percentages in force at payout.
+	Arbitrators [3]string
+	Pay         CompensationConfig
+}
+
+// CompensationConfig is the percentages of P-COMPENSATE in force now (config_params arbitration.compensation_pct_*),
+// read before the transaction opens (AGENTS.md §8).
+type CompensationConfig struct {
+	PctTaker       int64 // arbitration.compensation_pct_taker (10)
+	PctArbitrators int64 // arbitration.compensation_pct_arbitrators (9, shared by the three)
+	// err: the percentages could not be read. It surfaces only when a case closes for the taker, so a broken
+	// parameter never turns a replay, a 403 or a vote that does not pay into a 500 (review finding 2).
+	err error
 }
 
 // ArbitratorFilter selects the users who may be drawn as arbitrators of one case (A2, and the replacement of A8).
