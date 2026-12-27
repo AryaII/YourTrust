@@ -71,7 +71,7 @@ func (s *Service) LoadMediation(ctx context.Context) (MediationConfig, error) {
 		if r != int64(contractRatios[i]) {
 			return MediationConfig{}, fmt.Errorf("config %s: %v is not [70, 60, 50]", KeyMediationRatios, ratios)
 		}
-		out.Ratios[i] = int16(r)
+		out.Ratios[i] = contractRatios[i] // equal to r, checked above
 	}
 	hours := func(key string) (time.Duration, error) {
 		v, err := s.Params.Int(ctx, key)
