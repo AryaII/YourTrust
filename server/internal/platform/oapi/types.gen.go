@@ -1078,6 +1078,37 @@ type ArbVoteRequest struct {
 // ArbVoteRequestVote kind=bounty: taker|poster; kind=review: uphold (支持异议) | dismiss (驳回异议); a value of the wrong kind -> 422 VALIDATION_FAILED
 type ArbVoteRequestVote string
 
+// ArbitrationPage defines model for ArbitrationPage.
+type ArbitrationPage struct {
+	Items []struct {
+		BountyId  *Ulid      `json:"bounty_id"`
+		ClaimId   *Ulid      `json:"claim_id"`
+		CreatedAt time.Time  `json:"created_at"`
+		DueAt     *time.Time `json:"due_at"`
+
+		// Id 26-char ULID (docs/conventions.md §1)
+		Id Ulid `json:"id"`
+
+		// Kind `bounty` or `review`, as `ArbitrationView.kind` (no enum here: see `PublicProfile.certification_details`).
+		Kind string `json:"kind"`
+
+		// MyRole The values of `ArbitrationView.my_role`.
+		MyRole string `json:"my_role"`
+
+		// Pending true when the caller has something to do now (a statement, an answer to the open mediation round, a vote); counted in `UserMe.pending_arbitrations`.
+		Pending bool `json:"pending"`
+
+		// Status The values of `ArbitrationView.status`.
+		Status string `json:"status"`
+
+		// Title The title of the claim the case is about.
+		Title string `json:"title"`
+	} `json:"items"`
+	Page     int `json:"page"`
+	PageSize int `json:"page_size"`
+	Total    int `json:"total"`
+}
+
 // ArbitrationView defines model for ArbitrationView.
 type ArbitrationView struct {
 	AllowedActions []ArbitrationViewAllowedActions `json:"allowed_actions"`
@@ -1603,7 +1634,7 @@ type Domain string
 type Error struct {
 	Code ErrorCode `json:"code"`
 
-	// Details code-specific object; VALIDATION_FAILED -> {fields: [{field, rule, message}]}; REPUTATION_TOO_LOW -> {required, current, missing}
+	// Details code-specific object; VALIDATION_FAILED -> {fields: [{field, rule, message}]}; REPUTATION_TOO_LOW -> {required, current, missing}; FORBIDDEN from switchReviewer and switchArbitrator -> {gaps: [{requirement: reviewer|reputation|reviews, domain?, required?, current?, missing?}]}, every gap at once (CI-B-024)
 	Details *interface{} `json:"details,omitempty"`
 
 	// Message 中文，可直接展示
@@ -1679,6 +1710,9 @@ type FavouritePage struct {
 		// TargetId 26-char ULID (docs/conventions.md §1)
 		TargetId   Ulid                         `json:"target_id"`
 		TargetType FavouritePageItemsTargetType `json:"target_type"`
+
+		// Title The claim's title, or the title of the bounty's claim, so that the list needs no request per row (CI-B-023 (4)).
+		Title *string `json:"title,omitempty"`
 	} `json:"items"`
 	Page     int  `json:"page"`
 	PageSize int  `json:"page_size"`
@@ -1914,8 +1948,18 @@ type PresignResponse struct {
 // PresignResponseMethod defines model for PresignResponse.Method.
 type PresignResponseMethod string
 
-// PublicProfile Public profile (FR-AC-6/7, P2)
+// PublicProfile Public profile (FR-AC-7, P2). Guests may read it. A banned user's profile is shown as usual and the ban is not revealed; folded claims and evidence on them are not counted (CI-B-025).
 type PublicProfile struct {
+	// CertificationDetails The approved certifications, a domain certification with its domain (CI-B-025 (2)).
+	CertificationDetails *[]struct {
+		Domain *Domain `json:"domain"`
+
+		// Type `real_name`, `domain` or `media`: the values of `UserMe.certifications[].type`. No enum here on purpose: one more copy of this enum made the generated Go code fail to compile.
+		Type string `json:"type"`
+	} `json:"certification_details,omitempty"`
+
+	// Certifications Deprecated: each approved certification type once (`real_name`, `domain`, `media`). Use `certification_details`; deleted from the contract once the server and the pages use it (CI-B-025 (2)).
+	// Deprecated:
 	Certifications []string `json:"certifications"`
 	ClaimsCount    int      `json:"claims_count"`
 	EvidencesCount int      `json:"evidences_count"`
@@ -2374,13 +2418,16 @@ type UserMe struct {
 	EmailMasked *string   `json:"email_masked"`
 
 	// Id 26-char ULID (docs/conventions.md §1)
-	Id           Ulid         `json:"id"`
-	IsArbitrator bool         `json:"is_arbitrator"`
-	IsReviewer   bool         `json:"is_reviewer"`
-	Kind         UserMeKind   `json:"kind"`
-	Nickname     string       `json:"nickname"`
-	PhoneMasked  *string      `json:"phone_masked"`
-	Reputation   []Reputation `json:"reputation"`
+	Id           Ulid       `json:"id"`
+	IsArbitrator bool       `json:"is_arbitrator"`
+	IsReviewer   bool       `json:"is_reviewer"`
+	Kind         UserMeKind `json:"kind"`
+	Nickname     string     `json:"nickname"`
+
+	// PendingArbitrations For the red dot on the 仲裁 entry: cases where the caller is an active arbitrator who has not voted in `deciding`, or a party who still owes a statement or an answer to the open mediation round. Absent = 0 (CI-B-025 (1)).
+	PendingArbitrations *int         `json:"pending_arbitrations,omitempty"`
+	PhoneMasked         *string      `json:"phone_masked"`
+	Reputation          []Reputation `json:"reputation"`
 }
 
 // UserMeCertificationsType defines model for UserMe.Certifications.Type.
@@ -2569,6 +2616,14 @@ type AdminPenalizeUserParams struct {
 type CreateAppealParams struct {
 	// IdempotencyKey Client-generated UUID per user action. Same key + same body -> original response replayed with header `Idempotent-Replayed: true`; same key + different body -> 422 IDEMPOTENCY_KEY_REUSED; same key while running -> 409 REQUEST_IN_PROGRESS.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// ListMyArbitrationsParams defines parameters for ListMyArbitrations.
+type ListMyArbitrationsParams struct {
+	// Role `arbitrator` or `party`; anything else is 400 `VALIDATION_FAILED`.
+	Role     string    `form:"role" json:"role"`
+	Page     *Page     `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *PageSize `form:"page_size,omitempty" json:"page_size,omitempty"`
 }
 
 // RespondMediationParams defines parameters for RespondMediation.
@@ -2767,6 +2822,12 @@ type ListFavouritesParams struct {
 type AddFavouriteParams struct {
 	// IdempotencyKey Client-generated UUID per user action. Same key + same body -> original response replayed with header `Idempotent-Replayed: true`; same key + different body -> 422 IDEMPOTENCY_KEY_REUSED; same key while running -> 409 REQUEST_IN_PROGRESS.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// ListMyClaimsParams defines parameters for ListMyClaims.
+type ListMyClaimsParams struct {
+	Page     *Page     `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *PageSize `form:"page_size,omitempty" json:"page_size,omitempty"`
 }
 
 // ListNotificationsParams defines parameters for ListNotifications.
