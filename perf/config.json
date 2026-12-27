@@ -1,0 +1,66 @@
+{
+  "_comment": "NFR-PERF scenario definition, read by the k6 scripts (perf/*.js) and by the Go baseline driver (TestNfrPerf_Baseline). Targets are PRD ch. 9 (read P99 <= 200 ms, write P99 <= 500 ms, read peak 2000 QPS); TestNfrPerf_TargetsAreThePRD keeps them so. Routes must match api/openapi.yaml (TestNfrPerf_RoutesAreInTheContract); scripts take every path from here.",
+  "targets": {
+    "read_p99_ms": 200,
+    "write_p99_ms": 500,
+    "read_peak_qps": 2000,
+    "write_peak_qps": 200,
+    "max_error_rate": 0.001
+  },
+  "routes": {
+    "lookupClaims": { "method": "POST", "path": "/api/v1/claims/lookup", "kind": "read", "guest": true },
+    "getClaim": { "method": "GET", "path": "/api/v1/claims/{claim_id}", "kind": "read", "guest": true },
+    "getHotClaims": { "method": "GET", "path": "/api/v1/claims/hot", "kind": "read", "guest": true },
+    "searchClaims": { "method": "GET", "path": "/api/v1/claims", "kind": "read", "guest": true },
+    "castVote": { "method": "POST", "path": "/api/v1/claims/{claim_id}/votes", "kind": "write", "guest": false },
+    "createComment": { "method": "POST", "path": "/api/v1/claims/{claim_id}/comments", "kind": "write", "guest": false }
+  },
+  "scenarios": {
+    "s1_read": {
+      "kind": "read",
+      "_comment": "architecture 13.3 S1 plus the plugin lookup, which is most of the read traffic (architecture 13.1)",
+      "mix": [
+        { "route": "lookupClaims", "variant": "hit", "weight": 20 },
+        { "route": "lookupClaims", "variant": "miss", "weight": 30 },
+        { "route": "getClaim", "variant": "guest", "weight": 15 },
+        { "route": "getClaim", "variant": "user", "weight": 10 },
+        { "route": "getHotClaims", "variant": "guest", "weight": 15 },
+        { "route": "searchClaims", "variant": "guest", "weight": 10 }
+      ],
+      "profiles": {
+        "full": { "stages": [ { "duration_s": 120, "qps": 2000 }, { "duration_s": 600, "qps": 2000 }, { "duration_s": 30, "qps": 0 } ], "max_vus": 2000 },
+        "smoke": { "stages": [ { "duration_s": 10, "qps": 50 }, { "duration_s": 30, "qps": 50 } ], "max_vus": 100 }
+      }
+    },
+    "s2_write": {
+      "kind": "write",
+      "_comment": "architecture 13.3 S2 (votes), with comments as the second write of the claim page",
+      "mix": [
+        { "route": "castVote", "variant": "like", "weight": 60 },
+        { "route": "castVote", "variant": "credibility", "weight": 30 },
+        { "route": "createComment", "variant": "user", "weight": 10 }
+      ],
+      "profiles": {
+        "full": { "stages": [ { "duration_s": 60, "qps": 200 }, { "duration_s": 300, "qps": 200 }, { "duration_s": 15, "qps": 0 } ], "max_vus": 500 },
+        "smoke": { "stages": [ { "duration_s": 10, "qps": 10 }, { "duration_s": 30, "qps": 10 } ], "max_vus": 50 }
+      }
+    },
+    "s3_hot_vote": {
+      "kind": "write",
+      "_comment": "architecture 13.3 S3: one claim, N different users vote at the same moment, once each",
+      "mix": [ { "route": "castVote", "variant": "like", "weight": 1 } ],
+      "profiles": {
+        "full": { "concurrent_users": 1000 },
+        "smoke": { "concurrent_users": 50 }
+      }
+    }
+  },
+  "seed": {
+    "users": 2050,
+    "authors": 50,
+    "claims": 500,
+    "likes_per_claim": 3,
+    "host": "perf.yourtrust.test",
+    "search_terms": ["自来水", "疫苗", "地铁", "高考", "退休金", "台风", "外卖", "芯片"]
+  }
+}
