@@ -225,6 +225,7 @@ func TestNfrPerf_Baseline_Integration(t *testing.T) {
 	began := time.Now()
 	run(secs, true)
 	elapsed := time.Since(began)
+	require.NotEmpty(t, samples, "no request was measured")
 
 	byRoute, byVariant := map[string][]float64{}, map[string][]float64{}
 	errs := map[string]map[int]int{}
@@ -244,7 +245,7 @@ func TestNfrPerf_Baseline_Integration(t *testing.T) {
 	if sc.Kind == "read" {
 		p99Target = cfg.Targets.ReadP99Ms
 	}
-	t.Logf("NFR-PERF baseline %s: %.0f QPS offered for %d s, %d requests in %.1f s (%.1f/s), %d failed, %d dropped, target P99 < %.0f ms",
+	t.Logf("NFR-PERF baseline %s: %.0f QPS offered for %d s, %d requests in %.1f s (%.1f/s), %d failed, %d dropped, target P99 ≤ %.0f ms (nearest rank)",
 		name, qps, secs, len(samples), elapsed.Seconds(), float64(len(samples))/elapsed.Seconds(), failed, dropped, p99Target)
 	t.Logf("%-14s %7s %6s %8s %8s %8s %8s  %s", "route", "count", "errors", "p50 ms", "p95 ms", "p99 ms", "max ms", "error statuses")
 	routes := make([]string, 0, len(byRoute))
@@ -262,7 +263,7 @@ func TestNfrPerf_Baseline_Integration(t *testing.T) {
 			n += c
 		}
 		t.Logf("%-14s %7d %6d %8.1f %8.1f %8.1f %8.1f  %v", r, len(v), n, percentile(v, 50), percentile(v, 95), percentile(v, 99), v[len(v)-1], errs[r])
-		assert.Less(t, percentile(v, 99), p99Target, "%s: P99", r)
+		assert.LessOrEqual(t, percentile(v, 99), p99Target, "%s: P99 (PRD: at most the target)", r)
 	}
 	variants := make([]string, 0, len(byVariant))
 	for v := range byVariant {
@@ -276,8 +277,7 @@ func TestNfrPerf_Baseline_Integration(t *testing.T) {
 	}
 	slices.Sort(all)
 	t.Logf("%-14s %7d %6d %8.1f %8.1f %8.1f %8.1f", "all", len(all), failed, percentile(all, 50), percentile(all, 95), percentile(all, 99), all[len(all)-1])
-	require.NotEmpty(t, samples)
-	assert.LessOrEqual(t, float64(failed)/float64(len(samples)), cfg.Targets.MaxErrorRate, "error rate")
+	assert.Less(t, float64(failed)/float64(len(samples)), cfg.Targets.MaxErrorRate, "error rate (architecture 13.3: below 0.1 %)")
 	assert.LessOrEqual(t, float64(dropped), float64(len(samples))*0.001, "dropped requests")
 }
 

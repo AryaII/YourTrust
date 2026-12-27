@@ -15,7 +15,7 @@ export const options = {
   },
   thresholds: {
     'http_req_failed{route:castVote}': ['rate==0'],
-    'http_req_duration{route:castVote}': [`p(99)<${CFG.targets.write_p99_ms}`],
+    'http_req_duration{route:castVote}': [`p(99)<=${CFG.targets.write_p99_ms}`],
   },
   summaryTrendStats: ['avg', 'med', 'p(95)', 'p(99)', 'max'],
 };

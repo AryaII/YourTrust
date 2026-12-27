@@ -21,7 +21,7 @@ Targets (PRD ch. 9, kept in `config.json` and checked by `TestNfrPerf_TargetsAre
 k6 runs in a container on the compose network and calls **the API server directly** (`http://server:8080`), not
 the edge: Nginx allows one address 1 200 requests a minute (`ratelimit.ip_per_minute`), which caps a single load
 machine at 20 QPS. The server's own limits still apply (600 requests, 30 votes, 10 comments per user per
-minute), so the load is spread over 2 050 seeded users: at the S2 peak a voter averages under 6 writes a minute.
+minute), so the load is spread over 2 050 seeded users: at the S2 peak a voter averages about 6 writes a minute.
 The edge limit is scenario S8 (later). CI-D-014.
 
 ## Seed
@@ -32,7 +32,9 @@ The edge limit is scenario S8 (later). CI-D-014.
    Users 0–49 write the claims; the others vote and comment, so no load request is a vote on one's own claim.
 2. One access token per user, signed with `YT_JWT_SECRET` like the account module does, valid 15 minutes
    (`account.MaxAccessTTL`). The load never logs in (login is limited to 10 per address per minute).
-3. 500 claims and 3 likes each through the **real API**, with fixed Idempotency-Keys: outbox, Elasticsearch, the
+3. 500 claims and 3 likes each through the **real API**, with Idempotency-Keys derived from the content (the title's
+   hash, the claim id), so a changed `seed` config sends new keys and never a reused key with another body. A seed
+   claim that was folded stops the seed (it would fail every load request on it). Outbox, Elasticsearch, the
    hot list and the page bindings (`https://perf.yourtrust.test/news/NNNN`) fill as in production. A repeated or
    interrupted run replays instead of duplicating.
 
@@ -56,7 +58,10 @@ If it fails: `network yourtrust_default not found` → the stack is not up or th
 file` or `seeded users are gone` → `make perf-seed`. Many 401 → `YT_JWT_SECRET` changed since the seed: `make
 perf-tokens`. Many 429 → a server limit was lowered in `config_params`; the scenarios do not measure limits.
 
-Without k6 (the agent sandbox) the Go baseline driver sends the same mixes from the same seed file:
+Without k6 (the agent sandbox) the Go baseline driver sends the same mixes from the same seed file. Two
+differences: its percentiles are nearest-rank (k6 interpolates, so on few samples the two differ slightly), and
+it has no S3. Both paths pass a route at P99 ≤ target (PRD) and an error rate strictly below 0.1 % (architecture
+13.3):
 
 ```
 YT_PERF_BASE_URL=http://127.0.0.1:18080 YT_PERF_SCENARIO=s1_read YT_PERF_QPS=1000 YT_PERF_SECONDS=120 \

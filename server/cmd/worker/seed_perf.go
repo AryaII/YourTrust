@@ -129,6 +129,14 @@ func perfClaimSpec(cfg perfSeedConfig, n int) (title, topic, url, domain string,
 	return title, topic, url, perfDomains[n%len(perfDomains)], n % cfg.Authors
 }
 
+// perfClaimKey is the Idempotency-Key of the createClaim of title. It depends on the content, not on the index, so
+// a seed config changed after a run sends new keys instead of a reused key with another body (422
+// IDEMPOTENCY_KEY_REUSED for the 7 days the server keeps keys).
+func perfClaimKey(title string) string {
+	sum := sha256.Sum256([]byte(title))
+	return "perf-claim-" + hex.EncodeToString(sum[:8])
+}
+
 // perfDomainHash is the lookup domain_hash of host: the first 16 hex characters of SHA-256 of the normalised host
 // (extension/src/shared/normalizeUrl.ts domainHash). seed.host is validated as already normalised.
 func perfDomainHash(host string) string {
@@ -162,7 +170,10 @@ func runSeedPerf(ctx context.Context, d Deps) error {
 	if err := json.Unmarshal(raw, &conf); err != nil {
 		return fmt.Errorf("%s: %s: %w", cmdSeedPerf, *configPath, err)
 	}
-	s := &perfSeeder{Pool: d.Pool, Tokens: tokens, API: strings.TrimRight(*api, "/"), HTTP: &http.Client{Timeout: 15 * time.Second}}
+	s := &perfSeeder{Pool: d.Pool, Tokens: tokens, API: strings.TrimRight(*api, "/"), HTTP: &http.Client{
+		Timeout:   15 * time.Second,
+		Transport: &http.Transport{MaxIdleConnsPerHost: perfSeedWorkers}, // reuse one connection per worker
+	}}
 	file, err := s.Seed(ctx, conf.Seed, "")
 	if err != nil {
 		return fmt.Errorf("%s: %w", cmdSeedPerf, err)
@@ -211,7 +222,7 @@ func (s *perfSeeder) Seed(ctx context.Context, cfg perfSeedConfig, tag string) (
 			continue
 		}
 		c := &file.Claims[n]
-		key := fmt.Sprintf("perf-claim-%04d", n)
+		key := perfClaimKey(title)
 		body := map[string]any{"title": title, "domain": domain, "source_url": url, "via": "web"}
 		calls = append(calls, func(ctx context.Context) error {
 			var created struct { // ClaimDetail
@@ -239,7 +250,7 @@ func (s *perfSeeder) Seed(ctx context.Context, cfg perfSeedConfig, tag string) (
 	for n, c := range file.Claims {
 		for j := 0; j < cfg.LikesPerClaim; j++ {
 			voter := cfg.Authors + (n*cfg.LikesPerClaim+j)%voters
-			key := fmt.Sprintf("perf-like-%04d-%d", n, j)
+			key := fmt.Sprintf("perf-like-%s-%d", c.ID, j) // per claim id: a changed seed config never reuses a key
 			path := "/api/v1/claims/" + c.ID + "/votes"
 			calls = append(calls, func(ctx context.Context) error {
 				if err := s.post(ctx, file.Users[voter].Token, path, key, map[string]any{"kind": "like", "value": "like"}, http.StatusOK, nil); err != nil {
@@ -299,9 +310,11 @@ func upsertPerfUsers(ctx context.Context, pool *pgxpool.Pool, n int, tag string)
 	return out, nil
 }
 
-// existingPerfClaims maps the title of every perf claim the authors already created to its id.
+// existingPerfClaims maps the title of every perf claim the authors already created to its id. A folded one is an
+// error: a guest gets 404 on it and a vote 409 CLAIM_FOLDED, so every load request on it would count as a failure,
+// and recreating it under the same key would only replay the folded claim.
 func existingPerfClaims(ctx context.Context, pool *pgxpool.Pool, authorIDs []string) (map[string]string, error) {
-	rows, err := pool.Query(ctx, `SELECT id, title FROM claims WHERE creator_id = ANY($1::bpchar[]) AND starts_with(title, $2)`,
+	rows, err := pool.Query(ctx, `SELECT id, title, status FROM claims WHERE creator_id = ANY($1::bpchar[]) AND starts_with(title, $2)`,
 		authorIDs, perfTitlePrefix)
 	if err != nil {
 		return nil, fmt.Errorf("perf claims: %w", err)
@@ -309,9 +322,12 @@ func existingPerfClaims(ctx context.Context, pool *pgxpool.Pool, authorIDs []str
 	defer rows.Close()
 	out := map[string]string{}
 	for rows.Next() {
-		var id, title string
-		if err := rows.Scan(&id, &title); err != nil {
+		var id, title, status string
+		if err := rows.Scan(&id, &title, &status); err != nil {
 			return nil, fmt.Errorf("perf claims: %w", err)
+		}
+		if status == "folded" {
+			return nil, fmt.Errorf("perf claim %s (%s) is folded: it would fail every load request; reset the dev database (make infra-reset) and seed again", strings.TrimSpace(id), title)
 		}
 		out[title] = strings.TrimSpace(id)
 	}

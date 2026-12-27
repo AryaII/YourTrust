@@ -92,7 +92,12 @@ endif
 # limits one address to ratelimit.ip_per_minute (1 200/min), which no load from one machine gets past.
 SCENARIOS    ?= s1_read s2_write s3_hot_vote
 PROFILE      ?= full
+# go run outside compose (sandbox, CI) cannot resolve `server`: the server's own address there
+ifneq ($(strip $(YT_PG_DSN)),)
+PERF_API     ?= http://localhost:8080
+else
 PERF_API     ?= http://server:8080
+endif
 PERF_NETWORK ?= yourtrust_default
 K6_IMAGE     := grafana/k6:0.55.0
 PERF_SEED    := $(COMPOSE) run --rm --no-deps -u "$$(id -u):$$(id -g)" -v "$(CURDIR)/perf:/perf" worker /app/worker seed-perf \

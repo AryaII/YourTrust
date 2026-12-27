@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -123,10 +122,16 @@ func TestNfrPerf_SeedPerf_Integration(t *testing.T) {
 		authorOf[u.ID] = i
 	}
 	require.Len(t, api.creates, cfg.Claims, "one createClaim per claim (the 429 was retried)")
+	keyOf := map[string]int{}
+	for n := range cfg.Claims {
+		title, _, _, _, _ := perfClaimSpec(cfg, n)
+		keyOf[perfClaimKey(title)] = n
+	}
+	require.Len(t, keyOf, cfg.Claims, "one key per claim")
 	for _, call := range api.creates {
-		var n int
-		_, err := fmt.Sscanf(call.Key, "perf-claim-%04d", &n)
-		require.NoError(t, err, call.Key)
+		n, ok := keyOf[call.Key]
+		require.True(t, ok, "createClaim key %s is the content key of a claim", call.Key)
+		assert.Regexp(t, `^[A-Za-z0-9_-]{8,64}$`, call.Key, "Idempotency-Key pattern")
 		title, _, url, domain, author := perfClaimSpec(cfg, n)
 		assert.Equal(t, author, authorOf[call.UserID], "claim %d is created by its author", n)
 		assert.Equal(t, map[string]any{"title": title, "domain": domain, "source_url": url, "via": "web"}, call.Body)
@@ -137,14 +142,15 @@ func TestNfrPerf_SeedPerf_Integration(t *testing.T) {
 	for _, call := range api.votes {
 		assert.GreaterOrEqual(t, authorOf[call.UserID], cfg.Authors, "a like is never cast by an author")
 		assert.Equal(t, map[string]any{"kind": "like", "value": "like"}, call.Body)
-		assert.Regexp(t, `^perf-like-\d{4}-\d$`, call.Key)
+		assert.Regexp(t, `^perf-like-[0-9A-Z]{26}-\d$`, call.Key)
+		assert.Contains(t, call.Key, strings.Split(call.Path, "/")[4], "the like key names its claim")
 	}
 
 	// claim 0 exists in the database (as a real server would have written it): the second run does not create it
 	existing := ids.NewULID()
 	title0, _, _, domain0, _ := perfClaimSpec(cfg, 0)
 	_, err = pool.Exec(ctx, `INSERT INTO claims (id, title, domain, creator_id, status, created_at, updated_at, last_activity_at)
-		VALUES ($1, $2, $3::text, $4, 'folded', now(), now(), now())`, existing, title0, domain0, first.Users[0].ID)
+		VALUES ($1, $2, $3::text, $4, 'normal', now(), now(), now())`, existing, title0, domain0, first.Users[0].ID)
 	require.NoError(t, err)
 	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM claims WHERE id = $1`, existing) })
 
@@ -160,6 +166,15 @@ func TestNfrPerf_SeedPerf_Integration(t *testing.T) {
 		assert.Equal(t, first.Claims[n].ID, second.Claims[n].ID, "a replayed key returns the first claim")
 	}
 	assert.Len(t, api.votes, cfg.Claims*cfg.LikesPerClaim, "likes are replayed for every claim")
+
+	// a folded seed claim would fail every load request on it: the seed stops and says so
+	_, err = pool.Exec(ctx, `UPDATE claims SET status = 'folded' WHERE id = $1`, existing)
+	require.NoError(t, err)
+	_, err = s.Seed(ctx, cfg, tag)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is folded")
+	_, err = pool.Exec(ctx, `UPDATE claims SET status = 'normal' WHERE id = $1`, existing)
+	require.NoError(t, err)
 
 	// -tokens-only
 	path := filepath.Join(t.TempDir(), "seed.json")

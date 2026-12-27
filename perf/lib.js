@@ -140,7 +140,7 @@ export function thresholds(sc) {
   const p99 = sc.kind === 'read' ? t.read_p99_ms : t.write_p99_ms;
   const out = { http_req_failed: [`rate<${t.max_error_rate}`] };
   for (const route of new Set(sc.mix.map((e) => e.route))) {
-    out[`http_req_duration{route:${route}}`] = [`p(99)<${p99}`];
+    out[`http_req_duration{route:${route}}`] = [`p(99)<=${p99}`]; // PRD: P99 at most the target
   }
   return out;
 }
