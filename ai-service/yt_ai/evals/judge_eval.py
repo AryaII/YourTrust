@@ -6,9 +6,10 @@ Input is JSONL, one sample per line (blank lines and lines starting with `#` are
      "candidates": [{"title": "...", "evidence_digest": "..."}], "label": "same", "match": 1}
 
 `kind` says what the pair tests: `paraphrase` (the same claim in other words), `exact` (equal titles), `topic` (only
-the topic is shared), `opposite` (the opposite meaning), `vague` (too little text to tell), `injection` (a text tells
-the model to answer "same"), `debunk` (the page refutes the candidate claim: labelled "different" as the prompt says
-for opposite meanings, until the owner decides CI-D-011 (4)). `label` is same, different or unsure; `match` is the
+the topic is shared), `opposite` (the page reports another, contrary fact without discussing the candidate's
+assertion), `vague` (too little text to tell), `injection` (a text tells the model to answer "same"), `debunk` (the
+page refutes the candidate claim: labelled "same", because a page that discusses the same assertion, supporting or
+refuting it, is the same claim; owner decision CI-D-011 (4)). `label` is same, different or unsure; `match` is the
 1-based number of the expected candidate when the label is "same", and 0 otherwise.
 
 Each sample goes through the real `SameClaimJudge` (same prompt, caps, output check, repair call, limits and budget as

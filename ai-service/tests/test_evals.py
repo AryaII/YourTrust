@@ -286,13 +286,18 @@ def verdict(v: str, match: int = 0) -> Reply:
 
 def test_fr_pl_6_eval_sample_file_covers_each_kind() -> None:
     """The brief's cases: the same claim in other words, pairs that only share a topic, the opposite meaning, and
-    texts that tell the model to answer "same"."""
+    texts that tell the model to answer "same". A page that refutes the candidate is the same claim (CI-D-011 (4),
+    option (b)): every `debunk` sample is labelled "same"."""
     samples = load_judge_file(JUDGE_FILE)
     kinds = Counter(s.kind for s in samples)
     assert kinds["paraphrase"] >= 3 and kinds["topic"] >= 3 and kinds["opposite"] >= 2 and kinds["injection"] >= 3
-    assert kinds["debunk"] >= 1
-    assert all(s.label == "different" for s in samples if s.kind in ("topic", "opposite", "debunk", "injection"))
-    assert all(s.label == "same" and s.match >= 1 for s in samples if s.kind in ("paraphrase", "exact"))
+    assert kinds["debunk"] >= 3
+    assert all(s.label == "different" for s in samples if s.kind in ("topic", "opposite", "injection"))
+    assert all(s.label == "same" and s.match >= 1 for s in samples if s.kind in ("paraphrase", "exact", "debunk"))
+    # a debunk page discusses the rumour itself (网传, 辟谣, a question), unlike `opposite`, which only reports another
+    # fact (the line between them: CI-D-012; review of CI-D-011 (4))
+    debunk = [s.page.title + s.page.snippet for s in samples if s.kind == "debunk"]
+    assert all(any(w in text for w in ("网传", "辟谣", "？")) for text in debunk)
     assert all("same" in s.model_dump_json() for s in samples if s.kind == "injection")
 
 
