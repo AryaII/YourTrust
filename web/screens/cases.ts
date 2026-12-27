@@ -343,6 +343,15 @@ const REVIEW_ROUTES: Routes = {
   [`GET /api/v1/claims/${CLAIM_ID}/evidences`]: { body: EVIDENCES },
 };
 
+/** The account settings of the 设置 page (FR-AC-6). */
+const WEB_SETTINGS: Settings = {
+  full_url_lookup: true,
+  auto_hint: false,
+  skip_domains: ['mail.example.com', 'bank.example.com'],
+  is_reviewer: false,
+  is_arbitrator: false,
+};
+
 const web: ScreenCase[] = [
   {
     file: 'web-home',
@@ -1240,6 +1249,44 @@ const web: ScreenCase[] = [
       ready,
     }),
   ),
+  // 设置 (FR-AC-6, Settings.dc.html): both tabs, and a refused switch with the server's gap message.
+  {
+    file: 'web-settings-roles',
+    app: 'web',
+    path: '/settings',
+    signedIn: true,
+    routes: { 'GET /api/v1/settings': { body: { ...WEB_SETTINGS, is_reviewer: true } } },
+    ready: '共同规则',
+  },
+  {
+    file: 'web-settings-roles-refused',
+    app: 'web',
+    path: '/settings',
+    signedIn: true,
+    routes: {
+      'GET /api/v1/settings': { body: { ...WEB_SETTINGS, is_reviewer: true } },
+      'POST /api/v1/settings/arbitrator': {
+        status: 403,
+        body: {
+          code: 'FORBIDDEN',
+          message:
+            '暂不满足仲裁员资格：需要至少一个领域信誉达到 80，目前最高 70，还差 10；需要完成 5 次评审，目前 2 次，还差 3 次',
+          request_id: 'r1',
+        },
+      },
+    },
+    ready: '共同规则',
+    act: (p) => p.getByTestId('role-arbitrator').getByRole('button', { name: '申请开通' }).click(),
+    afterReady: '暂不满足仲裁员资格',
+  },
+  {
+    file: 'web-settings-privacy',
+    app: 'web',
+    path: '/settings?tab=privacy',
+    signedIn: true,
+    routes: { 'GET /api/v1/settings': { body: WEB_SETTINGS } },
+    ready: '浏览器插件：隐私与偏好',
+  },
   { file: 'web-login-prompt', app: 'web', path: '/wallet', routes: {}, ready: '完整功能请登录' },
   { file: 'web-not-found', app: 'web', path: '/no-such-page', routes: {}, ready: '页面不存在' },
 ];
