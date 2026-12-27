@@ -183,6 +183,32 @@ func (q *Queries) GetArbitration(ctx context.Context, id string) (Arbitration, e
 	return i, err
 }
 
+const getRound = `-- name: GetRound :one
+SELECT id, arbitration_id, n, ratio, poster_resp, taker_resp, deadline, created_at, updated_at FROM arbitration_rounds WHERE arbitration_id = $1 AND n = $2::smallint
+`
+
+type GetRoundParams struct {
+	ArbitrationID string
+	N             int16
+}
+
+func (q *Queries) GetRound(ctx context.Context, arg GetRoundParams) (ArbitrationRound, error) {
+	row := q.db.QueryRow(ctx, getRound, arg.ArbitrationID, arg.N)
+	var i ArbitrationRound
+	err := row.Scan(
+		&i.ID,
+		&i.ArbitrationID,
+		&i.N,
+		&i.Ratio,
+		&i.PosterResp,
+		&i.TakerResp,
+		&i.Deadline,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const insertBountyArbitration = `-- name: InsertBountyArbitration :one
 
 INSERT INTO arbitrations (id, kind, bounty_id, requested_by, status, compensation_hold, created_at, updated_at)
@@ -255,6 +281,46 @@ func (q *Queries) InsertMember(ctx context.Context, arg InsertMemberParams) erro
 		arg.Now,
 	)
 	return err
+}
+
+const insertRound = `-- name: InsertRound :one
+INSERT INTO arbitration_rounds (id, arbitration_id, n, ratio, deadline, created_at, updated_at)
+VALUES ($1, $2, $3::smallint, $4::smallint, $5::timestamptz, $6, $6)
+RETURNING id, arbitration_id, n, ratio, poster_resp, taker_resp, deadline, created_at, updated_at
+`
+
+type InsertRoundParams struct {
+	ID            string
+	ArbitrationID string
+	N             int16
+	Ratio         int16
+	Deadline      time.Time
+	Now           time.Time
+}
+
+// A3 (round 1) and A5 (rounds 2 and 3): the ratio proposed to the parties and their deadline.
+func (q *Queries) InsertRound(ctx context.Context, arg InsertRoundParams) (ArbitrationRound, error) {
+	row := q.db.QueryRow(ctx, insertRound,
+		arg.ID,
+		arg.ArbitrationID,
+		arg.N,
+		arg.Ratio,
+		arg.Deadline,
+		arg.Now,
+	)
+	var i ArbitrationRound
+	err := row.Scan(
+		&i.ID,
+		&i.ArbitrationID,
+		&i.N,
+		&i.Ratio,
+		&i.PosterResp,
+		&i.TakerResp,
+		&i.Deadline,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const listArbitrationMembers = `-- name: ListArbitrationMembers :many
@@ -478,6 +544,96 @@ func (q *Queries) LockAssignable(ctx context.Context, id string) ([]Arbitration,
 	return items, nil
 }
 
+const mediatedRatios = `-- name: MediatedRatios :many
+SELECT a.bounty_id::text AS bounty_id, r.ratio
+FROM arbitrations a JOIN arbitration_rounds r ON r.arbitration_id = a.id AND r.n = a.round
+WHERE a.bounty_id = ANY($1::bpchar[]) AND a.kind = 'bounty' AND a.status = 'closed' AND a.outcome = 'mediated'
+ORDER BY a.bounty_id
+`
+
+type MediatedRatiosRow struct {
+	BountyID string
+	Ratio    int16
+}
+
+// The ratio of the accepted round of each closed, mediated kind=bounty case among bounty_ids (the reconciliation,
+// B16).
+func (q *Queries) MediatedRatios(ctx context.Context, bountyIds []string) ([]MediatedRatiosRow, error) {
+	rows, err := q.db.Query(ctx, mediatedRatios, bountyIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MediatedRatiosRow
+	for rows.Next() {
+		var i MediatedRatiosRow
+		if err := rows.Scan(&i.BountyID, &i.Ratio); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const moveArbitration = `-- name: MoveArbitration :one
+UPDATE arbitrations
+SET status = $1::text, round = $2::smallint, due_at = $3::timestamptz, version = version + 1,
+    updated_at = $4
+WHERE id = $5 AND status = $6::text AND version = $7
+RETURNING id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, ruling, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at
+`
+
+type MoveArbitrationParams struct {
+	ToStatus   string
+	Round      int16
+	DueAt      time.Time
+	Now        time.Time
+	ID         string
+	FromStatus string
+	Version    int32
+}
+
+// A transition that neither opens nor closes the case (A3 awaiting_statements → mediating round 1; A5 a new mediation
+// round; A6 mediating → deciding): status, round and due_at as given. State and version in WHERE
+// (docs/state-machines.md §0 rule 2).
+func (q *Queries) MoveArbitration(ctx context.Context, arg MoveArbitrationParams) (Arbitration, error) {
+	row := q.db.QueryRow(ctx, moveArbitration,
+		arg.ToStatus,
+		arg.Round,
+		arg.DueAt,
+		arg.Now,
+		arg.ID,
+		arg.FromStatus,
+		arg.Version,
+	)
+	var i Arbitration
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.BountyID,
+		&i.ClaimID,
+		&i.PanelID,
+		&i.RequestedBy,
+		&i.Status,
+		&i.Round,
+		&i.Outcome,
+		&i.ClosedBy,
+		&i.Ruling,
+		&i.CompensationHold,
+		&i.Compensation,
+		&i.ApplicantDefaulted,
+		&i.RespondentDefaulted,
+		&i.DueAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const openWorkload = `-- name: OpenWorkload :many
 SELECT m.arbitrator_id, count(*)::bigint AS n
 FROM arbitration_members m JOIN arbitrations a ON a.id = m.arbitration_id
@@ -511,4 +667,44 @@ func (q *Queries) OpenWorkload(ctx context.Context, arbitratorIds []string) ([]O
 		return nil, err
 	}
 	return items, nil
+}
+
+const respondRound = `-- name: RespondRound :one
+UPDATE arbitration_rounds
+SET poster_resp = CASE WHEN $1::text = 'poster' THEN $2::text ELSE poster_resp END,
+    taker_resp  = CASE WHEN $1::text = 'taker'  THEN $2::text ELSE taker_resp END,
+    updated_at = $3
+WHERE id = $4
+  AND (($1::text = 'poster' AND poster_resp IS NULL) OR ($1::text = 'taker' AND taker_resp IS NULL))
+RETURNING id, arbitration_id, n, ratio, poster_resp, taker_resp, deadline, created_at, updated_at
+`
+
+type RespondRoundParams struct {
+	Side     string
+	Response string
+	Now      time.Time
+	ID       string
+}
+
+// respondMediation: one answer per party and round, never edited; no row = that party has answered this round.
+func (q *Queries) RespondRound(ctx context.Context, arg RespondRoundParams) (ArbitrationRound, error) {
+	row := q.db.QueryRow(ctx, respondRound,
+		arg.Side,
+		arg.Response,
+		arg.Now,
+		arg.ID,
+	)
+	var i ArbitrationRound
+	err := row.Scan(
+		&i.ID,
+		&i.ArbitrationID,
+		&i.N,
+		&i.Ratio,
+		&i.PosterResp,
+		&i.TakerResp,
+		&i.Deadline,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }

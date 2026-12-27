@@ -362,13 +362,16 @@ Tests: `TestFR_RV_6_TakerOf*` (named after the consumer's feature; a completed b
 `UserSums(ctx, tx, userIDs)` for the ledger reconciliation (NFR-CONS, CI-A-008 (2)): per user, as poster Σ `fee`
 (consumption), Σ `reward + compensation_hold` of bounties that have not ended (frozen), Σ `reward` of completed bounties
 (paid out); as taker Σ `reward` of completed bounties (earned); plus the ids of completed bounties that went through
-arbitration (B14, B16: `hold_state='consumed'` or a `to_status='arbitrating'` event), which these sums cannot judge:
-the split of `P-COMPENSATE` is recorded only in the ledger (CI-A-024, open), and FR-AR-3 adds the `P-MEDIATE`
-amounts. Until then every such bounty raises the alert. B15 (refund + release) is already right. `userIDs` nil = every user. Read-only, on the caller's transaction (the
-reconcile job's REPEATABLE READ snapshot); `cmd/worker/reconcile` passes it to `ledger.Reconcile`. Tests:
-`TestNfrCons_*` in `cmd/api` and `cmd/worker`.
+arbitration and were not mediated (B14: `hold_state='consumed'` or a `to_status='arbitrating'` event), which these
+sums cannot judge: the split of `P-COMPENSATE` is recorded only in the ledger (CI-A-024, open), so every such bounty
+raises the alert. A bounty completed by mediation (B16, a `completed` event with reason `mediated`) counts 0 as paid
+and earned: `MediatedBounties(ctx, tx, userIDs)` lists it (id, poster, taker, reward) and the caller adds the
+taker's part from module arbitration's ratio (FR-AR-3). B15 (refund + release) is already right. `userIDs` nil =
+every user. Read-only, on the caller's transaction (the reconcile job's REPEATABLE READ snapshot);
+`cmd/worker/reconcile` passes it to `ledger.Reconcile`. Tests: `TestNfrCons_*` in `cmd/api` and `cmd/worker`,
+`TestFR_AR_3_ReconcileMediated_Integration`.
 
-`ArbitrationSide` for module arbitration (FR-AR-1 B13, FR-AR-2 B15, FR-AR-5 B14; B16 joins it with FR-AR-3),
+`ArbitrationSide` for module arbitration (FR-AR-1 B13, FR-AR-2 B15, FR-AR-5 B14, FR-AR-3 B16),
 built with `NewArbitrationSide(deps)` and adapted to `arbitration.Bounties` by `cmd/internal/adapters.ArbitrationBounties`
 (used by `cmd/api` and `cmd/worker`), so neither module imports the other. `RequestArbitration(ctx, tx, callerID, bountyID, now) (ArbitrationParties, error)` is B13 on the caller's
 transaction: lock the row (404) → not the taker, or not `mode=human` (CI-024) → 403 `FORBIDDEN` → a `rejected` bounty
@@ -385,9 +388,13 @@ the bounty row): outcome `poster` → B15 (`arbitrating` → `refunded`, `P-REFU
 returns the hold). Both: reason `arbitrated`, actor system, 409 from any other state. B14 needs `Compensation`: the
 three arbitrators (distinct, neither party) and the percentages in force at payout, which the caller read before its
 transaction; anything missing or wrong builds no posting and writes nothing (`compensatePosting`). The split is
-`ledger.CompensationShares` (conventions §3). Outcome `mediated` returns `ErrOutcomeNotBuilt` before any query until
-FR-AR-3. Tests: `TestFR_AR_1_*`, `TestFR_AR_2_*` and `TestFR_AR_5_*` in `cmd/api` (with the production wiring),
-`TestFR_AR_2_CloseArbitrationOutcomes`, `TestFR_AR_5_B14Postings`, `TestFR_AR_5_B14RefusesBadInput`.
+`ledger.CompensationShares` (conventions §3). Outcome `mediated` → B16 (`arbitrating` → `completed`, reason
+`mediated`, `P-MEDIATE` of the reward by `Mediation.Ratio` + `P-RELEASE` of the hold, `hold_state=released`; returns
+0); a ratio other than 70, 60 or 50, or none, builds nothing (`mediatePosting`); the split is
+`ledger.MediationShares`. An unknown outcome returns `ErrUnknownOutcome` before any query. Tests: `TestFR_AR_1_*`,
+`TestFR_AR_2_*`, `TestFR_AR_3_*` and `TestFR_AR_5_*` in `cmd/api` (with the production wiring),
+`TestFR_AR_2_CloseArbitrationOutcomes`, `TestFR_AR_5_B14Postings`, `TestFR_AR_5_B14RefusesBadInput`,
+`TestFR_AR_3_B16Postings`, `TestFR_AR_3_B16RefusesBadInput`.
 
 **Needed from other modules:**
 

@@ -52,23 +52,39 @@ func (s *Service) LoadCompensation(ctx context.Context) (CompensationConfig, err
 // compensation (A2 seats three; A8 replaces a recused one before anything else happens).
 var errNotThreeArbitrators = errors.New("arbitration: outcome taker needs exactly three active arbitrators")
 
+// caseClose is how a kind=bounty case closes.
+type caseClose struct {
+	Outcome  string             // OutcomeTaker | OutcomePoster | OutcomeMediated
+	ClosedBy string             // ClosedByVote | ClosedByDefault | ClosedByMediation
+	Pay      CompensationConfig // outcome taker: the percentages of P-COMPENSATE
+	Ratio    int16              // outcome mediated: the ratio of the accepted round (70, 60, 50); 0 otherwise
+}
+
 // closeBounty closes the kind=bounty case a (locked FOR UPDATE by the caller in tx, read with its members) from its
-// current state with outcome and closedBy, all in tx:
+// current state as c says, all in tx:
 //
 //  1. the case row: closed, outcome, closed_by, compensation, due_at cleared (state and version in WHERE);
 //  2. the bounty through Bounties.CloseArbitration: outcome poster → B15; outcome taker → B14, P-SETTLE + P-COMPENSATE
 //     of the whole hold, shared by the taker, the three active arbitrators (whether they voted or not, CI-019) and
-//     the platform with the percentages in pay; the compensation it reports is what the case row stores;
-//  3. arbitration.closed on bounty.events.
+//     the platform with the percentages in c.Pay; outcome mediated → B16, P-MEDIATE of the reward by c.Ratio and
+//     P-RELEASE of the hold; the compensation it reports is what the case row stores;
+//  3. arbitration.closed on bounty.events (ratio set only for outcome mediated).
 //
 // Lock order: the case row (held by the caller), then the bounty row, then the ledger accounts in ascending id order.
 // Any error leaves the caller's transaction to roll back; nothing is written halfway.
 func (s *Service) closeBounty(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitration, members []arbitrationdb.ArbitrationMember,
-	outcome, closedBy string, pay CompensationConfig, now time.Time) (arbitrationdb.Arbitration, error) {
+	c caseClose, now time.Time) (arbitrationdb.Arbitration, error) {
 	if a.Kind != KindBounty || a.BountyID == nil {
 		return arbitrationdb.Arbitration{}, fmt.Errorf("arbitration %s: closeBounty on kind %s", a.ID, a.Kind)
 	}
+	outcome, closedBy, pay := c.Outcome, c.ClosedBy, c.Pay
 	bc := BountyClose{Outcome: outcome}
+	var ratio *int16
+	if outcome == OutcomeMediated {
+		r := c.Ratio
+		ratio = &r
+		bc.Ratio = int64(c.Ratio)
+	}
 	var compensation int64
 	if outcome == OutcomeTaker {
 		if pay.err != nil {
@@ -113,7 +129,7 @@ func (s *Service) closeBounty(ctx context.Context, tx pgx.Tx, a arbitrationdb.Ar
 		Topic: outbox.TopicBounty, EventType: EventClosed, AggregateType: aggregateBounty, AggregateID: *a.BountyID,
 		PartitionKey: *a.BountyID,
 		Payload: closedPayload{
-			ArbitrationID: na.ID, BountyID: *na.BountyID, Outcome: outcome, Rounds: na.Round, Ratio: nil,
+			ArbitrationID: na.ID, BountyID: *na.BountyID, Outcome: outcome, Rounds: na.Round, Ratio: ratio,
 			ClosedBy: closedBy, Compensation: na.Compensation,
 		},
 	}); err != nil {

@@ -33,6 +33,25 @@ func ForBounty(ctx context.Context, tx pgx.Tx, bountyID string) (string, error) 
 	return id, nil
 }
 
+// MediatedRatios returns, for each id of bountyIDs whose arbitration closed by an accepted mediation (outcome mediated,
+// B16), the ratio of the accepted round (70, 60 or 50, % of the reward to the taker); other ids are absent. For the
+// reconciliation (cmd/worker/reconcile), which rebuilds P-MEDIATE from it. Read-only, on the caller's transaction tx
+// (AGENTS.md §8).
+func MediatedRatios(ctx context.Context, tx pgx.Tx, bountyIDs []string) (map[string]int64, error) {
+	out := map[string]int64{}
+	if len(bountyIDs) == 0 {
+		return out, nil
+	}
+	rows, err := arbitrationdb.New(tx).MediatedRatios(ctx, bountyIDs)
+	if err != nil {
+		return nil, fmt.Errorf("mediated ratios: %w", err)
+	}
+	for _, r := range rows {
+		out[r.BountyID] = int64(r.Ratio)
+	}
+	return out, nil
+}
+
 // BountyParties is what this module knows about the bounty of a kind=bounty arbitration.
 type BountyParties struct {
 	BountyID         string
@@ -57,15 +76,18 @@ type Bounties interface {
 	Parties(ctx context.Context, tx pgx.Tx, bountyID string) (BountyParties, error)
 	// CloseArbitration is the bounty side of a closed case (B14–B16): it locks the bounty row and applies the outcome
 	// with its bounty_events and outbox rows: OutcomePoster → B15 (P-REFUND + P-RELEASE), OutcomeTaker → B14 (P-SETTLE
-	// + P-COMPENSATE of the whole hold, shared as c says). It returns the compensation paid (the hold for outcome
-	// taker, else 0). From any state but arbitrating it answers 409 ILLEGAL_STATE_TRANSITION. Lock order: the caller
-	// holds the arbitration row first.
+	// + P-COMPENSATE of the whole hold, shared as c says), OutcomeMediated → B16 (P-MEDIATE by c.Ratio + P-RELEASE).
+	// It returns the compensation paid (the hold for outcome taker, else 0). From any state but arbitrating it answers
+	// 409 ILLEGAL_STATE_TRANSITION. Lock order: the caller holds the arbitration row first.
 	CloseArbitration(ctx context.Context, tx pgx.Tx, bountyID string, c BountyClose, now time.Time) (int64, error)
 }
 
 // BountyClose is a closed case as module bounty applies it.
 type BountyClose struct {
-	Outcome string // OutcomeTaker | OutcomePoster
+	Outcome string // OutcomeTaker | OutcomePoster | OutcomeMediated
+	// Outcome mediated only (P-MEDIATE, docs/conventions.md §3): the ratio of the accepted round, % of the reward to
+	// the taker (70, 60, 50).
+	Ratio int64
 	// Outcome taker only (P-COMPENSATE, docs/conventions.md §3): the three active arbitrators, who share the
 	// compensation whether they voted or not (A3d, CI-019), and the percentages in force at payout.
 	Arbitrators [3]string

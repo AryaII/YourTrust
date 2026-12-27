@@ -1213,6 +1213,50 @@ func (q *Queries) LockTakerTake(ctx context.Context, takerID string) error {
 	return err
 }
 
+const reconcileMediatedBounties = `-- name: ReconcileMediatedBounties :many
+SELECT b.id, b.poster_id::text AS poster_id, COALESCE(b.taker_id, '')::text AS taker_id, b.reward FROM bounties b
+WHERE ($1::bpchar[] IS NULL
+       OR b.poster_id = ANY($1::bpchar[]) OR b.taker_id = ANY($1::bpchar[]))
+  AND b.status = 'completed'
+  AND EXISTS (SELECT 1 FROM bounty_events e WHERE e.bounty_id = b.id AND e.to_status = 'completed' AND e.reason = 'mediated')
+ORDER BY b.id
+`
+
+type ReconcileMediatedBountiesRow struct {
+	ID       string
+	PosterID string
+	TakerID  string
+	Reward   int64
+}
+
+// Bounties of a user (poster or taker) completed by mediation (B16): P-MEDIATE paid the taker floor(reward × ratio /
+// 100) and returned the rest to the poster (conventions §3). The ratio is module arbitration's (arbitration_rounds);
+// the caller joins it (cmd/worker/reconcile).
+func (q *Queries) ReconcileMediatedBounties(ctx context.Context, userIds []string) ([]ReconcileMediatedBountiesRow, error) {
+	rows, err := q.db.Query(ctx, reconcileMediatedBounties, userIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReconcileMediatedBountiesRow
+	for rows.Next() {
+		var i ReconcileMediatedBountiesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PosterID,
+			&i.TakerID,
+			&i.Reward,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const reconcileUnjudgedBounties = `-- name: ReconcileUnjudgedBounties :many
 SELECT b.id, b.hold_state FROM bounties b
 WHERE ($1::bpchar[] IS NULL
@@ -1220,6 +1264,8 @@ WHERE ($1::bpchar[] IS NULL
   AND b.status = 'completed'
   AND (b.hold_state = 'consumed'
        OR EXISTS (SELECT 1 FROM bounty_events e WHERE e.bounty_id = b.id AND e.to_status = 'arbitrating'))
+  AND NOT EXISTS (SELECT 1 FROM bounty_events e
+                  WHERE e.bounty_id = b.id AND e.to_status = 'completed' AND e.reason = 'mediated')
 ORDER BY b.id
 `
 
@@ -1228,9 +1274,10 @@ type ReconcileUnjudgedBountiesRow struct {
 	HoldState string
 }
 
-// Completed bounties of a user (poster or taker) that went through arbitration (B14, B16): their money also moved by
-// P-COMPENSATE or P-MEDIATE (M7), which ReconcileUserSums does not model yet, so the reconciliation reports them
-// instead of guessing. B15 (refund + release) and live arbitrating bounties are modelled correctly already.
+// Completed bounties of a user (poster or taker) that went through arbitration and were not mediated (B14): their
+// money also moved by P-COMPENSATE, whose split is recorded only in the ledger (CI-A-024), so the reconciliation
+// reports them instead of guessing. B15 (refund + release), B16 (ReconcileMediatedBounties) and live arbitrating
+// bounties are modelled.
 func (q *Queries) ReconcileUnjudgedBounties(ctx context.Context, userIds []string) ([]ReconcileUnjudgedBountiesRow, error) {
 	rows, err := q.db.Query(ctx, reconcileUnjudgedBounties, userIds)
 	if err != nil {
@@ -1253,17 +1300,22 @@ func (q *Queries) ReconcileUnjudgedBounties(ctx context.Context, userIds []strin
 
 const reconcileUserSums = `-- name: ReconcileUserSums :many
 WITH b AS (
-  SELECT poster_id, taker_id, status, reward, fee, compensation_hold FROM bounties
+  SELECT poster_id, taker_id, status, fee, compensation_hold,
+         CASE WHEN status = 'completed' AND EXISTS (SELECT 1 FROM bounty_events e
+                WHERE e.bounty_id = bounties.id AND e.to_status = 'completed' AND e.reason = 'mediated')
+              THEN 0 ELSE reward END AS settled,
+         reward
+  FROM bounties
   WHERE $1::bpchar[] IS NULL
      OR poster_id = ANY($1::bpchar[]) OR taker_id = ANY($1::bpchar[])),
 roles AS (
   SELECT poster_id AS user_id, fee,
          CASE WHEN status NOT IN ('completed', 'refunded', 'cancelled') THEN reward + compensation_hold ELSE 0 END AS frozen,
-         CASE WHEN status = 'completed' THEN reward ELSE 0 END AS paid,
+         CASE WHEN status = 'completed' THEN settled ELSE 0 END AS paid,
          0::bigint AS earned
   FROM b
   UNION ALL
-  SELECT taker_id, 0, 0, 0, reward FROM b WHERE status = 'completed' AND taker_id IS NOT NULL)
+  SELECT taker_id, 0, 0, 0, settled FROM b WHERE status = 'completed' AND taker_id IS NOT NULL)
 SELECT user_id::text AS user_id, SUM(fee)::bigint AS fees, SUM(frozen)::bigint AS frozen,
        SUM(paid)::bigint AS rewards_paid, SUM(earned)::bigint AS rewards_earned
 FROM roles
@@ -1282,7 +1334,9 @@ type ReconcileUserSumsRow struct {
 
 // Per user, what the bounties say the ledger must hold (docs/state-machines.md §7, CI-A-008 (2)): as poster, Σ fee
 // (consumption), Σ reward + hold of bounties that have not ended (frozen), Σ reward of completed bounties (paid to
-// the taker); as taker, Σ reward of completed bounties (earned). user_ids NULL = every user.
+// the taker); as taker, Σ reward of completed bounties (earned). A bounty completed by mediation (B16) paid only part
+// of its reward to the taker: it counts 0 here and ReconcileMediatedBounties gives it to the caller, who adds the
+// taker's part from the case's ratio. user_ids NULL = every user.
 func (q *Queries) ReconcileUserSums(ctx context.Context, userIds []string) ([]ReconcileUserSumsRow, error) {
 	rows, err := q.db.Query(ctx, reconcileUserSums, userIds)
 	if err != nil {

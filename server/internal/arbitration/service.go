@@ -73,9 +73,10 @@ type Service struct {
 	Rand        func() float64 // the A2 draw; nil = math/rand/v2 (tests pass a fixed source)
 }
 
-// intParams reads an integer config_params value (params.Reader).
+// intParams reads config_params values (params.Reader): integers, and JSON for the mediation ratios.
 type intParams interface {
 	Int(ctx context.Context, key string) (int64, error)
+	JSON(ctx context.Context, key string, v any) error
 }
 
 func (s *Service) log() *slog.Logger {
@@ -221,8 +222,10 @@ type viewer struct {
 //     always sees their own statement; the other party's and, for arbitrators, both, only once the case has left
 //     accepted and awaiting_statements, so nobody writes their statement after reading the other side's;
 //   - allowed_actions: what would succeed if the reader called now (CI-A-012 (2)): vote for an active arbitrator who
-//     has not voted, while a kind=bounty case is deciding. Statement, mediation and recusal ship with FR-AR-4,
-//     FR-AR-3 and FR-AR-6; an action whose endpoint does not exist is not offered;
+//     has not voted, while a kind=bounty case is deciding; mediation_accept for a party that has not answered the
+//     current round of a mediating case, and mediation_reject as well while the round's deadline has not passed
+//     (Mediate). Statement and recusal ship with FR-AR-4 and FR-AR-6; an action whose endpoint does not exist is
+//     not offered;
 //   - dissent_decision: null; kind review is built with FR-RV-8.
 func (s *Service) view(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitration, members []arbitrationdb.ArbitrationMember, v viewer) (oapi.ArbitrationView, error) {
 	q := arbitrationdb.New(tx)
@@ -281,6 +284,9 @@ func (s *Service) view(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitrati
 		}
 		for _, r := range rounds {
 			out.Rounds = append(out.Rounds, roundView(r, v.role))
+			if a.Status == StatusMediating && r.N == a.Round {
+				out.AllowedActions = append(out.AllowedActions, mediationActions(r, v.role, s.now())...)
+			}
 		}
 		stmts, err := q.ListArbitrationStatements(ctx, a.ID)
 		if err != nil {
@@ -301,6 +307,28 @@ func (s *Service) view(ctx context.Context, tx pgx.Tx, a arbitrationdb.Arbitrati
 		}
 	}
 	return out, nil
+}
+
+// mediationActions is what a party may answer to the current round r of a mediating case at now (Mediate): accept
+// while it has not answered; reject as well while the deadline has not passed. Nothing for anyone else.
+func mediationActions(r arbitrationdb.ArbitrationRound, role oapi.ArbitrationViewMyRole, now time.Time) []oapi.ArbitrationViewAllowedActions {
+	var mine *string
+	switch role {
+	case oapi.ArbitrationViewMyRolePoster:
+		mine = r.PosterResp
+	case oapi.ArbitrationViewMyRoleTaker:
+		mine = r.TakerResp
+	default:
+		return nil
+	}
+	if mine != nil {
+		return nil
+	}
+	out := []oapi.ArbitrationViewAllowedActions{oapi.ArbitrationViewAllowedActionsMediationAccept}
+	if now.Before(r.Deadline) {
+		out = append(out, oapi.ArbitrationViewAllowedActionsMediationReject)
+	}
+	return out
 }
 
 // roundView is one mediation round as role sees it.

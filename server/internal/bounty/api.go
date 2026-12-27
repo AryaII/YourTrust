@@ -195,11 +195,12 @@ type UserSum struct {
 }
 
 // UserSums returns the UserSum of every user in userIDs that has a bounty (as poster or taker), and the ids of
-// completed bounties these sums cannot judge yet: they went through arbitration (B14, B16), so P-COMPENSATE or
-// P-MEDIATE (M7) moved part of their money. The split of P-COMPENSATE is recorded only in the ledger (CI-A-024) and
-// FR-AR-3 adds the P-MEDIATE amounts; until then such a
-// bounty also shows as per-user balance diffs. userIDs nil = every user. Read-only, on the caller's transaction (the same snapshot as the
-// ledger's reads; it never takes a second pool connection, AGENTS.md §8).
+// completed bounties these sums cannot judge yet: they went through arbitration and closed for the taker (B14), so
+// P-COMPENSATE moved part of their money, and its split is recorded only in the ledger (CI-A-024); such a bounty also
+// shows as per-user balance diffs. A bounty completed by mediation (B16) counts 0 in RewardsPaid and RewardsEarned:
+// MediatedBounties lists it for the caller, who adds the taker's part. userIDs nil = every user. Read-only, on the
+// caller's transaction (the same snapshot as the ledger's reads; it never takes a second pool connection, AGENTS.md
+// §8).
 func UserSums(ctx context.Context, tx pgx.Tx, userIDs []string) (sums map[string]UserSum, unjudged []string, err error) {
 	q := bountydb.New(tx)
 	rows, err := q.ReconcileUserSums(ctx, userIDs)
@@ -219,6 +220,27 @@ func UserSums(ctx context.Context, tx pgx.Tx, userIDs []string) (sums map[string
 		unjudged = append(unjudged, r.ID)
 	}
 	return sums, unjudged, nil
+}
+
+// MediatedBounty is a bounty completed by mediation (B16), as the reconciliation needs it: P-MEDIATE paid the taker
+// floor(Reward × ratio / 100) out of the poster's frozen reward, the ratio being module arbitration's.
+type MediatedBounty struct {
+	ID, PosterID, TakerID string
+	Reward                int64
+}
+
+// MediatedBounties returns the bounties completed by mediation (B16) of the users in userIDs (as poster or taker; nil
+// = every user), ascending id. Read-only, on the caller's transaction (AGENTS.md §8).
+func MediatedBounties(ctx context.Context, tx pgx.Tx, userIDs []string) ([]MediatedBounty, error) {
+	rows, err := bountydb.New(tx).ReconcileMediatedBounties(ctx, userIDs)
+	if err != nil {
+		return nil, fmt.Errorf("mediated bounties: %w", err)
+	}
+	out := make([]MediatedBounty, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, MediatedBounty{ID: r.ID, PosterID: r.PosterID, TakerID: r.TakerID, Reward: r.Reward})
+	}
+	return out, nil
 }
 
 // ArbitrationParties is what module arbitration needs to know about a bounty under arbitration: who is who and the
@@ -275,14 +297,15 @@ const (
 	ArbitrationOutcomeMediated = "mediated" // B16, FR-AR-3
 )
 
-// ErrOutcomeNotBuilt: CloseArbitration was asked for an outcome whose bounty transition is not built yet (mediated:
-// FR-AR-3), or for an unknown one. Nothing is written.
-var ErrOutcomeNotBuilt = errors.New("arbitration outcome not built yet")
+// ErrUnknownOutcome: CloseArbitration was asked for an outcome that is not one of kind bounty's (taker, poster,
+// mediated). Nothing is written.
+var ErrUnknownOutcome = errors.New("unknown arbitration outcome")
 
 // ArbitrationClose is the outcome of a closed kind=bounty case, as CloseArbitration applies it.
 type ArbitrationClose struct {
-	Outcome      string        // ArbitrationOutcomeTaker | ArbitrationOutcomePoster (| ArbitrationOutcomeMediated, FR-AR-3)
+	Outcome      string        // ArbitrationOutcomeTaker | ArbitrationOutcomePoster | ArbitrationOutcomeMediated
 	Compensation *Compensation // outcome taker only: who shares the hold and the percentages in force; nil otherwise
+	Mediation    *Mediation    // outcome mediated only: the ratio of the accepted round; nil otherwise
 }
 
 // CloseArbitration is the bounty side of a closed arbitration, on the caller's transaction tx (the one that closes the
@@ -294,13 +317,17 @@ type ArbitrationClose struct {
 //     hold (taker, the three arbitrators of c.Compensation, the platform; conventions §3), hold_state consumed; it
 //     returns the hold, the compensation paid (arbitrations.compensation). A missing or wrong c.Compensation is an
 //     error and nothing is written;
+//   - outcome mediated → B16: arbitrating → completed, P-MEDIATE of the reward by c.Mediation.Ratio (conventions §3:
+//     floor to the taker, the rest back to the poster) and P-RELEASE of the whole hold, hold_state released, reason
+//     mediated; it returns 0. A missing ratio or one that is not 70, 60 or 50 is an error and nothing is written;
 //
-// both with reason arbitrated, actor system, a bounty_events row and bounty.status_changed. From any other state →
-// 409 ILLEGAL_STATE_TRANSITION, nothing written. Outcome mediated answers ErrOutcomeNotBuilt until FR-AR-3. The
-// postings use the deterministic keys of docs/state-machines.md §0 rule 4, so a replay posts nothing twice. It takes
-// no second pool connection (AGENTS.md §8).
+// B14 and B15 with reason arbitrated; all with actor system, a bounty_events row and bounty.status_changed. From any
+// other state → 409 ILLEGAL_STATE_TRANSITION, nothing written; an unknown outcome → ErrUnknownOutcome. The postings use
+// the deterministic keys of docs/state-machines.md §0 rule 4, so a replay posts nothing twice. It takes no second pool
+// connection (AGENTS.md §8).
 func (a ArbitrationSide) CloseArbitration(ctx context.Context, tx pgx.Tx, bountyID string, c ArbitrationClose, now time.Time) (int64, error) {
 	var trig Trigger
+	var eff Effects
 	switch c.Outcome {
 	case ArbitrationOutcomePoster:
 		trig = TrigArbitratedPoster
@@ -309,16 +336,19 @@ func (a ArbitrationSide) CloseArbitration(ctx context.Context, tx pgx.Tx, bounty
 		if c.Compensation == nil {
 			return 0, fmt.Errorf("bounty %s: outcome taker without compensation input", bountyID)
 		}
+		eff.Compensation = c.Compensation
+	case ArbitrationOutcomeMediated:
+		trig = TrigMediated
+		if c.Mediation == nil || !ValidMediationRatio(c.Mediation.Ratio) {
+			return 0, fmt.Errorf("bounty %s: outcome mediated without a ratio of 70, 60 or 50", bountyID)
+		}
+		eff.Mediation = c.Mediation
 	default:
-		return 0, fmt.Errorf("bounty %s: outcome %q: %w", bountyID, c.Outcome, ErrOutcomeNotBuilt)
+		return 0, fmt.Errorf("bounty %s: outcome %q: %w", bountyID, c.Outcome, ErrUnknownOutcome)
 	}
 	b, err := lockForTransition(ctx, tx, bountyID)
 	if err != nil {
 		return 0, err
-	}
-	var eff Effects
-	if trig == TrigArbitratedTaker {
-		eff.Compensation = c.Compensation
 	}
 	nb, err := a.svc.ApplyWith(ctx, tx, b, trig, nil, now, eff)
 	if err != nil {

@@ -53,7 +53,17 @@ type Effects struct {
 	Timing       Timing
 	RejectReason string        // B11: validated by ParseReject
 	Compensation *Compensation // B14: who shares the hold and by which percentages (P-COMPENSATE)
+	Mediation    *Mediation    // B16: the ratio of the accepted mediation round (P-MEDIATE)
 }
+
+// Mediation is the input of P-MEDIATE (B16, outcome mediated; docs/conventions.md §3): the ratio of the round that
+// was accepted, % of the reward to the taker.
+type Mediation struct {
+	Ratio int64 // 70, 60 or 50 (arbitration_rounds.ratio)
+}
+
+// ValidMediationRatio: the ratios a mediation round can have (arbitration_rounds.ratio, ArbRound.ratio).
+func ValidMediationRatio(r int64) bool { return r == 70 || r == 60 || r == 50 }
 
 // Compensation is the input of P-COMPENSATE (B14, outcome taker; docs/conventions.md §3). The percentages are those in
 // force at payout, read from config_params before the transaction opens (AGENTS.md §8).

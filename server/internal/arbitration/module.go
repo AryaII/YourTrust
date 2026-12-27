@@ -73,6 +73,35 @@ func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.POST("/bounties/:bounty_id/arbitration", g.Active(), h.requestArbitration)
 	r.API.GET("/arbitrations/:arbitration_id", g.Required(), h.getArbitration)
 	r.API.POST("/arbitrations/:arbitration_id/vote", g.Active(), h.voteArbitration)
+	r.API.POST("/arbitrations/:arbitration_id/mediation", g.Active(), h.respondMediation)
+}
+
+// respondMediation: POST /arbitrations/{arbitration_id}/mediation (x-idempotent), A4–A6 by a party, 200
+// ArbitrationView. The mediation parameters (a new round, deciding) are read before the transaction opens (AGENTS.md
+// §8); a read error is carried, not answered, as only A5 and A6 need them.
+func (h *handlers) respondMediation(c *gin.Context) {
+	body, err := idempotency.ReadBody(c, maxBody)
+	if err != nil {
+		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON"}))
+		return
+	}
+	cfg, err := h.svc.LoadMediation(c.Request.Context())
+	if err != nil {
+		cfg = MediationConfigError(err)
+	}
+	p, _ := auth.FromContext(c.Request.Context())
+	id := c.Param("arbitration_id")
+	h.idem.Handle(c, p.UserID, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+		resp, err := ParseMediation(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		v, err := h.svc.Mediate(ctx, tx, p.UserID, id, resp, cfg, h.svc.now())
+		if err != nil {
+			return 0, nil, err
+		}
+		return http.StatusOK, v, nil
+	})
 }
 
 // voteArbitration: POST /arbitrations/{arbitration_id}/vote (x-idempotent), A7 by an arbitrator, 200 ArbitrationView.

@@ -275,6 +275,40 @@ func CompensatePosting(bountyID, posterID, takerID string, arbitrators [3]string
 	return bountyPosting(bountyID, "compensate", legs)
 }
 
+// MediationSplit is how P-MEDIATE divides the frozen reward of a mediated bounty (docs/conventions.md §3): Taker to
+// the taker, Poster back to the poster. Taker + Poster = the reward, exactly.
+type MediationSplit struct {
+	Taker, Poster int64
+}
+
+// ErrMediationInput: MediationShares was given a reward that is not positive or a ratio outside 0..100.
+var ErrMediationInput = errors.New("mediation: bad input")
+
+// MediationShares is the mediated split of conventions §3 for reward F and the ratio of the accepted round (70, 60
+// or 50, % to the taker): taker = floor(F × ratio / 100), poster = F − taker. Integer arithmetic only.
+// F=15, ratio 70 → 10 + 5; F=10001 is outside the reward range but still splits exactly.
+func MediationShares(reward, ratio int64) (MediationSplit, error) {
+	if reward <= 0 || ratio < 0 || ratio > 100 {
+		return MediationSplit{}, fmt.Errorf("%w: reward %d, ratio %d", ErrMediationInput, reward, ratio)
+	}
+	taker := reward * ratio / 100
+	return MediationSplit{Taker: taker, Poster: reward - taker}, nil
+}
+
+// MediatePosting is P-MEDIATE (B16, outcome mediated): poster.frozen → taker.available (Taker); poster.frozen →
+// poster.available (Poster). A leg of 0 points is left out. Key bounty:{id}:mediate. The hold is not part of it: B16
+// releases it with P-RELEASE.
+func MediatePosting(bountyID, posterID, takerID string, s MediationSplit) Posting {
+	var legs []Leg
+	if s.Taker > 0 {
+		legs = append(legs, Leg{From: UserFrozen(posterID), To: UserAvailable(takerID), Amount: s.Taker})
+	}
+	if s.Poster > 0 {
+		legs = append(legs, Leg{From: UserFrozen(posterID), To: UserAvailable(posterID), Amount: s.Poster})
+	}
+	return bountyPosting(bountyID, "mediate", legs)
+}
+
 func bountyPosting(bountyID, action string, legs []Leg) Posting {
 	return Posting{Key: BizBounty + ":" + bountyID + ":" + action, BizType: BizBounty, RefType: RefBounty, RefID: bountyID, Legs: legs}
 }

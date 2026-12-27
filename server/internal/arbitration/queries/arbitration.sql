@@ -70,6 +70,43 @@ UPDATE arbitration_members
 SET vote = @vote::text, reason = @reason::text, voted_at = @now::timestamptz, updated_at = @now::timestamptz
 WHERE id = @id AND status = 'active' AND vote IS NULL;
 
+-- name: MoveArbitration :one
+-- A transition that neither opens nor closes the case (A3 awaiting_statements → mediating round 1; A5 a new mediation
+-- round; A6 mediating → deciding): status, round and due_at as given. State and version in WHERE
+-- (docs/state-machines.md §0 rule 2).
+UPDATE arbitrations
+SET status = @to_status::text, round = @round::smallint, due_at = @due_at::timestamptz, version = version + 1,
+    updated_at = @now
+WHERE id = @id AND status = @from_status::text AND version = @version
+RETURNING *;
+
+-- name: InsertRound :one
+-- A3 (round 1) and A5 (rounds 2 and 3): the ratio proposed to the parties and their deadline.
+INSERT INTO arbitration_rounds (id, arbitration_id, n, ratio, deadline, created_at, updated_at)
+VALUES (@id, @arbitration_id, @n::smallint, @ratio::smallint, @deadline::timestamptz, @now, @now)
+RETURNING *;
+
+-- name: GetRound :one
+SELECT * FROM arbitration_rounds WHERE arbitration_id = @arbitration_id AND n = @n::smallint;
+
+-- name: RespondRound :one
+-- respondMediation: one answer per party and round, never edited; no row = that party has answered this round.
+UPDATE arbitration_rounds
+SET poster_resp = CASE WHEN @side::text = 'poster' THEN @response::text ELSE poster_resp END,
+    taker_resp  = CASE WHEN @side::text = 'taker'  THEN @response::text ELSE taker_resp END,
+    updated_at = @now
+WHERE id = @id
+  AND ((@side::text = 'poster' AND poster_resp IS NULL) OR (@side::text = 'taker' AND taker_resp IS NULL))
+RETURNING *;
+
+-- name: MediatedRatios :many
+-- The ratio of the accepted round of each closed, mediated kind=bounty case among bounty_ids (the reconciliation,
+-- B16).
+SELECT a.bounty_id::text AS bounty_id, r.ratio
+FROM arbitrations a JOIN arbitration_rounds r ON r.arbitration_id = a.id AND r.n = a.round
+WHERE a.bounty_id = ANY(@bounty_ids::bpchar[]) AND a.kind = 'bounty' AND a.status = 'closed' AND a.outcome = 'mediated'
+ORDER BY a.bounty_id;
+
 -- name: CloseArbitration :one
 -- A7 (closed_by vote) and, later, A3d and A4: the case closes with its outcome; due_at is cleared. compensation is
 -- what P-COMPENSATE paid (the hold for outcome taker, else 0; ck_arbitrations_comp keeps it within the hold). State

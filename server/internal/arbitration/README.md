@@ -9,8 +9,8 @@ Tables (owner A): `arbitrations`, `arbitration_members`, `arbitration_rounds`, `
 arbitration event table: B13 writes its `bounty_events` row, and every arbitration change goes to the outbox.
 
 Built so far: FR-AR-1, FR-AR-2 (A2 and A7; outcome `poster` → B15), FR-AR-5 (outcome `taker` → B14,
-`P-COMPENSATE`). Next: FR-AR-4 (statements and the 48 h scans), FR-AR-3 (mediation, `P-MEDIATE`), FR-AR-6 (recusal),
-FR-RV-8 (kind `review`).
+`P-COMPENSATE`), FR-AR-3 (mediation A4–A6, outcome `mediated` → B16, `P-MEDIATE`). Next: FR-AR-4 (statements and the
+48 h scans), FR-AR-6 (recusal), FR-RV-8 (kind `review`).
 
 ## Request arbitration, B13 + A1 (FR-AR-1, E6) — `POST /api/v1/bounties/{bounty_id}/arbitration`
 
@@ -49,8 +49,9 @@ Readers: the parties (kind `bounty`: poster → `my_role=poster`, taker → `tak
   other party's, and both for an arbitrator, only after the case has left `accepted` and `awaiting_statements`
   (CI-A-022 (4)).
 - `allowed_actions`: only what would succeed now (CI-A-012 (2)): `vote` for an active arbitrator who has not voted while
-  a kind=bounty case is `deciding`. Statement, mediation and recusal ship with FR-AR-4, FR-AR-3 and FR-AR-6 and are
-  never offered before their endpoint exists.
+  a kind=bounty case is `deciding`; `mediation_accept` for a party that has not answered the current round of a
+  `mediating` case, and `mediation_reject` too while the round's deadline has not passed. Statement and recusal ship
+  with FR-AR-4 and FR-AR-6 and are never offered before their endpoint exists.
 - `dissent_decision`: null until FR-RV-8.
 
 ## Draw the arbitrators, A2 (FR-AR-2) — worker job `arbitration-assign-scan`
@@ -118,6 +119,47 @@ Lock order: case row → bounty row → ledger accounts in ascending id order. A
 stored answer; B14 applied twice is 409 and the posting keys (`bounty:{id}:settle`, `bounty:{id}:compensate`) post
 once. The reconciliation still reports such a bounty as `bounty_unjudged`: the split is stored only in the ledger
 (CI-A-024).
+
+## Mediation, A4–A6 and B16 (FR-AR-3, E8) — `POST /api/v1/arbitrations/{arbitration_id}/mediation`
+
+`Gates.Active()`, then `platform/idempotency`. The mediation parameters are read **before** the transaction opens
+(`LoadMediation`: `arbitration.mediation_ratios` must be three of the contract's 70, 60, 50;
+`arbitration.mediation_round_hours` and `arbitration.deciding_hours` 1..8760); a read error is carried and fails only
+A5 and A6, never an acceptance, a replay or a refusal. `Service.Mediate` (`mediate.go`), in one transaction:
+
+1. lock the case row (404 for an unknown or malformed id);
+2. the caller is the poster or the taker of a kind=bounty case, else 403 `FORBIDDEN` (the arbitrators included; the
+   dissenter of a kind=review case gets 409: that kind never mediates);
+3. the case is `mediating` (else 409 `ILLEGAL_STATE_TRANSITION`); the caller has not answered the current round (one
+   answer per party and round, never edited: 409); a **rejection at or after the round's deadline is 409** and writes
+   nothing, because the silent party is deemed to have accepted (A4, E8) and a late rejection must not reopen what the
+   deadline settled; an acceptance then is taken, as it ends the case exactly as the scan would (CI-A-025 (2));
+4. the answer is stored in `arbitration_rounds` (`RespondRound`, `… IS NULL` in WHERE); then
+   - `accept` → **A4**: `closeBounty` with outcome `mediated`, `closed_by=mediation`, compensation 0, and the round's
+     ratio: module bounty's **B16** (`arbitrating` → `completed`, reason `mediated`) posts `P-MEDIATE` (taker
+     `floor(reward × ratio / 100)`, the rest back to the poster, `ledger.MediationShares`) and `P-RELEASE` of the whole
+     hold (`hold_state=released`); `arbitration.closed` with `ratio` and `rounds`;
+   - `reject` with the other party's `reject` already stored → **A5** (round < 3): round n+1 with the next ratio and a
+     deadline of `mediation_round_hours`, the case's `due_at` follows it; **A6** (round 3): `deciding`, `due_at` = now
+     + `deciding_hours`; both write `arbitration.status_changed` (`MoveArbitration`, state and version in WHERE);
+   - `reject` while the other party has not answered: nothing else; the deadline decides (FR-AR-4's scan, E8).
+
+Lock order: case row → bounty row → ledger accounts. Keys `bounty:{id}:mediate`, `bounty:{id}:hold_release` post
+once. The reconciliation models B16 (`cmd/worker/reconcile`): `bounty.UserSums` counts a mediated bounty's reward as 0,
+`bounty.MediatedBounties` lists it and `arbitration.MediatedRatios` (this package's `api.go`, read-only, on the
+caller's transaction) gives the accepted round's ratio, so the taker's part is added out of the poster and into the
+taker; a mediated bounty without a mediated case is reported `bounty_unjudged`.
+
+Tests (`cmd/api/fr_ar_3_integration_test.go`; cases reach `mediating` through a fixture until FR-AR-4's statements):
+`TestFR_AR_3_AcceptRound1_Integration` (100 → 70 / 30 + hold 20; events; reconciliation clean),
+`TestFR_AR_3_RejectThenAccept_Integration` (15 at 70 % → 10 / 5), `TestFR_AR_3_RoundsThenDeciding_Integration` (A5 at
+60 % and 50 %, A6, no point moves, then `vote` is offered), `TestFR_AR_3_AcceptRound3_Integration` (15 at 50 % → 7 / 8),
+`TestFR_AR_3_WhoMayRespond_Integration` (403, 404, 401, 400, 409 not mediating, 409 second answer, replay),
+`TestFR_AR_3_E8_DeadlinePassed_Integration`, `TestFR_AR_3_ConcurrentAnswers_Integration` (12 acceptances on a
+2-connection pool: one 200, eleven 409, one `P-MEDIATE`), `TestFR_AR_3_ReconcileMediated_Integration` (a ratio changed
+by hand shows exactly the 10-point gap on both sides). Unit: `mediate_test.go` (`LoadMediation` bounds,
+`ParseMediation`, `allowed_actions`), `bounty` `TestFR_AR_3_B16*`, `ledger` `TestFR_AR_3_*` (property test over
+200 000 rewards and ratios: taker part + poster part = the frozen reward exactly).
 
 Tests (`cmd/api/fr_ar_5_integration_test.go`): `TestFR_AR_5_E9_VoteTakerWins_Integration` (200 → 20 + 3×6 + 2, the
 poster-voting arbitrator paid too), `TestFR_AR_5_E9_SmallestReward_Integration` (10 → 1 + 0 + 1, two legs),
