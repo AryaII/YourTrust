@@ -629,7 +629,7 @@ func (q *Queries) LockAssignable(ctx context.Context, id string) ([]Arbitration,
 }
 
 const lockDue = `-- name: LockDue :many
-SELECT id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, ruling, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at FROM arbitrations
+SELECT id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at, compensation_taker FROM arbitrations
 WHERE id = $1 AND status IN ('awaiting_statements', 'mediating', 'deciding') AND due_at <= $2::timestamptz
 FOR UPDATE SKIP LOCKED
 `
@@ -662,7 +662,6 @@ func (q *Queries) LockDue(ctx context.Context, arg LockDueParams) ([]Arbitration
 			&i.Round,
 			&i.Outcome,
 			&i.ClosedBy,
-			&i.Ruling,
 			&i.CompensationHold,
 			&i.Compensation,
 			&i.ApplicantDefaulted,
@@ -671,6 +670,7 @@ func (q *Queries) LockDue(ctx context.Context, arg LockDueParams) ([]Arbitration
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CompensationTaker,
 		); err != nil {
 			return nil, err
 		}
@@ -738,7 +738,7 @@ UPDATE arbitrations
 SET status = $1::text, round = $2::smallint, due_at = $3::timestamptz, version = version + 1,
     updated_at = $4
 WHERE id = $5 AND status = $6::text AND version = $7
-RETURNING id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, ruling, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at
+RETURNING id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at, compensation_taker
 `
 
 type MoveArbitrationParams struct {
@@ -776,7 +776,6 @@ func (q *Queries) MoveArbitration(ctx context.Context, arg MoveArbitrationParams
 		&i.Round,
 		&i.Outcome,
 		&i.ClosedBy,
-		&i.Ruling,
 		&i.CompensationHold,
 		&i.Compensation,
 		&i.ApplicantDefaulted,
@@ -785,6 +784,7 @@ func (q *Queries) MoveArbitration(ctx context.Context, arg MoveArbitrationParams
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CompensationTaker,
 	)
 	return i, err
 }
