@@ -75,6 +75,7 @@ export default function App({ deps }: { deps: PanelDeps }) {
   const [judge, setJudge] = useState<JudgeState>({ kind: 'idle' });
   /** Bumped by every lookup and every judge request: an answer for an older one is dropped. */
   const judgeSeq = useRef(0);
+  const judgeStarting = useRef(false);
   const [login, setLogin] = useState<{ open: boolean; prompted: boolean }>({ open: false, prompted: false });
   const [anonShort, setAnonShort] = useState('');
   const [unskipError, setUnskipError] = useState<UiError | null>(null);
@@ -205,8 +206,11 @@ export default function App({ deps }: { deps: PanelDeps }) {
   // E11: once the current site is on the skip list, its result leaves the screen and nothing more is offered for it
   // (review 7a).
   useEffect(() => {
-    if (phase.kind === 'done' && isSkipped(phase.host, privacy.skip_domains))
+    if (phase.kind === 'done' && isSkipped(phase.host, privacy.skip_domains)) {
+      judgeSeq.current += 1; // an AI answer still on its way belongs to the result that left (review 6)
+      setJudge({ kind: 'idle' });
       setPhase({ kind: 'skipped', host: phase.host });
+    }
   }, [phase, privacy.skip_domains]);
 
   useEffect(() => {
@@ -257,15 +261,23 @@ export default function App({ deps }: { deps: PanelDeps }) {
    * new lookup started or another user signed in meanwhile (the hint would point at another list or another person).
    */
   async function askJudge(shown: LookupCandidate[]) {
-    if (phase.kind !== 'done' || judge.kind === 'pending') return;
-    await session.init();
-    const user = session.getState();
-    if (user.status !== 'user') {
-      prompt('other'); // login_prompted has no judge trigger (CI-C-014)
-      return;
+    // `judge` is this render's value: until `pending` is drawn, the ref stops a second click (review 5).
+    if (phase.kind !== 'done' || judge.kind === 'pending' || judgeStarting.current) return;
+    judgeStarting.current = true;
+    let user;
+    let seq;
+    try {
+      await session.init();
+      user = session.getState();
+      if (user.status !== 'user') {
+        prompt('other'); // login_prompted has no judge trigger (CI-C-014)
+        return;
+      }
+      seq = ++judgeSeq.current;
+      setJudge({ kind: 'pending' });
+    } finally {
+      judgeStarting.current = false;
     }
-    const seq = ++judgeSeq.current;
-    setJudge({ kind: 'pending' });
     const body = judgeRequest(shown, { title: phase.title, snippet: phase.snippet });
     const out = await runJudge(api, body);
     if (seq !== judgeSeq.current) return; // a new lookup has already reset the box

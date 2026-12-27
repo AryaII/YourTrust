@@ -37,6 +37,7 @@ const UNKNOWN = '结果未知，请再次提交确认（同一操作只会生效
 
 type Sent = { ok: true } | { ok: false; form?: string; field?: string } | null;
 type Key = ReturnType<typeof useIntentKey>;
+type Sender = ReturnType<typeof useSend>;
 type Call = (key: string) => Promise<{ data?: unknown; error?: unknown; response: Response }>;
 
 /**
@@ -217,16 +218,17 @@ function Statements({ v }: { v: ArbitrationView }) {
 const RESPONSE = { accept: '已接受', reject: '已拒绝' } as const;
 
 /** 调解 (FR-AR-3, E8): the current round's ratio, both answers, and 接受 / 拒绝 when the server allows them. */
-function Mediation({ v, id }: { v: ArbitrationView; id: string }) {
+function Mediation({ v, id, sender }: { v: ArbitrationView; id: string; sender: Sender }) {
   const key = useIntentKey();
-  const { send, busy } = useSend(id);
+  const { send, busy } = sender;
   const [err, setErr] = useState<string | null>(null);
   const r = currentRound(v);
   if (v.kind !== 'bounty' || v.status !== 'mediating' || !r) return null;
   const respond = async (response: 'accept' | 'reject') => {
     setErr(null);
     const body = { response };
-    const out = await send(key, body, (k) =>
+    // The intent is the answer to this round: a later round with the same answer gets a new key (review 1).
+    const out = await send(key, { round: r.n, response }, (k) =>
       api.POST('/api/v1/arbitrations/{arbitration_id}/mediation', {
         params: { path: { arbitration_id: id }, header: { 'Idempotency-Key': k } },
         body,
@@ -316,9 +318,9 @@ function Members({ v }: { v: ArbitrationView }) {
 }
 
 /** 裁决 (FR-AR-2, A7): two choices by kind and the signed reason. */
-function VoteForm({ v, id }: { v: ArbitrationView; id: string }) {
+function VoteForm({ v, id, sender }: { v: ArbitrationView; id: string; sender: Sender }) {
   const key = useIntentKey();
-  const { send, busy } = useSend(id);
+  const { send, busy } = sender;
   const [vote, setVote] = useState<ArbVote | null>(null);
   const [voteErr, setVoteErr] = useState<string | null>(null);
   return (
@@ -384,6 +386,11 @@ function VoteForm({ v, id }: { v: ArbitrationView; id: string }) {
  */
 export default function ArbitrationPage() {
   const { arbitrationId = '' } = useParams();
+  // The router keeps the page mounted when only the id changes: a new case gets fresh keys, forms and notes.
+  return <ArbitrationCase key={arbitrationId} arbitrationId={arbitrationId} />;
+}
+
+function ArbitrationCase({ arbitrationId }: { arbitrationId: string }) {
   const q = useQuery({
     queryKey: arbitrationKey(arbitrationId),
     queryFn: () =>
@@ -395,7 +402,9 @@ export default function ArbitrationPage() {
   });
   const statementKey = useIntentKey();
   const recuseKey = useIntentKey();
-  const { send, busy } = useSend(arbitrationId);
+  // One sender for every action of the case: one request at a time (review 4).
+  const sender = useSend(arbitrationId);
+  const { send, busy } = sender;
   const [recused, setRecused] = useState<string | null>(null);
   const owner = useSession().user?.id ?? null;
   const v = q.data;
@@ -505,8 +514,8 @@ export default function ArbitrationPage() {
           />
         </Box>
       )}
-      <Mediation v={v} id={arbitrationId} />
-      {can('vote') && <VoteForm v={v} id={arbitrationId} />}
+      <Mediation v={v} id={arbitrationId} sender={sender} />
+      {can('vote') && <VoteForm v={v} id={arbitrationId} sender={sender} />}
       <Members v={v} />
       {can('recuse') && (
         <Box title="申请回避" testId="arb-recuse">

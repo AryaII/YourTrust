@@ -92,6 +92,19 @@ describe('FR-PL-6', () => {
     expect(events(t.calls, 'ai_judge_requested')[0]!.props).toEqual({ candidate_count: 3, result: 'ok' });
   });
 
+  it('a fast double click before the button is disabled sends one request (one AI call)', async () => {
+    const t = panel(candidates(3), () =>
+      json(200, { result: 'ok', verdict: 'unsure', same_claim_id: null, reason: null }),
+    );
+    const btn = await screen.findByRole('button', { name: ASK });
+    await waitFor(() => expect(screen.getByText(/^小明$/)).toBeInTheDocument());
+    fireEvent.click(btn);
+    fireEvent.click(btn);
+    expect(await within(box()).findByText('AI 无法确定，请自己判断')).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(judges(t.calls)).toHaveLength(1);
+  });
+
   it('fewer than 3 candidates: all are sent and no 「只看前 3 条」 note', async () => {
     const cs = candidates(2);
     const t = panel(cs, () =>

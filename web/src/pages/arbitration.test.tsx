@@ -1,6 +1,10 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { focusManager } from '@tanstack/react-query';
+import { MemoryRouter, useNavigate } from 'react-router-dom';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppRoutes, Providers } from '../App';
 import { session } from '../api/client';
+import { routerFuture } from '../routes';
 import { REFRESH_TOKEN_KEY, SESSION_USER_KEY } from '../auth/session';
 import { ARB_ID, MEMBERS, arbitration, member } from '../test/arbitrations';
 import { BOUNTY_ID, bounty, bountyDetail } from '../test/bounties';
@@ -52,6 +56,12 @@ async function page() {
 
 function type(label: string, text: string) {
   fireEvent.change(screen.getByRole('textbox', { name: label }), { target: { value: text } });
+}
+
+/** The browser's Back button inside the test router. */
+function Back() {
+  const navigate = useNavigate();
+  return <button type="button" data-testid="back" hidden onClick={() => navigate(-1)} />;
 }
 
 function deferred() {
@@ -284,6 +294,61 @@ describe('FR-AR-3 mediation (调解)', () => {
     expect(m.to('POST', `/api/v1/arbitrations/${ARB_ID}/mediation`)[0]!.body).toEqual({ response: 'reject' });
   });
 
+  it('a 5xx in round 2 keeps the key for round 2 only: the same answer in round 3 gets a new key', async () => {
+    const round3 = arbitration({
+      status: 'mediating',
+      round: 3,
+      rounds: [
+        { n: 3, ratio: 50, my_response: null, other_response: null, deadline: '2026-12-29T02:00:00Z' },
+      ],
+      allowed_actions: ['mediation_accept', 'mediation_reject'],
+    });
+    const m = signedIn([mediating(), () => json(200, round3)], {
+      [MEDIATION]: [() => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用'), () => json(200, round3)],
+    });
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['Date'] });
+    try {
+      await page();
+      fireEvent.click(screen.getByRole('button', { name: /拒绝，继续仲裁/ }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('结果未知');
+      // The other side rejected too: the case is read again (stale after 30 s, on focus) and shows round 3.
+      vi.setSystemTime(Date.now() + 60_000);
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      expect(await screen.findByText('第 3 / 3 次调解方案（系统提议）')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /拒绝，继续仲裁/ }));
+      await waitFor(() => expect(m.to('POST', `/api/v1/arbitrations/${ARB_ID}/mediation`)).toHaveLength(2));
+      const [a, b] = m.to('POST', `/api/v1/arbitrations/${ARB_ID}/mediation`);
+      expect(b!.body).toEqual({ response: 'reject' });
+      expect(b!.headers.get('Idempotency-Key')).not.toBe(a!.headers.get('Idempotency-Key'));
+    } finally {
+      focusManager.setFocused(undefined);
+      vi.useRealTimers();
+    }
+  });
+
+  it('E8 nobody answered within 48 h: closed as accepted at the current round', async () => {
+    signedIn(
+      view({
+        status: 'closed',
+        due_at: null,
+        round: 1,
+        rounds: [
+          { n: 1, ratio: 70, my_response: null, other_response: null, deadline: '2026-12-25T02:00:00Z' },
+        ],
+        outcome: 'mediated',
+        closed_by: 'mediation',
+      }),
+    );
+    await page();
+    expect(screen.getByTestId('arb-result')).toHaveTextContent(
+      '按第 1 次调解方案结案：接单人分得赏金的 70%，发起人取回 30%。双方信誉不受影响，不收补偿，冻结的补偿金解冻。',
+    );
+    expect(screen.queryByTestId('arb-mediation')).toBeNull();
+  });
+
   it('without the actions in allowed_actions there is no button', async () => {
     signedIn(mediating({ allowed_actions: [] }));
     await page();
@@ -381,7 +446,69 @@ describe('FR-AR-2 the arbitrators (仲裁组)', () => {
   });
 });
 
+describe('FR-AR-5 compensation (补偿)', () => {
+  it('E9 the arbitrators decide for the taker: the compensation is paid from the hold frozen at publish', async () => {
+    signedIn(
+      view({
+        status: 'closed',
+        due_at: null,
+        my_role: 'poster',
+        outcome: 'taker',
+        closed_by: 'vote',
+        compensation_hold: 40,
+        compensation: 40,
+      }),
+    );
+    await page();
+    expect(screen.getByTestId('arb-meta')).toHaveTextContent('补偿金 40 积分（发布悬赏时已冻结）');
+    expect(screen.getByTestId('arb-result')).toHaveTextContent(
+      '仲裁组裁决支持接单人。赏金结算给接单人。从冻结的订单费 20% 中支付补偿 40 积分（接单人、3 位仲裁员和平台按比例分得）。',
+    );
+  });
+
+  it('E9 the poster wins: no compensation, the hold is released', async () => {
+    signedIn(view({ status: 'closed', due_at: null, outcome: 'poster', closed_by: 'vote', compensation: 0 }));
+    await page();
+    const result = screen.getByTestId('arb-result');
+    expect(result).toHaveTextContent('仲裁组裁决支持发起人。赏金退还发起人，冻结的补偿金解冻，不收补偿。');
+    expect(result).not.toHaveTextContent('支付补偿');
+  });
+});
+
 describe('FR-AR-6 recusal (回避)', () => {
+  it('moving to another case starts fresh: a recusal note does not carry over', async () => {
+    const OTHER_ID = '01HZ8K3M5Q7R9T1V3X5Z7B9A02';
+    signedIn(view({ status: 'deciding', my_role: 'arbitrator', allowed_actions: ['recuse'] }), {
+      [RECUSE]: () => json(200, { ok: true }),
+      [`GET /api/v1/arbitrations/${OTHER_ID}`]: () =>
+        json(
+          200,
+          arbitration({ id: OTHER_ID, status: 'deciding', my_role: 'arbitrator', allowed_actions: ['vote'] }),
+        ),
+    });
+    // History: case B, then case A; Back returns to B with the page still mounted.
+    render(
+      <Providers>
+        <MemoryRouter
+          initialEntries={[`/arbitrations/${OTHER_ID}`, `/arbitrations/${ARB_ID}`]}
+          initialIndex={1}
+          future={routerFuture}
+        >
+          <AppRoutes />
+          <Back />
+        </MemoryRouter>
+      </Providers>,
+    );
+    await screen.findByTestId('arb-meta');
+    type('回避原因', '我和接单人是同事');
+    fireEvent.click(within(screen.getByTestId('arb-recuse')).getByRole('button', { name: '申请回避' }));
+    fireEvent.click(await screen.findByRole('button', { name: /确\s?认/ }));
+    expect(await screen.findByTestId('arb-recused')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('back'));
+    expect(await screen.findByTestId('arb-vote')).toBeInTheDocument();
+    expect(screen.queryByTestId('arb-recused')).toBeNull();
+  });
+
   it('E10 asks to confirm, sends the reason, then says the case is closed to them', async () => {
     const m = signedIn(
       view({ status: 'deciding', my_role: 'arbitrator', allowed_actions: ['vote', 'recuse'] }),
