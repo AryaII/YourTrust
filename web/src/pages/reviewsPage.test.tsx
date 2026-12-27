@@ -616,17 +616,66 @@ describe('FR-RV-8 the lone reviewer of a 2:1 panel requests a dissent arbitratio
     expect(keys[2]).not.toBe(keys[1]);
   });
 
-  it('a second confirm while the request is in flight sends nothing', async () => {
+  it('two confirms in the same tick (before busy is drawn) send one request', async () => {
     const d = deferred();
     const m = signedIn(open([dissent()]), { [REQUEST]: () => d.promise });
     renderApp('/reviews?tab=closed');
-    await press();
-    await waitFor(() => expect(m.to('POST', REQUEST_PATH)).toHaveLength(1));
-    fireEvent.click(screen.getByRole('button', { name: /申请异议仲裁/ }));
-    const ok = screen.queryByRole('button', { name: '确定申请' });
-    if (ok) fireEvent.click(ok);
+    const row = await screen.findByTestId('review-closed');
+    fireEvent.click(within(row).getByRole('button', { name: '申请异议仲裁' }));
+    const ok = await screen.findByRole('button', { name: '确定申请' });
+    act(() => {
+      ok.click();
+      ok.click();
+    });
+    await act(() => new Promise((r) => setTimeout(r, 50)));
     expect(m.to('POST', REQUEST_PATH)).toHaveLength(1);
     await act(async () => d.resolve(E63()));
+  });
+
+  it('a network error keeps the key: pressing again resends the same key', async () => {
+    let n = 0;
+    const m = signedIn(open([dissent()]), {
+      [REQUEST]: () => (n++ === 0 ? Promise.reject(new TypeError('Failed to fetch')) : json(201, reviewCase)),
+      ...caseHandlers,
+    });
+    renderApp('/reviews?tab=closed');
+    await press();
+    expect(await screen.findByTestId('dissent-error')).toHaveTextContent(DISSENT_UNKNOWN);
+    await press();
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/arbitrations/${ARB_ID}`));
+    const keys = m.to('POST', REQUEST_PATH).map((c) => c.headers.get('Idempotency-Key'));
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it('REQUEST_IN_PROGRESS keeps the key: pressing again resends the same key', async () => {
+    const m = signedIn(open([dissent()]), {
+      [REQUEST]: [
+        () => apiError(409, 'REQUEST_IN_PROGRESS', '请求正在处理，请稍候'),
+        () => json(201, reviewCase),
+      ],
+      ...caseHandlers,
+    });
+    renderApp('/reviews?tab=closed');
+    await press();
+    expect(await screen.findByTestId('dissent-error')).toHaveTextContent(DISSENT_UNKNOWN);
+    await press();
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/arbitrations/${ARB_ID}`));
+    const keys = m.to('POST', REQUEST_PATH).map((c) => c.headers.get('Idempotency-Key'));
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it('a success that arrives after the reader went to another page does not pull them to the case', async () => {
+    const d = deferred();
+    const m = signedIn(open([dissent()]), { [REQUEST]: () => d.promise, ...caseHandlers });
+    renderApp('/reviews?tab=closed');
+    await press();
+    await waitFor(() => expect(m.to('POST', REQUEST_PATH)).toHaveLength(1));
+    fireEvent.click(screen.getByText('待评审'));
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/reviews$/));
+    await act(async () => d.resolve(json(201, reviewCase)));
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(screen.getByTestId('location')).toHaveTextContent(/^\/reviews$/);
   });
 
   it('an answer that arrives after an account switch in another tab is dropped', async () => {

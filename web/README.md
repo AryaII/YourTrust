@@ -367,7 +367,9 @@ decision, the claim's state now and a link to its 评审记录). Code: `pages/Re
   the button; the key is kept only after a 5xx, a network error or `REQUEST_IN_PROGRESS`
   (「结果未知，请再按一次确认（同一个申请只会受理一次）」). A row with `arbitration_id` links 「查看异议仲裁」 instead. An answer
   after a sign-out or an account switch is dropped. The claim page has the same box above 评审记录 when its
-  `allowed_actions` has `request_review_arbitration` (no deadline there: `ClaimDetail` has no `dissent_until`).
+  `allowed_actions` has `request_review_arbitration` (no deadline there: `ClaimDetail` has no `dissent_until`; and
+  no case link: after `ARBITRATION_ALREADY_REQUESTED` the claim page shows only the server's message, CI-C-015). A
+  201 opens the case only if the reader is still on the page where they pressed.
 - Tests: `src/pages/reviewsPage.test.tsx`, `src/pages/claimReviews.test.tsx` (`FR-RV-8`); screenshot cases
   `web-reviews`, `web-reviews-filled`, `web-reviews-closed`, `web-reviews-dissent`, `web-reviews-empty`,
   `web-claim-dissent`.

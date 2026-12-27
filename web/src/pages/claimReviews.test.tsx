@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { components } from '../api/schema';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
@@ -224,17 +224,38 @@ describe('FR-RV-8 the claim page offers 申请异议仲裁 when allowed_actions 
     expect(calls[0]!.headers.get('Idempotency-Key')).toMatch(/^[0-9a-f-]{36}$/);
   });
 
-  it('no button without request_review_arbitration, and none for a guest', async () => {
+  it('no button without request_review_arbitration', async () => {
     const m = signedIn(() => json(200, detail({ allowed_actions: ['vote', 'comment'] })));
     renderApp(PATH);
     await loaded(m);
     expect(screen.queryByTestId('dissent-request')).toBeNull();
-    cleanup();
-    localStorage.clear();
-    const g = mockFetch(claimPage(() => json(200, { items: [ROUND_2] })));
+  });
+
+  it('a guest gets no button, even from an answer that lists the action', async () => {
+    const g = mockFetch(
+      claimPage(() => json(200, { items: [ROUND_2] }), { [DETAIL]: () => json(200, DISSENTER) }),
+    );
     renderApp(PATH);
     await loaded(g);
     expect(screen.queryByTestId('dissent-request')).toBeNull();
+  });
+
+  it('a 5xx keeps the key: pressing again resends the same key and opens the case', async () => {
+    const m = signedIn(() => json(200, DISSENTER), {
+      [`POST ${REQUEST_PATH}`]: [
+        () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂不可用'),
+        () => json(201, reviewCase),
+      ],
+      [`GET /api/v1/arbitrations/${ARB_ID}`]: () => json(200, reviewCase),
+    });
+    renderApp(PATH);
+    await press();
+    expect(await screen.findByTestId('dissent-error')).toHaveTextContent('结果未知');
+    await press();
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/arbitrations/${ARB_ID}`));
+    const keys = m.to('POST', REQUEST_PATH).map((c) => c.headers.get('Idempotency-Key'));
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
   });
 
   it('E63: the claim is read again, the button goes away and the server message stays', async () => {

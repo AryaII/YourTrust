@@ -1,7 +1,7 @@
 import { Alert, Button, Popconfirm, Space, Typography } from 'antd';
 import { useQueryClient } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { api, session } from '../../api/client';
 import { errorText, networkError, toUiError } from '../../api/errors';
 import { useSession } from '../../auth/useSession';
@@ -13,7 +13,7 @@ import { formatTime } from '../../lib/time';
 export const DISSENT_UNKNOWN = '结果未知，请再按一次确认（同一个申请只会受理一次）';
 
 export const DISSENT_CONFIRM =
-  '申请后由 3 名仲裁员（不含本评审团和说法作者）裁决，裁决前说法的观察期暂停。你要在 48 小时内提交陈述，否则视为驳回。每个评审团只能申请一次，不涉及积分。确定申请？';
+  '申请后由 3 名仲裁员（不含本评审团和说法作者）裁决，裁决前说法的观察期暂停。你要在 48 小时内提交陈述，否则视为驳回。无论结果如何，说法都重新观察 48 小时。每个评审团只能申请一次，不涉及积分。确定申请？';
 
 /**
  * 申请异议仲裁 (FR-RV-8, E63): the button of the lone reviewer of a 2:1 panel (supported vs refuted, either
@@ -22,7 +22,10 @@ export const DISSENT_CONFIRM =
  *
  * - One request at a time; the `Idempotency-Key` is kept only when no definitive answer came (5xx, network error,
  *   `REQUEST_IN_PROGRESS`), so pressing again cannot open a second case (docs/conventions.md §6).
- * - 201: the page goes to the new case (`/arbitrations/:id`), where the applicant writes the statement.
+ * - 201: the page goes to the new case (`/arbitrations/:id`), where the applicant writes the statement, unless
+ *   the reader has left the page meanwhile (then only the list and the claim are read again).
+ * - The claim page has no case id (`ClaimDetail`), so after `ARBITRATION_ALREADY_REQUESTED` there it shows only the
+ *   server's message; the review page's row links the case (CI-C-015).
  * - 4xx (E63 `DISSENT_WINDOW_CLOSED`, `ARBITRATION_ALREADY_REQUESTED`, `FORBIDDEN`, ...): the server's message,
  *   and the review list and the claim are read again, so the button goes away (or the case link appears); the
  *   message stays after the button has gone (`offered` false), so the parent keeps this component mounted.
@@ -45,6 +48,15 @@ export function DissentRequest({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ owner: string | null; text: string } | null>(null);
   const owner = useSession().user?.id ?? null;
+  // The current location, read when an answer arrives; null once this box is gone.
+  const location = useLocation();
+  const here = useRef<string | null>(location.key);
+  useEffect(() => {
+    here.current = location.key;
+    return () => {
+      here.current = null;
+    };
+  }, [location.key]);
 
   const reread = () => {
     void qc.invalidateQueries({ queryKey: assignedKey });
@@ -55,6 +67,7 @@ export function DissentRequest({
     if (inFlight.current) return;
     const by = session.getState().user?.id ?? null;
     const same = () => (session.getState().user?.id ?? null) === by;
+    const from = here.current;
     inFlight.current = true;
     setBusy(true);
     setError(null);
@@ -69,7 +82,8 @@ export function DissentRequest({
       if (r.data !== undefined) {
         keys.done();
         reread();
-        navigate(`/arbitrations/${r.data.id}`);
+        // Only from the page the reader pressed on (review 1): a reader who went elsewhere stays there.
+        if (here.current === from) navigate(`/arbitrations/${r.data.id}`);
         return;
       }
       const e = toUiError(r.error, r.response);
@@ -113,7 +127,7 @@ export function DissentRequest({
           </Popconfirm>
         </>
       )}
-      {shown && <Alert type="error" showIcon role="alert" message={shown.text} data-testid="dissent-error" />}
+      {shown && <Alert type="error" showIcon message={shown.text} data-testid="dissent-error" />}
     </Space>
   );
 }
