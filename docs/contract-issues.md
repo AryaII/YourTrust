@@ -1046,4 +1046,12 @@ To add an entry, put it **directly above your own marker line** (`<!-- new entri
 **负责人决定（中文）。** 日期：2026-12-26。同意：按网址查询时不显示状态筛选，原型已改（`Home.dc.html` v1.8）。
 **Owner decision (English).** 2026-12-26. Agreed: no state filter on a lookup by web address; prototype changed (`Home.dc.html`, v1.8).
 
+### CI-C-014 | open | agent a4 (FR-PL-6, E15; the side panel's judge button, CI-D-011) | `events/schemas/telemetry.v1.json` (`login_prompted.trigger`, `lookup_bind_confirmed.via`); `api/openapi.yaml` (`BindSourceRequest.via`); `docs/prototype/Main.dc.html`
+**问题（中文）。** (1) 访客点「AI 帮我判断」时要先弹登录（`judgeSameClaim` 需要登录），但 `login_prompted.trigger` 没有对应的值。(2) `BindSourceRequest.via` 和 `lookup_bind_confirmed.via` 有 `ai`，契约没写什么时候算 `ai`。(3) 原型 `Main.dc.html` 的「可能相关的说法」没有画这个按钮。
+**我的做法（中文）。** (1) 用 `other`。(2) AI 回答 `same` 并指出某条候选后，用户点这一条的「就是这条」时发 `via: ai`（仍是用户自己点的）；点其他候选、或 AI 回答 `different`、`unsure` 时发 `manual`。用户退出登录或换账号后，这个提示和 `ai` 一起作废。(3) 按钮放在「仅为推荐……」一行下面、候选列表上面，旁边写「AI 只看前 3 条，结果仅供参考」（候选不超过 3 条时只写「结果仅供参考」）；回答显示一行提示和「依据：……」。不阻塞，按这样继续。
+**建议（中文）。** (1) 给 `trigger` 加 `ai_judge`。(2) 在 `BindSourceRequest.via` 的描述里写上 (2) 的规则。(3) 原型照此补上按钮。
+**Problem (English).** (1) A guest clicking 「AI 帮我判断」 must get the login prompt first (`judgeSameClaim` needs a login), but `login_prompted.trigger` has no value for it. (2) `BindSourceRequest.via` and `lookup_bind_confirmed.via` have `ai`; the contract does not say when a confirm counts as `ai`. (3) The prototype `Main.dc.html` has no such button under 「可能相关的说法」.
+**What I did (English).** (1) `other`. (2) After the AI answers `same` naming a candidate, the user's 「就是这条」 on that row sends `via: ai` (it is still the user's click); any other row, or after `different` or `unsure`, sends `manual`. Signing out or switching accounts drops the hint and with it `ai`. (3) The button sits under the line 「仅为推荐……」, above the candidate rows, next to 「AI 只看前 3 条，结果仅供参考」 (only 「结果仅供参考」 when there are 3 candidates or fewer); the answer is one hint line and 「依据：……」. Not blocking; I go on like this.
+**Proposal (English).** (1) Add `ai_judge` to `trigger`. (2) Write the rule of (2) into the description of `BindSourceRequest.via`. (3) Add the button to the prototype as built.
+
 <!-- new entries of agent C go above this line -->

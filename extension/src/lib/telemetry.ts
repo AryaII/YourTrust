@@ -21,7 +21,14 @@ export type PluginEvent =
       name: 'lookup_result';
       props: { result_type: string; candidate_count: number; claim_id?: string; latency_ms: number };
     }
-  | { name: 'lookup_bind_confirmed'; props: { claim_id: string; candidate_rank: number; via: 'manual' } }
+  | {
+      name: 'lookup_bind_confirmed';
+      props: { claim_id: string; candidate_rank: number; via: 'manual' | 'ai' };
+    }
+  | {
+      name: 'ai_judge_requested';
+      props: { candidate_count: number; result: 'ok' | 'timeout' | 'unavailable' };
+    }
   | { name: 'login_prompted'; props: { trigger: LoginTrigger } };
 
 function uuidV4(): string {
