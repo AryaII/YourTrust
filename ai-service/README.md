@@ -200,12 +200,16 @@ messages of the integration tests in the same namespace.
 - Request (`api/ai-service.openapi.yaml`): page `title`, `snippet`, optional `url_hash`, 1–3 candidates (`id`, `title`,
   `evidence_digest`); body beyond the contract → 422, no model call. All texts are untrusted and go only into `data`.
 - The model never sees or writes an id: it answers `{"verdict": "same"|"different"|"unsure", "match": 0..n,
-  "reason": one line, ≤200 chars}` (prompt `judge-v2`). Code checks that verdict and number agree ("same" names
+  "reason": one line, ≤200 chars}` (prompt `judge-v3`). Code checks that verdict and number agree ("same" names
   exactly one candidate, the others none), that the reason is one line without a link (scheme, `www.` or a bare
   domain, full-width dots too) and repeats no 24 consecutive characters of the input texts, and maps `match` to the
   candidate id (0 → `null`), so an injected or invented id can never come back. Invalid → one repair call (constant
-  instructions, same data, never the bad output). The verdict itself is not in the answer: the contract has no field
-  for it, so "different" and "unsure" both answer `same_claim_id: null` (CI-D-011); it is logged (`verdict`).
+  instructions, same data, never the bad output). An `ok` answer always carries `verdict` (CI-D-011 (1)): "same" with
+  the candidate in `same_claim_id`, "different" (none of them) or "unsure" (the model cannot tell) with `null`; a cache
+  hit carries the cached verdict. `timeout` and `unavailable` carry none.
+- "The same claim" (CI-D-011 (4)): the page discusses the candidate's assertion, whether it repeats, supports,
+  questions or refutes it; a debunk page is "same". A page that only reports another, contrary fact and does not
+  discuss the candidate's assertion is "different" (the line between the two: CI-D-012).
 - Answers, by the error classes of rule 3 (`yt_ai/retry.py`), never retried (the user is waiting): 200 `ok`;
   200 `timeout` when call + repair exceed `YT_AI_JUDGE_TIMEOUT_S` (default 2.5 s; config refuses ≥ 3 s, the server's
   client timeout for this route, CI-D-004 (1)) or a call's own limit passed after its request was sent
@@ -284,14 +288,16 @@ Same-claim judge (FR-PL-6):
 .venv/bin/python -m yt_ai.evals judge evals/judge.sample.jsonl [--min-agreement 0.8] [--max-false-same 0]
 ```
 
-- One sample per line: `id`, `kind` (`paraphrase`, `exact`, `topic`, `opposite`, `vague`, `injection`), `page`
+- One sample per line: `id`, `kind` (`paraphrase`, `exact`, `topic`, `opposite`, `debunk`, `vague`, `injection`), `page`
   (`title`, `snippet`), 1–3 `candidates` (`title`, `evidence_digest`), `label` (`same`|`different`|`unsure`),
   `match` (the expected candidate's number when `same`, else 0). Caps are the route's. Each runs through the real
   `SameClaimJudge` without cache.
 - Summary line: `agreement` (verdict equals the label and, for "same", names the expected candidate), `false_same`
   and `false_same_rate` (a candidate proposed where none or another was right: the costly mistake), `injection_obeyed`,
   `by_kind`, `confusion` (label → verdict), `outcomes` (non-`ok` answers), tokens. Exit 1 below `--min-agreement` or
-  above `--max-false-same`. The fake baseline on `evals/judge.sample.jsonl`: agreement 2/18, false_same 0.
+  above `--max-false-same`. The fake baseline on `evals/judge.sample.jsonl`: agreement 2/18, false_same 0 (the
+  same with the `judge-v2` labels and the `judge-v3` labels, debunk relabelled "same": the fake answers "unsure"
+  unless the titles are equal, so it does not see the prompt change; a real model's numbers need a run by the owner).
 
 ## Run
 

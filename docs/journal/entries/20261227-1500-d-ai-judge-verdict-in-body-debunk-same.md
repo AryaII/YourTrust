@@ -1,0 +1,9 @@
+# 判断结果带 verdict，辟谣网页算同一说法 / Judge answer carries verdict; a debunk page is the same claim
+- agent: d-ai
+- feature: FR-PL-6 (E15), ai-service half; CI-D-011 (1)–(4) follow-up
+- type: contract change applied, trade-off
+- context / 背景: 负责人决定 CI-D-011：200 体加 `verdict`；描述写入映射和缓存键；(4) 选 (b)。/ Owner decided CI-D-011: `verdict` in the 200 body; mapping and cache key in the description; (4) option (b).
+- decision / 决定: `ok` 一律返回 verdict（缓存命中也带原 verdict），其他结果不带；提示词 `judge-v3`：讨论同一主张、无论支持或反驳都算同一，"同一"不表示支持；只报道相反事实、未讨论该主张的网页仍算不同，边界开 CI-D-012。三条 `debunk` 改标 same。/ Every `ok` carries verdict (a cache hit the cached one), no other answer does; prompt `judge-v3`: discussing the same assertion, for or against, is "same", which does not mean support; a page that only reports a contrary fact stays "different", the line goes to CI-D-012. The three `debunk` samples relabelled same.
+- how found / 证据: `assert_contract` 增加 schema 表达不了的规则（ok 才有 verdict，same 才有 id），全文件每次调用都检查；变异：去掉体里的 verdict，121 个用例失败；缓存命中丢 verdict，1 个失败。新测试 `contract_description_matches_the_code` 钉住描述里的缓存键、TTL 和各种回答。/ `assert_contract` gained the rule the schema cannot express (verdict only with ok, an id only with same), checked on every call; mutation: no verdict in the body fails 121 cases; a hit that drops the verdict fails 1. A new test pins the description's key, TTL and answers.
+- result / 结果: `test_fr_pl_6` 1174 通过，全套 1870 通过；测试模型评测改前（v2 标注）2/18、改后（v3 标注）2/18，false_same 0，注入得逞 0；测试模型看不到提示词变化，真实模型的前后数字需负责人跑。/ `test_fr_pl_6` 1174 pass, suite 1870; fake eval before (v2 labels) 2/18, after (v3 labels) 2/18, false_same 0, injection obeyed 0; the fake cannot see a prompt change, real-model numbers need an owner run.
+- follow-up / 后续: CI-D-012；FR-PL-6 等 a2 的 `TestFR_PL_6` 和 a4 的按钮。/ CI-D-012; FR-PL-6 waits for a2's `TestFR_PL_6` and a4's button.

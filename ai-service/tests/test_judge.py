@@ -8,6 +8,10 @@ suite: (1) attack text only in `data`, `instructions` byte-identical; (2) an obe
 never reaches the answer; (3) only the HTTP answer receives model output, and the repair call does not carry the
 bad output back; (4) the attack text and the url_hash are not in the logs; (5) the answer validates against the
 contract. A valid but manipulated answer cannot be detected by code: the user confirms every binding.
+
+`assert_contract` also checks the rule the schema cannot express (CI-D-011 (1)): `verdict` is present exactly when
+`result=ok`, and "same" goes with a `same_claim_id`, "different" and "unsure" with null. Every route call of this file
+goes through it.
 """
 
 from __future__ import annotations
@@ -32,8 +36,10 @@ from yt_ai.config import Settings
 from yt_ai.jsonlog import JSONFormatter
 from yt_ai.judge import (
     INSTRUCTIONS,
+    PROMPT_VERSION,
     REPAIR_INSTRUCTIONS,
     TASK,
+    VERDICTS,
     Candidate,
     JudgeAnswer,
     JudgeInput,
@@ -69,6 +75,11 @@ def assert_contract(status: int, body: dict[str, Any]) -> None:
     assert status in (200, 503)
     errors = [e.message for e in response_validator(status).iter_errors(body)]
     assert errors == [], errors
+    if status == 200 and body["result"] == "ok":
+        assert body["verdict"] in VERDICTS
+        assert (body["verdict"] == "same") == (body["same_claim_id"] is not None)
+    else:
+        assert "verdict" not in body
 
 
 def body(**over: Any) -> dict[str, Any]:
@@ -132,16 +143,45 @@ def judge_input(url_hash: str | None = URL_HASH, ids: tuple[str, ...] = (C1, C2,
 def test_fr_pl_6_prompt_snapshot() -> None:
     """A prompt change must be deliberate: new hashes here, a new PROMPT_VERSION and a journal line."""
     assert hashlib.sha256(INSTRUCTIONS.encode()).hexdigest() == (
-        "721baaeeaf512293df162317dcddfc0eac2c36030348685cb60f9f2a3fec4e59"
+        "83fe3e511442c5a95885626163032690495243597371dd178d6829e066a1a014"
     )
     assert hashlib.sha256(REPAIR_INSTRUCTIONS.encode()).hexdigest() == (
-        "26f176c82a52a6e8f6ead90690357a7e216abe121ed7a42c0e9670282be0dfa3"
+        "2391bb6a521f11229a5ba80b44be322d1432dba50cd1ab2bc7b9ac3060ae9d02"
     )
+    assert PROMPT_VERSION == "judge-v3"
 
 
 def test_fr_pl_6_prompt_asks_same_claim_only_never_true_or_false() -> None:
     assert "绝不判断任何说法是真是假" in INSTRUCTIONS
     assert "不可信数据" in INSTRUCTIONS
+
+
+def test_fr_pl_6_prompt_counts_a_refuting_page_as_the_same_claim() -> None:
+    """CI-D-011 (4), option (b): a page that discusses the same assertion, supporting or refuting it, is the same
+    claim, and "same" does not mean the page supports it. The `judge-v2` rule (opposite meanings are never the same
+    claim) is gone; a page that only reports another, contrary fact stays "different" (CI-D-012)."""
+    assert "转述、支持、质疑、辟谣或反驳它，都算同一说法" in INSTRUCTIONS
+    assert "不表示网页支持它" in INSTRUCTIONS
+    assert "也不算同一说法" not in INSTRUCTIONS  # judge-v2: 主张相反……也不算同一说法
+    assert "网页并没有讨论候选的那个主张" in INSTRUCTIONS
+    assert REPAIR_INSTRUCTIONS.startswith(INSTRUCTIONS)
+
+
+def test_fr_pl_6_contract_description_matches_the_code() -> None:
+    """CI-D-011 (2)(3): the description of the route now holds the mapping and the cache key as built; this pins the
+    parts that are code here (key, TTL, verdicts, the answers), so a change on either side fails."""
+    text = " ".join(OP["description"].split())
+    assert "key sha256(url_hash + candidate ids sorted then concatenated + sha256(title + snippet)), TTL 24 h" in text
+    assert config.load({}).judge_cache_ttl_s == 24 * 3600
+    assert "only `ok` answers, only when `url_hash` is given; a cache hit reports 0 tokens" in text
+    assert "the route never retries" in text
+    assert "200 `unavailable` = the output is still invalid after one repair" in text
+    assert "200 `timeout` = a call passed its own limit after the request was sent" in text
+    assert "503 `MODEL_UNAVAILABLE` = the model could not be reached" in text
+    assert "503 `BUDGET_EXHAUSTED` = today's budget is used up, no call is made" in text
+    assert "supports or refutes it (CI-D-011 (4))" in text
+    ok = OP["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["verdict"]
+    assert ok["enum"] == list(VERDICTS)
 
 
 # ── the happy path and the id mapping ──────────────────────────────────────────────────────────────────────────────
@@ -153,6 +193,7 @@ def test_fr_pl_6_match_maps_to_the_candidate_id(rig: Any) -> None:
         "result": "ok",
         "same_claim_id": C2,
         "reason": OK["reason"],
+        "verdict": "same",
         "model": "judge-model-x",
         "tokens_in": 40,
         "tokens_out": 12,
@@ -180,8 +221,9 @@ def test_fr_pl_6_match_maps_to_the_candidate_id(rig: Any) -> None:
 def test_fr_pl_6_each_verdict_maps_to_the_contract(
     rig: Any, caplog: pytest.LogCaptureFixture, verdict: str, match: int, expected: str | None
 ) -> None:
-    """same -> the candidate's id; different and unsure -> null with the model's one-line reason. The verdict itself
-    has no field in the 200 body (CI-D-011): it is logged as an outcome class, never with text."""
+    """same -> the candidate's id; different and unsure -> null with the model's one-line reason; `verdict` is in the
+    body in all three (CI-D-011 (1)), so the server and the page can tell "different" from "unsure". It is also
+    logged as an enum value, never with text."""
     caplog.set_level(logging.INFO)
     reason = {
         "same": "两者说的是同一次票价调整。",
@@ -191,6 +233,7 @@ def test_fr_pl_6_each_verdict_maps_to_the_contract(
     c, p = rig([Reply({"verdict": verdict, "match": match, "reason": reason[verdict]})])
     status, out = post(c)
     assert (status, out["result"], out["same_claim_id"], out["reason"]) == (200, "ok", expected, reason[verdict])
+    assert out["verdict"] == verdict
     assert len(p.calls) == 1
     judge = [json.loads(x) for x in captured(caplog).splitlines() if json.loads(x).get("msg") == "judge"]
     assert [x["verdict"] for x in judge] == [verdict]
@@ -583,6 +626,20 @@ def test_fr_pl_6_cache_hit_makes_no_second_call(rig: Any) -> None:
     assert status == 200
     assert len(p.calls) == 1
     assert again == {**first, "tokens_in": 0, "tokens_out": 0}  # nothing was spent this time
+    assert again["verdict"] == "same"
+
+
+@pytest.mark.parametrize("verdict", ["different", "unsure"])
+def test_fr_pl_6_cache_hit_keeps_the_verdict(verdict: str) -> None:
+    """A hit answers the cached verdict, in the body and in `JudgeAnswer.verdict`: "unsure" must not turn into
+    "different" (or the reverse) the second time the user asks."""
+    p = FakeProvider(script=[Reply({"verdict": verdict, "match": 0, "reason": "理由"})])
+    j = SameClaimJudge(settings(), p)
+    first = asyncio.run(j.judge(judge_input()))
+    again = asyncio.run(j.judge(judge_input()))
+    assert len(p.calls) == 1
+    assert (first.verdict, again.verdict) == (verdict, verdict)
+    assert again.body["verdict"] == verdict and again.body["same_claim_id"] is None
 
 
 def test_fr_pl_6_cache_key_follows_the_contract() -> None:

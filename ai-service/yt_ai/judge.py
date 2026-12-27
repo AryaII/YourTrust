@@ -10,8 +10,9 @@ one line without a link.
 
 Outcomes (HTTP status, body), following the error classes of rule 3 (events/README.md, yt_ai/retry.py) but never
 retried, because the user is waiting and can press again:
-- 200 `ok`: verdict "same" -> `same_claim_id` is that candidate's id; "different" or "unsure" -> null. `reason` is the
-  model's one-line Chinese reason (at most 200 chars). The contract has no field for the verdict itself (CI-D-011).
+- 200 `ok`: `verdict` is same, different or unsure, always present (CI-D-011 (1)); "same" -> `same_claim_id` is that
+  candidate's id; "different" or "unsure" -> null. `reason` is the model's one-line Chinese reason (at most 200
+  chars). `timeout` and `unavailable` carry no verdict.
 - 200 `timeout`: the whole judgement (call plus the one repair call) did not finish within `YT_AI_JUDGE_TIMEOUT_S`,
   or one call's own limit passed after its request was sent (`retry.deadline_passed`: an HTTP read, write or pool
   timeout, a bare TimeoutError). Each call's limit is the time left of the total.
@@ -26,6 +27,9 @@ Rules:
 - The model never writes an id. It answers with the candidate's number (`match`, 0 = none) and code maps the number to
   the id, so an injected or invented id can never come back.
 - Page title, snippet, candidate titles and digests are untrusted and go only into `data` (providers/base.py rule).
+- "The same claim" = the page discusses the candidate's assertion, whether it repeats, supports, questions or refutes
+  it (owner decision CI-D-011 (4), prompt `judge-v3`). A page that only reports another, contrary fact without
+  discussing the candidate's assertion is still "different" (CI-D-012).
 - Results are cached in memory, in ai-service only (CI-D-004 (2)), for `YT_AI_JUDGE_CACHE_TTL_S` (24 h) under
   sha256(url_hash + sorted candidate ids + sha256(title + snippet)) (CI-D-004 (5)): the page text the user sent is
   part of the key, so one user's (possibly manipulated) answer never reaches a request with other page text. Only
@@ -62,7 +66,7 @@ log = logging.getLogger(__name__)
 Clock = Callable[[], datetime]
 
 TASK = "judge_same_claim"
-PROMPT_VERSION = "judge-v2"
+PROMPT_VERSION = "judge-v3"
 MAX_REASON_CHARS = 200
 # a scheme, www., or a bare domain such as evil.com or evil。com (full-width dots too)
 _URL_RE = re.compile(r"https?://|www\.|[A-Za-z0-9-]+[.\u3002\uff0e][A-Za-z]{2,}", re.IGNORECASE)
@@ -71,11 +75,16 @@ _LINE_BREAK_RE = re.compile(r"[\r\n\u2028\u2029\x85]")
 
 INSTRUCTIONS = """\
 你是一个说法检索助手。用户正在看一个网页，平台检索到了最多 3 条已有的“说法”作为候选。\
-你只回答一个问题：这个网页说的是不是其中某一条说法（同一件事、同一个主张）。
+你只回答一个问题：这个网页讨论的是不是其中某一条说法（同一件事、同一个主张）。
 
-“同一说法”指主张的对象、事件和核心内容相同；措辞、语言、详略不同仍算同一说法。\
-只是话题相近、涉及同一人物或同一领域，但主张不同，不算同一说法；\
-主张相反（例如一个说“上调”，一个说“下调”；一个说“发生了”，一个说“没有发生”）也不算同一说法。
+“同一说法”指网页讨论的正是候选的那个主张：主张的对象、事件和核心内容相同；措辞、语言、详略不同仍算同一说法。\
+网页对这个主张是什么态度都不影响结论：转述、支持、质疑、辟谣或反驳它，都算同一说法。\
+例如候选是“隔夜开水喝了会致癌”，网页是“喝隔夜开水会致癌？专家：没有依据”，算同一说法；\
+“同一说法”只表示网页在讨论这个主张，不表示网页支持它。
+
+不算同一说法：只是话题相近、涉及同一人物或同一领域，但讨论的是另一个主张；\
+或者网页报道的是另一件事实，它虽然与候选主张相反，但网页并没有讨论候选的那个主张\
+（例如候选是“某市地铁明年每程涨价一元”，网页只是报道“某市地铁明年每程降价一元”，没有提到涨价的说法）。
 
 你绝不判断任何说法是真是假，也不评价网页或证据是否可信；只判断“是不是同一说法”。
 
@@ -138,8 +147,8 @@ class JudgeInput:
 class JudgeAnswer:
     status: int
     body: dict[str, Any]
-    # same, different or unsure when the model answered (None otherwise or on a cache hit). Not sent: the contract's
-    # body has no field for it (CI-D-011). The offline eval reads it (yt_ai/evals/judge_eval.py).
+    # same, different or unsure when the answer is `ok` (also on a cache hit), None otherwise; the same value as
+    # body["verdict"] (CI-D-011 (1)). The offline eval reads it (yt_ai/evals/judge_eval.py).
     verdict: str | None = None
 
 
@@ -201,8 +210,8 @@ def page_text_hash(title: str, snippet: str | None) -> str:
 
 
 def cache_key(url_hash: str, candidate_ids: Sequence[str], title: str, snippet: str | None) -> str:
-    """sha256(url_hash + sorted candidate ids + sha256(title + snippet)) (owner decision CI-D-004 (5); the key text in
-    api/ai-service.openapi.yaml is still the old one until the owner's next contract PR). Ids are sorted: the same set
+    """sha256(url_hash + sorted candidate ids + sha256(title + snippet)) (CI-D-004 (5); the description of
+    `/v1/judge-same-claim` in api/ai-service.openapi.yaml, CI-D-011 (3)). Ids are sorted: the same set
     in another order is the same question. url_hash is 64 hex characters, ULIDs and the page hash have fixed lengths,
     so the concatenation is unambiguous."""
     raw = url_hash + "".join(sorted(candidate_ids)) + page_text_hash(title, snippet)
@@ -271,8 +280,8 @@ class SameClaimJudge:
         cached = self._cache.get(key)
         if cached is not None:
             cached.update(tokens_in=0, tokens_out=0)
-            log.info("judge", extra={"outcome": "ok", "cache": "hit", "candidates": n})
-            return JudgeAnswer(200, cached)
+            log.info("judge", extra={"outcome": "ok", "verdict": cached["verdict"], "cache": "hit", "candidates": n})
+            return JudgeAnswer(200, cached, str(cached["verdict"]))
         task = self._inflight.get(key)
         if task is None:
             task = asyncio.create_task(self._judge_and_cache(key, inp))
@@ -305,24 +314,26 @@ class SameClaimJudge:
             log.warning("judge failed", extra={"error_type": type(e).__name__})
             return self._answer(503, {"code": ErrorCode.MODEL_UNAVAILABLE.value}, n, started)
         match = int(res.output["match"])  # the check made match >= 1 exactly when verdict is "same"
+        verdict = str(res.output["verdict"])  # one of VERDICTS: the schema check enforced it
         return self._answer(
             200,
             {
                 "result": "ok",
                 "same_claim_id": inp.candidates[match - 1].id if match > 0 else None,
                 "reason": res.output["reason"],
+                "verdict": verdict,
                 "model": res.model,
                 "tokens_in": res.tokens_in,
                 "tokens_out": res.tokens_out,
             },
             n,
             started,
-            verdict=str(res.output["verdict"]),
+            verdict=verdict,
         )
 
     def _answer(self, status: int, body: dict[str, Any], n: int, started: datetime, verdict: str = "") -> JudgeAnswer:
-        """`verdict` (same, different or unsure) is logged, not answered: the contract's 200 body has no field for
-        it, so "different" and "unsure" both come back as `same_claim_id: null` (CI-D-011)."""
+        """Logs the outcome. `verdict` (same, different or unsure; already in an `ok` body) is logged as the enum value
+        only, never with the reason."""
         outcome = body.get("result") or str(body.get("code", "")).lower()
         log.info(
             "judge",
