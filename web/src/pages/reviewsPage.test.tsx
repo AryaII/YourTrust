@@ -4,7 +4,9 @@ import { session } from '../api/client';
 import type { components } from '../api/schema';
 import { REFRESH_TOKEN_KEY, SESSION_USER_KEY } from '../auth/session';
 import { REVIEW_CRITERION, reasonError } from '../lib/reviewRules';
-import { CLAIM_ID, claim, evidence, page } from '../test/claims';
+import { DISSENT_CONFIRM, DISSENT_UNKNOWN } from '../components/review/DissentRequest';
+import { ARB_ID, arbitration } from '../test/arbitrations';
+import { CLAIM_ID, claim, detail, evidence, page } from '../test/claims';
 import { USER, apiError, json, mockFetch, tokenPair, type Call, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
 
@@ -468,5 +470,243 @@ describe('FR-RV-2 my closed reviews link to the signed reasons on the claim page
     fireEvent.mouseEnter(await screen.findByTestId('user-entry'));
     fireEvent.click(await screen.findByText('我的评审'));
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/reviews'));
+  });
+});
+
+describe('FR-RV-8 the lone reviewer of a 2:1 panel requests a dissent arbitration (最近结束)', () => {
+  const REQUEST = `POST /api/v1/claims/${CLAIM_ID}/review-arbitration`;
+  const REQUEST_PATH = `/api/v1/claims/${CLAIM_ID}/review-arbitration`;
+  const CASE = `GET /api/v1/arbitrations/${ARB_ID}`;
+  const E63 = () => apiError(409, 'DISSENT_WINDOW_CLOSED', '已过申请期或无申请资格');
+  const dissent = (over: Partial<ReviewTask> = {}) =>
+    task(TASK_1, {
+      panel_status: 'closed',
+      my_decision: 'refuted',
+      due_at: null,
+      can_request_arbitration: true,
+      dissent_until: '2026-12-28T02:00:00Z',
+      claim: claim(1, {
+        id: CLAIM_ID,
+        title: '本市本周末全城停水 48 小时',
+        domain: 'livelihood',
+        verdict_state: 'provisional',
+        verdict: 'supported',
+      }),
+      ...over,
+    });
+  const reviewCase = arbitration({
+    kind: 'review',
+    bounty_id: null,
+    claim_id: CLAIM_ID,
+    my_role: 'dissenter',
+    compensation_hold: 0,
+    dissent_decision: 'refuted',
+    allowed_actions: ['statement'],
+  });
+  const caseHandlers = {
+    [CASE]: () => json(200, reviewCase),
+    [`GET /api/v1/claims/${CLAIM_ID}`]: () => json(200, detail()),
+  };
+
+  async function press() {
+    const row = await screen.findByTestId('review-closed');
+    fireEvent.click(within(row).getByRole('button', { name: '申请异议仲裁' }));
+    fireEvent.click(await screen.findByRole('button', { name: '确定申请' }));
+  }
+
+  it('shows the deadline; confirming sends one request with a key and opens the new case', async () => {
+    const m = signedIn(open([dissent()]), { [REQUEST]: () => json(201, reviewCase), ...caseHandlers });
+    renderApp('/reviews?tab=closed');
+    const row = await screen.findByTestId('review-closed');
+    expect(within(row).getByTestId('dissent-request')).toHaveTextContent(
+      '这次评审是 2:1，你是唯一持不同结论的评审员，可以在 2026/12/28 10:00 前申请异议仲裁。',
+    );
+    fireEvent.click(within(row).getByRole('button', { name: '申请异议仲裁' }));
+    expect(await screen.findByText(DISSENT_CONFIRM)).toBeInTheDocument();
+    expect(m.to('POST', REQUEST_PATH)).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: '确定申请' }));
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/arbitrations/${ARB_ID}`));
+    const calls = m.to('POST', REQUEST_PATH);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.headers.get('Idempotency-Key')).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('再想想 sends nothing', async () => {
+    const m = signedIn(open([dissent()]));
+    renderApp('/reviews?tab=closed');
+    const row = await screen.findByTestId('review-closed');
+    fireEvent.click(within(row).getByRole('button', { name: '申请异议仲裁' }));
+    fireEvent.click(await screen.findByRole('button', { name: '再想想' }));
+    expect(m.to('POST', REQUEST_PATH)).toHaveLength(0);
+  });
+
+  it('no button without can_request_arbitration (the majority, a 3:0 panel, an insufficient third vote)', async () => {
+    signedIn(open([dissent({ can_request_arbitration: false, dissent_until: null })]));
+    renderApp('/reviews?tab=closed');
+    const row = await screen.findByTestId('review-closed');
+    expect(within(row).queryByTestId('dissent-request')).toBeNull();
+    expect(within(row).queryByTestId('review-arbitration-link')).toBeNull();
+  });
+
+  it('a requested case: the row links to it and offers no second request', async () => {
+    signedIn(open([dissent({ arbitration_id: ARB_ID })]));
+    renderApp('/reviews?tab=closed');
+    const row = await screen.findByTestId('review-closed');
+    expect(within(row).getByTestId('review-arbitration-link')).toHaveAttribute(
+      'href',
+      `/arbitrations/${ARB_ID}`,
+    );
+    expect(within(row).queryByRole('button', { name: '申请异议仲裁' })).toBeNull();
+  });
+
+  it('E63: the list is read again, the button goes away and the server message stays', async () => {
+    const m = signedIn([open([dissent()]), open([dissent({ can_request_arbitration: false })])], {
+      [REQUEST]: E63,
+    });
+    renderApp('/reviews?tab=closed');
+    await press();
+    await waitFor(() => expect(m.to('GET', '/api/v1/reviews/assigned').length).toBeGreaterThan(1));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '申请异议仲裁' })).toBeNull());
+    expect(screen.getByTestId('dissent-error')).toHaveTextContent('已过申请期或无申请资格');
+    expect(screen.queryByText(/唯一持不同结论/)).toBeNull();
+    expect(screen.getByTestId('location')).toHaveTextContent('/reviews?tab=closed');
+  });
+
+  it('E63: while the button is still offered the refusal stays next to it', async () => {
+    signedIn(open([dissent()]), { [REQUEST]: E63 });
+    renderApp('/reviews?tab=closed');
+    await press();
+    expect(await screen.findByTestId('dissent-error')).toHaveTextContent('已过申请期或无申请资格');
+  });
+
+  it('E63 ARBITRATION_ALREADY_REQUESTED: the re-read row links to the existing case', async () => {
+    signedIn(
+      [open([dissent()]), open([dissent({ can_request_arbitration: false, arbitration_id: ARB_ID })])],
+      {
+        [REQUEST]: () => apiError(409, 'ARBITRATION_ALREADY_REQUESTED', '已申请'),
+      },
+    );
+    renderApp('/reviews?tab=closed');
+    await press();
+    expect(await screen.findByTestId('review-arbitration-link')).toHaveAttribute(
+      'href',
+      `/arbitrations/${ARB_ID}`,
+    );
+  });
+
+  it('a 5xx keeps the key for the retry; a 4xx ends the intent and the next press gets a new key', async () => {
+    const m = signedIn(open([dissent()]), {
+      [REQUEST]: [
+        () => apiError(500, 'INTERNAL', '服务器出错了'),
+        () => apiError(403, 'FORBIDDEN', '没有权限'),
+        () => json(201, reviewCase),
+      ],
+      ...caseHandlers,
+    });
+    renderApp('/reviews?tab=closed');
+    await press();
+    expect(await screen.findByTestId('dissent-error')).toHaveTextContent(DISSENT_UNKNOWN);
+    await press();
+    expect(await screen.findByTestId('dissent-error')).toHaveTextContent('没有权限');
+    await press();
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/arbitrations/${ARB_ID}`));
+    const keys = m.to('POST', REQUEST_PATH).map((c) => c.headers.get('Idempotency-Key'));
+    expect(keys).toHaveLength(3);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[1]);
+  });
+
+  it('two confirms in the same tick (before busy is drawn) send one request', async () => {
+    const d = deferred();
+    const m = signedIn(open([dissent()]), { [REQUEST]: () => d.promise });
+    renderApp('/reviews?tab=closed');
+    const row = await screen.findByTestId('review-closed');
+    fireEvent.click(within(row).getByRole('button', { name: '申请异议仲裁' }));
+    const ok = await screen.findByRole('button', { name: '确定申请' });
+    act(() => {
+      ok.click();
+      ok.click();
+    });
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(m.to('POST', REQUEST_PATH)).toHaveLength(1);
+    await act(async () => d.resolve(E63()));
+  });
+
+  it('a network error keeps the key: pressing again resends the same key', async () => {
+    let n = 0;
+    const m = signedIn(open([dissent()]), {
+      [REQUEST]: () => (n++ === 0 ? Promise.reject(new TypeError('Failed to fetch')) : json(201, reviewCase)),
+      ...caseHandlers,
+    });
+    renderApp('/reviews?tab=closed');
+    await press();
+    expect(await screen.findByTestId('dissent-error')).toHaveTextContent(DISSENT_UNKNOWN);
+    await press();
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/arbitrations/${ARB_ID}`));
+    const keys = m.to('POST', REQUEST_PATH).map((c) => c.headers.get('Idempotency-Key'));
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it('REQUEST_IN_PROGRESS keeps the key: pressing again resends the same key', async () => {
+    const m = signedIn(open([dissent()]), {
+      [REQUEST]: [
+        () => apiError(409, 'REQUEST_IN_PROGRESS', '请求正在处理，请稍候'),
+        () => json(201, reviewCase),
+      ],
+      ...caseHandlers,
+    });
+    renderApp('/reviews?tab=closed');
+    await press();
+    expect(await screen.findByTestId('dissent-error')).toHaveTextContent(DISSENT_UNKNOWN);
+    await press();
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/arbitrations/${ARB_ID}`));
+    const keys = m.to('POST', REQUEST_PATH).map((c) => c.headers.get('Idempotency-Key'));
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it('a success that arrives after the reader went to another page does not pull them to the case', async () => {
+    const d = deferred();
+    const m = signedIn(open([dissent()]), { [REQUEST]: () => d.promise, ...caseHandlers });
+    renderApp('/reviews?tab=closed');
+    await press();
+    await waitFor(() => expect(m.to('POST', REQUEST_PATH)).toHaveLength(1));
+    fireEvent.click(screen.getByText('待评审'));
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/reviews$/));
+    await act(async () => d.resolve(json(201, reviewCase)));
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(screen.getByTestId('location')).toHaveTextContent(/^\/reviews$/);
+  });
+
+  it('an answer that arrives after an account switch in another tab is dropped', async () => {
+    const d = deferred();
+    const OTHER = { ...USER, id: '01HZ8K3M5Q7R9T1V3X5Z7B9D3G', nickname: '小红' };
+    const m = signedIn(open([dissent()]), {
+      'POST /api/v1/auth/refresh': [() => json(200, tokenPair(2)), () => json(200, tokenPair(3, OTHER))],
+      [REQUEST]: () => d.promise,
+    });
+    renderApp('/reviews?tab=closed');
+    await press();
+    await waitFor(() => expect(m.to('POST', REQUEST_PATH)).toHaveLength(1));
+    localStorage.setItem(SESSION_USER_KEY, OTHER.id);
+    act(() => session.syncFromStorage(SESSION_USER_KEY));
+    expect(await screen.findByText('小红')).toBeInTheDocument();
+    await act(async () => d.resolve(json(201, reviewCase)));
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(screen.queryByTestId('dissent-error')).toBeNull();
+    expect(screen.getByTestId('location')).toHaveTextContent('/reviews?tab=closed');
+  });
+
+  it('a refusal that arrives after a sign-out is not shown', async () => {
+    const d = deferred();
+    const m = signedIn(open([dissent()]), { [REQUEST]: () => d.promise });
+    renderApp('/reviews?tab=closed');
+    await press();
+    await waitFor(() => expect(m.to('POST', REQUEST_PATH)).toHaveLength(1));
+    await act(async () => session.logout());
+    await act(async () => d.resolve(E63()));
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(screen.queryByTestId('dissent-error')).toBeNull();
+    expect(screen.queryByText('已过申请期或无申请资格')).toBeNull();
   });
 });

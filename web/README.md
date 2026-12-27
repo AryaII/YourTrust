@@ -357,9 +357,22 @@ decision, the claim's state now and a link to its 评审记录). Code: `pages/Re
 - 评审进度 shows only my own state (「你：未提交」 or 「你：已选择，未提交」); the other two reviewers are
   「评审结束前对你不可见」: the contract tells nobody whether or how the others voted before the panel closes.
 - Not built from the prototype: the AI 定论条件检查 box and the other reviewers' progress (no contract), the five-way
-  choice (the contract has three). 申请异议仲裁 (`can_request_arbitration`, FR-RV-8) is the next batch.
-- Tests: `src/pages/reviewsPage.test.tsx`; screenshot cases `web-reviews`, `web-reviews-filled`,
-  `web-reviews-closed`, `web-reviews-empty`.
+  choice (the contract has three).
+- 申请异议仲裁 (FR-RV-8, E63; `components/review/DissentRequest.tsx`): a 最近结束 row with `can_request_arbitration`
+  says 「这次评审是 2:1，你是唯一持不同结论的评审员，可以在 … 前申请异议仲裁。」 (`dissent_until`) and has the button; a
+  confirm states the rules (3 arbitrators without the panel and the author, the observation pauses, a statement within
+  48 hours or the dissent is dismissed, once per panel, no points). `requestReviewArbitration` with an
+  `Idempotency-Key`; 201 opens `/arbitrations/:id`. A 4xx (E63 `DISSENT_WINDOW_CLOSED`,
+  `ARBITRATION_ALREADY_REQUESTED`, `FORBIDDEN`) shows the server message, which stays after the re-read list drops
+  the button; the key is kept only after a 5xx, a network error or `REQUEST_IN_PROGRESS`
+  (「结果未知，请再按一次确认（同一个申请只会受理一次）」). A row with `arbitration_id` links 「查看异议仲裁」 instead. An answer
+  after a sign-out or an account switch is dropped. The claim page has the same box above 评审记录 when its
+  `allowed_actions` has `request_review_arbitration` (no deadline there: `ClaimDetail` has no `dissent_until`; and
+  no case link: after `ARBITRATION_ALREADY_REQUESTED` the claim page shows only the server's message, CI-C-015). A
+  201 opens the case only if the reader is still on the page where they pressed.
+- Tests: `src/pages/reviewsPage.test.tsx`, `src/pages/claimReviews.test.tsx` (`FR-RV-8`); screenshot cases
+  `web-reviews`, `web-reviews-filled`, `web-reviews-closed`, `web-reviews-dissent`, `web-reviews-empty`,
+  `web-claim-dissent`.
 
 ## Arbitration page (FR-AR-2…6, FR-RV-8)
 
