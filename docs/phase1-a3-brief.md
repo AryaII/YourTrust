@@ -6,6 +6,9 @@ Why you start now: M3 needs only the frozen contracts in `events/` and `api/`, p
 
 Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-3, E4, E54, E57, E58, E61, the §9 AI row), `docs/spec/architecture.md` §10, `docs/spec/milestone-plan.md` (M3), `events/topics.yaml`, `events/schemas/envelope.v1.json`, `events/schemas/domain-events.v1.json`, `events/examples/domain.examples.json`, `api/ai-service.openapi.yaml`, and the existing code: `ai-service/README.md`, `ai-service/yt_ai/consumer.py`, `ai-service/yt_ai/events.py`, `ai-service/yt_ai/config.py`, `ai-service/yt_ai/providers/base.py`, `ai-service/yt_ai/providers/fake.py`, `ai-service/tests/test_consumer.py`.
 
+## Update (owner, 2026-12-27, 3): CI-D-011 is decided
+(1) `verdict` is in the 200 body of `/v1/judge-same-claim` (always present when `result=ok`): return it. (2) and (3): the description now holds your mapping and the decided cache key; check that the text matches the code and say so in the PR. (4) Option (b): a page that discusses the same assertion, supporting or refuting it, is the same claim. Change the prompt (a new prompt version) and relabel the `debunk` samples of the evaluation set to `same`; report the evaluation numbers before and after. One PR. FR-PL-6 flips after a2's server half (`TestFR_PL_6`) and a4's button. Then FR-BT-11 once the owner's brief is written.
+
 ## Update (owner, 2026-12-27, 2): FR-BT-10 page tests are in `test_pattern`
 The owner added `ts` (`describe('FR-BT-10`) back to FR-BT-10 in `docs/features.json`. Next: the ai-service half of FR-PL-6 (`/v1/judge-same-claim`), as in the update below.
 
