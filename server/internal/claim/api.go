@@ -579,3 +579,23 @@ type NoReviews struct{}
 
 // AfterEvidence does nothing.
 func (NoReviews) AfterEvidence(context.Context, string) {}
+
+// Favourite target types (api/openapi.yaml FavouriteRequest.target_type; FR-CL-7).
+const (
+	FavouriteClaim  = "claim"
+	FavouriteBounty = "bounty"
+)
+
+// FavouriteID returns userID's favourite of (targetType, targetID), or nil when there is none (FR-CL-7). For module
+// bounty's BountyDetail.my_favourite_id (docs/deferred.md row 27) as well as getClaim: one indexed read
+// (uq_favourites) on q, the caller's transaction or the pool, no lock.
+func FavouriteID(ctx context.Context, q claimdb.DBTX, userID, targetType, targetID string) (*string, error) {
+	id, err := claimdb.New(q).MyFavouriteID(ctx, claimdb.MyFavouriteIDParams{UserID: userID, TargetType: targetType, TargetID: targetID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("favourite of %s: %w", targetType, err)
+	}
+	return &id, nil
+}

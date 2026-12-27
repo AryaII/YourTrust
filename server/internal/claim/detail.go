@@ -97,6 +97,9 @@ func (s *Service) Detail(ctx context.Context, v Viewer, claimID string) (oapi.Cl
 		return d, err
 	}
 	d.MyVotes = &mine
+	if d.MyFavouriteId, err = s.MyFavouriteID(ctx, s.Pool, v.UserID, claimID); err != nil { // FR-CL-7; guests: null
+		return d, err
+	}
 	d.AiSummaryAvailable = CanSeeSummary(v, e.CreatorID, mine) // getAiSummary answers this caller (FR-PL-3, CI-C-003 (3))
 	if mine.Credibility != nil || v.UserID == e.CreatorID {
 		stats := e.Stats

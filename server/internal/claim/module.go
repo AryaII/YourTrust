@@ -34,6 +34,8 @@ type Deps struct {
 	Tips Tips
 	// Reviews opens a review panel after new evidence (C1, module review through cmd/api); nil = NoReviews.
 	Reviews ReviewEntry
+	// Bounties checks a bounty favourite's target (FR-CL-7, module bounty through cmd/api); nil = NoBounties.
+	Bounties BountyChecker
 }
 
 // NewService builds the claim service from deps.
@@ -47,6 +49,7 @@ func NewService(d Deps) *Service {
 		Uploads:   d.Uploads,
 		Tips:      tips(d.Tips),
 		Reviews:   reviews(d.Reviews),
+		Bounties:  bounties(d.Bounties),
 		Redis:     d.Redis,
 		NS:        d.NS,
 	}
