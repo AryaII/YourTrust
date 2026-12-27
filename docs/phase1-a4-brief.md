@@ -8,6 +8,9 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-28, 3): the profile page gets its data
+New in the contract (CI-B-025, CI-B-023): `listMyClaims` (「我发起的」), `listMyArbitrations` with `role=arbitrator|party` (「我的记录」里的仲裁, and the 「仲裁」 entry), `UserMe.pending_arbitrations` (the red dot; absent = 0), `PublicProfile.certification_details` (show 「领域认证：健康」; stop using the deprecated `certifications`), `FavouritePage` rows carry `title` (no request per row). Add these to your current or next batch of small items, against the mock, with tests under `describe('FR-AC-7'` and `describe('FR-CL-7'`. A row of `listMyArbitrations` links to `/arbitrations/{id}`; the 「仲裁」 entry is clickable only when `role=arbitrator` returns at least one row.
+
 ## Update (owner, 2026-12-28, 2): FR-BT-11, the page (after your current batch)
 On the bounty page, a submission by UTrust AI shows 「AI 核实过程」 from `Submission.ai_process`: 搜索 N 次 · 阅读 N 个来源 · 采用 N 个 · 放弃 N 个, the dropped sources with their reason in words (无法打开、与问题无关、内容对不上、重复、质量低), how the run ended and how long it took. Against the mock, with tests (`describe('FR-BT-11'`). Deferred row 28 is this.
 
