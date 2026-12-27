@@ -25,9 +25,10 @@ WHERE v.reviewer_id = ANY(@reviewer_ids::bpchar[]) AND v.status = 'assigned' AND
 GROUP BY v.reviewer_id;
 
 -- name: InsertPanel :exec
--- C1: due_at = opened + review.vote_hours, the voting deadline of the panel (CI-B-017 (4)).
-INSERT INTO review_panels (id, claim_id, status, round, due_at, created_at, updated_at)
-VALUES (@id, @claim_id, 'open', @round, @due_at, @now, @now);
+-- C1, C5, C6: due_at = opened + review.vote_hours, the voting deadline of the panel (CI-B-017 (4)); verdict_seq = the
+-- claim's verdict round the panel belongs to (C1 and C5: the claim's verdict_seq; C6: the new one; CI-B-021 (4)).
+INSERT INTO review_panels (id, claim_id, status, round, verdict_seq, due_at, created_at, updated_at)
+VALUES (@id, @claim_id, 'open', @round, @verdict_seq::integer, @due_at, @now, @now);
 
 -- name: InsertAssignment :exec
 INSERT INTO review_votes (id, panel_id, reviewer_id, status, created_at, updated_at)
@@ -52,9 +53,10 @@ WHERE id = @id AND status = 'assigned';
 SELECT id, reviewer_id, status, decision FROM review_votes WHERE panel_id = @panel_id ORDER BY reviewer_id;
 
 -- name: ClosePanel :execrows
--- C2 or C3 with R1: state and version in WHERE (docs/state-machines.md §0 rule 2).
+-- C2 or C3 with R1: state and version in WHERE (docs/state-machines.md §0 rule 2); closed_at is the cut-off of the
+-- verdict the panel made (CI-B-021 (4)).
 UPDATE review_panels
-SET status = 'closed', dissent_reviewer_id = sqlc.narg('dissent_reviewer_id'),
+SET status = 'closed', closed_at = @now::timestamptz, dissent_reviewer_id = sqlc.narg('dissent_reviewer_id'),
     dissent_decision = sqlc.narg('dissent_decision'), dissent_until = sqlc.narg('dissent_until'),
     version = version + 1, updated_at = @now
 WHERE id = @id AND status = 'open' AND version = @version;
@@ -160,3 +162,14 @@ SELECT EXISTS (SELECT 1 FROM processed_events WHERE consumer_group = @consumer_g
 -- cast on review panels that have closed. A vote on an open panel is not a completed review yet.
 SELECT count(*) FROM review_votes v JOIN review_panels p ON p.id = v.panel_id
 WHERE v.reviewer_id = @reviewer_id AND v.status = 'voted' AND p.status = 'closed';
+
+-- name: RoundDecidingPanel :many
+-- The deciding panel of verdict round @verdict_seq (CI-B-021 (4)): the newest closed panel of that round. A round that
+-- ended final ended with a C2 (final needs provisional, and only C2 makes a claim provisional), and any panel opened
+-- later in the same round (C5) would have to close again before the claim could be final, so the newest one decided.
+-- Empty when the round has no panel with verdict_seq set (panels opened before migration 0014: the caller falls back).
+SELECT id, closed_at, dissent_decision
+FROM review_panels
+WHERE claim_id = @claim_id AND status = 'closed' AND verdict_seq = @verdict_seq::integer
+ORDER BY round DESC
+LIMIT 1;

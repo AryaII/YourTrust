@@ -109,9 +109,18 @@ Contract: `docs/state-machines.md` §3 (C1–C9), §2.1 (R1, R2's facts) and §8
   −2 `verdict_overturned_reviewer` to the reviewers round n credited with `review_agreed` (ref the old vote), +3
   `overturn_evidence_author` once per author of an active item with the new stance created after round n's deciding
   panel closed (after C9 too: the flip time is not stored). A round that confirms the verdict does not pay a holder
-  again (no farming by adding items after the final verdict, CI-B-021 (7)). Round n's verdict and deciding panel are
-  read back from the append-only `review_agreed` rows it wrote (`account.RoundCredits`; `previousRound`): no table
-  records a round's verdict. A C3 in round n+1 is no overturn. C6 settles round n in one transaction of its own; only
+  again (no farming by adding items after the final verdict, CI-B-021 (7)). Round n's deciding panel, verdict and
+  cut-off are read from the panels (`previousRound`, CI-B-021 (4), migration 0014): every panel records its verdict
+  round (`review_panels.verdict_seq`: C1 and C5 the claim's, C6 the new one) and `closed_at` (set by the closing
+  vote); the deciding panel is the round's newest closed panel, its verdict what its votes decided (`Decide`), the
+  agreed votes those equal to it, the cut-off its `closed_at`. Two cases keep the old reading, the append-only
+  `review_agreed` rows round n's settlement wrote (`account.RoundCredits`; `previousRoundFromLedger`): panels opened
+  before migration 0014 (`verdict_seq` NULL), and a deciding panel with a dissenter, whose verdict is the dissenter's
+  when C9 flipped it, which no review table records (CI-B-026). A C3 in round n+1 is no overturn.
+- **Who is not drawn again (CI-B-021 (8)).** A new panel never includes the members of the panel whose verdict it
+  judges again (`reexaminedPanel`): for C5 and C6 the claim's newest closed panel, for a C1 in a later round (round
+  n+1 ended in C3) round n's deciding panel; only that one panel, not every earlier one. With fewer than 3 eligible
+  reviewers left nothing is written and the scans try again. C6 settles round n in one transaction of its own; only
   the consumer's recompute is batched. `Service.Recompute` (kind recompute) is batched per user: the changes are read in one
   transaction, each user's batch is applied in its own (claim `FOR SHARE`, round checked again), `processed_events`
   last; a run killed halfway is redelivered and the dedupe index makes the applied users no-ops, so the totals equal
@@ -181,4 +190,9 @@ after 3 users resumes to the totals of an uninterrupted twin; 12 concurrent reco
 once; a confirming round is `kind: settle` without overturn rules and does not pay a holder again; `previousRound`
 after C9 with a later C3 panel; the scan skips a locked claim; the reopen scan (clock 400 days back) reopens C5 and
 C6 and skips paused and quiet claims; the rules (`OverturnChanges`, `byUser`). `cmd/worker`: `review-reopen-scan`
-registered.
+registered. CI-B-021 (4)(8) (`round_integration_test.go`): six own reviewers through C1 → C5 → C4 → C6 → C4 (the
+panels record `verdict_seq` 0, 0, 1 and `closed_at` at the closing vote; C5 draws the other three, C6 leaves out only
+C5's panel; round 1's C4 reads round 0 from the panels → recompute); five own reviewers: C5 writes nothing, a sixth
+→ reopened without the old members; `previousRound` from the panels alone (verdict, agreed votes, `closed_at`,
+panel), and its ledger fallbacks (`verdict_seq` NULL, a dissent panel; C9's flipped verdict), a panel without a
+verdict → `errSettlement`.

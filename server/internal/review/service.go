@@ -229,7 +229,11 @@ func (s *Service) open(ctx context.Context, claimID string, fresh bool) (OpenRes
 			res.Skip = SkipNoNewEvidence
 			return nil
 		}
-		picked, cands, err := s.drawPanel(ctx, tx, q, cfg, c)
+		reexamined, err := s.reexaminedPanel(ctx, tx, q, c)
+		if err != nil {
+			return err
+		}
+		picked, cands, err := s.drawPanel(ctx, tx, q, cfg, c, reexamined)
 		if err != nil {
 			return err
 		}
@@ -247,7 +251,7 @@ func (s *Service) open(ctx context.Context, claimID string, fresh bool) (OpenRes
 		} else if err != nil {
 			return err
 		}
-		panelID, err := s.insertPanel(ctx, tx, q, cfg, claimID, last.Round+1, picked, now)
+		panelID, err := s.insertPanel(ctx, tx, q, cfg, claimID, last.Round+1, c.VerdictSeq, picked, now)
 		if err != nil {
 			return err
 		}
@@ -264,12 +268,22 @@ func (s *Service) open(ctx context.Context, claimID string, fresh bool) (OpenRes
 }
 
 // drawPanel draws the reviewers of a new panel for the claim c, locked on tx (C1, C5, C6): the eligible reviewers in
-// its domain minus its interested parties and everyone who recused on it (Conflicts), PanelSize of them by Draw.
-// picked is nil when fewer than PanelSize are eligible; candidates is how many were.
-func (s *Service) drawPanel(ctx context.Context, tx pgx.Tx, q *reviewdb.Queries, cfg Config, c claim.ReviewClaim) (picked []string, candidates int, err error) {
+// its domain minus its interested parties, everyone who recused on it (Conflicts) and the members of reexamined (the
+// panel whose verdict the new panel judges again, CI-B-021 (8); "" for none), PanelSize of them by Draw. picked is nil
+// when fewer than PanelSize are eligible; candidates is how many were.
+func (s *Service) drawPanel(ctx context.Context, tx pgx.Tx, q *reviewdb.Queries, cfg Config, c claim.ReviewClaim, reexamined string) (picked []string, candidates int, err error) {
 	recused, err := q.RecusedOnClaim(ctx, c.ID)
 	if err != nil {
 		return nil, 0, fmt.Errorf("recused reviewers: %w", err)
+	}
+	if reexamined != "" {
+		members, err := q.PanelVotes(ctx, reexamined)
+		if err != nil {
+			return nil, 0, fmt.Errorf("members of panel %s: %w", reexamined, err)
+		}
+		for _, m := range members {
+			recused = append(recused, m.ReviewerID)
+		}
 	}
 	exclude := Conflicts(c.CreatorID, c.EvidenceAuthors, recused)
 	cands, err := account.EligibleReviewers(ctx, tx, c.Domain, cfg.MinReputation, exclude)
@@ -290,13 +304,14 @@ func (s *Service) drawPanel(ctx context.Context, tx pgx.Tx, q *reviewdb.Queries,
 	return Draw(cands, pending, PanelSize, s.rand()), len(cands), nil
 }
 
-// insertPanel writes an open panel of round for claimID with a voting deadline of review.vote_hours, one task per
-// reviewer in picked, and review.panel_opened, on tx. It returns the panel id.
-func (s *Service) insertPanel(ctx context.Context, tx pgx.Tx, q *reviewdb.Queries, cfg Config, claimID string, round int32, picked []string, now time.Time) (string, error) {
+// insertPanel writes an open panel of round for claimID in verdict round verdictSeq (the claim's verdict_seq after the
+// transition: CI-B-021 (4)) with a voting deadline of review.vote_hours, one task per reviewer in picked, and
+// review.panel_opened, on tx. It returns the panel id.
+func (s *Service) insertPanel(ctx context.Context, tx pgx.Tx, q *reviewdb.Queries, cfg Config, claimID string, round, verdictSeq int32, picked []string, now time.Time) (string, error) {
 	panelID := ids.NewULID()
 	due := now.Add(cfg.VoteWindow)
 	if err := q.InsertPanel(ctx, reviewdb.InsertPanelParams{
-		ID: panelID, ClaimID: claimID, Round: round, DueAt: &due, Now: now,
+		ID: panelID, ClaimID: claimID, Round: round, VerdictSeq: verdictSeq, DueAt: &due, Now: now,
 	}); err != nil {
 		return "", fmt.Errorf("insert panel: %w", err)
 	}
@@ -312,6 +327,26 @@ func (s *Service) insertPanel(ctx context.Context, tx pgx.Tx, q *reviewdb.Querie
 		return "", fmt.Errorf("outbox review.panel_opened: %w", err)
 	}
 	return panelID, nil
+}
+
+// reexaminedPanel is the panel whose verdict a new panel of the claim c (locked on tx) judges again; its members are
+// not drawn (CI-B-021 (8): "the members of the previous round's deciding panel are not drawn for the next round"):
+//   - C5 (provisional) and C6 (final): the claim's newest closed panel, whose C2 (or C9) made the verdict now reopened;
+//   - C1 in a later round (no_verdict with verdict_seq > 0: round n+1 ended in C3 after C6): round n's deciding panel,
+//     whose verdict round n+1 still judges;
+//   - C1 in round 0: none ("").
+func (s *Service) reexaminedPanel(ctx context.Context, tx pgx.Tx, q *reviewdb.Queries, c claim.ReviewClaim) (string, error) {
+	switch {
+	case c.VerdictState == claim.VerdictProvisional || c.VerdictState == claim.VerdictFinal:
+		return latestClosed(ctx, q, c.ID)
+	case c.VerdictSeq > 0:
+		prev, err := s.previousRound(ctx, tx, c.ID, c.VerdictSeq-1)
+		if err != nil {
+			return "", err
+		}
+		return prev.PanelID, nil
+	}
+	return "", nil
 }
 
 // ScanResult counts one run of the review entry scan; Next is where the next run continues.
