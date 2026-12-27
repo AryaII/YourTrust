@@ -670,6 +670,15 @@
                 "deciding",
                 "closed"
               ]
+            },
+            "arbitrator_ids": {
+              "type": "array",
+              "description": "The three assigned arbitrators; present only when to_status=awaiting_statements (CI-A-023 (3))",
+              "items": {
+                "$ref": "#/$defs/ulid"
+              },
+              "minItems": 3,
+              "maxItems": 3
             }
           },
           "required": [

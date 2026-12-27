@@ -1084,6 +1084,70 @@ paths:
       x-spec-e:
       - E57
       - E58
+  /api/v1/me/claims:
+    get:
+      operationId: listMyClaims
+      tags:
+      - claims
+      summary: 我发起的说法
+      description: The caller's own claims, newest first, folded ones included (the author sees their folded claims). For 「我发起的」 on the profile (FR-AC-7, CI-B-025 (1)).
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-fr:
+      - FR-AC-7
+      x-priority: P2
+      x-owner: B
+      x-idempotent: false
+      x-added-by-contract: true
+  /api/v1/arbitrations:
+    get:
+      operationId: listMyArbitrations
+      tags:
+      - arbitration
+      summary: 我的仲裁案件（仲裁员或当事人）
+      description: 'The cases the caller takes part in, those with something for the caller to do first, then newest first. `role=arbitrator`: cases where the caller is or was a member (a recused member sees the row, not the case). `role=party`: cases where the caller is the poster, the taker or the dissenter. This is how an arbitrator finds an assigned case before notifications exist (FR-AC-7, CI-B-025 (1)).'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: role
+        in: query
+        required: true
+        description: '`arbitrator` or `party`; anything else is 400 `VALIDATION_FAILED`.'
+        schema:
+          type: string
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArbitrationPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-fr:
+      - FR-AC-7
+      x-priority: P2
+      x-owner: A
+      x-idempotent: false
+      x-added-by-contract: true
   /api/v1/favourites:
     get:
       operationId: listFavourites
@@ -1117,6 +1181,7 @@ paths:
       tags:
       - claims
       summary: 收藏
+      description: 'An unknown target, or a folded claim that is not the caller''s own, is 400 `VALIDATION_FAILED` on `target_id` (rule `exists`); a bounty in any state may be saved. Saving a target that is already saved answers 201 with the existing row and writes nothing (CI-B-023).'
       security:
       - bearerAuth: []
       parameters:
@@ -1157,6 +1222,7 @@ paths:
       tags:
       - claims
       summary: 取消收藏
+      description: 'Only one''s own favourite. An unknown id, one already removed and another user''s all answer 404, the same answer (CI-B-023).'
       security:
       - bearerAuth: []
       parameters:
@@ -2642,6 +2708,7 @@ paths:
       tags:
       - settings
       summary: 评审员开关
+      description: 'Eligible: reputation ≥ `review.min_reputation` in at least one domain. Switching the reviewer switch off also switches the arbitrator switch off. Switching on checks the part that does not depend on a claim; the draws still check the claim''s domain. Not eligible is 403 `FORBIDDEN` with a message naming every gap and `details.gaps` (see `ErrorResponse.details`); nothing is written. An AI account is 403. Switching off is always allowed and changes nothing for a panel or a case the user already sits on; a switch already in the requested state answers 200 and writes nothing; a `restricted` or `muted` user may switch on (the draws exclude them) (CI-B-024).'
       security:
       - bearerAuth: []
       requestBody:
@@ -2678,6 +2745,7 @@ paths:
       tags:
       - settings
       summary: 仲裁员开关
+      description: 'Eligible: the reviewer switch is on, reputation ≥ `arbitration.min_reputation` in at least one domain, and at least `arbitration.min_reviews` votes cast on closed review panels. Switching on checks the part that does not depend on a claim; the draws still check the claim''s domain. Not eligible is 403 `FORBIDDEN` with a message naming every gap and `details.gaps` (see `ErrorResponse.details`); nothing is written. An AI account is 403. Switching off is always allowed and changes nothing for a panel or a case the user already sits on; a switch already in the requested state answers 200 and writes nothing; a `restricted` or `muted` user may switch on (the draws exclude them) (CI-B-024).'
       security:
       - bearerAuth: []
       requestBody:
@@ -4381,7 +4449,8 @@ components:
           type: string
         details:
           description: 'code-specific object; VALIDATION_FAILED -> {fields: [{field, rule, message}]}; REPUTATION_TOO_LOW -> {required, current,
-            missing}'
+            missing}; FORBIDDEN from switchReviewer and switchArbitrator -> {gaps: [{requirement: reviewer|reputation|reviews, domain?, required?,
+            current?, missing?}]}, every gap at once (CI-B-024)'
       required:
       - code
       - message
@@ -4502,6 +4571,10 @@ components:
             required:
             - type
             - domain
+        pending_arbitrations:
+          type: integer
+          minimum: 0
+          description: 'For the red dot on the 仲裁 entry: cases where the caller is an active arbitrator who has not voted in `deciding`, or a party who still owes a statement or an answer to the open mediation round. Absent = 0 (CI-B-025 (1)).'
         created_at:
           type: string
           format: date-time
@@ -4549,6 +4622,24 @@ components:
           type: array
           items:
             type: string
+          deprecated: true
+          description: 'Deprecated: each approved certification type once (`real_name`, `domain`, `media`). Use `certification_details`; deleted from the contract once the server and the pages use it (CI-B-025 (2)).'
+        certification_details:
+          type: array
+          description: The approved certifications, a domain certification with its domain (CI-B-025 (2)).
+          items:
+            type: object
+            properties:
+              type:
+                type: string
+                description: '`real_name`, `domain` or `media`: the values of `UserMe.certifications[].type`. No enum here on purpose: one more copy of this enum made the generated Go code fail to compile.'
+              domain:
+                oneOf:
+                - $ref: '#/components/schemas/Domain'
+                - type: 'null'
+            required:
+            - type
+            - domain
       required:
       - id
       - nickname
@@ -4556,7 +4647,7 @@ components:
       - claims_count
       - evidences_count
       - certifications
-      description: Public profile (FR-AC-6/7, P2)
+      description: 'Public profile (FR-AC-7, P2). Guests may read it. A banned user''s profile is shown as usual and the ban is not revealed; folded claims and evidence on them are not counted (CI-B-025).'
     ClaimSummary:
       type: object
       properties:
@@ -5809,6 +5900,69 @@ components:
       - status
       - voted
       description: '`vote` and `reason` stay null until the case is closed; after that the readers of the case (the parties and the active arbitrators) see them, signed with the nickname (FR-AR-2, CI-A-023 (2))'
+    ArbitrationPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                $ref: '#/components/schemas/Ulid'
+              kind:
+                type: string
+                description: '`bounty` or `review`, as `ArbitrationView.kind` (no enum here: see `PublicProfile.certification_details`).'
+              bounty_id:
+                oneOf:
+                - $ref: '#/components/schemas/Ulid'
+                - type: 'null'
+              claim_id:
+                oneOf:
+                - $ref: '#/components/schemas/Ulid'
+                - type: 'null'
+              title:
+                type: string
+                description: The title of the claim the case is about.
+              status:
+                type: string
+                description: The values of `ArbitrationView.status`.
+              my_role:
+                type: string
+                description: The values of `ArbitrationView.my_role`.
+              pending:
+                type: boolean
+                description: true when the caller has something to do now (a statement, an answer to the open mediation round, a vote); counted in `UserMe.pending_arbitrations`.
+              due_at:
+                oneOf:
+                - type: string
+                  format: date-time
+                - type: 'null'
+              created_at:
+                type: string
+                format: date-time
+            required:
+            - id
+            - kind
+            - bounty_id
+            - claim_id
+            - title
+            - status
+            - my_role
+            - pending
+            - due_at
+            - created_at
+        page:
+          type: integer
+        page_size:
+          type: integer
+        total:
+          type: integer
+      required:
+      - items
+      - page
+      - page_size
+      - total
     ArbitrationView:
       type: object
       properties:
@@ -6653,6 +6807,9 @@ components:
                 - bounty
               target_id:
                 $ref: '#/components/schemas/Ulid'
+              title:
+                type: string
+                description: The claim's title, or the title of the bounty's claim, so that the list needs no request per row (CI-B-023 (4)).
               created_at:
                 type: string
                 format: date-time

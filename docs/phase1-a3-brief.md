@@ -6,6 +6,19 @@ Why you start now: M3 needs only the frozen contracts in `events/` and `api/`, p
 
 Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-3, E4, E54, E57, E58, E61, the §9 AI row), `docs/spec/architecture.md` §10, `docs/spec/milestone-plan.md` (M3), `events/topics.yaml`, `events/schemas/envelope.v1.json`, `events/schemas/domain-events.v1.json`, `events/examples/domain.examples.json`, `api/ai-service.openapi.yaml`, and the existing code: `ai-service/README.md`, `ai-service/yt_ai/consumer.py`, `ai-service/yt_ai/events.py`, `ai-service/yt_ai/config.py`, `ai-service/yt_ai/providers/base.py`, `ai-service/yt_ai/providers/fake.py`, `ai-service/tests/test_consumer.py`.
 
+## Update (owner, 2026-12-28, 3): CI-D-014 is decided; build the verifier as a small harness
+CI-D-014: (1) confirmed, NFR-PERF measures the server, the edge limit is S8; (2) the pass target is 500 ms, and you add 300 ms to `perf/config.json` as a report-only line (printed, never failing); (3) `python` and `ts` left NFR-PERF's `test_pattern`; (4)(5) agreed. Small, with your next PR.
+**FR-BT-11, one addition to the brief below.** Build the verifier as a small harness of your own in ai-service (no agent framework), in a package of its own that the verify task uses and a later agent could reuse, with these parts named in the code and in the README, because the owner will be asked about each of them:
+1. *loop*: the turn loop and its stop conditions (finished, step limit, budget, timeout);
+2. *tools*: a registry with a schema per tool; arguments are validated before a tool runs; an unknown tool or bad arguments is an error fed back to the model, not a crash;
+3. *permissions and sandbox*: the tool allowlist (three tools, nothing else), the address rules of `read_page`, the per-run limits, the daily budget;
+4. *hooks*: code that runs before a tool (validation, limits) and when the model wants to finish (the grounding check: a failed check sends the model back with the reason while steps remain, otherwise the item is dropped);
+5. *context management*: page text is cut to a size limit and only the parts kept are carried forward; old tool results are shortened when the context nears its limit; say what is kept and why;
+6. *memory and handoff*: what a retry receives (`attempt`, `feedback`) and what it does not (the previous run's reasoning);
+7. *sub-agents*: none in this version; the pre-check is a separate agent with its own context, reached only through the bounty's state: write that down as the design;
+8. *tracing*: one log line per step under `trace_id`, and the `process` summary built from the same records.
+Each part gets at least one test of its own (for example: the loop stops at the step limit; an unknown tool is refused; a private address is refused; the finish hook drops an ungrounded item; a long page is cut).
+
 ## Update (owner, 2026-12-28, 2): FR-BT-11 — the AI verifier agent (your main work from now on)
 **What it is.** A poster publishes a bounty with `mode=ai`; UTrust AI researches the claim on the web and submits evidence; the poster accepts or rejects. Today such a publish is refused (`AI_UNAVAILABLE`). The contract for it is in `docs/state-machines.md` §1 ("AI bounties", rows B3b and B8b), `events/schemas/domain-events.v1.json` (`ai.verify_requested` with `attempt` and `feedback`, `ai.verify_completed` with `process`), `api/openapi.yaml` (`Submission.ai_process`, `AiProcess`) and migration 0015. You build the ai-service half and the dispatcher; a1 builds the bounty module's half; a4 the page.
 
