@@ -148,8 +148,11 @@ as a balance diff (`TestNfrCons_ReconcileTipReceiver_Integration`, scoped and ev
 
 Not covered yet, by design (CI-A-019 (2)): adjustments are read from the `P-ADJUST` entries because no adjustment
 records exist before FR-AD-7, so an adjustment without approval shows on no receiving side (the global §7 line still
-catches one that created points). Completed bounties that closed for the taker in arbitration (B14) are reported
-(`bounty_unjudged`): the split of `P-COMPENSATE` is stored only in the ledger (CI-A-024, open). B16 is modelled
+catches one that created points). B14 is modelled (CI-A-024, migration 0013): `cmd/worker/reconcile` reads the split of
+`P-COMPENSATE` that module arbitration recorded (`arbitration.CompensationSplits`, `MemberCompensations`), takes the
+taker's and the arbitrators' parts out of the poster (`ext.Out`), counts the platform's part as the poster's
+consumption and credits the taker and each arbitrator (`ext.In`); a B14 bounty whose case is missing or whose split
+does not make up its consumed hold is reported `bounty_unjudged`. B16 is modelled
 (FR-AR-3): `cmd/worker/reconcile` adds `floor(reward × ratio / 100)` (`MediationShares`) out of the poster and into the
 taker, the ratio read from module arbitration (`arbitration.MediatedRatios`); `P-MEDIATE` itself is built by
 `MediatePosting` (key `bounty:{id}:mediate`, a leg of 0 left out, never consumption).

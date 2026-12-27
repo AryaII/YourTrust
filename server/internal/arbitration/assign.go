@@ -52,6 +52,9 @@ type Config struct {
 	MinReputation int64         // arbitration.min_reputation
 	MinReviews    int64         // arbitration.min_reviews
 	StatementTime time.Duration // arbitration.statement_hours: the parties' time to write their statements (A2 due_at)
+	// err: the parameters could not be read (ConfigError). Recuse fails with it only once it would draw, so a 403 or a
+	// 409 is never turned into a 500.
+	err error
 }
 
 // LoadConfig reads the arbitration parameters. arbitration.panel_size must be 3 (2 of 3 decides, A7): anything else

@@ -1330,8 +1330,25 @@
         "python": "test_fr_ar_4",
         "ts": "describe('FR-AR-4'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "f8c9da5",
+        "tests": [
+          "TestFR_AR_4_ParseStatement",
+          "TestFR_AR_4_StatementAction",
+          "TestFR_AR_4_Statements_Integration",
+          "TestFR_AR_4_StatementRules_Integration",
+          "TestFR_AR_4_E7_PosterDefaulted_Integration",
+          "TestFR_AR_4_E7_TakerDefaulted_Integration",
+          "TestFR_AR_4_E7_BothDefaulted_Integration",
+          "TestFR_AR_4_E8_DeemedAcceptance_Integration",
+          "TestFR_AR_4_DecidingExpiry_Integration",
+          "TestFR_AR_4_ConcurrentStatements_Integration",
+          "TestFR_AR_4_TwoScannersAndParties_Integration",
+          "TestFR_AR_4_DecidingFillsMissingSeat_Integration"
+        ],
+        "output": "go test -tags integration -race -count=2 -v -run 'TestFR_AR_4' ./internal/arbitration/ ./cmd/api/ -> 12 PASS x2 (24), 0 FAIL; ok internal/arbitration 1.0s, ok cmd/api 19.1s (A3 statements, a late statement 409; E7: the poster without a statement loses at the 48 h scan, B14 pays 20 + 3x6 + 2 and records the split, the five users reconcile clean; the taker without a statement loses (B15); both silent -> poster; E8: a mediation round with no answer is deemed accepted at its ratio (B16); deciding expiry retires non-voters and draws replacements, never decides; two scanners at once handle each case once; a second run writes nothing). make test-fr FR=FR-AR-4: go passed=12, ts passed=10 (a4's page), python matched no test: arbitration has no AI part, so no Python test by design (owner to remove python from test_pattern). E64 moved to FR-RV-8 (Update 2026-12-27, 5)."
+      }
     },
     {
       "id": "FR-AR-5",
@@ -1372,8 +1389,21 @@
         "python": "test_fr_ar_6",
         "ts": "describe('FR-AR-6'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "85a6dcb",
+        "tests": [
+          "TestFR_AR_6_ParseRecuse",
+          "TestFR_AR_6_Recusable",
+          "TestFR_AR_6_E10_RecuseAndReplace_Integration",
+          "TestFR_AR_6_E10_RecusedNeverDrawnAgain_Integration",
+          "TestFR_AR_6_E10_RecuseRules_Integration",
+          "TestFR_AR_6_OneVotePerSeat_Integration",
+          "TestFR_AR_6_E10_ConcurrentRecusals_Integration",
+          "TestFR_AR_6_OneConnection_Integration"
+        ],
+        "output": "go test -tags integration -race -count=2 -v -run 'TestFR_AR_6' ./internal/arbitration/ ./cmd/api/ -> 8 PASS x2 (16), 0 FAIL; ok internal/arbitration 1.0s, ok cmd/api 10.5s (A8: the seat recused with the caller's trimmed reason, one replacement drawn under A2's exclusions in the same transaction, state/round/due_at kept, version + 1, no posting, no event; the key replays without a second draw; E10: the recused arbitrator gets 403 on reading, voting and recusing again, and is never drawn again for the case; no eligible replacement -> 409 no_replacement, nothing written; a voted seat -> 409 already_voted; guest 401, unknown 404, parties and strangers 403, banned ACCOUNT_BANNED, closed case 409; after a recusal the replacement's vote closes for the taker, no seat holds two votes, the recused seat is paid 0 and the five users reconcile clean; 12 concurrent recusals on a pool of 2 -> 3 x 200, 9 x 403; Recuse completes on a pool of 1). Python: no test by design (no AI part); ts is a4's page. Open, not blocking: CI-A-026."
+      }
     },
     {
       "id": "FR-MD-1",

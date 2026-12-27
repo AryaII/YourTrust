@@ -2,13 +2,15 @@
 // module checks its own tables, and what the bounty module's records say each user must hold comes from
 // bounty.UserSums, read on the same transaction (CI-A-008 (2)); the author of each tipped evidence (module claim's
 // data) comes from adapters.Evidences on that transaction too (CI-A-019 (2)); the ratio of each mediated bounty
-// (B16) comes from arbitration.MediatedRatios on that transaction (FR-AR-3). Neither module reads the other's tables;
+// (B16) comes from arbitration.MediatedRatios on that transaction (FR-AR-3), and the recorded split of each
+// P-COMPENSATE (B14) from arbitration.CompensationSplits and MemberCompensations (CI-A-024). Neither module reads the other's tables;
 // only cmd/ combines them (AGENTS.md §3). The worker job (cmd/worker/reconcile_job.go) and the NFR-CONS tests call Run.
 package reconcile
 
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,9 +22,10 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/ledger"
 )
 
-// DiffBountyUnjudged is the diff kind of an ended bounty whose money the reconciliation cannot rebuild: P-COMPENSATE
-// (B14; its split is recorded only in the ledger, CI-A-024), or a mediated bounty (B16) without a mediated case behind
-// it. Reported, never passed silently. Ref = bounty id.
+// DiffBountyUnjudged is the diff kind of an ended bounty whose money the reconciliation cannot rebuild: a bounty
+// completed through arbitration (B14) without a case closed for the taker whose recorded split makes up its consumed
+// hold (addCompensated), or a mediated bounty (B16) without a mediated case behind it. Reported, never passed
+// silently. Ref = bounty id.
 const DiffBountyUnjudged = "bounty_unjudged"
 
 // Querier is what Run opens its transaction on (*pgxpool.Pool). A test that reconciles its own uncommitted drift
@@ -47,7 +50,7 @@ func Run(ctx context.Context, q Querier, users []string, now time.Time) (ledger.
 
 // InTx is Run on the caller's transaction.
 func InTx(ctx context.Context, tx pgx.Tx, users []string, now time.Time) (ledger.Report, error) {
-	sums, unjudged, err := bounty.UserSums(ctx, tx, users)
+	sums, err := bounty.UserSums(ctx, tx, users)
 	if err != nil {
 		return ledger.Report{}, err
 	}
@@ -55,7 +58,11 @@ func InTx(ctx context.Context, tx pgx.Tx, users []string, now time.Time) (ledger
 	for u, s := range sums {
 		ext[u] = ledger.External{Consumption: s.Fees, Frozen: s.Frozen, In: s.RewardsEarned, Out: s.RewardsPaid}
 	}
-	unjudged, err = addMediated(ctx, tx, users, ext, unjudged)
+	unjudged, err := addMediated(ctx, tx, users, ext, []string{})
+	if err != nil {
+		return ledger.Report{}, err
+	}
+	unjudged, err = addCompensated(ctx, tx, users, ext, unjudged)
 	if err != nil {
 		return ledger.Report{}, err
 	}
@@ -107,6 +114,62 @@ func addMediated(ctx context.Context, tx pgx.Tx, users []string, ext map[string]
 			e.In += split.Taker
 			ext[m.TakerID] = e
 		}
+	}
+	return unjudged, nil
+}
+
+// addCompensated adds what P-COMPENSATE moved (B14) to ext, from the split module arbitration recorded (CI-A-024,
+// migration 0013; arbitration.CompensationSplits and MemberCompensations), never from the ledger:
+//
+//   - the poster pays the whole hold: the taker's and the arbitrators' parts go out (Out), the platform's part is
+//     consumption (docs/state-machines.md §7: only the platform part leaves the users);
+//   - the taker gets compensation_taker (In);
+//   - each arbitrator gets the sum of its arbitration_members.compensation (In), whether or not it has a bounty of its
+//     own, so an entry is made for a reconciled arbitrator that has none.
+//
+// A completed, non-mediated bounty that went through arbitration but has no case closed for the taker, no taker, a
+// hold that was not consumed, a recorded compensation that is not its hold or a platform part below 0 cannot be judged
+// and is added to unjudged. Only reconciled users are changed (users nil = every user).
+func addCompensated(ctx context.Context, tx pgx.Tx, users []string, ext map[string]ledger.External, unjudged []string) ([]string, error) {
+	inScope := func(u string) bool { return users == nil || slices.Contains(users, u) }
+	add := func(u string, f func(*ledger.External)) {
+		if !inScope(u) {
+			return
+		}
+		e := ext[u]
+		f(&e)
+		ext[u] = e
+	}
+	paid, err := arbitration.MemberCompensations(ctx, tx, users)
+	if err != nil {
+		return unjudged, err
+	}
+	for u, amount := range paid {
+		add(u, func(e *ledger.External) { e.In += amount })
+	}
+	comp, err := bounty.CompensatedBounties(ctx, tx, users)
+	if err != nil || len(comp) == 0 {
+		return unjudged, err
+	}
+	bids := make([]string, len(comp))
+	for i, b := range comp {
+		bids[i] = b.ID
+	}
+	splits, err := arbitration.CompensationSplits(ctx, tx, bids)
+	if err != nil {
+		return unjudged, err
+	}
+	for _, b := range comp {
+		s, ok := splits[b.ID]
+		if !ok || b.TakerID == "" || !b.Consumed || s.Compensation != b.Hold || s.Platform() < 0 {
+			unjudged = append(unjudged, b.ID)
+			continue
+		}
+		add(b.PosterID, func(e *ledger.External) {
+			e.Out += s.Taker + s.Arbitrators
+			e.Consumption += s.Platform()
+		})
+		add(b.TakerID, func(e *ledger.External) { e.In += s.Taker })
 	}
 	return unjudged, nil
 }

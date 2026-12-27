@@ -128,9 +128,16 @@ FOR UPDATE SKIP LOCKED;
 UPDATE arbitrations SET applicant_defaulted = @applicant::boolean, respondent_defaulted = @respondent::boolean
 WHERE id = @id AND status = 'awaiting_statements';
 
+-- name: TouchArbitration :execrows
+-- A8 (FR-AR-6): the panel changed without a state change; version + 1 so the change is visible to readers that
+-- compare versions. State and version in WHERE.
+UPDATE arbitrations SET version = version + 1, updated_at = @now
+WHERE id = @id AND status = @status::text AND version = @version;
+
 -- name: RetireSeat :execrows
--- The deciding expiry (A7, CI-007): an active seat without a vote is retired (recused, permanent for the case) so a
--- replacement can be drawn. 0 rows = the seat voted or is already recused.
+-- The deciding expiry (A7, CI-007) and a recusal (A8, FR-AR-6): an active seat without a vote is retired (recused,
+-- permanent for the case) so a replacement can be drawn; reason is the system's text or the arbitrator's own. 0 rows =
+-- the seat voted or is already recused.
 UPDATE arbitration_members SET status = 'recused', recuse_reason = @reason::text, updated_at = @now
 WHERE id = @id AND status = 'active' AND vote IS NULL;
 
@@ -143,11 +150,39 @@ WHERE a.bounty_id = ANY(@bounty_ids::bpchar[]) AND a.kind = 'bounty' AND a.statu
 ORDER BY a.bounty_id;
 
 -- name: CloseArbitration :one
--- A7 (closed_by vote) and, later, A3d and A4: the case closes with its outcome; due_at is cleared. compensation is
--- what P-COMPENSATE paid (the hold for outcome taker, else 0; ck_arbitrations_comp keeps it within the hold). State
--- and version in WHERE.
+-- A7 (closed_by vote), A3d and A4: the case closes with its outcome; due_at is cleared. compensation is what
+-- P-COMPENSATE paid (the hold for outcome taker, else 0; ck_arbitrations_comp keeps it within the hold) and
+-- compensation_taker the taker's part of it (CI-A-024, migration 0013; 0 for any other outcome). State and version in
+-- WHERE.
 UPDATE arbitrations
 SET status = 'closed', outcome = @outcome::text, closed_by = @closed_by::text, compensation = @compensation::bigint,
-    due_at = NULL, version = version + 1, updated_at = @now
+    compensation_taker = @compensation_taker::bigint, due_at = NULL, version = version + 1, updated_at = @now
 WHERE id = @id AND status = @from_status::text AND version = @version
 RETURNING *;
+
+-- name: PayActiveMembers :execrows
+-- B14 (CI-A-024): each active arbitrator's part of P-COMPENSATE; a recused member keeps 0
+-- (ck_arbitration_members_comp). The caller checks that exactly three rows changed.
+UPDATE arbitration_members SET compensation = @each::bigint, updated_at = @now
+WHERE arbitration_id = @arbitration_id AND status = 'active';
+
+-- name: CompensationSplits :many
+-- The recorded split of P-COMPENSATE of each kind=bounty case closed for the taker among bounty_ids (the
+-- reconciliation, B14): the whole compensation, the taker's part and the arbitrators' parts summed; the platform's
+-- part is the rest.
+SELECT a.bounty_id::text AS bounty_id, a.compensation, a.compensation_taker,
+       COALESCE((SELECT SUM(m.compensation) FROM arbitration_members m WHERE m.arbitration_id = a.id), 0)::bigint
+         AS compensation_arbitrators
+FROM arbitrations a
+WHERE a.bounty_id = ANY(@bounty_ids::bpchar[]) AND a.kind = 'bounty' AND a.status = 'closed' AND a.outcome = 'taker'
+ORDER BY a.bounty_id;
+
+-- name: MemberCompensations :many
+-- Σ of what each arbitrator was paid by P-COMPENSATE over the kind=bounty cases closed for the taker (the
+-- reconciliation, B14), for the users in user_ids (NULL = every arbitrator). Members with 0 are left out.
+SELECT m.arbitrator_id::text AS arbitrator_id, SUM(m.compensation)::bigint AS compensation
+FROM arbitration_members m JOIN arbitrations a ON a.id = m.arbitration_id
+WHERE a.kind = 'bounty' AND a.status = 'closed' AND a.outcome = 'taker' AND m.compensation > 0
+  AND (sqlc.narg('user_ids')::bpchar[] IS NULL OR m.arbitrator_id = ANY(sqlc.narg('user_ids')::bpchar[]))
+GROUP BY m.arbitrator_id
+ORDER BY m.arbitrator_id;

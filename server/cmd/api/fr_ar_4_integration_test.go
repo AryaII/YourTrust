@@ -76,7 +76,8 @@ func TestFR_AR_4_Statements_Integration(t *testing.T) {
 
 	v := arbView(t, h.getArb(c.taker, c.arb))
 	assert.Equal(t, []oapi.ArbitrationViewAllowedActions{"statement"}, v.AllowedActions)
-	assert.Empty(t, arbView(t, h.getArb(arbs[0], c.arb)).AllowedActions)
+	assert.Equal(t, []oapi.ArbitrationViewAllowedActions{"recuse"}, arbView(t, h.getArb(arbs[0], c.arb)).AllowedActions,
+		"an arbitrator writes no statement; recusal only (FR-AR-6)")
 
 	pv := h.stated(c.poster, c.arb, stmtPoster)
 	assert.Equal(t, oapi.ArbitrationViewStatusAwaitingStatements, pv.Status)
@@ -107,7 +108,7 @@ func TestFR_AR_4_Statements_Integration(t *testing.T) {
 	av := arbView(t, h.getArb(arbs[1], c.arb))
 	require.NotNil(t, av.ApplicantStatement)
 	require.NotNil(t, av.RespondentStatement)
-	assert.Empty(t, av.AllowedActions)
+	assert.Equal(t, []oapi.ArbitrationViewAllowedActions{"recuse"}, av.AllowedActions, "no mediation answer for an arbitrator")
 	assert.Equal(t, "awaiting_statements>mediating:1", h.str(`SELECT (payload->'payload'->>'from_status') || '>' ||
 		(payload->'payload'->>'to_status') || ':' || (payload->'payload'->>'round') FROM outbox_events
 		WHERE aggregate_id = $1 AND event_type = 'arbitration.status_changed' AND payload->'payload'->>'from_status' = 'awaiting_statements'`, c.id))
@@ -182,6 +183,10 @@ func TestFR_AR_4_E7_PosterDefaulted_Integration(t *testing.T) {
 		assert.Equal(t, int64(6), h.balance(a, "available"))
 	}
 	assert.Equal(t, int64(0), h.balance(c.poster, "frozen"))
+	assert.Equal(t, "20|6,6,6", h.str(`SELECT a.compensation_taker || '|' || string_agg(m.compensation::text, ',')
+		FROM arbitrations a JOIN arbitration_members m ON m.arbitration_id = a.id AND m.status = 'active'
+		WHERE a.id = $1 GROUP BY a.compensation_taker`, c.arb), "the split is recorded on a default close too (CI-A-024)")
+	assert.Empty(t, h.reconciledWith(c, arbs...))
 	assert.Equal(t, "taker|default|null|0", h.str(`SELECT (payload->'payload'->>'outcome') || '|' || (payload->'payload'->>'closed_by')
 		|| '|' || COALESCE(payload->'payload'->>'ratio', 'null') || '|' || (payload->'payload'->>'rounds') FROM outbox_events
 		WHERE aggregate_id = $1 AND event_type = 'arbitration.closed'`, c.id))
@@ -296,7 +301,7 @@ func TestFR_AR_4_DecidingExpiry_Integration(t *testing.T) {
 
 	assert.Equal(t, http.StatusForbidden, h.getArb(arbs[1], c.arb).Code, "a retired arbitrator is no longer of the case")
 	nv := arbView(t, h.getArb(res.Replaced[0], c.arb))
-	assert.Equal(t, []oapi.ArbitrationViewAllowedActions{"vote"}, nv.AllowedActions)
+	assert.Equal(t, []oapi.ArbitrationViewAllowedActions{"vote", "recuse"}, nv.AllowedActions)
 	require.Equal(t, http.StatusOK, h.vote(res.Replaced[0], ids.NewULID(), c.arb, "poster", reasonPoster).Code)
 	assert.Equal(t, "closed|poster|vote", h.str(`SELECT status || '|' || outcome || '|' || closed_by FROM arbitrations WHERE id = $1`, c.arb))
 	requireGlobalLedgerInvariants(t, h.pool)

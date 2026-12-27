@@ -42,7 +42,7 @@ func (ArbitrationBounties) Parties(ctx context.Context, tx pgx.Tx, bountyID stri
 
 // CloseArbitration is B15 (outcome poster), B14 (outcome taker, with the compensation input) and B16 (outcome
 // mediated, with the ratio of the accepted round).
-func (a ArbitrationBounties) CloseArbitration(ctx context.Context, tx pgx.Tx, bountyID string, c arbitration.BountyClose, now time.Time) (int64, error) {
+func (a ArbitrationBounties) CloseArbitration(ctx context.Context, tx pgx.Tx, bountyID string, c arbitration.BountyClose, now time.Time) (arbitration.BountyPaid, error) {
 	bc := bounty.ArbitrationClose{Outcome: c.Outcome}
 	switch c.Outcome {
 	case arbitration.OutcomeTaker:
@@ -52,7 +52,11 @@ func (a ArbitrationBounties) CloseArbitration(ctx context.Context, tx pgx.Tx, bo
 	case arbitration.OutcomeMediated:
 		bc.Mediation = &bounty.Mediation{Ratio: c.Ratio}
 	}
-	return a.Side.CloseArbitration(ctx, tx, bountyID, bc, now)
+	p, err := a.Side.CloseArbitration(ctx, tx, bountyID, bc, now)
+	if err != nil {
+		return arbitration.BountyPaid{}, err
+	}
+	return arbitration.BountyPaid{Hold: p.Hold, Taker: p.Taker, Each: p.Each, Platform: p.Platform}, nil
 }
 
 func partiesOf(p bounty.ArbitrationParties) arbitration.BountyParties {

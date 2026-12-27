@@ -12,7 +12,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	wreconcile "github.com/AryaII/yourtrust/server/cmd/worker/reconcile"
 	"github.com/AryaII/yourtrust/server/internal/arbitration"
+	"github.com/AryaII/yourtrust/server/internal/ledger"
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
@@ -198,4 +200,105 @@ func TestFR_AR_5_OutcomesKeepInvariants_Integration(t *testing.T) {
 		assert.Equal(t, want, h.str(`SELECT status || '|' || hold_state FROM bounties WHERE id = $1`, c.id), outcome)
 		requireGlobalLedgerInvariants(t, h.pool)
 	}
+}
+
+// TestFR_AR_5_SplitRecorded_Integration (CI-A-024, migration 0013): B14 records the split of P-COMPENSATE in the case,
+// in the closing transaction: reward 200, hold 40 → arbitrations.compensation 40, compensation_taker 20, each active
+// seat's arbitration_members.compensation 6, so the platform's part is the rest, 2. The reconciliation rebuilds
+// P-COMPENSATE from these rows alone: the poster, the taker and the three arbitrators reconcile clean (no
+// bounty_unjudged any more), together and an arbitrator alone.
+func TestFR_AR_5_SplitRecorded_Integration(t *testing.T) {
+	h := newArbHarness(t, 0)
+	c := h.accepted(200)
+	arbs := h.deciding(c, h.arbitrators(3))
+	for _, a := range arbs[:2] {
+		require.Equal(t, http.StatusOK, h.vote(a, ids.NewULID(), c.arb, "taker", reasonTaker).Code)
+	}
+	assert.Equal(t, "40|20", h.str(`SELECT compensation || '|' || compensation_taker FROM arbitrations WHERE id = $1`, c.arb))
+	assert.Equal(t, "6,6,6", h.str(`SELECT string_agg(compensation::text, ',') FROM arbitration_members
+		WHERE arbitration_id = $1 AND status = 'active'`, c.arb))
+	assert.Equal(t, "2", h.str(`SELECT (a.compensation - a.compensation_taker - SUM(m.compensation))::text
+		FROM arbitrations a JOIN arbitration_members m ON m.arbitration_id = a.id WHERE a.id = $1
+		GROUP BY a.compensation, a.compensation_taker`, c.arb), "the platform's part, as P-COMPENSATE credited it")
+	assert.Equal(t, "2|5", h.compensateTxn(c.id))
+
+	assert.Empty(t, h.reconciledWith(c, arbs...), "B14 is modelled: no bounty_unjudged, no balance diff")
+	var probs []string
+	require.NoError(t, db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
+		rep, err := wreconcile.InTx(context.Background(), tx, []string{arbs[0]}, h.clk.Now())
+		for _, d := range rep.Diffs {
+			probs = append(probs, d.String())
+		}
+		return err
+	}))
+	assert.Empty(t, probs, "an arbitrator without a bounty of its own reconciles alone")
+}
+
+// TestFR_AR_5_WrongSplitReported_Integration (CI-A-024): a recorded split that does not match what P-COMPENSATE paid is
+// reported. Each change is made by hand in a transaction that is rolled back, and the reconciliation runs inside it:
+// an arbitrator's part too high shows on that arbitrator and as the poster's consumption (the platform's part
+// shrinks); the taker's part too low shows on the taker and as the poster's consumption (the platform's part grows);
+// parts that exceed the hold leave a negative platform part and the bounty is bounty_unjudged.
+func TestFR_AR_5_WrongSplitReported_Integration(t *testing.T) {
+	h := newArbHarness(t, 0)
+	c := h.accepted(200) // the harness funds the poster 241 without a top-up order (see reconciled)
+	arbs := h.deciding(c, h.arbitrators(3))
+	for _, a := range arbs[:2] {
+		require.Equal(t, http.StatusOK, h.vote(a, ids.NewULID(), c.arb, "taker", reasonTaker).Code)
+	}
+	require.Empty(t, h.reconciledWith(c, arbs...))
+	ctx := context.Background()
+	users := append([]string{c.poster, c.taker}, arbs...)
+	run := func(t *testing.T, sql string, args ...any) ledger.Report {
+		tx, err := h.pool.Begin(ctx)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(ctx) }()
+		_, err = tx.Exec(ctx, sql, args...)
+		require.NoError(t, err)
+		rep, err := wreconcile.InTx(ctx, tx, users, h.clk.Now())
+		require.NoError(t, err)
+		return rep
+	}
+	diffLines := func(rep ledger.Report) []string {
+		out := make([]string, len(rep.Diffs))
+		for i, d := range rep.Diffs {
+			out[i] = d.String()
+		}
+		return out
+	}
+	gaps := func(rep ledger.Report) map[string]int64 { // actual − expected of each available-balance diff
+		out := map[string]int64{}
+		for _, d := range rep.Diffs {
+			if d.Kind == ledger.DiffAvailable {
+				out[d.Ref] = d.Actual - d.Expected
+			}
+		}
+		return out
+	}
+
+	t.Run("an arbitrator's part too high", func(t *testing.T) {
+		rep := run(t, `UPDATE arbitration_members SET compensation = 7 WHERE arbitration_id = $1 AND arbitrator_id = $2`, c.arb, arbs[0])
+		// The platform's part shrinks to 1, so the poster's balance is unchanged and its consumption is 1 short.
+		assert.Equal(t, map[string]int64{arbs[0]: -1, c.poster: 241}, gaps(rep), "%v", rep.Diffs)
+		require.Len(t, rep.Diffs, 3, "%v", rep.Diffs)
+		assert.True(t, hasLinePrefix(diffLines(rep), ledger.DiffConsumption+" "+c.poster+": expected 2, actual 3"), "%v", rep.Diffs)
+	})
+	t.Run("the taker's part too low", func(t *testing.T) {
+		rep := run(t, `UPDATE arbitrations SET compensation_taker = 19 WHERE id = $1`, c.arb)
+		assert.Equal(t, map[string]int64{c.taker: 1, c.poster: 241}, gaps(rep), "%v", rep.Diffs)
+		require.Len(t, rep.Diffs, 3, "%v", rep.Diffs)
+		assert.True(t, hasLinePrefix(diffLines(rep), ledger.DiffConsumption+" "+c.poster+": expected 4, actual 3"),
+			"fee 1 + platform 3 recorded, fee 1 + platform 2 posted: %v", rep.Diffs)
+	})
+	t.Run("parts beyond the hold", func(t *testing.T) {
+		rep := run(t, `UPDATE arbitration_members SET compensation = 10 WHERE arbitration_id = $1`, c.arb)
+		var unjudged []string
+		for _, d := range rep.Diffs {
+			if d.Kind == wreconcile.DiffBountyUnjudged {
+				unjudged = append(unjudged, d.Ref)
+			}
+		}
+		assert.Equal(t, []string{c.id}, unjudged, "%v", rep.Diffs)
+		assert.Equal(t, int64(-4), gaps(rep)[arbs[0]], "each arbitrator was paid 6, the rows say 10")
+	})
 }
