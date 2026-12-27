@@ -11,6 +11,7 @@ Error results carry fixed codes and the names of the failed checks, never the mo
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -19,6 +20,7 @@ from jsonschema import Draft202012Validator
 
 FINISH = "finish"  # the one tool that ends the run; its arguments go to the finish hook, not to a function
 MAX_PROBLEMS = 10
+TOOL_NAME = re.compile(r"[a-z_]{1,40}")
 
 Run = Callable[[Mapping[str, Any]], Awaitable[dict[str, Any]]]
 CodeCheck = Callable[[Mapping[str, Any]], bool]
@@ -104,7 +106,8 @@ class ToolRegistry:
         name = output["action"]
         tool = self._tools.get(name)
         if tool is None:
-            return ToolError("unknown_tool", name[:40])
+            # the name is the model's text: kept only when it looks like a tool name (review 2, finding 2)
+            return ToolError("unknown_tool", name if TOOL_NAME.fullmatch(name) else None)
         args = {k: v for k, v in output.items() if k != "action"}
         problems = sorted({_where(e) for e in self._validators[name].iter_errors(args)})
         if not problems:

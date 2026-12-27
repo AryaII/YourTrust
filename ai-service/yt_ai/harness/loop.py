@@ -103,7 +103,9 @@ class AgentLoop:
                 if verdict.rejected and not state.last:  # send the model back with the reasons
                     result = verdict.feedback()
                     record(FINISH, self.log_args(FINISH, call.args), "finish_rejected", result)
-                    state.history.append({"step": state.steps, "action": FINISH, "result": result})
+                    # the model's own finish stays in the history (as data), so the item numbers in the result
+                    # refer to something it can see; each model step is a fresh request (review 2, finding 1)
+                    state.history.append({"step": state.steps, "action": FINISH, **call.args, "result": result})
                     continue
                 record(FINISH, self.log_args(FINISH, call.args), "ok", None)
                 return LoopOutcome("finished", verdict, rejected, state.history)

@@ -68,9 +68,10 @@ export function path(route, params) {
   return p;
 }
 
-// Report only (CI-D-014 (2)): the share of writes answered within targets.write_p99_report_ms. The write P99 is
-// at most that number exactly when this rate is at least 99 %. It has no threshold, so k6 prints it in the summary
-// and it never fails a run; the pass target stays targets.write_p99_ms.
+// Report only (CI-D-014 (2)): the share of successful writes, all write routes of the scenario together, answered
+// within targets.write_p99_report_ms. Their combined P99 is at most that number exactly when this rate is at least
+// 99 %; per route numbers come from the Go driver. No threshold, so k6 prints it in the summary and it never fails a
+// run; the pass target stays targets.write_p99_ms.
 export const REPORT_MS = CFG.targets.write_p99_report_ms;
 const writeWithinReport = new Rate(`report_write_within_${REPORT_MS}ms`);
 
@@ -85,7 +86,10 @@ export function send(route, variant, { params, query, body, token, key }) {
     headers,
     tags: { name: route, route, variant },
   });
-  if (r.kind === 'write') writeWithinReport.add(res.timings.duration <= REPORT_MS, { route });
+  // answered writes only: a failed request (fast on a refused connection) says nothing about latency
+  if (r.kind === 'write' && res.status >= 200 && res.status < 300) {
+    writeWithinReport.add(res.timings.duration <= REPORT_MS, { route });
+  }
   return res;
 }
 

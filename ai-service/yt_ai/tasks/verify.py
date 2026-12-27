@@ -502,7 +502,6 @@ class VerifyHandler:
     async def _claim_evidence(self, ctx: TaskContext, inp: VerifyInput, run: RunState) -> dict[str, Any]:
         """Context only: the claim's evidence cannot be cited (grounding needs a page read in this run). No engine
         retry here: a failed read is an answer the model can work without."""
-        run.evidence_read = True
         try:
             items = await asyncio.wait_for(
                 ctx.content.evidence(inp.claim_id, inp.evidence_hash), timeout=ctx.settings.call_timeout_s
@@ -510,7 +509,8 @@ class VerifyHandler:
         except Exception as e:  # ContentChanged, ContentUnavailable, timeout: the type only, never a message
             extra = {"task_id": ctx.task.task_id, "error_type": type(e).__name__}
             log.info("verify claim_evidence failed", extra=extra)
-            return {"error": "unavailable"}
+            return {"error": "unavailable"}  # not marked read: the grounding hook tries again (review 2, finding 3)
+        run.evidence_read = True
         s = ctx.settings
         bodies, _ = cap_texts([i.text for i in items], s.item_max_chars, s.input_max_chars)
         out = []
