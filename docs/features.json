@@ -708,8 +708,30 @@
         "python": "test_fr_rv_5",
         "ts": "describe('FR-RV-5'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "0d14a0b",
+        "tests": [
+          "TestFR_RV_5_C5_NewEvidenceDuringObservation_Reopens_Integration",
+          "TestFR_RV_5_C5_SuppressedWhileArbitrationOpen_Integration",
+          "TestFR_RV_5_C5_FoldedOrTooFewReviewers_NothingWritten_Integration",
+          "TestFR_RV_5_C6_FinalNewEvidence_SettlesRoundThenNextRound_Integration",
+          "TestFR_RV_5_C6_ConcurrentReopenAndSettlement_PoolOfTwo_Integration",
+          "TestFR_RV_5_Overturn_NewEventsOldUntouched_Integration",
+          "TestFR_RV_5_Recompute_StopsHalfwayAndResumes_SameTotals_Integration",
+          "TestFR_RV_5_Recompute_Concurrent_PoolOfTwo_Integration",
+          "TestFR_RV_5_SameVerdictAgain_NoOverturn_Integration",
+          "TestFR_RV_5_PreviousRound_AfterC9AndC3_Integration",
+          "TestFR_RV_5_ReopenScan_SkipsLockedClaim_Integration",
+          "TestFR_RV_5_ReopenScan_Integration",
+          "TestFR_RV_5_OverturnChanges",
+          "TestFR_RV_5_SettleChanges_HeldCreditNotPaidAgain",
+          "TestFR_RV_5_ByUser",
+          "TestFR_RV_5_ReopenScanRegistered"
+        ],
+        "output": "test-fr FR-RV-5: go TestFR_RV_5 passed=16 failed=0 skipped=0 ok (python and ts: no test in those layers; FR-RV-5 has no AI or page part)",
+        "journal": "docs/journal/entries/20261227-1700-b-content-overturn-recompute.md"
+      }
     },
     {
       "id": "FR-RV-6",
