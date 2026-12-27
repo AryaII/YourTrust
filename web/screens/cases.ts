@@ -1322,6 +1322,15 @@ const web: ScreenCase[] = [
     routes: {},
     ready: '还没有通知',
   },
+  // 认证申请 (FR-AC-2, Certify.dc.html): the empty form.
+  {
+    file: 'web-certification',
+    app: 'web',
+    path: '/certifications/new',
+    signedIn: true,
+    routes: {},
+    ready: '认证的作用',
+  },
   { file: 'web-login-prompt', app: 'web', path: '/wallet', routes: {}, ready: '完整功能请登录' },
   { file: 'web-not-found', app: 'web', path: '/no-such-page', routes: {}, ready: '页面不存在' },
 ];
