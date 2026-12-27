@@ -151,6 +151,55 @@ func (q *Queries) MarkEventProcessed(ctx context.Context, arg MarkEventProcessed
 	return result.RowsAffected(), nil
 }
 
+const roundCredits = `-- name: RoundCredits :many
+SELECT user_id, ref_id
+FROM reputation_events
+WHERE reason = $1 AND ref_type = $2 AND ref_id = ANY($3::bpchar[])
+  AND verdict_seq = $4::integer
+ORDER BY user_id, ref_id
+`
+
+type RoundCreditsParams struct {
+	Reason     string
+	RefType    string
+	RefIds     []string
+	VerdictSeq int32
+}
+
+type RoundCreditsRow struct {
+	UserID string
+	RefID  string
+}
+
+// What the settlement of a verdict round credited (§8, FR-RV-5): the rows of @reason in round @verdict_seq whose
+// reference is one of @ref_ids of @ref_type. The overturn recompute (§3 C6) reads round n's
+// evidence_supported_verdict (ref claim) and review_agreed (ref review_vote) rows to know whom the overturned verdict
+// credited. reputation_events is append-only, so the answer never changes once the round is settled.
+func (q *Queries) RoundCredits(ctx context.Context, arg RoundCreditsParams) ([]RoundCreditsRow, error) {
+	rows, err := q.db.Query(ctx, roundCredits,
+		arg.Reason,
+		arg.RefType,
+		arg.RefIds,
+		arg.VerdictSeq,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RoundCreditsRow
+	for rows.Next() {
+		var i RoundCreditsRow
+		if err := rows.Scan(&i.UserID, &i.RefID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setReputationScore = `-- name: SetReputationScore :exec
 UPDATE user_domain_reputation SET score = $1, version = version + 1, updated_at = $2
 WHERE user_id = $3 AND domain = $4::text

@@ -36,3 +36,14 @@ JOIN user_domain_reputation r ON r.user_id = u.id AND r.domain = @domain::text
 WHERE u.kind = 'human' AND u.status = 'normal' AND u.is_reviewer AND r.score >= @min_score::integer
   AND NOT (u.id = ANY(@exclude::bpchar[]))
 ORDER BY u.id;
+
+-- name: RoundCredits :many
+-- What the settlement of a verdict round credited (§8, FR-RV-5): the rows of @reason in round @verdict_seq whose
+-- reference is one of @ref_ids of @ref_type. The overturn recompute (§3 C6) reads round n's
+-- evidence_supported_verdict (ref claim) and review_agreed (ref review_vote) rows to know whom the overturned verdict
+-- credited. reputation_events is append-only, so the answer never changes once the round is settled.
+SELECT user_id, ref_id
+FROM reputation_events
+WHERE reason = @reason AND ref_type = @ref_type AND ref_id = ANY(@ref_ids::bpchar[])
+  AND verdict_seq = @verdict_seq::integer
+ORDER BY user_id, ref_id;

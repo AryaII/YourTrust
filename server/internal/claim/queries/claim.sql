@@ -317,8 +317,10 @@ SELECT id, author_id, source_url FROM evidences WHERE claim_id = @claim_id AND s
 -- name: UpdateVerdictState :execrows
 -- One transition of docs/state-machines.md §3: the state condition and the version read under the lock are in WHERE
 -- (rule 2); 0 rows = an illegal or lost transition, nothing written. version + 1 tells es-indexer-claims to reindex.
+-- @next_round opens the next verdict round (C6: verdict_seq + 1, FR-RV-5); every other transition keeps verdict_seq.
 UPDATE claims
 SET verdict_state = @to_state, verdict = sqlc.narg('verdict'), due_at = sqlc.narg('due_at'),
+    verdict_seq = verdict_seq + CASE WHEN @next_round::boolean THEN 1 ELSE 0 END,
     version = version + 1, updated_at = @now
 WHERE id = @id AND verdict_state = @from_state AND version = @version;
 
@@ -385,9 +387,32 @@ FROM claims WHERE id = @id FOR SHARE;
 -- name: SettlementEvidence :many
 -- The evidence a settlement judges (§8 evidence_supported_verdict): active items created at or before @cutoff (the
 -- end of the observation that made the verdict final), oldest first.
-SELECT id, author_id, stance FROM evidences
+SELECT id, author_id, stance, created_at FROM evidences
 WHERE claim_id = @claim_id AND status = 'active' AND created_at <= @cutoff
 ORDER BY created_at, id;
+
+-- name: ReopenCandidates :many
+-- The reopen scan (C5, C6; FR-RV-5): normal claims with new active evidence after their verdict. Provisional: an item
+-- created during the current observation (after due_at - @observation_hours, at or before due_at); a claim whose
+-- observation is paused by a review arbitration has due_at NULL and is never listed (C5 is suppressed, CI-021).
+-- Final: an item created after due_at (the cut-off of the evidence the final verdict judged). Oldest due_at first,
+-- keyset paging on (due_at, id) so claims skipped every run (too few reviewers) cannot starve the others. Only items
+-- created at or before the scan's clock @now count. No lock: the review module locks each claim in its own
+-- transaction and checks again.
+SELECT c.id, c.due_at::timestamptz AS due_at
+FROM claims c
+WHERE c.status = 'normal' AND c.due_at IS NOT NULL
+  AND ((c.verdict_state = 'provisional' AND EXISTS (
+          SELECT 1 FROM evidences e WHERE e.claim_id = c.id AND e.status = 'active'
+            AND e.created_at > c.due_at - make_interval(hours => @observation_hours::integer)
+            AND e.created_at <= c.due_at AND e.created_at <= @now::timestamptz))
+    OR (c.verdict_state = 'final' AND EXISTS (
+          SELECT 1 FROM evidences e WHERE e.claim_id = c.id AND e.status = 'active' AND e.created_at > c.due_at
+            AND e.created_at <= @now::timestamptz)))
+  AND (sqlc.narg('after_due')::timestamptz IS NULL
+       OR (c.due_at, c.id) > (sqlc.narg('after_due')::timestamptz, sqlc.narg('after_id')::bpchar))
+ORDER BY c.due_at, c.id
+LIMIT @lim;
 
 -- name: SetVerdictDue :execrows
 -- C7 and C8 (docs/state-machines.md §3): only due_at changes (observation paused, or restarted); the state and the

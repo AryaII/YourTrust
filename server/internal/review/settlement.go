@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -154,25 +155,50 @@ func (s *Service) settleTx(ctx context.Context, tx pgx.Tx, steps account.Steps, 
 	if err != nil {
 		return SettleResult{}, err
 	}
+	if superseded, err := checkRound(f, claimID, verdictSeq); err != nil || superseded {
+		return SettleResult{Outcome: SettleSuperseded}, err
+	}
+	changes, _, err := s.roundChanges(ctx, tx, f)
+	if err != nil {
+		return SettleResult{}, err
+	}
+	applied, err := account.ApplyReputation(ctx, tx, steps, s.now(), changes)
+	if err != nil {
+		return SettleResult{}, err
+	}
+	return SettleResult{Outcome: SettleApplied, Applied: applied}, nil
+}
+
+// checkRound tells whether the claim f (read by claim.Verdicts.Settle) can settle round verdictSeq: superseded when
+// the claim is in a later round (that round's C6 settled this one, FR-RV-5); a permanent errSettlement for a round the
+// claim never reached or one that is not final.
+func checkRound(f claim.Settlement, claimID string, verdictSeq int32) (superseded bool, err error) {
 	switch {
 	case f.VerdictSeq > verdictSeq:
-		return SettleResult{Outcome: SettleSuperseded}, nil
+		return true, nil
 	case f.VerdictSeq < verdictSeq:
-		return SettleResult{}, fmt.Errorf("%w: claim %s is in round %d, not %d", errSettlement, claimID, f.VerdictSeq, verdictSeq)
+		return false, fmt.Errorf("%w: claim %s is in round %d, not %d", errSettlement, claimID, f.VerdictSeq, verdictSeq)
 	case f.VerdictState != claim.VerdictFinal || f.Verdict == nil:
-		return SettleResult{}, fmt.Errorf("%w: claim %s round %d is %s, not final", errSettlement, claimID, verdictSeq, f.VerdictState)
+		return false, fmt.Errorf("%w: claim %s round %d is %s, not final", errSettlement, claimID, verdictSeq, f.VerdictState)
 	}
+	return false, nil
+}
+
+// roundChanges returns the §8 changes of the final round of the claim f (read by claim.Verdicts.Settle on tx): C4's
+// rules (SettleChanges) and, when the round overturned the verdict of the round before (§3 C6, FR-RV-5), the overturn
+// rules (OverturnChanges) after them. overturned tells which.
+func (s *Service) roundChanges(ctx context.Context, tx pgx.Tx, f claim.Settlement) (changes []account.ReputationChange, overturned bool, err error) {
 	q := reviewdb.New(tx)
-	panels, err := q.LatestClosedPanel(ctx, claimID)
+	panels, err := q.LatestClosedPanel(ctx, f.ClaimID)
 	if err != nil {
-		return SettleResult{}, fmt.Errorf("deciding panel: %w", err)
+		return nil, false, fmt.Errorf("deciding panel: %w", err)
 	}
 	if len(panels) == 0 {
-		return SettleResult{}, fmt.Errorf("%w: final claim %s has no closed panel", errSettlement, claimID)
+		return nil, false, fmt.Errorf("%w: final claim %s has no closed panel", errSettlement, f.ClaimID)
 	}
 	rows, err := q.PanelVotes(ctx, panels[0])
 	if err != nil {
-		return SettleResult{}, fmt.Errorf("panel votes: %w", err)
+		return nil, false, fmt.Errorf("panel votes: %w", err)
 	}
 	var votes []PanelVote
 	for _, r := range rows {
@@ -180,15 +206,242 @@ func (s *Service) settleTx(ctx context.Context, tx pgx.Tx, steps account.Steps, 
 			votes = append(votes, PanelVote{ID: r.ID, ReviewerID: r.ReviewerID, Decision: *r.Decision})
 		}
 	}
-	changes := SettleChanges(SettleInput{
-		ClaimID: claimID, Domain: f.Domain, Verdict: *f.Verdict, VerdictSeq: verdictSeq, Evidence: f.Evidence,
+	changes = SettleChanges(SettleInput{
+		ClaimID: f.ClaimID, Domain: f.Domain, Verdict: *f.Verdict, VerdictSeq: f.VerdictSeq, Evidence: f.Evidence,
 		Votes: votes,
 	})
-	applied, err := account.ApplyReputation(ctx, tx, steps, s.now(), changes)
+	if f.VerdictSeq == 0 {
+		return changes, false, nil
+	}
+	prev, err := s.previousRound(ctx, tx, f.ClaimID, f.VerdictSeq-1)
+	if err != nil {
+		return nil, false, err
+	}
+	if prev.Verdict == *f.Verdict {
+		return changes, false, nil
+	}
+	return append(changes, OverturnChanges(OverturnInput{
+		ClaimID: f.ClaimID, Domain: f.Domain, Verdict: *f.Verdict, VerdictSeq: f.VerdictSeq, Previous: prev,
+		Evidence: f.Evidence,
+	})...), true, nil
+}
+
+// PreviousRound is what the settlement of an earlier round credited: the facts an overturn takes back.
+type PreviousRound struct {
+	Verdict   string      // the round's final verdict
+	Authors   []string    // evidence_supported_verdict: the authors credited (ascending)
+	Agreed    []PanelVote // review_agreed: the deciding panel's votes for that verdict
+	DecidedAt time.Time   // when the deciding panel closed (its newest vote)
+}
+
+// previousRound reads round seq of claimID from what its settlement wrote: the review_agreed rows of that round on the
+// claim's votes name the deciding panel and its verdict (a final round always has at least one: C2 needs two equal
+// votes, and after C9 the dissenter's vote is the verdict), and the evidence_supported_verdict rows name the authors.
+// The settlement of round seq has always run before round seq+1 exists (C6 settles it on its own transaction), and
+// reputation_events is append-only, so the answer is the round as it was settled. No row → a permanent errSettlement.
+func (s *Service) previousRound(ctx context.Context, tx pgx.Tx, claimID string, seq int32) (PreviousRound, error) {
+	cast, err := reviewdb.New(tx).ClaimCastVotes(ctx, claimID)
+	if err != nil {
+		return PreviousRound{}, fmt.Errorf("claim votes: %w", err)
+	}
+	byID := make(map[string]reviewdb.ClaimCastVotesRow, len(cast))
+	voteIDs := make([]string, len(cast))
+	for i, v := range cast {
+		byID[v.ID], voteIDs[i] = v, v.ID
+	}
+	agreed, err := account.RoundCredits(ctx, tx, account.ReasonReviewAgreed, RefTypeReviewVote, voteIDs, seq)
+	if err != nil {
+		return PreviousRound{}, err
+	}
+	if len(agreed) == 0 {
+		return PreviousRound{}, fmt.Errorf("%w: claim %s round %d has no settled review_agreed row", errSettlement, claimID, seq)
+	}
+	first := byID[agreed[0].RefID]
+	out := PreviousRound{Verdict: first.Decision}
+	for _, a := range agreed {
+		v := byID[a.RefID]
+		if v.Decision != first.Decision || v.PanelID != first.PanelID {
+			return PreviousRound{}, fmt.Errorf("%w: claim %s round %d: agreed votes of two verdicts or panels", errSettlement, claimID, seq)
+		}
+		out.Agreed = append(out.Agreed, PanelVote{ID: v.ID, ReviewerID: v.ReviewerID, Decision: v.Decision})
+	}
+	for _, v := range cast {
+		if v.PanelID == first.PanelID && v.VotedAt.After(out.DecidedAt) {
+			out.DecidedAt = v.VotedAt
+		}
+	}
+	authors, err := account.RoundCredits(ctx, tx, account.ReasonEvidenceSupportedVerdict, RefTypeClaim, []string{claimID}, seq)
+	if err != nil {
+		return PreviousRound{}, err
+	}
+	for _, a := range authors {
+		out.Authors = append(out.Authors, a.UserID)
+	}
+	return out, nil
+}
+
+// OverturnInput is what the overturn rules judge: the new final round and the round it overturned.
+type OverturnInput struct {
+	ClaimID    string
+	Domain     string
+	Verdict    string // the new verdict
+	VerdictSeq int32  // the new round
+	Previous   PreviousRound
+	Evidence   []claim.SettlementItem // the new round's active items up to its cut-off
+}
+
+// OverturnChanges applies the overturn rules of §8 (FR-RV-5), all keyed by the new round, so the old round's events
+// stay as they are and a repeat writes nothing:
+//   - verdict_overturned_author (−3): every author the overturned round credited with evidence_supported_verdict
+//     (ref claim);
+//   - verdict_overturned_reviewer (−2): every reviewer whose vote the overturned round credited with review_agreed
+//     (ref review_vote: that old vote);
+//   - overturn_evidence_author (+3): every author of an active item with the new verdict's stance created after the
+//     overturned verdict was made (its deciding panel closed), once per author (ref claim).
+//
+// The order is deterministic.
+func OverturnChanges(in OverturnInput) []account.ReputationChange {
+	seq := in.VerdictSeq
+	var out []account.ReputationChange
+	add := func(user, reason, refType, refID string) {
+		out = append(out, account.ReputationChange{
+			UserID: user, Domain: in.Domain, Reason: reason, RefType: refType, RefID: refID, VerdictSeq: &seq,
+		})
+	}
+	for _, a := range sortedSet(in.Previous.Authors) {
+		add(a, account.ReasonVerdictOverturnedAuthor, RefTypeClaim, in.ClaimID)
+	}
+	agreed := append([]PanelVote(nil), in.Previous.Agreed...)
+	sort.Slice(agreed, func(i, j int) bool { return agreed[i].ReviewerID < agreed[j].ReviewerID })
+	for _, v := range agreed {
+		add(v.ReviewerID, account.ReasonVerdictOverturnedReviewer, RefTypeReviewVote, v.ID)
+	}
+	want := stanceOf[in.Verdict]
+	var newAuthors []string
+	for _, e := range in.Evidence {
+		if want != "" && e.Stance == want && e.CreatedAt.After(in.Previous.DecidedAt) {
+			newAuthors = append(newAuthors, e.AuthorID)
+		}
+	}
+	for _, a := range sortedSet(newAuthors) {
+		add(a, account.ReasonOverturnEvidenceAuthor, RefTypeClaim, in.ClaimID)
+	}
+	return out
+}
+
+// sortedSet returns the distinct strings of in, ascending.
+func sortedSet(in []string) []string {
+	set := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if !set[s] {
+			set[s] = true
+			out = append(out, s)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Recompute handles a reputation.settlement_requested of kind recompute (an overturned verdict, FR-RV-5) in batches
+// per user: it reads the round's changes in one transaction (roundChanges), applies each user's changes in a
+// transaction of their own (the claim held FOR SHARE, the round checked again), and writes the processed_events row
+// last. It can stop anywhere: a run that died after n users is redelivered, the changes of those n users are already
+// in reputation_events and uq_reputation_events_dedupe turns them into no-ops, and the rest is applied, so the totals
+// are those of one uninterrupted run. A user's changes are always applied together and in the same order, so the
+// floor at 0 gives the same deltas. When C6 moves the claim on meanwhile, its transaction settled the whole round:
+// the recompute stops there (superseded).
+func (s *Service) Recompute(ctx context.Context, group string, eventID uuid.UUID, claimID string, verdictSeq int32) (SettleResult, error) {
+	steps, err := account.LoadSteps(ctx, s.Params)
 	if err != nil {
 		return SettleResult{}, err
 	}
-	return SettleResult{Outcome: SettleApplied, Applied: applied}, nil
+	done, err := reviewdb.New(s.Pool).SettlementProcessed(ctx, reviewdb.SettlementProcessedParams{ConsumerGroup: group, EventID: eventID})
+	if err != nil {
+		return SettleResult{}, fmt.Errorf("processed_events: %w", err)
+	}
+	if done {
+		return SettleResult{Outcome: SettleDuplicate}, nil
+	}
+	var changes []account.ReputationChange
+	superseded := false
+	err = db.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		f, err := s.Claims.Settle(ctx, tx, claimID)
+		if errors.Is(err, claim.ErrNotFound) {
+			return fmt.Errorf("%w: claim %s not found", errSettlement, claimID)
+		}
+		if err != nil {
+			return err
+		}
+		if superseded, err = checkRound(f, claimID, verdictSeq); err != nil || superseded {
+			return err
+		}
+		changes, _, err = s.roundChanges(ctx, tx, f)
+		return err
+	})
+	if err != nil {
+		return SettleResult{}, err
+	}
+	res := SettleResult{Outcome: SettleApplied}
+	for i, batch := range byUser(changes) {
+		if superseded {
+			break
+		}
+		err := db.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+			f, err := s.Claims.Settle(ctx, tx, claimID)
+			if err != nil {
+				return err
+			}
+			if superseded, err = checkRound(f, claimID, verdictSeq); err != nil || superseded {
+				return err
+			}
+			applied, err := account.ApplyReputation(ctx, tx, steps, s.now(), batch)
+			res.Applied = append(res.Applied, applied...)
+			return err
+		})
+		if err != nil {
+			return SettleResult{}, err
+		}
+		if s.afterBatch != nil {
+			if err := s.afterBatch(i + 1); err != nil {
+				return SettleResult{}, err
+			}
+		}
+	}
+	if superseded {
+		res = SettleResult{Outcome: SettleSuperseded}
+	}
+	err = db.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		_, err := reviewdb.New(tx).MarkSettlementProcessed(ctx, reviewdb.MarkSettlementProcessedParams{
+			ConsumerGroup: group, EventID: eventID, Now: s.now(),
+		})
+		return err
+	})
+	if err != nil {
+		return SettleResult{}, fmt.Errorf("processed_events: %w", err)
+	}
+	return res, nil
+}
+
+// byUser splits changes into one batch per user, users ascending, each batch in the order of changes.
+func byUser(changes []account.ReputationChange) [][]account.ReputationChange {
+	idx := map[string]int{}
+	var users []string
+	for _, c := range changes {
+		if _, ok := idx[c.UserID]; !ok {
+			idx[c.UserID] = 0
+			users = append(users, c.UserID)
+		}
+	}
+	sort.Strings(users)
+	for i, u := range users {
+		idx[u] = i
+	}
+	out := make([][]account.ReputationChange, len(users))
+	for _, c := range changes {
+		out[idx[c.UserID]] = append(out[idx[c.UserID]], c)
+	}
+	return out
 }
 
 // Settler is the reputation-settler consumer (events/topics.yaml, claim.events): it settles every
@@ -229,18 +482,18 @@ func (h *Settler) Handle(ctx context.Context, r kafka.Record) error {
 		return kafka.Permanent(fmt.Errorf("reputation-settler: claim_id %q is not a ULID", p.ClaimID))
 	case p.VerdictSeq == nil || *p.VerdictSeq < 0 || *p.VerdictSeq > math.MaxInt32:
 		return kafka.Permanent(fmt.Errorf("reputation-settler: bad verdict_seq for claim %s", p.ClaimID))
-	case p.Kind == SettleKindRecompute:
-		// The overturn rules come with FR-RV-5 and nothing emits recompute yet. Settling it by the C4 rules would take
-		// the dedupe keys of the right rows, so it goes to the DLQ, to be replayed (make dlq-replay) once built.
-		return kafka.Permanent(fmt.Errorf("reputation-settler: kind recompute is not built yet (FR-RV-5), claim %s", p.ClaimID))
-	case p.Kind != SettleKindSettle:
+	case p.Kind != SettleKindSettle && p.Kind != SettleKindRecompute:
 		return kafka.Permanent(fmt.Errorf("reputation-settler: kind %q", p.Kind))
 	}
 	group := h.Group
 	if group == "" {
 		group = GroupReputationSettler
 	}
-	res, err := h.Svc.Settle(ctx, group, eventID, p.ClaimID, int32(*p.VerdictSeq)) //nolint:gosec // checked above
+	settle := h.Svc.Settle
+	if p.Kind == SettleKindRecompute {
+		settle = h.Svc.Recompute // an overturn: batched per user, resumable (FR-RV-5)
+	}
+	res, err := settle(ctx, group, eventID, p.ClaimID, int32(*p.VerdictSeq)) //nolint:gosec // checked above
 	if errors.Is(err, errSettlement) {
 		return kafka.Permanent(err)
 	}

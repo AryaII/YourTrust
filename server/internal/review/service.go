@@ -54,6 +54,10 @@ type Service struct {
 	Out    outbox.Writer
 	Claims claim.Verdicts
 	Rand   func() float64 // nil = math/rand/v2
+
+	// afterBatch, when set (tests only), runs after each user's batch of a recompute committed; an error stops the
+	// recompute there, as a crash would (FR-RV-5: it can stop halfway and resume).
+	afterBatch func(done int) error
 }
 
 // Config is the review configuration, read from config_params before any transaction opens (AGENTS.md §8).
@@ -134,14 +138,26 @@ type OpenResult struct {
 	ReviewerIDs []string // the 3 reviewers drawn
 	Skip        string   // why nothing was opened (Skip* constants)
 	Candidates  int      // eligible reviewers found (when the draw ran)
+	Rule        string   // the transition that opened the panel: RuleC1, RuleC5 or RuleC6
 }
 
+// The transitions of docs/state-machines.md §3 that open a panel.
+const (
+	RuleC1 = "C1" // no_verdict → in_review
+	RuleC5 = "C5" // provisional → in_review: new evidence during the observation (FR-RV-5)
+	RuleC6 = "C6" // final → in_review: new evidence after the final verdict, verdict_seq + 1 (FR-RV-5)
+)
+
 // AfterEvidence implements claim.ReviewEntry: one C1 attempt after a createEvidence commit, on a context the client
-// cannot cancel and bounded in time. A failure is logged and left to the review entry scan.
+// cannot cancel and bounded in time; when the claim already has a verdict, one C5 or C6 attempt instead (Reopen). A
+// failure is logged and left to the review entry scan or the reopen scan.
 func (s *Service) AfterEvidence(ctx context.Context, claimID string) {
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), afterEvidenceTimeout)
 	defer cancel()
 	res, err := s.open(actx, claimID, true)
+	if err == nil && res.Skip == SkipState {
+		res, err = s.Reopen(actx, claimID) // a claim with a verdict: C5 or C6 (FR-RV-5)
+	}
 	switch {
 	case err != nil:
 		s.warn(ctx, "review entry after evidence failed; the entry scan retries", "claim_id", claimID, "err", err.Error())
@@ -213,29 +229,15 @@ func (s *Service) open(ctx context.Context, claimID string, fresh bool) (OpenRes
 			res.Skip = SkipNoNewEvidence
 			return nil
 		}
-		recused, err := q.RecusedOnClaim(ctx, claimID)
-		if err != nil {
-			return fmt.Errorf("recused reviewers: %w", err)
-		}
-		exclude := Conflicts(c.CreatorID, c.EvidenceAuthors, recused)
-		cands, err := account.EligibleReviewers(ctx, tx, c.Domain, cfg.MinReputation, exclude)
+		picked, cands, err := s.drawPanel(ctx, tx, q, cfg, c)
 		if err != nil {
 			return err
 		}
-		res.Candidates = len(cands)
-		if len(cands) < PanelSize {
+		res.Candidates = cands
+		if picked == nil {
 			res.Skip = SkipFewCandidates
 			return nil
 		}
-		pend, err := q.PendingCounts(ctx, cands)
-		if err != nil {
-			return fmt.Errorf("pending counts: %w", err)
-		}
-		pending := make(map[string]int64, len(pend))
-		for _, p := range pend {
-			pending[p.ReviewerID] = p.N
-		}
-		picked := Draw(cands, pending, PanelSize, s.rand())
 		if err := s.Claims.Transition(ctx, tx, claim.VerdictChange{
 			ClaimID: claimID, From: claim.VerdictNone, To: claim.VerdictInReview, Verdict: c.Verdict,
 			Version: c.Version, VerdictSeq: c.VerdictSeq, Now: now,
@@ -245,25 +247,11 @@ func (s *Service) open(ctx context.Context, claimID string, fresh bool) (OpenRes
 		} else if err != nil {
 			return err
 		}
-		panelID := ids.NewULID()
-		due := now.Add(cfg.VoteWindow)
-		if err := q.InsertPanel(ctx, reviewdb.InsertPanelParams{
-			ID: panelID, ClaimID: claimID, Round: last.Round + 1, DueAt: &due, Now: now,
-		}); err != nil {
-			return fmt.Errorf("insert panel: %w", err)
+		panelID, err := s.insertPanel(ctx, tx, q, cfg, claimID, last.Round+1, picked, now)
+		if err != nil {
+			return err
 		}
-		for _, r := range picked {
-			if err := q.InsertAssignment(ctx, reviewdb.InsertAssignmentParams{ID: ids.NewULID(), PanelID: panelID, ReviewerID: r, Now: now}); err != nil {
-				return fmt.Errorf("insert assignment: %w", err)
-			}
-		}
-		if _, err := s.Out.Write(ctx, tx, outbox.Event{
-			Topic: TopicClaim, EventType: "review.panel_opened", Version: 1, AggregateType: "claim", AggregateID: claimID,
-			PartitionKey: claimID, Payload: panelOpened{PanelID: panelID, ClaimID: claimID, ReviewerIDs: picked},
-		}); err != nil {
-			return fmt.Errorf("outbox review.panel_opened: %w", err)
-		}
-		res.PanelID, res.ReviewerIDs = panelID, picked
+		res.PanelID, res.ReviewerIDs, res.Rule = panelID, picked, RuleC1
 		return nil
 	})
 	if err != nil {
@@ -273,6 +261,57 @@ func (s *Service) open(ctx context.Context, claimID string, fresh bool) (OpenRes
 		s.Pages.Forget(ctx, claimID) // verdict_state is on the claim page
 	}
 	return res, nil
+}
+
+// drawPanel draws the reviewers of a new panel for the claim c, locked on tx (C1, C5, C6): the eligible reviewers in
+// its domain minus its interested parties and everyone who recused on it (Conflicts), PanelSize of them by Draw.
+// picked is nil when fewer than PanelSize are eligible; candidates is how many were.
+func (s *Service) drawPanel(ctx context.Context, tx pgx.Tx, q *reviewdb.Queries, cfg Config, c claim.ReviewClaim) (picked []string, candidates int, err error) {
+	recused, err := q.RecusedOnClaim(ctx, c.ID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("recused reviewers: %w", err)
+	}
+	exclude := Conflicts(c.CreatorID, c.EvidenceAuthors, recused)
+	cands, err := account.EligibleReviewers(ctx, tx, c.Domain, cfg.MinReputation, exclude)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(cands) < PanelSize {
+		return nil, len(cands), nil
+	}
+	pend, err := q.PendingCounts(ctx, cands)
+	if err != nil {
+		return nil, 0, fmt.Errorf("pending counts: %w", err)
+	}
+	pending := make(map[string]int64, len(pend))
+	for _, p := range pend {
+		pending[p.ReviewerID] = p.N
+	}
+	return Draw(cands, pending, PanelSize, s.rand()), len(cands), nil
+}
+
+// insertPanel writes an open panel of round for claimID with a voting deadline of review.vote_hours, one task per
+// reviewer in picked, and review.panel_opened, on tx. It returns the panel id.
+func (s *Service) insertPanel(ctx context.Context, tx pgx.Tx, q *reviewdb.Queries, cfg Config, claimID string, round int32, picked []string, now time.Time) (string, error) {
+	panelID := ids.NewULID()
+	due := now.Add(cfg.VoteWindow)
+	if err := q.InsertPanel(ctx, reviewdb.InsertPanelParams{
+		ID: panelID, ClaimID: claimID, Round: round, DueAt: &due, Now: now,
+	}); err != nil {
+		return "", fmt.Errorf("insert panel: %w", err)
+	}
+	for _, r := range picked {
+		if err := q.InsertAssignment(ctx, reviewdb.InsertAssignmentParams{ID: ids.NewULID(), PanelID: panelID, ReviewerID: r, Now: now}); err != nil {
+			return "", fmt.Errorf("insert assignment: %w", err)
+		}
+	}
+	if _, err := s.Out.Write(ctx, tx, outbox.Event{
+		Topic: TopicClaim, EventType: "review.panel_opened", Version: 1, AggregateType: "claim", AggregateID: claimID,
+		PartitionKey: claimID, Payload: panelOpened{PanelID: panelID, ClaimID: claimID, ReviewerIDs: picked},
+	}); err != nil {
+		return "", fmt.Errorf("outbox review.panel_opened: %w", err)
+	}
+	return panelID, nil
 }
 
 // ScanResult counts one run of the review entry scan; Next is where the next run continues.

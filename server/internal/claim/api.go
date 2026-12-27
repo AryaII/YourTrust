@@ -215,8 +215,10 @@ type VerdictChange struct {
 	Verdict    *string    // the new claims.verdict (nil clears it)
 	DueAt      *time.Time // the new claims.due_at (nil clears it): now + observation hours on C2
 	Version    int32      // claims.version as read by Lock
-	VerdictSeq int32      // claims.verdict_seq, unchanged by C1–C3; carried in claim.status_changed
-	Now        time.Time
+	VerdictSeq int32      // claims.verdict_seq after the change (C6: the value read + 1); carried in claim.status_changed
+	// NextRound opens the next verdict round: claims.verdict_seq + 1 (C6, FR-RV-5). Every other transition keeps it.
+	NextRound bool
+	Now       time.Time
 }
 
 // Verdicts reads and changes claims.verdict_state on the caller's transaction (no second pool connection, AGENTS.md
@@ -318,9 +320,10 @@ type Settlement struct {
 
 // SettlementItem is one evidence item a settlement judges.
 type SettlementItem struct {
-	ID       string
-	AuthorID string
-	Stance   string // support | refute
+	ID        string
+	AuthorID  string
+	Stance    string // support | refute
+	CreatedAt time.Time
 }
 
 // Settle reads claimID for its reputation settlement on tx and holds the claim row FOR SHARE until tx ends: a
@@ -347,7 +350,7 @@ func (Verdicts) Settle(ctx context.Context, tx pgx.Tx, claimID string) (Settleme
 		return Settlement{}, fmt.Errorf("claim %s settlement evidence: %w", claimID, err)
 	}
 	for _, it := range items {
-		out.Evidence = append(out.Evidence, SettlementItem{ID: it.ID, AuthorID: it.AuthorID, Stance: it.Stance})
+		out.Evidence = append(out.Evidence, SettlementItem{ID: it.ID, AuthorID: it.AuthorID, Stance: it.Stance, CreatedAt: it.CreatedAt})
 	}
 	return out, nil
 }
@@ -371,6 +374,32 @@ func ObservationDue(ctx context.Context, q claimdb.DBTX, now time.Time, limit in
 	rows, err := claimdb.New(q).ObservationDue(ctx, p)
 	if err != nil {
 		return nil, ObservationCursor{}, fmt.Errorf("observation due: %w", err)
+	}
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.ID)
+	}
+	next := ObservationCursor{}
+	if len(rows) == int(limit) && len(rows) > 0 {
+		last := rows[len(rows)-1]
+		next = ObservationCursor{Due: last.DueAt, ID: last.ID}
+	}
+	return out, next, nil
+}
+
+// ReopenCandidates lists up to limit claims that new evidence may send back to review (C5, C6; FR-RV-5), oldest
+// due_at first, after cursor, without locking them: provisional claims with an active item created during the current
+// observation (observation long, ending at due_at; a paused one, due_at NULL, is never listed, CI-021) and final claims
+// with an active item created after due_at; only items created at or before now count. It returns the cursor for the
+// next call: the zero cursor (start again) when fewer than limit claims were left. q is the pool or a transaction.
+func ReopenCandidates(ctx context.Context, q claimdb.DBTX, now time.Time, observation time.Duration, limit int32, cursor ObservationCursor) ([]string, ObservationCursor, error) {
+	p := claimdb.ReopenCandidatesParams{ObservationHours: int32(observation / time.Hour), Now: now, Lim: limit} //nolint:gosec // ≤ 24*365 h (review.LoadConfig)
+	if cursor.ID != "" {
+		p.AfterDue, p.AfterID = &cursor.Due, &cursor.ID
+	}
+	rows, err := claimdb.New(q).ReopenCandidates(ctx, p)
+	if err != nil {
+		return nil, ObservationCursor{}, fmt.Errorf("reopen candidates: %w", err)
 	}
 	out := make([]string, 0, len(rows))
 	for _, r := range rows {
@@ -453,8 +482,8 @@ type claimStatusChanged struct {
 // drops the cached claim page (PageCache.Forget) after the commit.
 func (v Verdicts) Transition(ctx context.Context, tx pgx.Tx, ch VerdictChange) error {
 	n, err := claimdb.New(tx).UpdateVerdictState(ctx, claimdb.UpdateVerdictStateParams{
-		ToState: ch.To, Verdict: ch.Verdict, DueAt: ch.DueAt, Now: ch.Now, ID: ch.ClaimID, FromState: ch.From,
-		Version: ch.Version,
+		ToState: ch.To, Verdict: ch.Verdict, DueAt: ch.DueAt, NextRound: ch.NextRound, Now: ch.Now, ID: ch.ClaimID,
+		FromState: ch.From, Version: ch.Version,
 	})
 	if err != nil {
 		return fmt.Errorf("claim %s %s -> %s: %w", ch.ClaimID, ch.From, ch.To, err)

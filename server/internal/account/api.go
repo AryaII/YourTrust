@@ -145,6 +145,32 @@ func ApplyReputation(ctx context.Context, tx pgx.Tx, steps Steps, now time.Time,
 	return applyReputation(ctx, accountdb.New(tx), steps, now, changes)
 }
 
+// RoundCredit is one reputation_events row a verdict round wrote: who, and for which reference.
+type RoundCredit struct {
+	UserID string
+	RefID  string
+}
+
+// RoundCredits returns the rows of reason in round verdictSeq whose (refType, ref_id) is one of refIDs, ordered by
+// user and reference, on the caller's transaction (FR-RV-5: the overturn recompute reads whom round n's settlement
+// credited). reputation_events is append-only, so a settled round always answers the same.
+func RoundCredits(ctx context.Context, tx pgx.Tx, reason, refType string, refIDs []string, verdictSeq int32) ([]RoundCredit, error) {
+	if len(refIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := accountdb.New(tx).RoundCredits(ctx, accountdb.RoundCreditsParams{
+		Reason: reason, RefType: refType, RefIds: refIDs, VerdictSeq: verdictSeq,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("round %d credits %s: %w", verdictSeq, reason, err)
+	}
+	out := make([]RoundCredit, len(rows))
+	for i, r := range rows {
+		out[i] = RoundCredit{UserID: r.UserID, RefID: r.RefID}
+	}
+	return out, nil
+}
+
 // EligibleReviewers returns, in ascending id order, the users who may sit on a review panel of a claim in domain
 // (FR-RV-1, docs/state-machines.md §3 C1): human accounts whose status is normal (not banned, restricted or muted),
 // with the reviewer switch on (users.is_reviewer, switchReviewer) and a reputation of at least minScore in domain
