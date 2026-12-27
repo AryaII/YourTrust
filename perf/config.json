@@ -1,8 +1,9 @@
 {
-  "_comment": "NFR-PERF scenario definition, read by the k6 scripts (perf/*.js) and by the Go baseline driver (TestNfrPerf_Baseline). Targets are PRD ch. 9 (read P99 <= 200 ms, write P99 <= 500 ms, read peak 2000 QPS); TestNfrPerf_TargetsAreThePRD keeps them so. Routes must match api/openapi.yaml (TestNfrPerf_RoutesAreInTheContract); scripts take every path from here.",
+  "_comment": "NFR-PERF scenario definition, read by the k6 scripts (perf/*.js) and by the Go baseline driver (TestNfrPerf_Baseline). Targets are PRD ch. 9 (read P99 <= 200 ms, write P99 <= 500 ms, read peak 2000 QPS); TestNfrPerf_TargetsAreThePRD keeps them so. write_p99_report_ms (300, CI-D-014 (2)) is report-only: printed next to the write results, never failing a run. Routes must match api/openapi.yaml (TestNfrPerf_RoutesAreInTheContract); scripts take every path from here.",
   "targets": {
     "read_p99_ms": 200,
     "write_p99_ms": 500,
+    "write_p99_report_ms": 300,
     "read_peak_qps": 2000,
     "write_peak_qps": 200,
     "max_error_rate": 0.001
