@@ -21,7 +21,17 @@ paths:
       summary: Judge whether the page is the same claim as one of at most 3 candidates (FR-PL-6, P1)
       description: >
         Advice only: the response never binds anything. Input text is untrusted (prompt-injection tests in the ai-service test suite).
-        Result cache key: sha256(url_hash + candidate ids), TTL 24 h. Budget exhausted -> 503 with `code: BUDGET_EXHAUSTED`.
+        The server sends at most its top 3 candidates. "The same claim" = the page discusses the same assertion as the candidate,
+        whether it supports or refutes it (CI-D-011 (4)); `verdict` is `same` (exactly one candidate, in `same_claim_id`),
+        `different` (none of them) or `unsure` (the model cannot tell); with the last two `same_claim_id` is null.
+        Result cache (in ai-service only, in memory, per process): key sha256(url_hash + candidate ids sorted then concatenated
+        + sha256(title + snippet)), TTL 24 h, only `ok` answers, only when `url_hash` is given; a cache hit reports 0 tokens
+        (CI-D-004 (2)(5)).
+        Answers (CI-D-004 (3), CI-D-011 (2); the route never retries, the user is waiting): 200 `ok`; 200 `unavailable` = the
+        output is still invalid after one repair; 200 `timeout` = a call passed its own limit after the request was sent, or
+        waited too long for a connection from the pool; 503 `MODEL_UNAVAILABLE` = the model could not be reached (refused, reset,
+        DNS, connect timeout, 502/503/504: infrastructure under rule 3 of `events/README.md`) or answered another error (for
+        example a rejected key or 429: counted); 503 `BUDGET_EXHAUSTED` = today's budget is used up, no call is made.
       requestBody:
         required: true
         content:
@@ -56,6 +66,7 @@ paths:
                   result: {type: string, enum: [ok, timeout, unavailable]}
                   same_claim_id: {type: [string, "null"], pattern: "^[0-9A-HJKMNP-TV-Z]{26}$"}
                   reason: {type: [string, "null"], maxLength: 200}
+                  verdict: {type: string, enum: [same, different, unsure], description: "Always present when result=ok (CI-D-011 (1))"}
                   model: {type: string}
                   tokens_in: {type: integer, minimum: 0}
                   tokens_out: {type: integer, minimum: 0}
