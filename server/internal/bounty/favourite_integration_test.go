@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/AryaII/yourtrust/server/internal/platform/db"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
@@ -45,4 +47,13 @@ func TestFR_CL_7_GetBountyMyFavouriteID_Integration(t *testing.T) {
 	d = decode[oapi.BountyDetail](t, h.get(poster, id))
 	require.NotNil(t, d.MyFavouriteId)
 	assert.Equal(t, mine, *d.MyFavouriteId, "the poster's own favourite")
+
+	// a guest (no caller id; the HTTP route answers 401 before this) gets null, never someone's favourite
+	cfg, err := h.svc.SubmitConfig(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
+		g, err := h.svc.Get(context.Background(), tx, cfg, "", id, h.clk.Now())
+		assert.Nil(t, g.MyFavouriteId)
+		return err
+	}))
 }

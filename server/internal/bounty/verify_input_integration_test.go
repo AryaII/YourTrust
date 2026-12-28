@@ -99,7 +99,13 @@ func TestFR_BT_11_VerifyInput_Integration(t *testing.T) {
 	check(first) // the second submission waits: still the first one's items
 	_, err = h.applyResult(precheckResult(id, v2.SubmissionID, 2, false))
 	require.NoError(t, err)
-	check([]any{map[string]any{"stance": "refute", "body": "第二次尝试：交通委官网原文。", "source_url": r2.Evidence[0].SourceURL}})
+	second := []any{map[string]any{"stance": "refute", "body": "第二次尝试：交通委官网原文。", "source_url": r2.Evidence[0].SourceURL}}
+	check(second)
+	// clock skew between writers: the later submission stamped earlier is still the last one returned (seq orders)
+	_, err = h.pool.Exec(context.Background(), `UPDATE bounty_submissions SET created_at = created_at - interval '1 hour' WHERE id=$1`,
+		v2.SubmissionID)
+	require.NoError(t, err)
+	check(second)
 
 	_, err = h.failVerify(h.dispatch(id))
 	require.NoError(t, err)

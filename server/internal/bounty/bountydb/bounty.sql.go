@@ -466,12 +466,14 @@ func (q *Queries) InsertSubmission(ctx context.Context, arg InsertSubmissionPara
 }
 
 const lastReturnedSubmissionItems = `-- name: LastReturnedSubmissionItems :one
-SELECT evidence_refs FROM bounty_submissions
-WHERE bounty_id = $1 AND precheck_status = 'fail'
-ORDER BY created_at DESC, id DESC LIMIT 1
+SELECT s.evidence_refs FROM bounty_submissions s JOIN bounties b ON b.id = s.bounty_id
+WHERE s.bounty_id = $1 AND s.precheck_status = 'fail'
+ORDER BY (s.taker_id = b.taker_id) DESC NULLS LAST, s.seq DESC, s.created_at DESC, s.id DESC LIMIT 1
 `
 
-// getVerifyInput (CI-D-015 (1)): the evidence of the submission the pre-check returned last (B7), newest first.
+// getVerifyInput (CI-D-015 (1)): the evidence of the submission the pre-check returned last (B7). Ordered by seq, not
+// by created_at (the writer's clock): seq increases per taker, so the current taker's submissions come first (a
+// reopen, B8, gives a human bounty a new taker who starts again at 1; an AI bounty keeps one taker).
 func (q *Queries) LastReturnedSubmissionItems(ctx context.Context, bountyID string) ([]byte, error) {
 	row := q.db.QueryRow(ctx, lastReturnedSubmissionItems, bountyID)
 	var evidence_refs []byte

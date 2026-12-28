@@ -707,3 +707,56 @@ func TestFR_BT_11_VerifyPoolBound_Integration(t *testing.T) {
 	assert.Equal(t, map[string]int{"B2+B5": 12}, rules)
 	requireLedgerInvariants(t, h.pool)
 }
+
+// AGENTS.md §8 for the other two write paths: 12 RecordVerifyTask, then 12 FailVerifyTask, at once on a 2-connection
+// pool all finish, each on its own bounty: 12 recorded, 12 B3b.
+func TestFR_BT_11_RecordAndFailPoolBound_Integration(t *testing.T) {
+	h := buildHarnessPool(t, true, 2)
+	poster := h.user()
+	h.fund(poster, 100000)
+	bounties := make([]string, 12)
+	tasks := make([]string, 12)
+	for i := range bounties {
+		bounties[i], tasks[i] = h.publishedAIAPI(poster, 10), ids.NewULID()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := func(fn func(i int, tx pgx.Tx) (string, error)) map[string]int {
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		out := map[string]int{}
+		for i := range bounties {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				var got string
+				err := db.InTx(ctx, h.pool, func(tx pgx.Tx) error {
+					var err error
+					got, err = fn(i, tx)
+					return err
+				})
+				mu.Lock()
+				defer mu.Unlock()
+				if err != nil {
+					out["error: "+err.Error()]++
+					return
+				}
+				out[got]++
+			}(i)
+		}
+		wg.Wait()
+		return out
+	}
+	assert.Equal(t, map[string]int{"recorded": 12}, run(func(i int, tx pgx.Tx) (string, error) {
+		ok, err := RecordVerifyTask(ctx, tx, bounties[i], tasks[i])
+		if !ok {
+			return "not recorded", err
+		}
+		return "recorded", err
+	}))
+	assert.Equal(t, map[string]int{"B3b": 12}, run(func(i int, tx pgx.Tx) (string, error) {
+		got, err := h.svc.FailVerifyTask(ctx, tx, tasks[i], h.clk.Now())
+		return got.Rule, err
+	}))
+	requireLedgerInvariants(t, h.pool)
+}

@@ -273,10 +273,12 @@ SELECT * FROM bounties WHERE ai_verify_task_id = @task_id FOR UPDATE;
 UPDATE bounties SET ai_verify_task_id = NULL WHERE id = @id AND ai_verify_task_id = @task_id;
 
 -- name: LastReturnedSubmissionItems :one
--- getVerifyInput (CI-D-015 (1)): the evidence of the submission the pre-check returned last (B7), newest first.
-SELECT evidence_refs FROM bounty_submissions
-WHERE bounty_id = @bounty_id AND precheck_status = 'fail'
-ORDER BY created_at DESC, id DESC LIMIT 1;
+-- getVerifyInput (CI-D-015 (1)): the evidence of the submission the pre-check returned last (B7). Ordered by seq, not
+-- by created_at (the writer's clock): seq increases per taker, so the current taker's submissions come first (a
+-- reopen, B8, gives a human bounty a new taker who starts again at 1; an AI bounty keeps one taker).
+SELECT s.evidence_refs FROM bounty_submissions s JOIN bounties b ON b.id = s.bounty_id
+WHERE s.bounty_id = @bounty_id AND s.precheck_status = 'fail'
+ORDER BY (s.taker_id = b.taker_id) DESC NULLS LAST, s.seq DESC, s.created_at DESC, s.id DESC LIMIT 1;
 
 -- name: GetVerifyInputBounty :one
 -- getVerifyInput: the bounty's claim and acceptance criteria, in any state.
