@@ -298,6 +298,19 @@ WHERE e.claim_id = ANY(@claim_ids::bpchar[]) AND e.status = 'active' AND e.creat
 SELECT id, creator_id, domain::text AS domain, status, verdict_state, verdict, verdict_seq, version, due_at
 FROM claims WHERE id = @id FOR NO KEY UPDATE;
 
+-- name: PeekClaimForReview :one
+-- claim.Peek (api.go): the creator and the verdict without a lock, for module review's read-only exports to module
+-- arbitration (CI-A-027 (1)).
+SELECT id, creator_id, verdict_state, verdict FROM claims WHERE id = @id;
+
+-- name: FirstActiveEvidenceAfter :many
+-- C8 and C9 with the acceptance time (CI-B-020 (6)): the oldest active item created after @after (the deciding
+-- panel's close) and at or before @until (the arbitration's acceptance). Empty when there is none.
+SELECT created_at FROM evidences
+WHERE claim_id = @claim_id AND status = 'active' AND created_at > @after AND created_at <= @until
+ORDER BY created_at, id
+LIMIT 1;
+
 -- name: ClaimEvidenceAuthors :many
 -- The authors of every evidence item of the claim, folded or not: they have an interest in the claim and are never
 -- its reviewers (PRD FR-RV-1, CI-B-017).

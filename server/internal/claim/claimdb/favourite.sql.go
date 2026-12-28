@@ -60,6 +60,45 @@ func (q *Queries) FavouriteClaimTarget(ctx context.Context, id string) (Favourit
 	return i, err
 }
 
+const favouriteClaimTitles = `-- name: FavouriteClaimTitles :many
+SELECT id, title, status, creator_id FROM claims WHERE id = ANY($1::bpchar[])
+`
+
+type FavouriteClaimTitlesRow struct {
+	ID        string
+	Title     string
+	Status    string
+	CreatorID string
+}
+
+// The titles for listFavourites (CI-B-023 (4)): one read for the claims of a page (claim targets and the claims of
+// bounty targets). A folded claim is returned with its status and creator, so the caller shows its title to its creator
+// only, as getClaim shows the claim.
+func (q *Queries) FavouriteClaimTitles(ctx context.Context, ids []string) ([]FavouriteClaimTitlesRow, error) {
+	rows, err := q.db.Query(ctx, favouriteClaimTitles, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FavouriteClaimTitlesRow
+	for rows.Next() {
+		var i FavouriteClaimTitlesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Status,
+			&i.CreatorID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getFavouriteByTarget = `-- name: GetFavouriteByTarget :one
 SELECT id, target_type, target_id, created_at FROM favourites
 WHERE user_id = $1 AND target_type = $2 AND target_id = $3

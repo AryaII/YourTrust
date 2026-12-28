@@ -288,6 +288,44 @@ func (Verdicts) ActiveEvidenceAfter(ctx context.Context, tx pgx.Tx, claimID stri
 	return n, nil
 }
 
+// FirstActiveEvidenceAfter returns the creation time of the oldest active item of claimID created after after and at
+// or before until, nil when there is none (C8 and C9: evidence between the deciding panel's close and the
+// arbitration's acceptance sends the claim to C5, CI-B-020 (6)). On tx, no lock.
+func (Verdicts) FirstActiveEvidenceAfter(ctx context.Context, tx pgx.Tx, claimID string, after, until time.Time) (*time.Time, error) {
+	ts, err := claimdb.New(tx).FirstActiveEvidenceAfter(ctx, claimdb.FirstActiveEvidenceAfterParams{
+		ClaimID: claimID, After: after, Until: until,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("claim %s first evidence after %s: %w", claimID, after, err)
+	}
+	if len(ts) == 0 {
+		return nil, nil
+	}
+	return &ts[0], nil
+}
+
+// Peeked is what Peek reads about a claim, without a lock.
+type Peeked struct {
+	ID           string
+	CreatorID    string
+	VerdictState string
+	Verdict      *string // supported | refuted; nil without a verdict
+}
+
+// Peek reads claimID's creator and verdict without a lock, on q (the caller's transaction, also a read-only one).
+// Unknown id → ErrNotFound. For module review's read-only exports to module arbitration (CI-A-027 (1)); a caller that
+// changes the claim uses Verdicts.Lock instead.
+func Peek(ctx context.Context, q claimdb.DBTX, claimID string) (Peeked, error) {
+	r, err := claimdb.New(q).PeekClaimForReview(ctx, claimID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Peeked{}, ErrNotFound
+	}
+	if err != nil {
+		return Peeked{}, fmt.Errorf("claim %s: %w", claimID, err)
+	}
+	return Peeked{ID: r.ID, CreatorID: r.CreatorID, VerdictState: r.VerdictState, Verdict: r.Verdict}, nil
+}
+
 // SetDue changes only claims.due_at of a claim locked by Lock (C7: nil pauses the observation; C8: the restarted
 // deadline), with the state and the version read under the lock in WHERE, and version + 1. No event: neither the
 // verdict state nor the verdict changes. 0 rows → ErrVerdictConflict, nothing written.

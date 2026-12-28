@@ -68,9 +68,10 @@ func (a ArbitrationSide) PauseObservation(ctx context.Context, tx pgx.Tx, claimI
 }
 
 // ResumeObservation is C8 (R4, the arbitration dismissed): the verdict stays, due_at = now +
-// review.provisional_observation_hours (read on tx, not from the pool). version + 1, no event. A claim that is not
-// provisional → claim.ErrVerdictConflict.
-func (a ArbitrationSide) ResumeObservation(ctx context.Context, tx pgx.Tx, claimID string, now time.Time) error {
+// review.provisional_observation_hours (read on tx, not from the pool), or the C5 hand-over of restartDue when active
+// evidence arrived between the deciding panel's close and acceptedAt (the time the arbitration was accepted).
+// version + 1, no event. A claim that is not provisional → claim.ErrVerdictConflict.
+func (a ArbitrationSide) ResumeObservation(ctx context.Context, tx pgx.Tx, claimID string, acceptedAt, now time.Time) error {
 	obs, err := observationOn(ctx, tx, a.svc)
 	if err != nil {
 		return err
@@ -82,16 +83,50 @@ func (a ArbitrationSide) ResumeObservation(ctx context.Context, tx pgx.Tx, claim
 	if c.VerdictState != claim.VerdictProvisional {
 		return claim.ErrVerdictConflict
 	}
-	due := now.Truncate(time.Microsecond).Add(obs)
+	due, err := a.restartDue(ctx, tx, reviewdb.New(tx), claimID, acceptedAt, now, obs)
+	if err != nil {
+		return err
+	}
 	return a.svc.Claims.SetDue(ctx, tx, claimID, claim.VerdictProvisional, c.Version, &due, now)
 }
 
+// restartDue is the due_at C8 and C9 write (CI-B-020 (6), docs/state-machines.md note "Observation and settlement").
+// Normally now + the observation hours: a new observation. But active evidence created after the deciding panel (the
+// claim's newest closed panel) closed and at or before acceptedAt arrived during the observation the arbitration
+// paused, and C5 was only suppressed while the arbitration was open (CI-021): the claim must go to C5, not to a new
+// 48 h. Then due_at := the creation time of the oldest such item. That item lies in the observation window
+// (due_at − hours, due_at] that C4 and the reopen scan both read, so C4 never makes the claim final (FinalSkipNewEvidence)
+// and the reopen scan (review-reopen-scan, every minute) applies C5 with C1's conditions; with too few eligible
+// reviewers it writes nothing and tries again, as for any C5. C5 is not applied on the caller's transaction: it draws
+// a panel with parameters read from the pool (AGENTS.md §8) and must not fail the arbitration's close. Evidence
+// created after acceptedAt (while the arbitration was open) does not count, as before. A panel without closed_at (closed
+// before migration 0014 and missed by its back-fill) keeps the plain restart.
+func (a ArbitrationSide) restartDue(ctx context.Context, tx pgx.Tx, q *reviewdb.Queries, claimID string, acceptedAt, now time.Time, obs time.Duration) (time.Time, error) {
+	due := now.Truncate(time.Microsecond).Add(obs)
+	ps, err := q.LatestClosedPanelClosedAt(ctx, claimID)
+	if err != nil {
+		return due, fmt.Errorf("latest closed panel: %w", err)
+	}
+	if len(ps) == 0 || ps[0].ClosedAt == nil || !acceptedAt.After(*ps[0].ClosedAt) {
+		return due, nil
+	}
+	first, err := a.svc.Claims.FirstActiveEvidenceAfter(ctx, tx, claimID, *ps[0].ClosedAt, acceptedAt)
+	if err != nil {
+		return due, err
+	}
+	if first == nil {
+		return due, nil
+	}
+	return *first, nil
+}
+
 // FlipVerdict is C9 (R5, the arbitration upheld): verdict := the panel's dissent_decision (read here, so the caller
-// cannot pass a wrong one), due_at = now + review.provisional_observation_hours, verdict_seq unchanged, version + 1,
-// and claim.status_changed (provisional → provisional with the new verdict) for the search index. The panel must be
-// the claim's newest closed panel and have a dissenter, and the claim must be provisional; otherwise
-// claim.ErrVerdictConflict. The settlement at C4 then judges the flipped verdict.
-func (a ArbitrationSide) FlipVerdict(ctx context.Context, tx pgx.Tx, panelID string, now time.Time) error {
+// cannot pass a wrong one), due_at = now + review.provisional_observation_hours (or restartDue's C5 hand-over, as in
+// ResumeObservation), verdict_seq unchanged, version + 1, and claim.status_changed (provisional → provisional with the
+// new verdict) for the search index. The panel must be the claim's newest closed panel and have a dissenter, and the
+// claim must be provisional; otherwise claim.ErrVerdictConflict. The settlement at C4 then judges the flipped verdict;
+// after the C5 hand-over the new round judges it again with the new evidence.
+func (a ArbitrationSide) FlipVerdict(ctx context.Context, tx pgx.Tx, panelID string, acceptedAt, now time.Time) error {
 	obs, err := observationOn(ctx, tx, a.svc)
 	if err != nil {
 		return err
@@ -116,7 +151,11 @@ func (a ArbitrationSide) FlipVerdict(ctx context.Context, tx pgx.Tx, panelID str
 		return claim.ErrVerdictConflict
 	}
 	now = now.Truncate(time.Microsecond)
-	verdict, due := *p.DissentDecision, now.Add(obs)
+	due, err := a.restartDue(ctx, tx, q, p.ClaimID, acceptedAt, now, obs)
+	if err != nil {
+		return err
+	}
+	verdict := *p.DissentDecision
 	return a.svc.Claims.Transition(ctx, tx, claim.VerdictChange{
 		ClaimID: p.ClaimID, From: claim.VerdictProvisional, To: claim.VerdictProvisional, Verdict: &verdict, DueAt: &due,
 		Version: c.Version, VerdictSeq: c.VerdictSeq, Now: now,

@@ -106,4 +106,40 @@ func TestFR_CL_7_BountyFavouriteProductionWiring_Integration(t *testing.T) {
 	var rows int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM favourites WHERE target_id = $1`, bountyID).Scan(&rows))
 	require.Equal(t, 13, rows)
+
+	// Titles through the real adapter (CI-B-023 (4)): a completed bounty (it has a taker) carries the title of its
+	// claim; the cancelled one has no taker, bounty.TakerOf gives no claim, and its row has no title (CI-B-027).
+	takenClaim := testenv.NewClaim(t, pool, poster, false)
+	taken := ids.NewULID()
+	_, err = pool.Exec(ctx, `INSERT INTO bounties (id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold,
+		hold_state, acceptance_criteria, status, deadline)
+		VALUES ($1, $2, $3, $4, 'human', 100, 1, 20, 'released', '请提供原始报道的链接和发布时间', 'completed', now() + interval '2 days')`,
+		taken, takenClaim.ID, poster, testenv.NewUser(t, pool, "human"))
+	require.NoError(t, err)
+	require.Equal(t, http.StatusCreated, save(u, taken).Code)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/favourites", nil)
+	req.Header.Set("Authorization", "Bearer "+u)
+	w = httptest.NewRecorder()
+	e.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))
+	schema = c.ids["listFavourites"].Op.Responses.Status(http.StatusOK).Value.Content["application/json"].Schema.Value
+	require.NoError(t, schema.VisitJSON(raw), "200 body matches the contract")
+	var page struct {
+		Items []struct {
+			TargetID string  `json:"target_id"`
+			Title    *string `json:"title"`
+		} `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
+	require.Len(t, page.Items, 2)
+	for _, it := range page.Items {
+		if it.TargetID == taken {
+			require.NotNil(t, it.Title)
+			require.Equal(t, takenClaim.Title, *it.Title)
+		} else {
+			require.Equal(t, bountyID, it.TargetID)
+			require.Nil(t, it.Title)
+		}
+	}
 }

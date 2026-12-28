@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/AryaII/yourtrust/server/internal/claim"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 	"github.com/AryaII/yourtrust/server/internal/review/reviewdb"
 )
@@ -62,6 +65,61 @@ type DissentFacts struct {
 	Provisional         bool       // the claim's verdict_state is provisional
 	ClaimCreatorID      string
 	PanelReviewerIDs    []string // everyone who held a task on the panel (voted or recused), ascending
+}
+
+// PanelFacts is what module arbitration reads about a closed panel with a dissenter without a lock: in
+// getArbitration's read-only transaction and for the exclusions of the A2 draw (CI-A-027 (1)).
+type PanelFacts struct {
+	ClaimID          string
+	Decision         string   // the dissenter's vote (supported | refuted)
+	Verdict          string   // the claim's current verdict, "" when it has none
+	ClaimCreatorID   string   // excluded from the draw (R3)
+	PanelReviewerIDs []string // everyone who held a task on the panel (voted or recused), ascending; as DissentFacts
+}
+
+// LatestClosedPanel returns the id of claimID's newest closed panel (highest round), "" when it has none; an unknown
+// claim → claim.ErrNotFound. One or two reads on tx (the caller's transaction, read-only allowed), no lock; R2 then
+// locks the panel with DissentFacts (CI-A-027 (1)).
+func LatestClosedPanel(ctx context.Context, tx pgx.Tx, claimID string) (string, error) {
+	if _, err := claim.Peek(ctx, tx, claimID); err != nil {
+		return "", err
+	}
+	return latestClosed(ctx, reviewdb.New(tx), claimID)
+}
+
+// Panel returns the facts of panelID without a lock (CI-A-027 (1)). ErrPanelNotFound for an unknown or open panel,
+// or one without a dissenter (only such a panel can have an arbitration).
+func Panel(ctx context.Context, tx pgx.Tx, panelID string) (PanelFacts, error) {
+	q := reviewdb.New(tx)
+	p, err := q.PanelForArbitration(ctx, panelID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PanelFacts{}, ErrPanelNotFound
+	}
+	if err != nil {
+		return PanelFacts{}, fmt.Errorf("panel %s: %w", panelID, err)
+	}
+	if p.Status != "closed" || p.DissentDecision == nil {
+		return PanelFacts{}, ErrPanelNotFound
+	}
+	c, err := claim.Peek(ctx, tx, p.ClaimID)
+	if err != nil {
+		return PanelFacts{}, err
+	}
+	votes, err := q.PanelVotes(ctx, panelID)
+	if err != nil {
+		return PanelFacts{}, fmt.Errorf("panel %s votes: %w", panelID, err)
+	}
+	f := PanelFacts{
+		ClaimID: p.ClaimID, Decision: *p.DissentDecision, ClaimCreatorID: c.CreatorID,
+		PanelReviewerIDs: make([]string, 0, len(votes)),
+	}
+	if c.Verdict != nil {
+		f.Verdict = *c.Verdict
+	}
+	for _, v := range votes {
+		f.PanelReviewerIDs = append(f.PanelReviewerIDs, v.ReviewerID) // ascending (PanelVotes orders by reviewer_id)
+	}
+	return f, nil
 }
 
 // Config keys read by this module (config_params, migration 0002).
