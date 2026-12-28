@@ -1263,11 +1263,14 @@ type BountyDetail struct {
 	DueAt            *time.Time `json:"due_at"`
 
 	// HoldState none = UTrust AI bounty; held = frozen with the reward; released = unfrozen when the bounty ended; consumed = paid out after the poster lost an arbitration
-	HoldState       BountyDetailHoldState `json:"hold_state"`
-	MyRole          BountyDetailMyRole    `json:"my_role"`
-	RejectReason    *string               `json:"reject_reason"`
-	SubmissionCount *int                  `json:"submission_count,omitempty"`
-	Submissions     []Submission          `json:"submissions"`
+	HoldState BountyDetailHoldState `json:"hold_state"`
+
+	// MyFavouriteId Id of the caller favourite of this bounty, the value removeFavourite takes; null for a guest and when the bounty is not saved (CI-A-029 (1)). Absent on a server that does not fill it yet; treat as null.
+	MyFavouriteId   *Ulid              `json:"my_favourite_id"`
+	MyRole          BountyDetailMyRole `json:"my_role"`
+	RejectReason    *string            `json:"reject_reason"`
+	SubmissionCount *int               `json:"submission_count,omitempty"`
+	Submissions     []Submission       `json:"submissions"`
 	Taker           *struct {
 		// Id 26-char ULID (docs/conventions.md §1)
 		Id       Ulid   `json:"id"`
@@ -2477,9 +2480,15 @@ type UserMe struct {
 	Nickname     string     `json:"nickname"`
 
 	// PendingArbitrations For the red dot on the 仲裁 entry: cases where the caller is an active arbitrator who has not voted in `deciding`, or a party who still owes a statement or an answer to the open mediation round. Absent = 0 (CI-B-025 (1)).
-	PendingArbitrations *int         `json:"pending_arbitrations,omitempty"`
-	PhoneMasked         *string      `json:"phone_masked"`
-	Reputation          []Reputation `json:"reputation"`
+	PendingArbitrations *int `json:"pending_arbitrations,omitempty"`
+
+	// PendingAsArbitrator The part of `pending_arbitrations` where the caller is an arbitrator; the red dot on the 仲裁 entry. Absent = 0 (CI-C-017 (5)).
+	PendingAsArbitrator *int `json:"pending_as_arbitrator,omitempty"`
+
+	// PendingAsParty The part of `pending_arbitrations` where the caller is a party; the red dot on 我的记录. Absent = 0 (CI-C-017 (5)).
+	PendingAsParty *int         `json:"pending_as_party,omitempty"`
+	PhoneMasked    *string      `json:"phone_masked"`
+	Reputation     []Reputation `json:"reputation"`
 
 	// UnreadNotifications Unread notifications of the caller, for the red dot. Absent = 0 (CI-C-016 (5)).
 	UnreadNotifications *int `json:"unread_notifications,omitempty"`

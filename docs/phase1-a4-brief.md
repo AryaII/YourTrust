@@ -8,6 +8,9 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-28, 6): CI-C-017 is decided
+(1) `BountyDetail.my_favourite_id` is in the contract (optional; absent or null = not saved): the bounty page starts with 「已收藏」 when it is set; keep your fallback until a1 fills it. (2) `login_prompted.trigger` has `favourite`: add it to `LoginTrigger` in `web/src/lib/telemetry.ts` and send it when a guest presses 「收藏」. (3) The rows of 「我的收藏」 stay as built. (4) `?tab=arb` is accepted. (5) `UserMe.pending_as_arbitrator` and `pending_as_party`: place the two red dots from them (the first on 「仲裁」, the second on 「我的记录」) and drop the two list reads you made for it; fall back to `pending_arbitrations` on 「仲裁」 only while both new fields are absent. Small items; tests under `describe('FR-AC-7'` and `describe('FR-CL-7'`.
+
 ## Update (owner, 2026-12-28, 5): CI-O-005 — the conditions on the settings page get their ✓/✗
 This replaces the "no ✓/✗" part of the update below. `getRoleEligibility` (`GET /api/v1/settings/eligibility`) returns, per role, every condition with `met`, `required`, `current`: show ✓ or ✗ before each condition, the numbers (「领域信誉 ≥ 60，目前最高 70」, 「完成 5 次评审，目前 2 次」), and disable the switch with the gaps listed when `eligible` is false (the server still decides: keep handling the 403). Below the reviewer's conditions list the PRD's two postponed ones, 「实名认证」 and 「近 30 天无被删内容或限制账号」, in grey with 「认证功能上线后生效」 and no ✓/✗. A small item, against the mock until a2's half is merged; tests under `describe('FR-AC-6'`.
 
