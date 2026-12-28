@@ -13,7 +13,14 @@ import type { KeyValueStore } from './storage';
  */
 export const ANON_ID_KEY = 'yt.anon_id';
 
-export type LoginTrigger = 'bind_confirm' | 'create_claim' | 'vote' | 'evidence' | 'profile' | 'other';
+export type LoginTrigger =
+  | 'bind_confirm'
+  | 'create_claim'
+  | 'vote'
+  | 'evidence'
+  | 'ai_judge'
+  | 'profile'
+  | 'other';
 
 export type PluginEvent =
   | { name: 'panel_opened'; props: { domain_hash: string } }
@@ -130,24 +137,27 @@ export function makeTelemetry(deps: {
         const guest = deps.session.getState().status !== 'user';
         const sessionId = sessionIdFor(guest);
         const anon = guest ? await getAnonId(deps.store) : null;
-        await (guest ? deps.tokenless : deps.api).POST('/api/v1/events', {
-          body: {
-            events: [
-              {
-                event_id: uuidV4(),
-                event_name: e.name,
-                event_time: new Date().toISOString(),
-                session_id: sessionId,
-                client: 'plugin',
-                app_version: APP_VERSION,
-                ...(anon ? { anon_id: anon } : {}),
-                // `props: {type: object}` generates `Record<string, never>` (CI-C-001 (2)); the per-event shape is
-                // checked by telemetry.v1.json on the server and by `PluginEvent` here.
-                props: e.props as unknown as Record<string, never>,
-              },
-            ],
-          },
-        });
+        const body = {
+          events: [
+            {
+              event_id: uuidV4(),
+              event_name: e.name,
+              event_time: new Date().toISOString(),
+              session_id: sessionId,
+              client: 'plugin' as const,
+              app_version: APP_VERSION,
+              ...(anon ? { anon_id: anon } : {}),
+              // `props: {type: object}` generates `Record<string, never>` (CI-C-001 (2)); the per-event shape is
+              // checked by telemetry.v1.json on the server and by `PluginEvent` here.
+              props: e.props as unknown as Record<string, never>,
+            },
+          ],
+        };
+        const r = await (guest ? deps.tokenless : deps.api).POST('/api/v1/events', { body });
+        // A token the server refuses even after the session's refresh: the batch is sent once more without it
+        // (CI-D-013 (7)). Same body: `event_id` and `event_time` stay (the server dedupes by them) and no
+        // `anon_id` is added to an event that was signed in (12.4).
+        if (!guest && r.error?.status === 401) await deps.tokenless.POST('/api/v1/events', { body });
       })().catch(() => undefined);
     },
   };

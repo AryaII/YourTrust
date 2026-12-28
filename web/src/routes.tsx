@@ -159,6 +159,15 @@ export const routes: AppRoute[] = [
     component: lazy(() => import('./pages/SettingsPage')),
   },
   {
+    path: '/certifications/new',
+    name: 'CertificationPage',
+    title: '认证申请',
+    area: 'site',
+    access: 'user',
+    trigger: 'profile',
+    component: lazy(() => import('./pages/CertificationPage')),
+  },
+  {
     path: '/users/:userId',
     name: 'UserProfilePage',
     title: '用户主页',

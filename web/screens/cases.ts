@@ -343,6 +343,24 @@ const REVIEW_ROUTES: Routes = {
   [`GET /api/v1/claims/${CLAIM_ID}/evidences`]: { body: EVIDENCES },
 };
 
+/** The account settings of the 设置 page (FR-AC-6). */
+const WEB_SETTINGS: Settings = {
+  full_url_lookup: true,
+  auto_hint: false,
+  skip_domains: ['mail.example.com', 'bank.example.com'],
+  is_reviewer: false,
+  is_arbitrator: false,
+};
+
+/** A notification (FR-AC-5); the contract gives no payload shape, so the payload is empty. */
+const notice = (n: number, type: string, readAt: string | null, at: string) => ({
+  id: `01HZ8K3M5Q7R9T1V3X5Z7B9N${String(n).padStart(2, '0')}`,
+  type,
+  payload: {},
+  read_at: readAt,
+  created_at: at,
+});
+
 const web: ScreenCase[] = [
   {
     file: 'web-home',
@@ -1240,6 +1258,79 @@ const web: ScreenCase[] = [
       ready,
     }),
   ),
+  // 设置 (FR-AC-6, Settings.dc.html): both tabs, and a refused switch with the server's gap message.
+  {
+    file: 'web-settings-roles',
+    app: 'web',
+    path: '/settings',
+    signedIn: true,
+    routes: { 'GET /api/v1/settings': { body: { ...WEB_SETTINGS, is_reviewer: true } } },
+    ready: '共同规则',
+  },
+  {
+    file: 'web-settings-roles-refused',
+    app: 'web',
+    path: '/settings',
+    signedIn: true,
+    routes: {
+      'GET /api/v1/settings': { body: { ...WEB_SETTINGS, is_reviewer: true } },
+      'POST /api/v1/settings/arbitrator': {
+        status: 403,
+        body: {
+          code: 'FORBIDDEN',
+          message:
+            '暂不满足仲裁员资格：需要至少一个领域信誉达到 80，目前最高 70，还差 10；需要完成 5 次评审，目前 2 次，还差 3 次',
+          request_id: 'r1',
+        },
+      },
+    },
+    ready: '共同规则',
+    act: (p) => p.getByTestId('role-arbitrator').getByRole('button', { name: '申请开通' }).click(),
+    afterReady: '暂不满足仲裁员资格',
+  },
+  {
+    file: 'web-settings-privacy',
+    app: 'web',
+    path: '/settings?tab=privacy',
+    signedIn: true,
+    routes: { 'GET /api/v1/settings': { body: WEB_SETTINGS } },
+    ready: '浏览器插件：隐私与偏好',
+  },
+  // 通知中心 (FR-AC-5, Notice.dc.html): unread rows with the header's red dot, and the empty list.
+  {
+    file: 'web-notifications',
+    app: 'web',
+    path: '/notifications',
+    signedIn: true,
+    routes: {
+      'GET /api/v1/notifications': {
+        body: page([
+          notice(1, 'arbitration.assigned', null, '2026-12-24T01:30:00Z'),
+          notice(2, 'bounty.pending_acceptance', null, '2026-12-24T00:40:00Z'),
+          notice(3, 'certification.more_material', '2026-12-23T08:00:00Z', '2026-12-23T07:30:00Z'),
+          notice(4, 'claim.verdict', '2026-12-23T08:00:00Z', '2026-12-10T02:00:00Z'),
+        ]),
+      },
+    },
+    ready: '2 条未读',
+  },
+  {
+    file: 'web-notifications-empty',
+    app: 'web',
+    path: '/notifications',
+    signedIn: true,
+    routes: {},
+    ready: '还没有通知',
+  },
+  // 认证申请 (FR-AC-2, Certify.dc.html): the empty form.
+  {
+    file: 'web-certification',
+    app: 'web',
+    path: '/certifications/new',
+    signedIn: true,
+    routes: {},
+    ready: '认证的作用',
+  },
   { file: 'web-login-prompt', app: 'web', path: '/wallet', routes: {}, ready: '完整功能请登录' },
   { file: 'web-not-found', app: 'web', path: '/no-such-page', routes: {}, ready: '页面不存在' },
 ];
