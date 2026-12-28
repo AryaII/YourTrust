@@ -23,7 +23,7 @@ body ≤ 200 characters, a quoted claim title cut to 40. Types are `<category>.<
 |---|---|---|---|---|---|
 | `notifier-bounties` (`bounty.events`) | `arbitration.status_changed` → `awaiting_statements` (A2 drew the panel) | `arbitration.assigned` | each of `arbitrator_ids` | 你被指派为仲裁员 | `arbitration` |
 | same | same | `arbitration.statement_requested` (CI-B-028) | the poster and the taker | 你的案件请你陈述 | `arbitration` |
-| same | `bounty.status_changed`, by `reason` | `bounty.status_changed` | `taken` → poster; `precheck_passed`/`precheck_skipped` → poster (待验收); `accepted`/`auto_accepted` → taker; `rejected` → taker; `result_accepted`/`auto_result_accepted` → poster; `deadline_missed`, `arbitrated`, `mediated` → both | per reason | `bounty` |
+| same | `bounty.status_changed`, by `reason` | `bounty.status_changed` | `taken` → poster; `precheck_passed`/`precheck_skipped` → poster (待验收); `accepted`/`auto_accepted` → taker; `rejected` → taker; `result_accepted`/`auto_result_accepted` → poster; `deadline_missed`, `arbitrated`, `mediated` → both; `no_taker`, `reopened`, `ai_failed` → poster; `precheck_failed` → the event's `taker_id` (CI-B-028 (3)) | per reason | `bounty` |
 | `notifier-claims` (`claim.events`) | `review.panel_opened` (C1, C5, C6) | `review.assigned` | each of `reviewer_ids` | 你被抽选为评审员 | `review` (the panel) |
 | same | `claim.status_changed` → `provisional` / `final` with a verdict, `in_review` → `no_verdict` | `claim.status_changed` | the claim's creator | 你发起的说法有了初步结论 / 有了定论 / 评审未形成结论 | `claim` |
 | same | `review.arbitration_status_changed` → `awaiting_statements` (R3 drew the panel; CI-B-028 (2)) | `arbitration.assigned` | each of `arbitrator_ids` | 你被指派为仲裁员 | `arbitration` |
@@ -46,19 +46,21 @@ claim's closed panels with a dissenter (`review.Dissenters`) and module arbitrat
 takes the panel whose case is the event's `arbitration_id` (not the newest panel: a delayed message still finds the
 right one). Not found → the arbitrators are told, the dissenter is not.
 
-**Not told yet (CI-B-028 (3), waits for a1's `bounty.PartiesOf` and `bounty.status_changed.taker_id`):** a bounty
-without a taker (`no_taker`, `reopened`, `ai_failed` from `open`): module bounty exports the poster only with a taker
-(`bounty.ArbitrationPartiesOf`); the event is processed and writes nothing. `precheck_failed`: the taker is read when
-the message is consumed (the event has no `taker_id` yet), and after B8 and a new B2 a delayed or replayed message
-would reach the next taker. Not told by design: `cancelled`, `published`, `submitted`, `arbitration_requested`,
-`forced`: the actor is the only party, or the arbitration events say it.
+**Which taker (CI-B-028 (3)).** The parties come from `bounty.PartiesOf` (any state, the taker "" when none). The
+taker told is the event's `taker_id` (the taker when the event happened), never the one read at consume time when the
+event names one: after B7 `precheck_failed` the bounty may pass B8 and a new B2 before a late or replayed message is
+read. Without `taker_id` (null, or an event written before the field existed) `precheck_failed` tells nobody, and the
+other reasons fall back to the current taker (they end in a state where the taker is fixed). `reopened` tells the
+poster only (owner decision); the removed taker sees the bounty page. Not told by design: `cancelled`, `published`,
+`submitted`, `arbitration_requested`, `forced`: the actor is the only party, the arbitration events say it, or an
+administrator ended it.
 
 ## How it works
 
 `Handler.Handle` (`consumer.go`) decides from the envelope alone whether the event makes notifications in its group
 (`EventsOf`); an event it does not read is skipped without a `processed_events` row. Otherwise one transaction: the
 group's `processed_events` row (0 rows = handled before: nothing more), the facts (`Facts`, implemented by
-`cmd/internal/adapters.NotificationFacts` over `bounty.ArbitrationPartiesOf`, `claim.Directory.Heads`,
+`cmd/internal/adapters.NotificationFacts` over `bounty.PartiesOf`, `claim.Directory.Heads`,
 `review.Dissenters` and `arbitration.PanelArbitrations`, read-only on
 that transaction, never a second pool connection) and the rows. So a redelivered message writes nothing twice; a
 message that can never succeed (bad JSON or ids, an unknown bounty or claim, `awaiting_statements` without
@@ -75,7 +77,10 @@ top-N heapsort of that user's rows (250 rows, 0.3 ms), with `unread_only` the sa
 `templates_test.go`: every bounty reason (parties, ≤ 200 characters, title cut), arbitration and review notes, claim
 notes, the two requested types and their refusals, the stored payload → `Notification`, `MarkReadRequest` parsing.
 `notification_integration_test.go`: arbitration assignment (5 rows, replay writes nothing, other changes skipped);
-bounty, review and claim notes; no taker → processed, no row; unknown bounty or claim and bad payloads → Permanent,
+bounty, review and claim notes; `TestFR_AC_5_BountyWithoutTaker_Integration` (CI-B-028 (3): poster told for
+`no_taker`, `reopened`, `ai_failed`; `precheck_failed` to the event's `taker_id`, never the current taker, nobody
+without it; replay once) and its production twin in `cmd/api` over real bounty rows; unknown bounty or claim and bad
+payloads (a malformed `taker_id` included) → Permanent,
 nothing written; `notification.requested`; 12 deliveries of 3 events on a pool of 2 → each written once; the list and
 mark-read API against the contract (paging, `unread_only`, another user's id ignored, read twice keeps `read_at`, 401,
 400, banned 403). `cmd/api/notification_integration_test.go`: the production wiring end to end (real bounty and claim
