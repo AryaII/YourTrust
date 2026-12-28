@@ -893,7 +893,7 @@ type AiDisableRequest struct {
 // AiDisableRequestScope defines model for AiDisableRequest.Scope.
 type AiDisableRequestScope string
 
-// AiProcess What the AI verifier did for this submission, as `ai.verify_completed.payload.process` reported it. Counts and reasons only, never page text. Visible to whoever may see the submission.
+// AiProcess What the AI verifier did for this submission, as `ai.verify_completed.payload.process` reported it. Counts and reasons only, never page text. Every URL in it is untrusted text, so a client shows it as plain text, never as a link (CI-D-015 (6)). Visible to whoever may see the submission.
 type AiProcess struct {
 	DurationMs     int `json:"duration_ms"`
 	Searches       int `json:"searches"`
@@ -1365,6 +1365,14 @@ type Certification struct {
 
 // CertificationStatus defines model for Certification.Status.
 type CertificationStatus string
+
+// CertificationPage defines model for CertificationPage.
+type CertificationPage struct {
+	Items    []Certification `json:"items"`
+	Page     int             `json:"page"`
+	PageSize int             `json:"page_size"`
+	Total    int             `json:"total"`
+}
 
 // CertificationRequest defines model for CertificationRequest.
 type CertificationRequest struct {
@@ -1884,13 +1892,27 @@ type MyVotesCredibility string
 
 // Notification defines model for Notification.
 type Notification struct {
+	// Body Chinese plain text, at most 200 characters.
+	Body      *string   `json:"body,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 
 	// Id 26-char ULID (docs/conventions.md §1)
-	Id      Ulid                   `json:"id"`
+	Id Ulid `json:"id"`
+
+	// Link Where the row leads. `kind` is `claim`, `bounty`, `arbitration`, `review` or `certification`.
+	Link *struct {
+		// Id 26-char ULID (docs/conventions.md §1)
+		Id   Ulid   `json:"id"`
+		Kind string `json:"kind"`
+	} `json:"link,omitempty"`
 	Payload map[string]interface{} `json:"payload"`
 	ReadAt  *time.Time             `json:"read_at"`
-	Type    string                 `json:"type"`
+
+	// Title Chinese plain text written by the server when the notification is made; absent on rows written before CI-C-016.
+	Title *string `json:"title,omitempty"`
+
+	// Type `<category>.<event>`: `bounty.status_changed`, `claim.status_changed`, `review.assigned`, `arbitration.assigned`, `moderation.result`, `certification.result` (CI-C-016 (4)). A client shows an unknown type by its `title`.
+	Type string `json:"type"`
 }
 
 // NotificationPage Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000, hot list).
@@ -2428,6 +2450,9 @@ type UserMe struct {
 	PendingArbitrations *int         `json:"pending_arbitrations,omitempty"`
 	PhoneMasked         *string      `json:"phone_masked"`
 	Reputation          []Reputation `json:"reputation"`
+
+	// UnreadNotifications Unread notifications of the caller, for the red dot. Absent = 0 (CI-C-016 (5)).
+	UnreadNotifications *int `json:"unread_notifications,omitempty"`
 }
 
 // UserMeCertificationsType defines model for UserMe.Certifications.Type.
@@ -2733,6 +2758,12 @@ type TakeBountyParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// ListMyCertificationsParams defines parameters for ListMyCertifications.
+type ListMyCertificationsParams struct {
+	Page     *Page     `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *PageSize `form:"page_size,omitempty" json:"page_size,omitempty"`
+}
+
 // CreateCertificationParams defines parameters for CreateCertification.
 type CreateCertificationParams struct {
 	// IdempotencyKey Client-generated UUID per user action. Same key + same body -> original response replayed with header `Idempotent-Replayed: true`; same key + different body -> 422 IDEMPOTENCY_KEY_REUSED; same key while running -> 409 REQUEST_IN_PROGRESS.
@@ -2832,8 +2863,9 @@ type ListMyClaimsParams struct {
 
 // ListNotificationsParams defines parameters for ListNotifications.
 type ListNotificationsParams struct {
-	Page     *Page     `form:"page,omitempty" json:"page,omitempty"`
-	PageSize *PageSize `form:"page_size,omitempty" json:"page_size,omitempty"`
+	UnreadOnly *bool     `form:"unread_only,omitempty" json:"unread_only,omitempty"`
+	Page       *Page     `form:"page,omitempty" json:"page,omitempty"`
+	PageSize   *PageSize `form:"page_size,omitempty" json:"page_size,omitempty"`
 }
 
 // CreateReportParams defines parameters for CreateReport.

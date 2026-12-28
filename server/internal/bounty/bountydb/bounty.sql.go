@@ -108,7 +108,7 @@ func (q *Queries) FindSubmissionByPrecheckTask(ctx context.Context, taskID strin
 }
 
 const getBounty = `-- name: GetBounty :one
-SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at FROM bounties WHERE id = $1
+SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at, ai_verify_task_id FROM bounties WHERE id = $1
 `
 
 // getBounty: the bounty row without a lock (a read-only transaction).
@@ -139,6 +139,7 @@ func (q *Queries) GetBounty(ctx context.Context, id string) (Bounty, error) {
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AiVerifyTaskID,
 	)
 	return i, err
 }
@@ -214,7 +215,7 @@ INSERT INTO bounties (id, claim_id, poster_id, mode, reward, fee, compensation_h
                       acceptance_criteria, min_reputation, status, deadline, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
         $9, $10, 'open', $11, $12::timestamptz, $12::timestamptz)
-RETURNING id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at
+RETURNING id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at, ai_verify_task_id
 `
 
 type InsertBountyParams struct {
@@ -272,6 +273,7 @@ func (q *Queries) InsertBounty(ctx context.Context, arg InsertBountyParams) (Bou
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AiVerifyTaskID,
 	)
 	return i, err
 }
@@ -908,7 +910,7 @@ func (q *Queries) ListResponseDue(ctx context.Context, arg ListResponseDueParams
 }
 
 const lockAcceptanceDue = `-- name: LockAcceptanceDue :many
-SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at FROM bounties
+SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at, ai_verify_task_id FROM bounties
 WHERE id = $1 AND status = 'pending_acceptance' AND due_at <= $2::timestamptz
 FOR UPDATE SKIP LOCKED
 `
@@ -954,6 +956,7 @@ func (q *Queries) LockAcceptanceDue(ctx context.Context, arg LockAcceptanceDuePa
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.AiVerifyTaskID,
 		); err != nil {
 			return nil, err
 		}
@@ -966,7 +969,7 @@ func (q *Queries) LockAcceptanceDue(ctx context.Context, arg LockAcceptanceDuePa
 }
 
 const lockBounty = `-- name: LockBounty :one
-SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at FROM bounties WHERE id = $1 FOR UPDATE
+SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at, ai_verify_task_id FROM bounties WHERE id = $1 FOR UPDATE
 `
 
 // Row lock for a transition: a concurrent transition of the same bounty waits here and then sees the new status, so
@@ -998,12 +1001,13 @@ func (q *Queries) LockBounty(ctx context.Context, id string) (Bounty, error) {
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AiVerifyTaskID,
 	)
 	return i, err
 }
 
 const lockDeadlineDue = `-- name: LockDeadlineDue :many
-SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at FROM bounties
+SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at, ai_verify_task_id FROM bounties
 WHERE id = $1 AND status IN ('open', 'in_progress') AND deadline <= $2::timestamptz
 FOR UPDATE SKIP LOCKED
 `
@@ -1048,6 +1052,7 @@ func (q *Queries) LockDeadlineDue(ctx context.Context, arg LockDeadlineDueParams
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.AiVerifyTaskID,
 		); err != nil {
 			return nil, err
 		}
@@ -1071,7 +1076,7 @@ func (q *Queries) LockPosterPublish(ctx context.Context, posterID string) error 
 }
 
 const lockPrecheckDue = `-- name: LockPrecheckDue :many
-SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at FROM bounties WHERE id = $1 AND status = 'ai_precheck' FOR UPDATE SKIP LOCKED
+SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at, ai_verify_task_id FROM bounties WHERE id = $1 AND status = 'ai_precheck' FOR UPDATE SKIP LOCKED
 `
 
 // Locks one pre-check timeout candidate if it is still in ai_precheck and nobody else holds it: a result handler in
@@ -1110,6 +1115,7 @@ func (q *Queries) LockPrecheckDue(ctx context.Context, id string) ([]Bounty, err
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.AiVerifyTaskID,
 		); err != nil {
 			return nil, err
 		}
@@ -1122,7 +1128,7 @@ func (q *Queries) LockPrecheckDue(ctx context.Context, id string) ([]Bounty, err
 }
 
 const lockResponseDue = `-- name: LockResponseDue :many
-SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at FROM bounties
+SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at, ai_verify_task_id FROM bounties
 WHERE id = $1 AND status = 'rejected' AND due_at <= $2::timestamptz
 FOR UPDATE SKIP LOCKED
 `
@@ -1168,6 +1174,7 @@ func (q *Queries) LockResponseDue(ctx context.Context, arg LockResponseDueParams
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.AiVerifyTaskID,
 		); err != nil {
 			return nil, err
 		}
@@ -1499,7 +1506,7 @@ SET status = $1, hold_state = $2, taker_id = $3,
     result_public_at = $6::timestamptz, ai_precheck_skipped = $7,
     version = version + 1
 WHERE id = $8 AND status = $9 AND version = $10
-RETURNING id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at
+RETURNING id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at, ai_verify_task_id
 `
 
 type TransitionBountyParams struct {
@@ -1557,6 +1564,7 @@ func (q *Queries) TransitionBounty(ctx context.Context, arg TransitionBountyPara
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AiVerifyTaskID,
 	)
 	return i, err
 }

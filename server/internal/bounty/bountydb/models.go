@@ -33,6 +33,8 @@ type Bounty struct {
 	Version            int32
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	// AI 悬赏当前派出的核实任务的 task_id（由 ai-task-dispatcher 写入）；只接受这个任务的结果
+	AiVerifyTaskID *string
 }
 
 // 悬赏状态转换日志，只追加

@@ -340,7 +340,7 @@ export interface paths {
         put?: never;
         /**
          * 获取证据材料上传地址（MinIO 预签名）
-         * @description Client PUTs the file to upload_url, then sends object_key in material_keys. Server verifies the object (size, mime) when the evidence is created.
+         * @description Also used for the materials of a certification request (CI-C-016 (6)); those are visible to moderators only. Client PUTs the file to upload_url, then sends object_key in material_keys. Server verifies the object (size, mime) when the evidence is created.
          */
         post: operations["presignUpload"];
         delete?: never;
@@ -1021,7 +1021,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 通知列表 */
+        /**
+         * 通知列表
+         * @description The caller's notifications, newest first. `unread_only=true` returns the unread ones only (CI-C-016 (5)).
+         */
         get: operations["listNotifications"];
         put?: never;
         post?: never;
@@ -1116,7 +1119,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * 我的认证申请
+         * @description The caller's certification requests in every status, newest first (CI-C-016 (6)).
+         */
+        get: operations["listMyCertifications"];
         put?: never;
         /** 认证申请 */
         post: operations["createCertification"];
@@ -1792,6 +1799,8 @@ export interface components {
                 type: "real_name" | "domain" | "media";
                 domain: components["schemas"]["Domain"] | null;
             }[];
+            /** @description Unread notifications of the caller, for the red dot. Absent = 0 (CI-C-016 (5)). */
+            unread_notifications?: number;
             /** @description For the red dot on the 仲裁 entry: cases where the caller is an active arbitrator who has not voted in `deciding`, or a party who still owes a statement or an answer to the open mediation round. Absent = 0 (CI-B-025 (1)). */
             pending_arbitrations?: number;
             /** Format: date-time */
@@ -2156,7 +2165,7 @@ export interface components {
             /** Format: date-time */
             created_at: string;
         };
-        /** @description What the AI verifier did for this submission, as `ai.verify_completed.payload.process` reported it. Counts and reasons only, never page text. Visible to whoever may see the submission. */
+        /** @description What the AI verifier did for this submission, as `ai.verify_completed.payload.process` reported it. Counts and reasons only, never page text. Every URL in it is untrusted text, so a client shows it as plain text, never as a link (CI-D-015 (6)). Visible to whoever may see the submission. */
         AiProcess: {
             steps: number;
             searches: number;
@@ -2488,7 +2497,17 @@ export interface components {
         };
         Notification: {
             id: components["schemas"]["Ulid"];
+            /** @description `<category>.<event>`: `bounty.status_changed`, `claim.status_changed`, `review.assigned`, `arbitration.assigned`, `moderation.result`, `certification.result` (CI-C-016 (4)). A client shows an unknown type by its `title`. */
             type: string;
+            /** @description Chinese plain text written by the server when the notification is made; absent on rows written before CI-C-016. */
+            title?: string;
+            /** @description Chinese plain text, at most 200 characters. */
+            body?: string;
+            /** @description Where the row leads. `kind` is `claim`, `bounty`, `arbitration`, `review` or `certification`. */
+            link?: {
+                kind: string;
+                id: components["schemas"]["Ulid"];
+            };
             payload: Record<string, never>;
             read_at: string | null;
             /** Format: date-time */
@@ -2536,6 +2555,12 @@ export interface components {
             status: "pending" | "approved" | "rejected";
             /** Format: date-time */
             created_at: string;
+        };
+        CertificationPage: {
+            items: components["schemas"]["Certification"][];
+            page: number;
+            page_size: number;
+            total: number;
         };
         /** @description Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000, hot list). */
         FavouritePage: {
@@ -4750,6 +4775,7 @@ export interface operations {
     listNotifications: {
         parameters: {
             query?: {
+                unread_only?: boolean;
                 page?: components["parameters"]["Page"];
                 page_size?: components["parameters"]["PageSize"];
             };
@@ -4899,6 +4925,31 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+        };
+    };
+    listMyCertifications: {
+        parameters: {
+            query?: {
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CertificationPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
         };
     };
     createCertification: {
