@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { components } from '../api/schema';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
-import { notificationCategory, notificationHref } from '../lib/notifications';
+import { notificationCategory, notificationHref, notificationTitle } from '../lib/notifications';
 import { page } from '../test/claims';
 import { USER, apiError, json, mockFetch, tokenPair, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
@@ -294,6 +294,41 @@ describe('FR-AC-5', () => {
     renderApp(`/users/${USER.id}?tab=notice`);
     expect(await rows()).toHaveLength(1);
     expect(screen.getByText('通知中心')).toBeInTheDocument();
+  });
+
+  it('CI-B-028 (1) arbitration.statement_requested: category 仲裁, its own label without a title, the title when sent', async () => {
+    const ARB = '01HZ8K3M5Q7R9T1V3X5Z7B9A22';
+    signedIn({
+      [LIST]: () =>
+        json(
+          200,
+          page([
+            note(1, { type: 'arbitration.statement_requested', link: { kind: 'arbitration', id: ARB } }),
+            note(2, {
+              type: 'arbitration.statement_requested',
+              title: '你的案件请你陈述',
+              body: '48 小时内提交',
+            }),
+          ]),
+        ),
+    });
+    renderApp('/notifications');
+    const r = await rows();
+    expect(within(r[0]!).getByRole('link', { name: '仲裁通知：请提交你的陈述' })).toHaveAttribute(
+      'href',
+      `/arbitrations/${ARB}`,
+    );
+    expect(within(r[1]!).getByText('你的案件请你陈述')).toBeInTheDocument();
+    expect(within(r[1]!).queryByText('仲裁通知：请提交你的陈述')).toBeNull();
+    expect(notificationCategory('arbitration.statement_requested')).toBe('仲裁');
+  });
+
+  it('notificationTitle: the own label is only for its type; an inherited name is not a label', () => {
+    expect(notificationTitle(note(1, { type: 'arbitration.statement_requested', title: '  ' }))).toBe(
+      '仲裁通知：请提交你的陈述',
+    );
+    expect(notificationTitle(note(1, { type: 'arbitration.assigned' }))).toBe('仲裁通知');
+    expect(notificationTitle(note(1, { type: 'constructor' }))).toBe('系统通知');
   });
 
   it('notificationCategory: the module of the type, else 系统', () => {

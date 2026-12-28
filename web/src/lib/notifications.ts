@@ -26,9 +26,19 @@ export function notificationCategory(type: string): string {
 
 export const isUnread = (n: Notification) => n.read_at === null;
 
-/** The row's heading: the server's `title`, else the category label (CI-C-016 (4)). */
+/**
+ * Types with a label of their own for a row without `title`; the others show 「<category>通知」.
+ * `arbitration.statement_requested` (CI-B-028 (1)): a party of a case is asked for a statement; category 仲裁.
+ */
+const TYPE_LABEL: Record<string, string> = {
+  'arbitration.statement_requested': '仲裁通知：请提交你的陈述',
+};
+
+/** The row's heading: the server's `title`, else the type's own label, else the category label (CI-C-016 (4)). */
 export function notificationTitle(n: Notification): string {
-  return n.title?.trim() ? n.title : `${notificationCategory(n.type)}通知`;
+  if (n.title?.trim()) return n.title;
+  if (Object.hasOwn(TYPE_LABEL, n.type)) return TYPE_LABEL[n.type]!;
+  return `${notificationCategory(n.type)}通知`;
 }
 
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;

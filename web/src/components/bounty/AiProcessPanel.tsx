@@ -1,6 +1,12 @@
 import { Space, Typography, theme as antTheme } from 'antd';
 import type { components } from '../../api/schema';
-import { droppedText, dropReasonText, durationText, stoppedByText } from '../../lib/bountyLabels';
+import {
+  droppedCount,
+  droppedText,
+  dropReasonText,
+  durationText,
+  stoppedByText,
+} from '../../lib/bountyLabels';
 
 type AiProcess = components['schemas']['AiProcess'];
 
@@ -10,6 +16,8 @@ type AiProcess = components['schemas']['AiProcess'];
  */
 export function AiProcessPanel({ p }: { p: AiProcess }) {
   const { token } = antTheme.useToken();
+  const dropped = droppedCount(p);
+  const listed = p.sources_dropped.length;
   return (
     <div
       role="group"
@@ -24,11 +32,13 @@ export function AiProcessPanel({ p }: { p: AiProcess }) {
       <Space direction="vertical" size={4} style={{ width: '100%' }}>
         <Typography.Text strong>AI 核实过程</Typography.Text>
         <Typography.Text data-testid="ai-process-counts">
-          {`搜索 ${p.searches} 次 · 阅读 ${p.sources_read} 个来源 · 采用 ${p.sources_used} 个 · 放弃 ${droppedText(p.sources_dropped.length)}`}
+          {`搜索 ${p.searches} 次 · 阅读 ${p.sources_read} 个来源 · 采用 ${p.sources_used} 个 · 放弃 ${droppedText(p)}`}
         </Typography.Text>
         {p.sources_dropped.length > 0 && (
           <div data-testid="ai-process-dropped">
-            <Typography.Text type="secondary">放弃的来源：</Typography.Text>
+            <Typography.Text type="secondary">
+              {dropped.n > listed ? `放弃的来源（列出其中 ${listed} 个）：` : '放弃的来源：'}
+            </Typography.Text>
             <ul style={{ margin: 0 }}>
               {p.sources_dropped.map((d, i) => (
                 <li key={i}>

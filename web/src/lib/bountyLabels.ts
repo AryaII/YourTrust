@@ -97,9 +97,27 @@ export const dropReasonText = (r: string) =>
 export const stoppedByText = (s: string) =>
   (STOPPED_BY_LABEL as Record<string, string | undefined>)[s] ?? '已结束';
 
-/** `sources_dropped` holds at most 20 entries (`maxItems`) and the contract has no total: a full list may be cut. */
+/** `sources_dropped` holds at most 20 entries (`maxItems`): a full list may have been cut. */
 export const DROPPED_MAX = 20;
-export const droppedText = (n: number) => (n >= DROPPED_MAX ? `至少 ${n} 个` : `${n} 个`);
+
+/**
+ * How many sources were dropped (CI-C-018). `sources_dropped_total` when the server sends it (never below the
+ * list's length); without it the list's length, and a full list (20) reads 「至少 20 个」.
+ */
+export function droppedCount(p: Pick<AiProcess, 'sources_dropped' | 'sources_dropped_total'>): {
+  n: number;
+  atLeast: boolean;
+} {
+  const listed = p.sources_dropped.length;
+  if (typeof p.sources_dropped_total === 'number')
+    return { n: Math.max(p.sources_dropped_total, listed), atLeast: false };
+  return { n: listed, atLeast: listed >= DROPPED_MAX };
+}
+
+export function droppedText(p: Pick<AiProcess, 'sources_dropped' | 'sources_dropped_total'>): string {
+  const { n, atLeast } = droppedCount(p);
+  return atLeast ? `至少 ${n} 个` : `${n} 个`;
+}
 
 /** `duration_ms` in words: 「不到 1 秒」, 「42 秒」, 「2 分 5 秒」 (whole seconds, rounded down). */
 export function durationText(ms: number): string {
