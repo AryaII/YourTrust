@@ -457,7 +457,7 @@ func TestFR_BT_11_AIFailedOnlyForAIBounties_Integration(t *testing.T) {
 }
 
 // Results that can never apply: a task on a human bounty, a result naming another bounty than its task's, malformed
-// ids, the AI as poster (E59), a process against the schema. Errors, nothing written.
+// ids, the AI as poster (E59). Errors, nothing written. (A process against the schema is B3b: InvalidProcessIsB3b.)
 func TestFR_BT_11_VerifyRejectsInvalid_Integration(t *testing.T) {
 	h := newHarness(t)
 	poster, ai := h.user(), h.aiUser()
@@ -495,23 +495,6 @@ func TestFR_BT_11_VerifyRejectsInvalid_Integration(t *testing.T) {
 	assert.ErrorIs(t, err, ErrVerifyMismatch)
 	_, err = h.applyVerify(h.verifyOK(id, poster))
 	assert.ErrorIs(t, err, ErrVerifyMismatch, "E59: the poster is never the taker")
-
-	for name, p := range map[string]string{
-		"missing steps":     `{"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[],"stopped_by":"finished","duration_ms":1}`,
-		"negative":          `{"steps":-1,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[],"stopped_by":"finished","duration_ms":1}`,
-		"unknown field":     `{"steps":1,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[],"stopped_by":"finished","duration_ms":1,"page_text":"x"}`,
-		"bad stopped_by":    `{"steps":1,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[],"stopped_by":"crash","duration_ms":1}`,
-		"bad drop reason":   `{"steps":1,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[{"url":"u","reason":"spam"}],"stopped_by":"finished","duration_ms":1}`,
-		"no sources_drop":   `{"steps":1,"searches":1,"sources_read":1,"sources_used":1,"stopped_by":"finished","duration_ms":1}`,
-		"21 dropped":        `{"steps":1,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[` + strings.Repeat(`{"url":"u","reason":"duplicate"},`, 20) + `{"url":"u","reason":"duplicate"}],"stopped_by":"finished","duration_ms":1}`,
-		"not an object":     `[1]`,
-		"fractional number": `{"steps":1.5,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[],"stopped_by":"finished","duration_ms":1}`,
-	} {
-		r := h.verifyOK(id, ai)
-		r.Process = json.RawMessage(p)
-		_, err := h.applyVerify(r)
-		assert.ErrorIs(t, err, ErrVerifyInvalid, name)
-	}
 	assert.Equal(t, before, h.writes(id))
 	assert.Equal(t, "open", h.statusOf(id))
 
@@ -569,6 +552,75 @@ func TestFR_BT_11_InvalidEvidenceIsB3b_Integration(t *testing.T) {
 	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounty_events WHERE bounty_id=$1 AND from_status='in_progress'
 		AND to_status='refunded' AND reason='ai_failed'`, id))
 	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounty_submissions WHERE bounty_id=$1`, id), "only the first attempt's")
+	requireLedgerInvariants(t, h.pool)
+}
+
+// badProcesses are ai.verify_completed processes against the event schema.
+var badProcesses = map[string]string{
+	"missing steps":     `{"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[],"stopped_by":"finished","duration_ms":1}`,
+	"negative":          `{"steps":-1,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[],"stopped_by":"finished","duration_ms":1}`,
+	"unknown field":     `{"steps":1,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[],"stopped_by":"finished","duration_ms":1,"page_text":"x"}`,
+	"bad stopped_by":    `{"steps":1,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[],"stopped_by":"crash","duration_ms":1}`,
+	"bad drop reason":   `{"steps":1,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[{"url":"u","reason":"spam"}],"stopped_by":"finished","duration_ms":1}`,
+	"no sources_drop":   `{"steps":1,"searches":1,"sources_read":1,"sources_used":1,"stopped_by":"finished","duration_ms":1}`,
+	"21 dropped":        `{"steps":1,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[` + strings.Repeat(`{"url":"u","reason":"duplicate"},`, 20) + `{"url":"u","reason":"duplicate"}],"stopped_by":"finished","duration_ms":1}`,
+	"not an object":     `[1]`,
+	"fractional number": `{"steps":1.5,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[],"stopped_by":"finished","duration_ms":1}`,
+}
+
+// CI-A-030 (3): a status=ok result whose process breaks the event schema is B3b, like invalid evidence: refunded in
+// the same transaction (reason ai_failed), no take, no submission, the task cleared. The same process on a task that
+// is not current, or on a bounty that left the verifier's states, is ignored and writes nothing.
+func TestFR_BT_11_InvalidProcessIsB3b_Integration(t *testing.T) {
+	h := newHarness(t)
+	poster, ai := h.user(), h.aiUser()
+	h.fund(poster, 100000)
+	for name, p := range badProcesses {
+		id := h.publishedAIAPI(poster, 100)
+		r := h.verifyOK(id, ai)
+		r.Process = json.RawMessage(p)
+		got, err := h.applyVerify(r)
+		require.NoError(t, err, name)
+		assert.Equal(t, VerifyApplied{Rule: "B3b", BountyID: id}, got, name)
+		assert.Equal(t, "refunded", h.statusOf(id), name)
+		assert.Empty(t, h.verifyTaskOf(id), name)
+		assert.Zero(t, h.count(`SELECT count(*) FROM bounty_submissions WHERE bounty_id=$1`, id), name)
+		assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounty_events WHERE bounty_id=$1 AND from_status='open'
+			AND to_status='refunded' AND reason='ai_failed'`, id), name)
+		assert.Equal(t, int64(1), h.txnCount("bounty:"+id+":refund"), name)
+
+		before := h.writes(id)
+		got, err = h.applyVerify(r)
+		require.NoError(t, err, name)
+		assert.Equal(t, VerifyNotCurrent, got.Ignored, "%s: redelivery", name)
+		assert.Equal(t, before, h.writes(id), name)
+	}
+
+	// from in_progress (an attempt after B7)
+	id := h.publishedAIAPI(poster, 100)
+	v, err := h.applyVerify(h.verifyOK(id, ai))
+	require.NoError(t, err)
+	_, err = h.applyResult(precheckResult(id, v.SubmissionID, 1, false))
+	require.NoError(t, err)
+	r := h.verifyOK(id, ai)
+	r.Process = json.RawMessage(badProcesses["missing steps"])
+	got, err := h.applyVerify(r)
+	require.NoError(t, err)
+	assert.Equal(t, "B3b", got.Rule)
+	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounty_events WHERE bounty_id=$1 AND from_status='in_progress'
+		AND to_status='refunded' AND reason='ai_failed'`, id))
+
+	// a superseded task with a bad process changes nothing
+	id = h.publishedAIAPI(poster, 100)
+	old := h.verifyOK(id, ai)
+	h.dispatch(id)
+	old.Process = json.RawMessage(badProcesses["negative"])
+	before := h.writes(id)
+	got, err = h.applyVerify(old)
+	require.NoError(t, err)
+	assert.Equal(t, VerifyNotCurrent, got.Ignored)
+	assert.Equal(t, before, h.writes(id))
+	assert.Equal(t, "open", h.statusOf(id))
 	requireLedgerInvariants(t, h.pool)
 }
 

@@ -302,11 +302,12 @@ The ai-task-dispatcher and the ai-result-handler in `cmd/worker` (agent D) call,
 - `RecordVerifyTask(ctx, tx, bountyID, taskID)` (`api.go`, CI-A-028 (1)) in the transaction that writes
   `ai.verify_requested`, on every attempt: `bounties.ai_verify_task_id` (migration 0017) becomes the new task. Only on a
   `mode=ai` bounty in `open` or `in_progress`; `recorded=false` otherwise (do not send the task).
-- `Service.ApplyVerifyResult` for `ai.verify_completed` `status=ok`: validate ids (→ `ErrVerifyMismatch`) and `process`
-  against the event schema (optional; → `ErrVerifyInvalid`); lock the bounty **by `task_id`** (none → ignored,
-  `not_current`; `mode=human`, or a `bounty_id` that is not the task's → `ErrVerifyMismatch`); not `open` and not
-  `in_progress` with the AI as taker → ignored (`stale`); evidence empty or against the rules of a human submission
-  (1–10 items, each with an http(s) `source_url`) → **B3b** in the same transaction (CI-A-028 (5)); then on `open` B2 as
+- `Service.ApplyVerifyResult` for `ai.verify_completed` `status=ok`: validate ids (→ `ErrVerifyMismatch`); lock the
+  bounty **by `task_id`** (none → ignored, `not_current`; `mode=human`, or a `bounty_id` that is not the task's →
+  `ErrVerifyMismatch`); not `open` and not `in_progress` with the AI as taker → ignored (`stale`); a `process` against
+  the event schema (optional, absent → `ai_process` null; CI-A-030 (3)), or evidence empty or against the rules of a
+  human submission (1–10 items, each with an http(s) `source_url`; CI-A-028 (5)) → **B3b** in the same transaction
+  (`ErrVerifyInvalid` never leaves the function); then on `open` B2 as
   the AI user (guards in the contract's order: now < deadline, E59, excluded; neither E50 nor E51 for the AI, CI-A-028
   (2)) and B5; on `in_progress` (the next attempt after B7) B5 alone. Submission written by the same `submitLocked` as
   a human's (row, `submission_count`, `bounty.submitted` → pre-check), `process` in `ai_process`.
@@ -343,7 +344,7 @@ Tests: `TestFR_BT_11_*` here (publish `mode=ai` with E1 at reward + 1; ok → B2
 `ai_process` on `getBounty`, task cleared; human submission `ai_process` null; `RecordVerifyTask` guards, overwrite,
 uniqueness; a superseded task's result and failure ignored; replay; B3b from open and from in_progress; the first
 result redelivered after B7 ignored, next attempt B5 seq 2; B8b on the third return; B3b/B8b refused on
-`mode=human`, B8 refused on `mode=ai`; mismatches and invalid process; invalid evidence → B3b (8 cases, and from
+`mode=human`, B8 refused on `mode=ai`; mismatches; invalid process → B3b (9 cases, from in_progress, a superseded task ignored); invalid evidence → B3b (8 cases, and from
 in_progress); deadline guards; E51 not applied to the AI (4 takes); 8 deliveries racing a failure → one winner, 8
 `not_current`; 12 results on a 2-connection pool; `getVerifyInput` against the schema, previous items per round, any
 state, 404; unit tests of the rules, guards, validators and the `VerifyInput` struct), in `cmd/api`
