@@ -471,6 +471,22 @@ def test_fr_bt_11_previous_item_repeated_unchanged_is_dropped_as_duplicate() -> 
     assert all("原文摘录" not in json.dumps(r.data, ensure_ascii=False) for r in kit.requests())
 
 
+def test_fr_bt_11_previous_item_repeated_through_a_redirect_is_dropped() -> None:
+    """Review nit 3: the model cites the redirect's final URL; the item is compared under the URL that is published
+    (the one read), so it still matches the returned item."""
+    final = "https://news.example/final"
+    returned = PreviousItem("refute", f"{BODY_A}\n原文摘录：「{QUOTE_A}」", URL_A)
+    content = FakeContentSource(verifies={BOUNTY: inp(previous_items=(returned,))}, evidence={HASH: []})
+    kit = Kit(
+        [act(action="read_page", url=URL_A), finish(item(url=final))],
+        page_map={URL_A: Page(URL_A, final, "t", TEXT_A)},
+        content=content,
+        verify_max_steps=2,
+    )
+    p = kit.run(task(attempt=2)).payload
+    assert p["status"] == "failed" and p["process"]["sources_dropped"] == [{"url": URL_A, "reason": "duplicate"}]
+
+
 def test_fr_bt_11_previous_item_changed_is_kept() -> None:
     """Only an unchanged repeat is a duplicate: another stance, another body or another URL is a new item."""
     returned = (
