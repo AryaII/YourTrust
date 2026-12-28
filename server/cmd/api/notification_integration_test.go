@@ -26,7 +26,7 @@ import (
 )
 
 // TestFR_AC_5_ProductionWiring_Integration: on the production wiring (the worker's handler over
-// adapters.NotificationFacts, i.e. bounty.ArbitrationPartiesOf and claim.Directory.Heads; the API as cmd/api mounts
+// adapters.NotificationFacts, i.e. bounty.PartiesOf and claim.Directory.Heads; the API as cmd/api mounts
 // it), arbitration.status_changed to awaiting_statements on a real bounty tells the three arbitrators and both
 // parties, with the claim's title. An arbitrator's getMe shows unread_notifications 1 (the red dot); the list matches
 // the contract and links to the case; after markNotificationsRead all=true getMe shows 0 and the dot is gone.
@@ -134,6 +134,9 @@ func TestFR_AC_5_BountyWithoutTakerWiring_Integration(t *testing.T) {
 			VALUES ($1, $2, $3, $4, 'human', 100, 1, 20, $5, '请提供原始报道的链接和发布时间', $6, now() + interval '2 days')`,
 			id, cl.ID, poster, taker, holdState, status)
 		require.NoError(t, err)
+		// The row has no ledger postings: delete it, so a reconcile over every user of the shared database does not
+		// see a fee or a reward without postings (review finding).
+		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM bounties WHERE id = $1`, id) })
 		return id
 	}
 	// Both rows are in a terminal state (PartiesOf reads any state): an in_progress row without frozen points would be

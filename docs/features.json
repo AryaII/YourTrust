@@ -1756,7 +1756,7 @@
       },
       "passes": true,
       "evidence": {
-        "commit": "6d8cf9748d75a2924749b89d0236c8a0bd00e626",
+        "commit": "6592889a6ec1c83f7f788028574a12a1635f6356",
         "tests": [
           "TestFR_AC_5_ProductionWiring_Integration",
           "TestFR_AC_5_StatusChangesAndAssignment_Integration",
@@ -1834,7 +1834,7 @@
       },
       "passes": true,
       "evidence": {
-        "commit": "8684a2697f8fbbb3a5d5fdbf28d5e12d6c71dbd9",
+        "commit": "8684a2679177d538fb11548c463285616126db38",
         "tests": [
           "TestFR_AC_7_PublicProfile_Integration",
           "TestFR_AC_7_ProfileNotFoundAndTokens_Integration",

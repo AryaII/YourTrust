@@ -79,9 +79,12 @@ func parsePage(c *gin.Context) (page, size int, err error) {
 	var fields []yterr.FieldError
 	if s, ok := c.GetQuery("page"); ok {
 		n, e := strconv.Atoi(s)
-		if e != nil || n < 1 || n > maxDepth {
+		switch {
+		case e == nil && n > maxDepth:
+			fields = append(fields, yterr.FieldError{Field: "page", Rule: "max_depth", Message: "页码过大"})
+		case e != nil || n < 1:
 			fields = append(fields, yterr.FieldError{Field: "page", Rule: "min_1", Message: "页码须为正整数"})
-		} else {
+		default:
 			page = n
 		}
 	}

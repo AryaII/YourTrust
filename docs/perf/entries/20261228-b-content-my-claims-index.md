@@ -15,6 +15,6 @@
 | buffers (hit + read) | not collected | not collected | |
 | statements per request | 2 (page + total) | 2 (page + total) | |
 
-- not collected: buffers (the script prints them; they were not copied at the time); a median (one run by hand).
+- not collected: buffers (the script prints them; they were not copied at the time); a median (one run by hand); statements per request is by construction (the code sends two), not counted.
 - reading: without the index every profile and 「我发起的」 page reads the whole claims table; with it the cost is one author's rows. It matters from a few thousand claims.
 - limits: a sandbox run on shared CPUs; it compares before with after and says nothing about capacity.
