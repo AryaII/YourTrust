@@ -51,6 +51,7 @@ This template fills the PR description box automatically. Chinese first, English
 - [ ] 没有提交密钥、`.env`、令牌 / no secrets, `.env` files or tokens committed
 - [ ] 若改了一个「事实」（状态码、错误码、主题、字段），已按 `docs/doc-sync-map.md` 同步所有位置 / if a fact changed (code, topic, field), every place in `docs/doc-sync-map.md` is updated
 - [ ] 已写开发日志（`docs/journal/entries/`）/ journal entry written
+- [ ] 影响性能的改动（索引、热点查询、批量、缓存、声称更快）已附改前改后的数字，并在 `docs/perf/entries/` 加了一份；不涉及就写「不涉及」（`docs/conventions.md` §15）/ a change that affects performance (index, hot query, batch, cache, a claim of "faster") carries before-and-after numbers and one file in `docs/perf/entries/`; write "not applicable" otherwise (`docs/conventions.md` §15)
 
 ## 需要负责人决定的事 / Decisions needed from the owner
 <!-- 没有就写「无 / none」 -->
