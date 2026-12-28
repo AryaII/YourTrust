@@ -14,7 +14,9 @@ Targets (PRD ch. 9, kept in `config.json` and checked by `TestNfrPerf_TargetsAre
 | `s1_read.js` | S1: lookup hit 20, lookup miss (pg_trgm "可能相关") 30, claim detail as guest 15 / as a user 10, hot list 15, search 10; ramp 2 min to 2 000 QPS, hold 10 min |
 | `s2_write.js` | S2: like 60, credibility vote 30, comment 10; ramp 1 min to 200 QPS, hold 5 min |
 | `s3_hot_vote.js` | S3: 1 000 different users vote on one claim at the same moment, once each; all 200, P99 < 500 ms |
-| `.data/` | (not committed) `seed.json` with live tokens, mode 0600; k6 summaries `<scenario>-<profile>.summary.json` |
+| `summary.js` | the end-of-run text of every scenario (`handleSummary`, no k6 import): per route requests, achieved rate, errors by status, P50/P95/P99/max, every threshold with ✓/✗; `node perf/summary_check.mjs` checks it without k6 |
+| `queries/` | measurement scripts for `make perf-queries` (below): `arbitrations_requested_by.sql` (migration 0018), `notifications_user_read.sql`, `claim_ids_of_batch.sql` (CI-B-027) |
+| `.data/` | (not committed) `seed.json` with live tokens, mode 0600; k6 summaries `<scenario>-<profile>.summary.json`; the entries the two measurement tools write |
 
 ## How the load reaches the server
 
@@ -50,7 +52,9 @@ healthy (server **and** worker running: the worker indexes claims and builds the
    hot list is recomputed and Elasticsearch has indexed the claims.
 2. Smoke first, a few seconds per scenario: `make perf PROFILE=smoke` → three k6 summaries, every threshold ✓.
 3. Full run: `make perf` (about 13 + 6 + 3 minutes) or one scenario at a time: `make perf SCENARIOS=s1_read`.
-   Results: the k6 summary in the terminal and `perf/.data/<scenario>-full.summary.json`.
+   Results: the summary of `summary.js` in the terminal (the route fields of `docs/conventions.md` §15: requests,
+   achieved rate over the whole run, ramp included, errors by status, percentiles, thresholds) and
+   `perf/.data/<scenario>-full.summary.json`.
    Report only (CI-D-014 (2)): the write scenarios also print `report_write_within_300ms`, the share of
    successful writes (all write routes of the scenario together; failed requests are left out) answered within
    `targets.write_p99_report_ms` (300 ms); their combined P99 is within 300 ms exactly when it is ≥ 99 %. It has
@@ -72,6 +76,113 @@ it has no S3. Both paths pass a route at P99 ≤ target (PRD) and an error rate 
 YT_PERF_BASE_URL=http://127.0.0.1:18080 YT_PERF_SCENARIO=s1_read YT_PERF_QPS=1000 YT_PERF_SECONDS=120 \
   go test -tags integration -count=1 -v -run '^TestNfrPerf_Baseline' ./cmd/worker/     # in server/
 ```
+
+It prints, per route and per request variant, the requests, the achieved rate, the errors by status and the
+percentiles. The driver itself is `server/cmd/worker/perf_driver.go`, shared with `make perf-compare`.
+
+## Before-and-after numbers: `make perf-queries` and `make perf-compare` (CI-O-006)
+
+`docs/conventions.md` §15 says when a pull request needs them and which fields; these two commands take them. Both
+are development tools for your own namespace (they refuse unless `YT_ENV` is exactly `dev` or `ci`), never part of
+CI's checks; their unit tests are (`TestNfrPerf_*` in `server/cmd/worker/perf_tools_test.go`). Each writes an entry
+`perf/.data/<date>-<agent>-<topic>.md` in the format of `docs/perf/README.md`: copy it to `docs/perf/entries/`, fill
+in the first line, "shared with", the reading and the PR number.
+
+### Queries: `make perf-queries`
+
+```
+YT_ENV=dev make perf-queries SCRIPTS="perf/queries/notifications_user_read.sql" VARS="rows=100000" [RUNS=20] [NAME=topic]
+```
+
+It runs each script on the database of `YT_TEST_PG_DSN` (your namespace's test database; nothing else may run on it:
+a `DROP INDEX` holds an exclusive lock until the rollback), in **one transaction that always ends in ROLLBACK**,
+with `lock_timeout` 5 s. Each measured statement runs once unmeasured, then `RUNS` times (at least 20): first the
+plain statement, timed on the client with every row read (the **round trip**), then its `EXPLAIN (ANALYZE,
+BUFFERS, FORMAT JSON)` (the **server time** and the plan). It prints one Markdown table: per statement the plan
+(root node, then every scan with its index and table; a scan that never ran is marked), rows read (the scans' rows
+plus the rows a filter or a recheck removed) and returned, the median server time, the median round trip, the
+median buffers (shared hit + read), statements per request, and before ÷ after. The tables the plans read are
+counted inside the transaction for the entry's "data" line.
+
+**The smallest script it reads.** Plain SQL, one statement per `;` at the end of a line, plus marker comments, so that
+`psql -f` still runs the same file:
+
+```sql
+BEGIN;                                   -- skipped: the tool owns the transaction (COMMIT is refused)
+INSERT INTO … generate_series(1, :'rows'::int) …;   -- setup: everything before the first phase marker, run once
+ANALYZE claims;
+PREPARE q(bpchar) AS SELECT … WHERE creator_id = $1;  -- prepared, as sqlc's statements are
+-- perf: after                           -- the state with the change
+-- perf: query my_claims                 -- the next statement is measured (SELECT, EXECUTE, WITH, VALUES, …)
+EXECUTE q('ZZ…01');
+-- perf: before                          -- the state without it; plain statements after this marker run once
+DROP INDEX idx_claims_creator;
+-- perf: query my_claims                 -- the same name: one row of the table, before and after
+EXECUTE q('ZZ…01');
+-- perf: query page repeat=50            -- a batch's per-row side: sent 50 times per run, {i} = 1..50
+EXECUTE one('ZZ' || lpad('{i}', 24, '0'));
+ROLLBACK;                                -- skipped
+```
+
+`:'name'` is replaced by the quoted value of `VARS="name=value"`; `\echo` lines are ignored, other psql
+meta-commands are refused. `EXECUTE` takes no subquery as a parameter: wrap one in a `pg_temp` SQL function (as
+`queries/arbitrations_requested_by.sql` does). `TestNfrPerf_QueryScriptsParse` checks every script in `queries/`.
+
+### Routes: `make perf-compare`
+
+```
+YT_ENV=dev make perf-compare BASE=<commit> [ROUTES=getClaim/user,lookupClaims] [QPS=100] [SECONDS=30] [RUNS=3] [NAME=topic]
+```
+
+Prerequisites: `make perf-seed` has run on this namespace (the seed's users, claims and file), and nothing else
+listens on `127.0.0.1:18090`. It refuses when `BASE` and the working tree are on different migration versions (it
+names both), and when the database of `YT_PG_DSN` is on another version than both (`make migrate`). It exports
+`server/` of `BASE` with `git archive` into a temporary directory (no worktree, nothing left behind), builds both
+API servers with this toolchain and module cache, then runs `RUNS` rounds of before, after: each starts the server on
+`127.0.0.1:18090` with this namespace's variables, `YT_LOG_LEVEL=info`, and a **signing key and gateway key made for
+this comparison** (the seed users' tokens are signed with it in memory: neither the seed file nor `YT_JWT_SECRET` is
+read or changed), waits for `/healthz`, sends 5 s of unmeasured warm-up, then `SECONDS` at `QPS` with the Go driver,
+and stops the server. `ROUTES` takes route ids or `route/variant` of `config.json`'s scenarios with their weights;
+without it, the mix of `s1_read`. The server under test runs **without a worker**: what the routes put in the outbox
+stays pending (the entry shows it at the start and the end).
+
+Output, before and after: per route the offered and achieved rate, the requests, the error rate and the errors by
+status (summed over the runs), P50/P95/P99/max (the median of the runs), the mean `db_queries` per request and the
+share of `db_ms` in `latency_ms` from the server's own request log, and the resources: the server's CPU (CPU seconds
+per measured second, from `/proc`) and its maximum RSS; the maxima of 1 s samples of `pg_stat_activity`
+(active, idle in a transaction, waiting on a lock); `seq_scan`/`idx_scan` per table over the measured seconds (good
+to about a second at each end: a backend flushes its statistics about once a second); Redis `keyspace_hits`/`misses`;
+the pending outbox rows.
+
+**Not collected, and why** (the entry lists them):
+
+| Field | Why | What it would need |
+|---|---|---|
+| `db_queries`, `db_ms` | a build from before a1's PR of CI-O-007 does not log them: "not collected" for that side | nothing: they appear once that PR is on both commits |
+| Redis `keyspace_hits`/`misses` | a namespace's Redis user may not run `INFO` (in the sandbox: `NOPERM`); where it may, the numbers are the whole shared Redis, not this namespace | `+info` for the namespace user, or a run on the owner's host; per namespace only with counters in the server |
+| consumer lag | the tool starts no worker and reads no Kafka offsets | `kafka_consumer_lag` exported by the worker (deferred row 49) |
+| GC pauses, the wait for a pool connection | the server exports no metrics | the §8 metrics (deferred row 49), or `GODEBUG=gctrace=1` in the server's log |
+| statement statistics | `pg_stat_statements` is not installed | the extension in the dev PostgreSQL (owner) |
+
+### A CPU profile of a loaded route (`YT_DEBUG_ADDR`, CI-O-007)
+
+From a1's PR of CI-O-007 on, the API server serves Go's pprof on a listener of its own when `YT_DEBUG_ADDR` is set
+(dev and ci only; never the API port). To profile one route under load, in the sandbox:
+
+1. Start the server with the listener: `cd server && YT_ENV=dev YT_HTTP_ADDR=127.0.0.1:18080 YT_DEBUG_ADDR=127.0.0.1:6060 go run ./cmd/api`.
+2. Load only that route with the Go driver, for longer than the profile, for example the lookup miss:
+   `YT_PERF_BASE_URL=http://127.0.0.1:18080 YT_PERF_SCENARIO=s1_read YT_PERF_QPS=1000 YT_PERF_SECONDS=60 go test -tags integration -count=1 -run '^TestNfrPerf_Baseline' ./cmd/worker/`
+   (or `make perf-compare` with `ROUTES=lookupClaims/miss` for a before-and-after).
+3. While it runs: `go tool pprof -top -seconds 30 http://127.0.0.1:6060/debug/pprof/profile` (CPU), then
+   `go tool pprof -top http://127.0.0.1:6060/debug/pprof/heap`; the goroutine count is the first line of
+   `curl -s 'http://127.0.0.1:6060/debug/pprof/goroutine?debug=1'`. `-http=127.0.0.1:8081` instead of `-top`
+   opens the flame graph.
+4. Time spent waiting on the network to PostgreSQL does not show in a CPU profile: compare `db_ms` with
+   `latency_ms` in the request log first; a route that waits more than it computes needs fewer round trips, not
+   faster code.
+
+The two slow routes of the first baseline (the lookup miss, the claim detail of a logged-in user) are the next step
+of NFR-PERF once that PR is on main.
 
 ## First baseline (agent a3, 2026-12-27, Go driver, not k6)
 

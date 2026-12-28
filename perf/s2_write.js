@@ -3,11 +3,13 @@
 // targets.write_p99_ms. The voters stay far under ratelimit.vote_per_user_per_minute (30) and
 // comment_per_user_per_minute (10): a 429 counts as an error, because limits are not what this scenario measures.
 // Run: make perf SCENARIOS=s2_write [PROFILE=smoke].
-import { checkSeed, scenarioConfig, thresholds, arrivalRate, weighted, request } from './lib.js';
+import { checkSeed, scenarioConfig, thresholds, arrivalRate, weighted, request, summaryFor } from './lib.js';
 
 const { sc, profile } = scenarioConfig('s2_write');
 const plan = arrivalRate(profile);
 const next = weighted(sc.mix);
+
+export const handleSummary = summaryFor('s2_write', sc.mix, plan);
 
 export const options = {
   scenarios: { s2_write: plan.scenario },

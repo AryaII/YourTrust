@@ -4,10 +4,13 @@
 // is a real change, also on a repeated run. Run: make perf SCENARIOS=s3_hot_vote [PROFILE=smoke] [HOT_CLAIM=<index>].
 import { sleep } from 'k6';
 import exec from 'k6/execution';
-import { CFG, CLAIMS, META, USERS, checkSeed, scenarioConfig, send, newKey, rand } from './lib.js';
+import { CFG, CLAIMS, META, USERS, checkSeed, scenarioConfig, send, newKey, rand, summaryFor } from './lib.js';
 
 const { profile } = scenarioConfig('s3_hot_vote');
 const N = profile.concurrent_users;
+
+// each voter reads the claim first, then votes: both routes are in the summary; no rate, so no offered rate
+export const handleSummary = summaryFor('s3_hot_vote', [{ route: 'getClaim' }, { route: 'castVote' }]);
 
 export const options = {
   scenarios: {
