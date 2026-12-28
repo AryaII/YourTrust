@@ -8,9 +8,9 @@ Go 1.23 · Gin · pgx v5 + sqlc · golang-migrate · go-redis v9 · slog JSON lo
 | `cmd/worker` | background jobs; each job file calls `register(Job{...})` from `init` (A: outbox relay, timeout scans, reconcile; B: cache/ES consumers); one-off commands call `registerCommand(name, run)` and run as `worker <name>` (B: `reindex-claims`, `make es-reindex`) |
 | `internal/platform/config` | process config from `YT_*` variables (`.env.example`) |
 | `internal/platform/logging` | JSON slog: `ts level service msg request_id user_id` |
-| `internal/platform/httpx` | Gin engine, `X-Request-Id`, access log, panic → 500, standard error body, `/healthz`, `/readyz`, route groups `/api/v1`, `/admin/api/v1` |
+| `internal/platform/httpx` | Gin engine, `X-Request-Id`, access log (with `db_queries`, `db_ms`, CI-O-007), panic → 500, standard error body, `/healthz`, `/readyz`, route groups `/api/v1`, `/admin/api/v1` |
 | `internal/platform/errors` | `*Error{Status, Code, Message, Details}`; codes are the generated `oapi.ErrorCode` |
-| `internal/platform/db` | pgx pool, `SELECT 1` ping, golang-migrate runner (bookkeeping table in schema `yt_migrate`, so `public` holds exactly the 44 contract tables) |
+| `internal/platform/db` | pgx pool with the statement tracer of the request log (`README.md` there: what counts), `SELECT 1` ping, golang-migrate runner (bookkeeping table in schema `yt_migrate`, so `public` holds exactly the 44 contract tables) |
 | `internal/platform/{redis,kafka}` | client + readiness ping (Kafka: TCP reachability until kafka-go arrives with the outbox relay, CI-031) |
 | `internal/platform/{clock,ids,ns}` | clock interface + fake, ULID, the only place that builds namespaced names |
 | `internal/platform/idempotency` | `Idempotency-Key` flow (conventions §6): Redis in-flight mark + `idempotency_keys` row in the business transaction; replay, 422 on reuse |
@@ -18,7 +18,8 @@ Go 1.23 · Gin · pgx v5 + sqlc · golang-migrate · go-redis v9 · slog JSON lo
 | `internal/platform/auth` | Middlewares, bundled in `Gates` (built once by `cmd/api/gates.go`, passed to modules): `Optional` for guest-callable reads (no header → guest, bad token → 401 `UNAUTHENTICATED`, never a silent guest), `Required` for login-only reads (no header → 401 `LOGIN_REQUIRED`), `RequireActive` for every write (`Required` + ban state from PostgreSQL through `AccountStatus` → 403 `ACCOUNT_BANNED`), `Admin` for `/admin/api/v1` (no token → 401 `UNAUTHENTICATED`, user token → 403 `FORBIDDEN`); HS256 JWT verifier (`aud=user` or `admin`, revocation list in Redis); per-user request limit `ratelimit.user_per_minute` (600/min per user id, 429 `RATE_LIMITED` + `Retry-After`) applied by every one of these middlewares right after it accepts a token, through a verifier wrapped with `Limited` (Redis Lua sliding window; Redis down → in-process window at half the limit, architecture 11.3; CI-A-009 (2b)); `authtest` for tests (CI-044, CI-B-001) |
 | `internal/platform/params` | `config_params` reader (`Int` strict integers, `JSON` structured values), 30 s cache |
 | `internal/platform/jsonx` | strict JSON field helpers (`IntLiteral` rejects 10.5, "10", 1e1; `Object`, `String`) |
-| `internal/platform/testenv` | integration-test infrastructure from `YT_TEST_*` (build tag `integration`) |
+| `internal/platform/testenv` | integration-test infrastructure from `YT_TEST_*` (build tag `integration`); `Statements(t, fn)` counts the statements a block sends (against N+1, CI-O-007) |
+| `internal/platform/debugsrv` | pprof on its own listener when `YT_DEBUG_ADDR` is set (dev and ci only; `config.Load` refuses it elsewhere; CI-O-007) |
 | `internal/account` | register, login, tokens, getMe (FR-AC-1); `api.go`: `Directory` (nickname on the caller's transaction); see its README |
 | `internal/claim` | keyword search (pg_trgm + substring, `Searcher` with fallback, E36) and createClaim (FR-CL-2); `api.go`: `UserDirectory`; see its README |
 | `internal/lookup` | `api.go`: `NormalizeURL` (testdata/url_normalize.json, CI-035); routes come with FR-PL-1/5; see its README |

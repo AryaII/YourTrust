@@ -1,0 +1,40 @@
+# platform/db — pool, transactions, migrations, statement counting
+
+Owner: A. `Open` builds the pgx pool, `InTx` runs one READ COMMITTED transaction, `Migrate` runs golang-migrate.
+
+## Statements per request (CI-O-007)
+
+`Open` installs `db.Tracer` on every connection of the pool (and `testenv.PG` installs it on the test pool).
+`httpx.AccessLog` puts a `db.Stats` into each request's context, and the request line of the log carries
+`db_queries` (statements counted) and `db_ms` (time waited for them, summed; milliseconds with three decimals).
+`testenv.Statements(t, fn)` counts the same way around a block of a test.
+
+### What db_queries counts
+
+The rules are fixed: other modules' tests compare these numbers. `stats_integration_test.go` has one test per rule.
+
+| Sent | Counts |
+|---|---|
+| `Exec`, `Query`, `QueryRow` on the pool, a connection or a `pgx.Tx` | 1 each, also when it fails |
+| `BEGIN`, `COMMIT`, `ROLLBACK` (pgx sends them with `Exec`) | 1 each, so `db.InTx` with one statement inside counts 3 |
+| `SendBatch` | 1 per statement queued in the batch (its time is counted once, for the whole batch) |
+| `CopyFrom` | 1 |
+| the prepare pgx does by itself for its statement cache | 0: it depends on whether that connection has prepared the statement before, so counting it would change the number from run to run |
+| connecting, the pool's health check, `pool.Ping` | 0 |
+| a statement run with a context that does not carry the `Stats` (`context.Background()`, a context made in a goroutine, `*gin.Context` instead of `c.Request.Context()`) | 0 |
+
+A `Stats` opened inside another one (a test's `testenv.Statements` around an HTTP request) counts into both.
+
+### What db_ms is
+
+The time from the start of each counted statement to its end, summed over the statements, so two statements that
+run at the same time count twice. For `Query` the end is when the rows are closed, so the time spent scanning the
+rows is included. A batch counts from `SendBatch` to `Close`. It includes the network round trip.
+
+### What it costs
+
+Outside a request (worker jobs, consumers) the tracer looks up one context value and returns. In a request it adds
+one context value and two atomic additions per statement. The measured cost on a loaded route is in
+`docs/perf/entries/20261228-a-ledger-db-tracer-cost.md`.
+
+The tracer never reads or keeps the SQL text or the arguments.
