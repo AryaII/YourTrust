@@ -313,8 +313,13 @@ The ai-task-dispatcher and the ai-result-handler in `cmd/worker` (agent D) call,
 - `Service.FailVerifyTask(ctx, tx, taskID, now)` for `status=failed` and for the `ai.task_failed` of a verify task,
   found by `task_id` as well: B3b from `open` or `in_progress` (P-REFUND, fee kept, `reason=ai_failed`,
   `actor_type=system`).
-- The pre-check (precheck.go): B7 leaves an AI bounty `in_progress` for the dispatcher's next attempt; the third
-  failure is B8b (refunded, `ai_failed`; B8 is refused on `mode=ai`).
+- The pre-check (precheck.go): B7 leaves an AI bounty `in_progress` and `ApplyPrecheckResult` returns
+  `PrecheckApplied.NextVerifyAttempt` (the incremented `pre_check_count` + 1, so 2 or 3; 0 for a human bounty, B8b and
+  every other rule). The ai-result-handler (`cmd/worker/ai_result_job.go`) then calls its `NextVerify` hook on the
+  same transaction with that attempt and the event's reasons as feedback; a3's hook writes `ai.verify_requested` and
+  calls `RecordVerifyTask`, and its error rolls B7 back, so B7 and the next request commit together (CI-D-016 (1)).
+  A nil hook logs and lets B7 commit alone. The third failure is B8b (refunded, `ai_failed`; B8 is refused on
+  `mode=ai`).
 
 Idempotency rests on the column: a task that is not the bounty's current one (an older attempt, a pre-check task, a
 task never recorded) is ignored, and applying a task (B5 or B3b) clears the column in the same transaction, so a
@@ -344,7 +349,10 @@ in_progress); deadline guards; E51 not applied to the AI (4 takes); 8 deliveries
 state, 404; unit tests of the rules, guards, validators and the `VerifyInput` struct), in `cmd/api`
 (`TestFR_BT_11_VerifyInputToken`, `TestFR_BT_11_ServeMountsVerifyInput_Integration`: production adapter, the hash is
 accepted by the evidence route) and `TestFR_BT_11_ReconcileAIFailed_Integration` in `cmd/worker` (B3b ×2 and B8b
-reconcile to zero; a second refund and a refund-less `refunded` are reported).
+reconcile to zero; a second refund and a refund-less `refunded` are reported), and `TestFR_BT_11_NextVerify*` in
+`cmd/worker` (a fake hook: called once after B7 with attempt 2 then 3 and the event's reasons, its write committed
+with B7, not again on a redelivery; not called on B8b, B9 or a human B7; a hook error rolls back B7 and the
+`processed_events` row; 12 results on a 2-connection pool).
 
 ## Bounty hall (FR-BT-1, FR-AC-8) — `GET /api/v1/bounties` (`list.go`)
 

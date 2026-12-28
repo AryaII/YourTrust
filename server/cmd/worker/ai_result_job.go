@@ -1,8 +1,9 @@
 package main
 
 // Agent A: the ai-result-handler consumer group of events/topics.yaml, pre-check part (FR-BT-5). It applies
-// ai.precheck_completed (B7, B8, B9) and the ai.task_failed of a pre-check task (B9b, E54) to the bounty state
-// machine. Agent B (a2) added the summary results (FR-PL-3) as a second handler of this one job (aiSummaryHandler,
+// ai.precheck_completed (B7, B8, B8b, B9) and the ai.task_failed of a pre-check task (B9b, E54) to the bounty state
+// machine. After B7 on a mode=ai bounty it calls the NextVerify hook on the same transaction, so the verifier's next
+// attempt is requested with B7 or not at all (CI-D-016 (1); the hook is agent D's). Agent B (a2) added the summary results (FR-PL-3) as a second handler of this one job (aiSummaryHandler,
 // ai_result_summary.go): a consumer group has one reader, so every result type of the topic is routed from here by
 // its event type (and ai.task_failed by its task). Verify and screen results have no handler yet: they are logged
 // and skipped, with no processed_events row, so the handler that adds them later still sees a replay. Registered from
@@ -78,7 +79,16 @@ type aiResultHandler struct {
 	// Summaries handles ai.summary_completed and the ai.task_failed of a summary task, and logs and skips the result
 	// types nobody handles yet (verify, screen). nil: those events are skipped without a log line.
 	Summaries *aiSummaryHandler
+	// NextVerify requests the verifier's next attempt after a pre-check returned an AI bounty's submission (B7,
+	// CI-D-016 (1)): it writes ai.verify_requested (attempt, feedback = the pre-check's reasons) to the outbox and
+	// records the task on the bounty (bounty.RecordVerifyTask), on tx, the transaction that applies B7. An error rolls
+	// back B7 with it, so B7 and the next request commit together or not at all. Agent D (a3) implements and wires it
+	// in a file of its own. nil: B7 commits alone and the skip is logged.
+	NextVerify NextVerifyFunc
 }
+
+// NextVerifyFunc is the hook of aiResultHandler.NextVerify. feedback may quote submission text: never log it.
+type NextVerifyFunc func(ctx context.Context, tx pgx.Tx, bountyID string, attempt int, feedback []string) error
 
 // resultEnvelope is the part of the domain envelope (events/schemas/envelope.v1.json) the handler reads.
 type resultEnvelope struct {
@@ -187,8 +197,9 @@ func (h *aiResultHandler) Handle(ctx context.Context, r kafka.Record) error {
 		return badResult("envelope without event_id or event_type")
 	}
 	var (
-		apply func(ctx context.Context, tx pgx.Tx, tm bounty.Timing) (bounty.PrecheckApplied, error)
-		now   time.Time // set below, once the event is known to be this handler's
+		apply    func(ctx context.Context, tx pgx.Tx, tm bounty.Timing) (bounty.PrecheckApplied, error)
+		now      time.Time // set below, once the event is known to be this handler's
+		feedback []string  // the pre-check's reasons, for the next verify attempt
 	)
 	switch env.EventType {
 	case eventPrecheckComplete:
@@ -199,6 +210,7 @@ func (h *aiResultHandler) Handle(ctx context.Context, r kafka.Record) error {
 		if err != nil {
 			return err
 		}
+		feedback = res.Reasons
 		apply = func(ctx context.Context, tx pgx.Tx, tm bounty.Timing) (bounty.PrecheckApplied, error) {
 			return h.Svc.ApplyPrecheckResult(ctx, tx, tm, res, now)
 		}
@@ -241,7 +253,18 @@ func (h *aiResultHandler) Handle(ctx context.Context, r kafka.Record) error {
 			return nil
 		}
 		applied, err = apply(ctx, tx, tm)
-		return err
+		if err != nil || applied.NextVerifyAttempt == 0 {
+			return err
+		}
+		if h.NextVerify == nil {
+			h.Log.WarnContext(ctx, "next verify attempt not requested: no hook", "bounty_id", applied.BountyID,
+				"attempt", applied.NextVerifyAttempt)
+			return nil
+		}
+		if err := h.NextVerify(ctx, tx, applied.BountyID, applied.NextVerifyAttempt, feedback); err != nil {
+			return fmt.Errorf("next verify attempt %d of %s: %w", applied.NextVerifyAttempt, applied.BountyID, err)
+		}
+		return nil
 	})
 	if errors.Is(err, bounty.ErrPrecheckMismatch) || errors.Is(err, bounty.ErrPrecheckTaskUnknown) {
 		return kafka.Permanent(err) // rolled back; logged and skipped by the consumer

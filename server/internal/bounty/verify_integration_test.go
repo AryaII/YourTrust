@@ -351,6 +351,7 @@ func TestFR_BT_11_NextAttemptAndB3bFromInProgress_Integration(t *testing.T) {
 	pr, err := h.applyResult(precheckResult(id, first.SubmissionID, 1, false))
 	require.NoError(t, err)
 	assert.Equal(t, "B7", pr.Rule)
+	assert.Equal(t, 2, pr.NextVerifyAttempt, "CI-D-016 (1)")
 	assert.Equal(t, "in_progress", h.statusOf(id))
 	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounties WHERE id=$1 AND taker_id=$2 AND pre_check_count=1`, id, ai))
 
@@ -369,6 +370,7 @@ func TestFR_BT_11_NextAttemptAndB3bFromInProgress_Integration(t *testing.T) {
 	pr, err = h.applyResult(precheckResult(id, second.SubmissionID, 2, false))
 	require.NoError(t, err)
 	assert.Equal(t, "B7", pr.Rule)
+	assert.Equal(t, 3, pr.NextVerifyAttempt)
 	got, err = h.failVerify(h.dispatch(id))
 	require.NoError(t, err)
 	assert.Equal(t, "B3b", got.Rule)
@@ -395,6 +397,7 @@ func TestFR_BT_11_B8b_ThirdReturnRefunds_Integration(t *testing.T) {
 		require.NoError(t, err)
 	}
 	assert.Equal(t, "B8b", last.Rule)
+	assert.Zero(t, last.NextVerifyAttempt, "no attempt after the third return")
 	assert.Equal(t, "refunded", h.statusOf(id))
 	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounty_events WHERE bounty_id=$1 AND from_status='ai_precheck'
 		AND to_status='refunded' AND reason='ai_failed' AND actor_type='system'`, id))

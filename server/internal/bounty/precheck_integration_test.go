@@ -236,6 +236,7 @@ func TestFR_BT_5_E61_ThirdFailureReopens_Integration(t *testing.T) {
 		got, err := h.applyResult(precheckResult(id, subs[round-1], round, false))
 		require.NoError(t, err)
 		require.Equal(t, "B7", got.Rule, "round %d", round)
+		assert.Zero(t, got.NextVerifyAttempt, "a human bounty asks no verifier (CI-D-016 (1))")
 		assert.Equal(t, string(StatusInProgress), h.snap(id, poster).status)
 		assert.Equal(t, int64(round), h.count(`SELECT pre_check_count FROM bounties WHERE id=$1`, id))
 		assert.Equal(t, taker, *h.takerOf(id), "B7 keeps the taker")
