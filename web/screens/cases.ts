@@ -1467,6 +1467,12 @@ const web: ScreenCase[] = [
     signedIn: true,
     routes: {
       'GET /api/v1/settings': { body: { ...WEB_SETTINGS, is_reviewer: true } },
+      // The conditions cannot be read (a server before CI-O-005): the PRD conditions stay and the button works.
+      // A 4xx, so the query does not retry; the switch reads them again after the 403.
+      'GET /api/v1/settings/eligibility': {
+        status: 404,
+        body: { code: 'NOT_FOUND', message: '内容不存在', request_id: 'r0' },
+      },
       'POST /api/v1/settings/arbitrator': {
         status: 403,
         body: {
