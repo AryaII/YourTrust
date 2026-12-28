@@ -336,9 +336,9 @@ refunded bounty freezes nothing and its fee is consumption, whatever the reason.
 
 `GET /internal/ai/verify-input/{bounty_id}` (`verify_input.go`, `getVerifyInput`, CI-D-015 (1)(2)): one read-only
 REPEATABLE READ transaction; the bounty's claim and `acceptance_criteria` (`requirements`), the claim's title and
-current `evidence_hash` through `VerifyClaims` (cmd/api's `verifyClaims`: the title from the temporary
-`sqlDirectory`, the hash from `claim.SnapshotOn`, the same as `getClaimEvidenceSnapshot`; CI-A-030 (2) asks a2 for one
-function in `claim/api.go`), `claim_text` null (claims have no body), and `previous_items` = the items of the
+current `evidence_hash` through `VerifyClaims` (cmd/api's `verifyClaims` calls a2's `claim.VerifyFacts` on the same
+transaction, CI-A-030 (2): the hash is the one `getClaimEvidenceSnapshot` returns), `claim_text` null (claims have no
+body), and `previous_items` = the items of the
 submission whose pre-check failed last (`precheck_status='fail'`, newest), `[]` before any return. Any state, any
 mode; 404 `NOT_FOUND` for an unknown or malformed id.
 
