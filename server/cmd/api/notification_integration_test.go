@@ -136,7 +136,9 @@ func TestFR_AC_5_BountyWithoutTakerWiring_Integration(t *testing.T) {
 		require.NoError(t, err)
 		return id
 	}
-	untaken, retaken := insert(nil, "refunded", "released"), insert(&nextTaker, "in_progress", "held")
+	// Both rows are in a terminal state (PartiesOf reads any state): an in_progress row without frozen points would be
+	// picked up by the expiry scan of other tests on the shared database (TestNfrCons_MixedLoadReconciles_Integration).
+	untaken, retaken := insert(nil, "refunded", "released"), insert(&nextTaker, "completed", "released")
 	h := &notification.Handler{Group: notification.GroupBounties, DB: pool, Facts: adapters.NotificationFacts{}, Clock: clock.Real{}}
 	send := func(payload map[string]any) {
 		raw, err := json.Marshal(map[string]any{"event_id": uuid.NewString(), "event_type": "bounty.status_changed", "payload": payload})
