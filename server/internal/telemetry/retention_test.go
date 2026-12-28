@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -118,6 +119,64 @@ func TestNfrEvt_PartitionsNeedTheRetention(t *testing.T) {
 			require.ErrorContains(t, err, "telemetry retention")
 		})
 	}
+}
+
+// blockingParams waits until its context ends (a database that hangs), counting the reads.
+type blockingParams struct{ reads *int }
+
+func (b blockingParams) Int(ctx context.Context, _ string) (int64, error) {
+	*b.reads++
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+// A hanging database never stalls postEvents: the read is bounded by RetainReadTimeout, then for RetainBackoff the
+// calls apply only the 24 h rule without reading again (one WARN line, not one per call); after that it reads again.
+func TestNfrEvt_RetentionReadIsBoundedAndBacksOff(t *testing.T) {
+	reads := 0
+	var logs bytes.Buffer
+	in := newIngest(&fakeProducer{}, &logs)
+	fc := clock.NewFake(testNow)
+	in.Clock = fc
+	in.Params = blockingParams{reads: &reads}
+	items := rawItems(t, eventTimed(uuidN(1), "2020-01-01T00:00:00Z"), eventTimed(uuidN(2), "2026-12-29T00:00:00Z"))
+
+	start := time.Now()
+	res := in.Accept(context.Background(), items, nil)
+	require.Less(t, time.Since(start), RetainReadTimeout+time.Second)
+	require.Equal(t, Result{Accepted: 1, Dropped: 1, Reasons: map[string]int{DropOutOfRange: 1}}, res)
+	require.Equal(t, 1, reads)
+
+	for range 5 {
+		fc.Advance(5 * time.Second)
+		start = time.Now()
+		in.Accept(context.Background(), items, nil)
+		require.Less(t, time.Since(start), 100*time.Millisecond) // no read inside the backoff
+	}
+	require.Equal(t, 1, reads)
+	require.Equal(t, 1, strings.Count(logs.String(), "telemetry retention unreadable"))
+
+	fc.Advance(5 * time.Second) // 30 s after the failure
+	in.Accept(context.Background(), items, nil)
+	require.Equal(t, 2, reads)
+
+	// a recovered read ends the backoff at once
+	in.Params = fakeParams{days: 90}
+	fc.Advance(RetainBackoff)
+	res = in.Accept(context.Background(), items, nil)
+	require.Equal(t, Result{Dropped: 2, Reasons: map[string]int{DropOutOfRange: 2}}, res)
+}
+
+// A batch with no valid event does not read the retention.
+func TestNfrEvt_RetentionReadOnlyForValidEvents(t *testing.T) {
+	var keys []string
+	in := newIngest(&fakeProducer{}, nil)
+	in.Params = fakeParams{days: 90, keys: &keys}
+	unknown := panelOpened(uuidN(1))
+	unknown["event_name"] = "page_scrolled"
+	res := in.Accept(context.Background(), rawItems(t, unknown, 42), nil)
+	require.Equal(t, 2, res.Dropped)
+	require.Empty(t, keys)
 }
 
 // Ingest and the partition job share one cut: the start of the UTC day today − retain.

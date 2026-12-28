@@ -19,7 +19,8 @@ worker job telemetry-partitions (hourly): create days ahead, move stray rows out
   `unknown_event` (name not in the schema), `invalid` (does not match its schema branch, or not an object),
   `server_only` (the event's `x-clients` has neither `plugin` nor `web`), `out_of_range` (`event_time` before the
   start of the UTC day today − `telemetry.retain_days`, or more than 24 h after now: CI-D-013 (1); if the retention
-  cannot be read only the 24 h rule applies, the partition job removes the rest), `queue_unavailable` (Kafka did not
+  cannot be read within 200 ms only the 24 h rule applies, for 30 s without reading again, and the partition job
+  removes the rest; server events come through the outbox and never meet this check), `queue_unavailable` (Kafka did not
   acknowledge it within 2 s, or no broker is configured).
 - Before validation the server removes any `user_id` and `received_at` from the item, then sets `user_id` from the
   token (absent for a guest) and `received_at` = now (UTC). The answer is always 202 `{accepted, dropped}`.
