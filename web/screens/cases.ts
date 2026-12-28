@@ -921,6 +921,48 @@ const web: ScreenCase[] = [
     },
     ready: '接单条件：健康领域信誉 56，门槛 60，不满足',
   },
+  // FR-BT-11: a UTrust AI submission with its 「AI 核实过程」; the dropped URLs are plain text (CI-D-015 (6)).
+  {
+    file: 'web-bounty-poster-ai-process',
+    app: 'web',
+    path: `/bounties/${BOUNTY_ID}`,
+    signedIn: true,
+    routes: {
+      [BOUNTY]: {
+        body: viewOf(
+          'pending_acceptance',
+          'poster',
+          ['accept'],
+          {
+            taker: { id: '01HZ8K3M5Q7R9T1V3X5Z7B9A11', nickname: 'UTrust AI' },
+            due_at: '2026-12-25T02:00:00Z',
+            submission_count: 1,
+            submissions: [
+              submission(1, {
+                precheck_status: 'skipped',
+                ai_process: {
+                  steps: 9,
+                  searches: 3,
+                  sources_read: 6,
+                  sources_used: 2,
+                  sources_dropped: [
+                    { url: 'https://example.com/old-news', reason: 'irrelevant' },
+                    { url: 'https://example.com/forum/123', reason: 'not_grounded' },
+                    { url: 'https://example.com/gone', reason: 'unreachable' },
+                    { url: 'https://example.com/copy', reason: 'duplicate' },
+                  ],
+                  stopped_by: 'finished',
+                  duration_ms: 125_400,
+                },
+              }),
+            ],
+          },
+          { mode: 'ai', deadline: DEADLINE },
+        ),
+      },
+    },
+    ready: 'AI 核实过程',
+  },
   {
     file: 'web-bounty-poster-open',
     app: 'web',

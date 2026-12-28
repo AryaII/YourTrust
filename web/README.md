@@ -312,6 +312,10 @@ reasons, the reject reason and the timeline. All user and AI text is plain text.
 - Accept result / request arbitration (FR-BT-7): the due time says that 48 hours without a reply counts as
   accepting; after an arbitration request the page links to `/arbitrations/:id` (its page comes in a later PR).
 - Anyone else sees the card only outside 待接单 (spec 13.4). 404 → 「悬赏不存在」.
+- 「AI 核实过程」 (FR-BT-11, `AiProcessPanel`): a submission with `ai_process` shows 「搜索 N 次 · 阅读 N 个来源 ·
+  采用 N 个 · 放弃 N 个」 (放弃 = the length of `sources_dropped`), each dropped source with its reason in words
+  (无法打开、与问题无关、内容对不上、重复、质量低), how the run ended and how long it took. Every URL is plain text,
+  never a link (CI-D-015 (6): a dropped source can be an attacker's address). No `ai_process`: no panel.
 
 ## Profile page (FR-AC-7, CI-O-004)
 

@@ -7,6 +7,7 @@ import type { components } from '../api/schema';
 import { ExternalLink, MaterialLinks } from '../components/ExternalLink';
 import { FavouriteButton } from '../components/FavouriteButton';
 import { QueryError } from '../components/QueryError';
+import { AiProcessPanel } from '../components/bounty/AiProcessPanel';
 import { BountyActions } from '../components/bounty/BountyActions';
 import {
   isTerminal,
@@ -102,6 +103,7 @@ function SubmissionItem({ s }: { s: Submission }) {
             补充说明：{s.note}
           </Typography.Paragraph>
         )}
+        {s.ai_process && <AiProcessPanel p={s.ai_process} />}
       </Space>
     </Card>
   );
