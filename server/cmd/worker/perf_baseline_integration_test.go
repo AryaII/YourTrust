@@ -9,7 +9,7 @@ package main
 // It runs only when YT_PERF_BASE_URL is set (the API server, not the edge):
 //
 //	YT_PERF_BASE_URL=http://127.0.0.1:18080 [YT_PERF_SCENARIO=s1_read|s2_write] [YT_PERF_QPS=200] [YT_PERF_SECONDS=60] \
-//	  [YT_PERF_SEED=../perf/.data/seed.json] go test -tags integration -count=1 -v -run '^TestNfrPerf_Baseline' ./cmd/worker/
+//	  [YT_PERF_ROUTES=lookupClaims/miss] [YT_PERF_SEED=../perf/.data/seed.json] go test -tags integration -count=1 -v -run '^TestNfrPerf_Baseline' ./cmd/worker/
 
 import (
 	"context"
@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,8 +54,18 @@ func TestNfrPerf_Baseline_Integration(t *testing.T) {
 	require.True(t, time.Until(seed.ExpiresAt) > time.Duration(secs+30)*time.Second, "seed tokens expire too soon: make perf-tokens")
 	require.True(t, len(seed.Claims) > 0 && ids.ValidULID(seed.Claims[0].ID))
 
+	// YT_PERF_ROUTES (route or route/variant, comma separated) narrows the mix, for example to profile one route
+	var only []string
+	for _, r := range strings.Split(os.Getenv("YT_PERF_ROUTES"), ",") {
+		if r = strings.TrimSpace(r); r != "" {
+			only = append(only, r)
+		}
+	}
+	mix, err := perfMix(cfg, name, only)
+	require.NoError(t, err)
+
 	d := newPerfDriver(cfg, seed, base, maxInFlight)
-	load := d.run(context.Background(), sc.Mix, qps, 5, secs, maxInFlight, nil)
+	load := d.run(context.Background(), mix, qps, 5, secs, maxInFlight, nil)
 	require.NotEmpty(t, load.Samples, "no request was measured")
 
 	p99Target := cfg.Targets.WriteP99Ms

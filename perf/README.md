@@ -125,7 +125,16 @@ ROLLBACK;                                -- skipped
 ```
 
 `:'name'` is replaced by the quoted value of `VARS="name=value"`; `\echo` lines are ignored, other psql
-meta-commands are refused. `EXECUTE` takes no subquery as a parameter: wrap one in a `pg_temp` SQL function (as
+meta-commands are refused. A `--` comment after the `;` is fine, and a `;` inside quotes or a `$$…$$` body does not
+end a statement; two statements on one line are refused. `COMMIT`, `END`, `ABORT`, `PREPARE TRANSACTION`, a
+`BEGIN`/`START` with options and a `ROLLBACK` other than the plain one or `ROLLBACK TO SAVEPOINT` are refused, and the
+tool stops at once if the transaction is no longer open after any statement.
+
+Reading the table: **rows read** is approximate (≈) where a node loops, because `EXPLAIN` gives the rows of one
+loop rounded. A prepared statement may switch from custom to generic plans after five executions; when a later run
+has another plan than the one shown, the cell says **plan changed** with the run and the new plan, and the median
+times then mix the two. A measured `INSERT`/`UPDATE`/`DELETE` runs twice per run (plain and under `EXPLAIN
+ANALYZE`), so its data grows over the runs: measure reads, or say so in the entry. `EXECUTE` takes no subquery as a parameter: wrap one in a `pg_temp` SQL function (as
 `queries/arbitrations_requested_by.sql` does). `TestNfrPerf_QueryScriptsParse` checks every script in `queries/`.
 
 ### Routes: `make perf-compare`
@@ -146,9 +155,15 @@ and stops the server. `ROUTES` takes route ids or `route/variant` of `config.jso
 without it, the mix of `s1_read`. The server under test runs **without a worker**: what the routes put in the outbox
 stays pending (the entry shows it at the start and the end).
 
-Output, before and after: per route the offered and achieved rate, the requests, the error rate and the errors by
-status (summed over the runs), P50/P95/P99/max (the median of the runs), the mean `db_queries` per request and the
-share of `db_ms` in `latency_ms` from the server's own request log, and the resources: the server's CPU (CPU seconds
+It also refuses when the address is already in use (a server of an interrupted run would answer instead), and when
+warm-up + `SECONDS` + a minute exceeds the 15-minute token life.
+
+Output, per route: a row before, a row after and a row `after − before` (for the achieved rate, the error rate and
+P50/P95/P99/max, with the change in %): the offered and achieved rate, the requests, the error rate and the errors by
+status (summed over the runs), P50/P95/P99/max (the median of the runs), on the `all` row the measured seconds (median)
+and the requests dropped because every connection was busy (sum), the mean `db_queries` per request and the share of
+`db_ms` in `latency_ms` from the server's own request log (`latency_ms` is logged as whole, truncated milliseconds, so
+the share is printed only for routes of 5 ms or more), and the resources: the server's CPU (CPU seconds
 per measured second, from `/proc`) and its maximum RSS; the maxima of 1 s samples of `pg_stat_activity`
 (active, idle in a transaction, waiting on a lock); `seq_scan`/`idx_scan` per table over the measured seconds (good
 to about a second at each end: a backend flushes its statistics about once a second); Redis `keyspace_hits`/`misses`;
@@ -170,9 +185,10 @@ From a1's PR of CI-O-007 on, the API server serves Go's pprof on a listener of i
 (dev and ci only; never the API port). To profile one route under load, in the sandbox:
 
 1. Start the server with the listener: `cd server && YT_ENV=dev YT_HTTP_ADDR=127.0.0.1:18080 YT_DEBUG_ADDR=127.0.0.1:6060 go run ./cmd/api`.
-2. Load only that route with the Go driver, for longer than the profile, for example the lookup miss:
-   `YT_PERF_BASE_URL=http://127.0.0.1:18080 YT_PERF_SCENARIO=s1_read YT_PERF_QPS=1000 YT_PERF_SECONDS=60 go test -tags integration -count=1 -run '^TestNfrPerf_Baseline' ./cmd/worker/`
-   (or `make perf-compare` with `ROUTES=lookupClaims/miss` for a before-and-after).
+2. Load only that route with the Go driver (`YT_PERF_ROUTES` narrows the scenario's mix), for longer than the
+   profile, for example the lookup miss:
+   `YT_PERF_BASE_URL=http://127.0.0.1:18080 YT_PERF_ROUTES=lookupClaims/miss YT_PERF_QPS=500 YT_PERF_SECONDS=60 go test -tags integration -count=1 -run '^TestNfrPerf_Baseline' ./cmd/worker/`
+   (`make perf-compare` starts servers of its own without pprof: it measures, it does not profile).
 3. While it runs: `go tool pprof -top -seconds 30 http://127.0.0.1:6060/debug/pprof/profile` (CPU), then
    `go tool pprof -top http://127.0.0.1:6060/debug/pprof/heap`; the goroutine count is the first line of
    `curl -s 'http://127.0.0.1:6060/debug/pprof/goroutine?debug=1'`. `-http=127.0.0.1:8081` instead of `-top`

@@ -153,31 +153,73 @@ func TestNfrPerf_ParseScript(t *testing.T) {
 	assert.Equal(t, perfStep{Phase: "before", SQL: "EXECUTE q({i})", Query: "one", Repeat: 3, Line: 13}, steps[4])
 	assert.Equal(t, "SELECT name FROM t WHERE name = 'O''Brien'", steps[5].SQL, "a variable is a quoted literal")
 
+	// a comment after the ';' ends the statement; a ';' inside quotes or a dollar-quoted body does not
+	steps, err = parsePerfScript(strings.Join([]string{
+		"CREATE FUNCTION pg_temp.f() RETURNS int LANGUAGE sql AS $$ SELECT 1; $$;   -- a body with a ';'",
+		"SAVEPOINT s; -- allowed",
+		"ROLLBACK TO SAVEPOINT s;",
+		"-- perf: before",
+		"DROP INDEX i; -- 0018",
+		"-- perf: query a       -- a marker with a comment of its own",
+		"SELECT 'x;y' AS v, \"we;ird\" FROM t; -- note",
+	}, "\n"), nil)
+	require.NoError(t, err)
+	require.Len(t, steps, 5)
+	assert.Equal(t, "CREATE FUNCTION pg_temp.f() RETURNS int LANGUAGE sql AS $$ SELECT 1; $$", steps[0].SQL)
+	assert.Equal(t, "ROLLBACK TO SAVEPOINT s", steps[2].SQL, "a savepoint rollback keeps the transaction open")
+	assert.Equal(t, perfStep{Phase: "before", SQL: "DROP INDEX i", Repeat: 1, Line: 5}, steps[3])
+	assert.Equal(t, perfStep{Phase: "before", SQL: `SELECT 'x;y' AS v, "we;ird" FROM t`, Query: "a", Repeat: 1, Line: 7}, steps[4],
+		"the marker after a commented ';' is still a marker")
+
 	for name, bad := range map[string]string{
-		"commit":            "-- perf: after\n-- perf: query a\nSELECT 1;\nCOMMIT;",
-		"end":               "-- perf: after\n-- perf: query a\nSELECT 1;\nEND;",
-		"query in setup":    "-- perf: query a\nSELECT 1;",
-		"missing variable":  "-- perf: after\n-- perf: query a\nSELECT :'nope';",
-		"meta-command":      "\\set x 1\n-- perf: after\n-- perf: query a\nSELECT 1;",
-		"repeat without i":  "-- perf: after\n-- perf: query a repeat=5\nSELECT 1;",
-		"no final ;":        "-- perf: after\n-- perf: query a\nSELECT 1",
-		"twice in a phase":  "-- perf: after\n-- perf: query a\nSELECT 1;\n-- perf: query a\nSELECT 2;",
-		"two after":         "-- perf: after\n-- perf: query a\nSELECT 1;\n-- perf: after",
-		"nothing measured":  "-- perf: after\nSELECT 1;",
-		"query no stmt":     "-- perf: after\n-- perf: query a",
-		"query then query":  "-- perf: after\n-- perf: query a\n-- perf: query b\nSELECT 1;",
-		"not explainable":   "-- perf: after\n-- perf: query a\nDROP INDEX x;",
-		"measures rollback": "-- perf: after\n-- perf: query a\nROLLBACK;",
-		"unknown marker":    "-- perf: during\n-- perf: query a\nSELECT 1;",
-		"bad repeat":        "-- perf: after\n-- perf: query a repeat=0\nSELECT {i};",
+		"two statements":     "-- perf: after\n-- perf: query a\nSELECT 1; SELECT 2;",
+		"semicolon mid-line": "-- perf: after\nDROP INDEX x; ANALYZE t\n;\n-- perf: query a\nSELECT 1;",
+		"marker swallowed":   "-- perf: after\nDROP INDEX x\n-- perf: query a\nSELECT 1;",
+		"abort":              "-- perf: after\nABORT;\n-- perf: query a\nSELECT 1;",
+		"prepare tx":         "-- perf: after\nPREPARE TRANSACTION 'x';\n-- perf: query a\nSELECT 1;",
+		"rollback prepared":  "-- perf: after\nROLLBACK PREPARED 'x';\n-- perf: query a\nSELECT 1;",
+		"begin isolation":    "BEGIN ISOLATION LEVEL SERIALIZABLE;\n-- perf: after\n-- perf: query a\nSELECT 1;",
+		"commit and chain":   "-- perf: after\n-- perf: query a\nSELECT 1;\nCOMMIT AND CHAIN;",
+		"commit":             "-- perf: after\n-- perf: query a\nSELECT 1;\nCOMMIT;",
+		"end":                "-- perf: after\n-- perf: query a\nSELECT 1;\nEND;",
+		"query in setup":     "-- perf: query a\nSELECT 1;",
+		"missing variable":   "-- perf: after\n-- perf: query a\nSELECT :'nope';",
+		"meta-command":       "\\set x 1\n-- perf: after\n-- perf: query a\nSELECT 1;",
+		"repeat without i":   "-- perf: after\n-- perf: query a repeat=5\nSELECT 1;",
+		"no final ;":         "-- perf: after\n-- perf: query a\nSELECT 1",
+		"twice in a phase":   "-- perf: after\n-- perf: query a\nSELECT 1;\n-- perf: query a\nSELECT 2;",
+		"two after":          "-- perf: after\n-- perf: query a\nSELECT 1;\n-- perf: after",
+		"nothing measured":   "-- perf: after\nSELECT 1;",
+		"query no stmt":      "-- perf: after\n-- perf: query a",
+		"query then query":   "-- perf: after\n-- perf: query a\n-- perf: query b\nSELECT 1;",
+		"not explainable":    "-- perf: after\n-- perf: query a\nDROP INDEX x;",
+		"measures rollback":  "-- perf: after\n-- perf: query a\nROLLBACK;",
+		"unknown marker":     "-- perf: during\n-- perf: query a\nSELECT 1;",
+		"bad repeat":         "-- perf: after\n-- perf: query a repeat=0\nSELECT {i};",
 	} {
 		_, err := parsePerfScript(bad, nil)
 		assert.Error(t, err, name)
 	}
 }
 
-// TestNfrPerf_QueryScriptsParse: every measurement script in perf/queries/ has the shape perf-queries reads.
+// TestNfrPerf_QueryScriptsParse: every measurement script in perf/queries/ has the shape perf-queries reads, and so
+// has the example of perf/README.md.
 func TestNfrPerf_QueryScriptsParse(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join(perfDir, "README.md"))
+	require.NoError(t, err)
+	_, rest, ok := strings.Cut(string(readme), "```sql\n")
+	require.True(t, ok, "perf/README.md has the example script")
+	example, _, _ := strings.Cut(rest, "```")
+	steps, err := parsePerfScript(example, map[string]string{"rows": "10"})
+	require.NoError(t, err, "the README's example")
+	var measured []string
+	for _, s := range steps {
+		if s.Query != "" {
+			measured = append(measured, s.Phase+" "+s.Query)
+		}
+	}
+	assert.Equal(t, []string{"after my_claims", "before my_claims", "before page"}, measured)
+
 	scripts, err := filepath.Glob(filepath.Join(perfDir, "queries", "*.sql"))
 	require.NoError(t, err)
 	require.NotEmpty(t, scripts)
@@ -264,6 +306,11 @@ func TestNfrPerf_QueriesTableColumns(t *testing.T) {
 	assert.Contains(t, out, "| buffers, hit + read (median) | 100 | 4 | 25.0× |")
 	assert.Contains(t, out, "| `only_after` | plan (node, index) | — | `Index Scan idx (t)` |  |", "a missing side is —")
 	assert.Contains(t, out, "20 runs per statement")
+
+	changed := *a
+	changed.PlanChanged = "from run 3: Seq Scan (t)"
+	out = formatPerfQueryTable([]perfQueryRow{{Name: "g", Before: r, After: &changed}}, 20)
+	assert.Contains(t, out, "| `Index Scan idx (t)` **plan changed** from run 3: Seq Scan (t) |", "a custom → generic switch is shown")
 }
 
 func TestNfrPerf_CompareTableColumns(t *testing.T) {
@@ -277,25 +324,35 @@ func TestNfrPerf_CompareTableColumns(t *testing.T) {
 			s.Res = append(s.Res, perfResources{CPUCores: 0.5, RSSMiB: 80, PGActive: 3, OutboxBefore: 2, OutboxAfter: 7,
 				Missing: map[string]string{"Redis keyspace_hits, keyspace_misses": "NOPERM"}})
 			s.Logs = append(s.Logs, logs)
+			s.Elapsed = append(s.Elapsed, 30*time.Second)
+			s.Dropped = append(s.Dropped, 2)
 		}
+		s.Elapsed[2] = 31 * time.Second
 		return s
 	}
 	noDB := perfLogStats{Lines: map[string]int{"getClaim": 100}}
 	withDB := perfLogStats{Lines: map[string]int{"getClaim": 100}, DBLines: map[string]int{"getClaim": 100},
-		DBQueries: map[string]float64{"getClaim": 400}, DBMs: map[string]float64{"getClaim": 50}, Latency: map[string]float64{"getClaim": 200}}
+		DBQueries: map[string]float64{"getClaim": 400}, DBMs: map[string]float64{"getClaim": 250}, Latency: map[string]float64{"getClaim": 1000}}
 	out := formatPerfCompare(mk("before", 20, noDB), mk("after", 10, withDB), 50, 30)
 	lines := strings.Split(out, "\n")
 	assert.Equal(t, perfCompareColumns, cells(lines[0]))
-	for _, l := range lines[2:6] {
+	for _, l := range lines[2:8] {
 		require.Len(t, cells(l), len(perfCompareColumns), l)
 	}
-	before, after := cells(lines[2]), cells(lines[3])
-	assert.Equal(t, []string{"getClaim", "before", "—", "50.0", "300", "1.00 %", "503×3", "2.00", "5.00", "20.00", "40.00"}, before[:11],
-		"requests and errors summed over 3 runs, latencies the median")
-	assert.Contains(t, before[11], "not collected", "a build without db_queries says so")
-	assert.Equal(t, []string{"4.0", "25 %"}, after[11:], "mean db_queries, db_ms share of latency_ms")
-	assert.Equal(t, "50", cells(lines[4])[2], "the offered rate is on the all row")
-	assert.Contains(t, out, "getClaim P99 20.00 → 10.00 ms (-50 %)")
+	before, after, delta := cells(lines[2]), cells(lines[3]), cells(lines[4])
+	assert.Equal(t, []string{"getClaim", "before", "—", "50.0", "300", "—", "—", "1.00 %", "503×3", "2.00", "5.00", "20.00", "40.00"},
+		before[:13], "requests and errors summed over 3 runs, latencies the median")
+	assert.Contains(t, before[13], "not collected", "a build without db_queries says so")
+	assert.Equal(t, []string{"4.0", "25 % (latency_ms truncated to whole ms)"}, after[13:], "mean db_queries, db_ms share of latency_ms")
+	assert.Equal(t, []string{"getClaim", "after − before", "—", "+0.00 (+0 %)", "—", "—", "—", "+0.00 pp", "—",
+		"+0.00 (+0 %)", "+0.00 (+0 %)", "-10.00 (-50 %)", "+0.00 (+0 %)", "—", "—"}, delta, "a difference for every route field")
+	all := cells(lines[5])
+	assert.Equal(t, []string{"50", "50.0", "300", "30.0", "6"}, all[2:7], "offered rate, measured seconds (median) and dropped (sum) on the all row")
+
+	fast := perfLogStats{Lines: map[string]int{"getClaim": 100}, DBLines: map[string]int{"getClaim": 100},
+		DBQueries: map[string]float64{"getClaim": 100}, DBMs: map[string]float64{"getClaim": 150}, Latency: map[string]float64{"getClaim": 100}}
+	_, share := perfDBFields(mk("after", 10, fast), "getClaim")
+	assert.Contains(t, share, "not collected: latency_ms is whole ms", "1 ms of truncated latency cannot carry 1.5 ms of database time")
 	assert.Contains(t, out, "| server CPU, cores (CPU s per measured s) | 0.50 | 0.50 |")
 	assert.Contains(t, out, "| Redis keyspace_hits (difference; the whole shared Redis) | not collected: NOPERM |")
 	assert.Contains(t, out, "| outbox rows pending at the end (at the start) | 7 (2) | 7 (2) |")

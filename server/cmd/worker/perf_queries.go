@@ -34,8 +34,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/AryaII/yourtrust/server/internal/platform/config"
 )
 
 const (
@@ -50,8 +48,9 @@ func init() {
 
 // perfEnvAllowed refuses every environment but dev and ci (the value of YT_ENV, exactly; unset counts as production,
 // the fail-closed rule of config.Production).
+// Its own set, so that a change to another feature's environments never widens it.
 func perfEnvAllowed(cmd, env string) error {
-	if !config.MockGatewayEnvs[env] {
+	if env != "dev" && env != "ci" {
 		return fmt.Errorf("%s: refused: YT_ENV must be dev or ci (got %q); the tool drops indexes and sends load", cmd, env)
 	}
 	return nil
@@ -73,6 +72,49 @@ var (
 	perfVerbRe   = regexp.MustCompile(`^(?i)(select|execute|with|values|insert|update|delete|table)\b`)
 )
 
+// perfTxSkipped are the statements of a script that the tool drops because it owns the transaction.
+var perfTxSkipped = map[string]bool{"BEGIN": true, "BEGIN WORK": true, "BEGIN TRANSACTION": true,
+	"START TRANSACTION": true, "ROLLBACK": true, "ROLLBACK WORK": true, "ROLLBACK TRANSACTION": true}
+
+// perfSQLScan follows the quotes of one statement across its lines ('…', "…", $tag$…$tag$).
+type perfSQLScan struct{ quote string }
+
+var perfDollarRe = regexp.MustCompile(`^\$[A-Za-z_]*\$`)
+
+// code returns line without a `--` comment outside quotes, and the byte positions of the ';' outside quotes.
+func (s *perfSQLScan) code(line string) (string, []int) {
+	var semis []int
+	for i := 0; i < len(line); i++ {
+		switch {
+		case s.quote == "'" || s.quote == `"`:
+			if line[i] == s.quote[0] {
+				if i+1 < len(line) && line[i+1] == s.quote[0] {
+					i++ // a doubled quote inside the string
+				} else {
+					s.quote = ""
+				}
+			}
+		case s.quote != "":
+			if strings.HasPrefix(line[i:], s.quote) {
+				i += len(s.quote) - 1
+				s.quote = ""
+			}
+		case strings.HasPrefix(line[i:], "--"):
+			return line[:i], semis
+		case line[i] == '\'' || line[i] == '"':
+			s.quote = line[i : i+1]
+		case line[i] == '$':
+			if tag := perfDollarRe.FindString(line[i:]); tag != "" {
+				s.quote = tag
+				i += len(tag) - 1
+			}
+		case line[i] == ';':
+			semis = append(semis, i)
+		}
+	}
+	return line, semis
+}
+
 // parsePerfScript reads a script into its steps (the shape is in the file comment).
 func parsePerfScript(src string, vars map[string]string) ([]perfStep, error) {
 	var (
@@ -82,6 +124,7 @@ func parsePerfScript(src string, vars map[string]string) ([]perfStep, error) {
 		pending *perfStep // a query marker waiting for its statement
 		buf     []string
 		start   int
+		scan    perfSQLScan
 	)
 	names := map[string]map[string]bool{}
 	for i, line := range strings.Split(src, "\n") {
@@ -96,7 +139,8 @@ func parsePerfScript(src string, vars map[string]string) ([]perfStep, error) {
 				if m == nil {
 					continue
 				}
-				d := strings.TrimSpace(m[1])
+				d, _, _ := strings.Cut(m[1], "--") // a marker may carry a comment of its own
+				d = strings.TrimSpace(d)
 				switch {
 				case d == "before" || d == "after":
 					if pending != nil {
@@ -143,8 +187,17 @@ func parsePerfScript(src string, vars map[string]string) ([]perfStep, error) {
 			}
 			start = n
 		}
-		buf = append(buf, line)
-		if !strings.HasSuffix(t, ";") {
+		if len(buf) > 0 && scan.quote == "" && perfMarkerRe.MatchString(t) {
+			return nil, fmt.Errorf("line %d: marker inside the statement of line %d (its ';' is missing)", n, start)
+		}
+		code, semis := scan.code(line)
+		buf = append(buf, code)
+		ct := strings.TrimRight(code, " \t\r")
+		ends := len(semis) > 0 && semis[len(semis)-1] == len(ct)-1 && scan.quote == ""
+		if len(semis) > 1 || (len(semis) == 1 && !ends) {
+			return nil, fmt.Errorf("line %d: more than one statement: one statement per step, its ';' at the end of a line", n)
+		}
+		if !ends {
 			continue
 		}
 		stmt := strings.TrimSpace(strings.Join(buf, "\n"))
@@ -163,15 +216,18 @@ func parsePerfScript(src string, vars map[string]string) ([]perfStep, error) {
 		if len(missing) > 0 {
 			return nil, fmt.Errorf("line %d: variable %s has no value: pass -var %s=<value>", start, missing[0], missing[0])
 		}
-		word := strings.ToUpper(strings.Fields(stmt)[0])
+		words := strings.Fields(strings.ToUpper(stmt))
+		word, all := words[0], strings.Join(words, " ")
 		switch {
-		case word == "BEGIN" || word == "ROLLBACK" || (word == "START" && strings.Contains(strings.ToUpper(stmt), "TRANSACTION")):
+		case perfTxSkipped[all]:
 			if pending != nil {
-				return nil, fmt.Errorf("line %d: query %s measures %s", start, pending.Query, word)
+				return nil, fmt.Errorf("line %d: query %s measures %s", start, pending.Query, all)
 			}
 			continue // the tool opens the transaction and always rolls it back
-		case word == "COMMIT" || word == "END":
-			return nil, fmt.Errorf("line %d: %s: a measurement script never commits (the tool rolls back)", start, word)
+		case word == "COMMIT" || word == "END" || word == "ABORT" || word == "BEGIN" || word == "START" ||
+			strings.HasPrefix(all, "PREPARE TRANSACTION") || strings.HasPrefix(all, "ROLLBACK PREPARED") ||
+			(word == "ROLLBACK" && !strings.HasPrefix(all, "ROLLBACK TO")):
+			return nil, fmt.Errorf("line %d: %s: a measurement script never ends its transaction (the tool rolls back)", start, all)
 		}
 		st := perfStep{Phase: phase, SQL: stmt, Repeat: 1, Line: start}
 		if pending != nil {
@@ -289,6 +345,18 @@ type perfQueryResult struct {
 	RoundMs    []float64 // per run, client side: the plain statements sent and every row read, over the connection
 	Buffers    []float64 // per run, summed over repeat
 	Statements int
+	// PlanChanged is "from run k: <summary>" when a later run had another plan (a prepared statement switching from
+	// custom to generic plans); empty when every run had the plan shown.
+	PlanChanged string
+}
+
+// planCell is the plan of the table: the first run's, and the later one when it changed.
+func (r *perfQueryResult) planCell() string {
+	s := "`" + r.Plan.Summary + "`"
+	if r.PlanChanged != "" {
+		s += " **plan changed** " + r.PlanChanged
+	}
+	return s
 }
 
 // perfQueryRow is one line of the table: a statement name, its phases.
@@ -328,7 +396,7 @@ func perfMs(v float64) string {
 var perfQueryColumns = []string{"query", "field", "before", "after", "ratio (before ÷ after)"}
 
 // perfQueryFields are the rows of each statement, docs/conventions.md §15 "query and batch".
-var perfQueryFields = []string{"plan (node, index)", "rows read / returned", "time, ms (median, server)",
+var perfQueryFields = []string{"plan (node, index)", "rows read (≈) / returned", "time, ms (median, server)",
 	"round trip, ms (median, client)", "buffers, hit + read (median)", "statements per request"}
 
 // formatPerfQueryTable prints the Markdown table of the rows.
@@ -357,8 +425,8 @@ func formatPerfQueryTable(rows []perfQueryRow, runs int) string {
 		}
 		lines := make([][3]string, 0, len(perfQueryFields))
 		lines = append(lines, [3]string{
-			cell(row.Before, func(r *perfQueryResult) string { return "`" + r.Plan.Summary + "`" }),
-			cell(row.After, func(r *perfQueryResult) string { return "`" + r.Plan.Summary + "`" }), "",
+			cell(row.Before, func(r *perfQueryResult) string { return r.planCell() }),
+			cell(row.After, func(r *perfQueryResult) string { return r.planCell() }), "",
 		})
 		lines = append(lines, [3]string{
 			cell(row.Before, func(r *perfQueryResult) string { return fmt.Sprintf("%d / %d", r.Plan.RowsRead, r.Plan.RowsReturned) }),
@@ -519,6 +587,9 @@ func measurePerfScript(ctx context.Context, dsn string, steps []perfStep, runs i
 			if _, err := tx.Exec(ctx, st.SQL); err != nil {
 				return nil, nil, fmt.Errorf("line %d: %w", st.Line, err)
 			}
+			if err := perfInTx(tx); err != nil {
+				return nil, nil, fmt.Errorf("line %d: %w", st.Line, err)
+			}
 			continue
 		}
 		fmt.Fprintf(os.Stderr, "  %s %s\n", st.Phase, st.Query)
@@ -548,6 +619,15 @@ func measurePerfScript(ctx context.Context, dsn string, steps []perfStep, runs i
 		rows = append(rows, perfQueryRow{Name: name, Before: results[name]["before"], After: results[name]["after"]})
 	}
 	return rows, tables, nil
+}
+
+// perfInTx stops a measurement whose transaction is no longer open: whatever ended it, the statements after it would
+// run in autocommit and a DROP INDEX would stay.
+func perfInTx(tx pgx.Tx) error {
+	if s := tx.Conn().PgConn().TxStatus(); s != 'T' {
+		return fmt.Errorf("the transaction is no longer open (status %q): stopped, nothing more is sent", s)
+	}
+	return nil
 }
 
 // measurePerfQuery runs one measured statement: one unmeasured run, then runs runs of (the plain statements timed
@@ -583,19 +663,25 @@ func measurePerfQuery(ctx context.Context, tx pgx.Tx, st perfStep, runs int) (*p
 			if err != nil {
 				return nil, err
 			}
-			if run == 1 {
-				if i == 0 {
-					res.Plan = p
-				} else { // repeat=n: the rows of every statement of the request
-					res.Plan.RowsRead += p.RowsRead
-					res.Plan.RowsReturned += p.RowsReturned
-				}
+			switch {
+			case run == 1 && i == 0:
+				res.Plan = p
+			case run == 1: // repeat=n: the rows of every statement of the request
+				res.Plan.RowsRead += p.RowsRead
+				res.Plan.RowsReturned += p.RowsReturned
+			case run > 1 && i == 0 && res.PlanChanged == "" && p.Summary != res.Plan.Summary:
+				// a prepared statement may switch from custom to generic plans after five executions: the times
+				// of the later runs then belong to another plan, and the table says so
+				res.PlanChanged = fmt.Sprintf("from run %d: %s", run, p.Summary)
 			}
 			exec += p.ExecMs
 			buffers += float64(p.Buffers)
 		}
 		if run == 0 {
 			continue // warms the cache and the plan; not recorded
+		}
+		if err := perfInTx(tx); err != nil {
+			return nil, err
 		}
 		res.ExecMs = append(res.ExecMs, exec)
 		res.RoundMs = append(res.RoundMs, round)

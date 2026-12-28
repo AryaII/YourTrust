@@ -20,6 +20,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -251,7 +252,16 @@ func runPerfCompare(ctx context.Context, d Deps) error {
 		return fmt.Errorf("%s: -base <commit> is required (make perf-compare BASE=<commit>)", cmdPerfCompare)
 	case *qps <= 0 || *seconds < 1 || *runs < 1 || *warmup < 0:
 		return fmt.Errorf("%s: -qps, -seconds and -runs must be positive", cmdPerfCompare)
+	case time.Duration(*warmup+*seconds+60)*time.Second > account.MaxAccessTTL:
+		return fmt.Errorf("%s: -warmup + -seconds is %d s: a run must end within the %s life of its tokens, with a minute to spare",
+			cmdPerfCompare, *warmup+*seconds, account.MaxAccessTTL)
 	}
+	// a server left over from an interrupted run would answer /healthz and be measured instead of the new one
+	probe, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return fmt.Errorf("%s: %s is in use (a server of an interrupted run?): %w", cmdPerfCompare, *addr, err)
+	}
+	_ = probe.Close()
 	cfg, err := readPerfConfig(*configPath)
 	if err != nil {
 		return fmt.Errorf("%s: %w", cmdPerfCompare, err)
@@ -587,13 +597,11 @@ func perfOneRun(ctx context.Context, s perfRunSpec) (perfRunResult, error) {
 	if r.RSSMiB == 0 {
 		r.miss("server memory", errors.New("no /proc sample of the server process"))
 	}
-	if err := s.Pool.QueryRow(ctx, "SELECT count(*) FROM outbox_events WHERE status = 'pending'").Scan(&r.OutboxAfter); err != nil {
-		r.miss("outbox pending", err)
-	}
-	if info1, err := s.Redis(ctx); err == nil && info0 != "" {
+	if info0 != "" {
+		info1, err := s.Redis(ctx)
 		h0, m0, e0 := perfRedisStats(info0)
 		h1, m1, e1 := perfRedisStats(info1)
-		if e := errors.Join(e0, e1); e != nil {
+		if e := errors.Join(err, e0, e1); e != nil {
 			r.miss("Redis keyspace_hits, keyspace_misses", e)
 		} else {
 			r.RedisHits, r.RedisMisses = h1-h0, m1-m0
@@ -614,6 +622,11 @@ func perfOneRun(ctx context.Context, s perfRunSpec) (perfRunResult, error) {
 				}
 			}
 		}
+	}
+	// after the scan snapshot, so that this count is not one of the outbox's scans; no worker runs, so stopping the
+	// server changed nothing
+	if err := s.Pool.QueryRow(ctx, "SELECT count(*) FROM outbox_events WHERE status = 'pending'").Scan(&r.OutboxAfter); err != nil {
+		r.miss("outbox pending", err)
 	}
 	return out, nil
 }
@@ -761,8 +774,8 @@ func perfMissing(sides ...*perfSide) map[string]string {
 }
 
 // perfCompareColumns are the columns of the route table (TestNfrPerf_CompareTableColumns).
-var perfCompareColumns = []string{"route", "build", "offered QPS", "achieved QPS", "requests", "error rate", "errors by status",
-	"P50 ms", "P95 ms", "P99 ms", "max ms", "db_queries / request", "db_ms share of latency"}
+var perfCompareColumns = []string{"route", "build", "offered QPS", "achieved QPS", "requests", "measured s", "dropped",
+	"error rate", "errors by status", "P50 ms", "P95 ms", "P99 ms", "max ms", "db_queries / request", "db_ms share of latency"}
 
 // perfRouteNames are the routes measured on either side, sorted, "all" last.
 func perfRouteNames(sides ...*perfSide) []string {
@@ -828,25 +841,40 @@ func perfDBFields(s *perfSide, route string) (string, string) {
 	case dbLines == 0:
 		return "not collected: the request log has no db_queries (a build from before CI-O-007)", "—"
 	}
-	share := "—"
-	if lat > 0 {
-		share = fmt.Sprintf("%.0f %%", 100*ms/lat)
+	// latency_ms is whole milliseconds in the request log (truncated): on a fast route the share would be wrong
+	share := "not collected: latency_ms is whole ms in the request log, too coarse under 5 ms a request"
+	if mean := lat / float64(dbLines); mean >= 5 {
+		share = fmt.Sprintf("%.0f %% (latency_ms truncated to whole ms)", 100*ms/lat)
 	}
 	return fmt.Sprintf("%.1f", q/float64(dbLines)), share
 }
 
-// formatPerfCompare prints the route table, the differences and the resource lines.
+// perfRouteVals are the numbers of one route on one side that get a difference row.
+type perfRouteVals struct {
+	ok                           bool
+	qps, rate, p50, p95, p99, mx float64
+}
+
+// perfDelta prints after − before and its share of before.
+func perfDelta(before, after float64) string {
+	if before == 0 {
+		return fmt.Sprintf("%+.2f", after-before)
+	}
+	return fmt.Sprintf("%+.2f (%+.0f %%)", after-before, 100*(after-before)/before)
+}
+
+// formatPerfCompare prints the route table (before, after and their difference per route) and the resource lines.
 func formatPerfCompare(before, after *perfSide, qps float64, seconds int) string {
 	var b strings.Builder
 	b.WriteString("| " + strings.Join(perfCompareColumns, " | ") + " |\n")
 	b.WriteString("|" + strings.Repeat("---|", len(perfCompareColumns)) + "\n")
-	var diffs []string
+	dash := strings.Repeat(" — |", len(perfCompareColumns)-2)
 	for _, route := range perfRouteNames(before, after) {
-		var p99 [2]float64
+		var vals [2]perfRouteVals
 		for i, s := range []*perfSide{before, after} {
 			st := perfRouteRuns(s, route)
 			if len(st) == 0 {
-				fmt.Fprintf(&b, "| %s | %s | — | — | — | — | — | — | — | — | — | — | — |\n", route, s.Name)
+				fmt.Fprintf(&b, "| %s | %s |%s\n", route, s.Name, dash)
 				continue
 			}
 			var reqs, errs int
@@ -859,28 +887,43 @@ func formatPerfCompare(before, after *perfSide, qps float64, seconds int) string
 				}
 			}
 			all := perfStat{ByStatus: by}
-			offered := "—"
-			if route == "all" {
+			offered, measured, dropped := "—", "—", "—"
+			if route == "all" { // the rate, the window and the dropped requests belong to the whole run
 				offered = fmt.Sprintf("%g", qps)
+				secs := make([]float64, len(s.Elapsed))
+				for j, e := range s.Elapsed {
+					secs[j] = e.Seconds()
+				}
+				measured = fmt.Sprintf("%.1f", median(secs))
+				n := 0
+				for _, d := range s.Dropped {
+					n += d
+				}
+				dropped = strconv.Itoa(n)
 			}
 			q, share := perfDBFields(s, route)
-			rate := 0.0
+			v := perfRouteVals{ok: true, qps: perfMedianOf(st, func(x perfStat) float64 { return x.QPS }),
+				p50: perfMedianOf(st, func(x perfStat) float64 { return x.P50 }),
+				p95: perfMedianOf(st, func(x perfStat) float64 { return x.P95 }),
+				p99: perfMedianOf(st, func(x perfStat) float64 { return x.P99 }),
+				mx:  perfMedianOf(st, func(x perfStat) float64 { return x.Max })}
 			if reqs > 0 {
-				rate = float64(errs) / float64(reqs)
+				v.rate = float64(errs) / float64(reqs)
 			}
-			p99[i] = perfMedianOf(st, func(x perfStat) float64 { return x.P99 })
-			fmt.Fprintf(&b, "| %s | %s | %s | %.1f | %d | %.2f %% | %s | %s | %s | %s | %s | %s | %s |\n",
-				route, s.Name, offered, perfMedianOf(st, func(x perfStat) float64 { return x.QPS }), reqs, 100*rate, all.Statuses(),
-				perfMs(perfMedianOf(st, func(x perfStat) float64 { return x.P50 })),
-				perfMs(perfMedianOf(st, func(x perfStat) float64 { return x.P95 })),
-				perfMs(p99[i]), perfMs(perfMedianOf(st, func(x perfStat) float64 { return x.Max })), q, share)
+			vals[i] = v
+			fmt.Fprintf(&b, "| %s | %s | %s | %.1f | %d | %s | %s | %.2f %% | %s | %s | %s | %s | %s | %s | %s |\n",
+				route, s.Name, offered, v.qps, reqs, measured, dropped, 100*v.rate, all.Statuses(),
+				perfMs(v.p50), perfMs(v.p95), perfMs(v.p99), perfMs(v.mx), q, share)
 		}
-		if p99[0] > 0 && p99[1] > 0 {
-			diffs = append(diffs, fmt.Sprintf("%s P99 %s → %s ms (%+.0f %%)", route, perfMs(p99[0]), perfMs(p99[1]), 100*(p99[1]-p99[0])/p99[0]))
+		if vals[0].ok && vals[1].ok {
+			x, y := vals[0], vals[1]
+			fmt.Fprintf(&b, "| %s | after − before | — | %s | — | — | — | %+.2f pp | — | %s | %s | %s | %s | — | — |\n",
+				route, perfDelta(x.qps, y.qps), 100*(y.rate-x.rate), perfDelta(x.p50, y.p50), perfDelta(x.p95, y.p95),
+				perfDelta(x.p99, y.p99), perfDelta(x.mx, y.mx))
 		}
 	}
-	fmt.Fprintf(&b, "\nP50…max and achieved QPS are the median of the runs; requests and errors are summed over the runs (%d s measured per run). Difference: %s.\n\n",
-		seconds, strings.Join(diffs, "; "))
+	fmt.Fprintf(&b, "\nP50…max and achieved QPS are the median of the runs; requests, dropped requests and errors the sum over "+
+		"the runs; measured seconds the median (asked: %d s per run). The request log's latency_ms is truncated to whole ms.\n\n", seconds)
 	b.WriteString("| resource (median of the runs) | before | after |\n|---|---|---|\n")
 	res := func(s *perfSide, f func(perfResources) float64, format string) string {
 		if len(s.Res) == 0 {
