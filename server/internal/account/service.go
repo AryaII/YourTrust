@@ -51,6 +51,7 @@ type Service struct {
 	Reviews ReviewCounts        // switchArbitrator (FR-AC-6); NoReviewCounts when not wired
 	Authors AuthorCounts        // getUserProfile (FR-AC-7); NoAuthorCounts when not wired
 	Pending PendingArbitrations // UserMe.pending_arbitrations (FR-AC-7); nil: the field is absent
+	Unread  UnreadNotifications // UserMe.unread_notifications (FR-AC-5); nil: the field is absent
 }
 
 // authConfig is the config_params of this module (seed 0002: auth.*).
@@ -348,7 +349,25 @@ func (s *Service) me(ctx context.Context, u accountdb.User) (oapi.UserMe, error)
 	}
 	me := userMe(u, reps, certs)
 	me.PendingArbitrations = s.pending(ctx, u.ID)
+	me.UnreadNotifications = s.unread(ctx, u.ID)
 	return me, nil
+}
+
+// unread is UserMe.unread_notifications: nil (absent, read as 0) when module notification is not wired or its read
+// failed (logged; like pending, the red dot is not worth failing login or getMe for).
+func (s *Service) unread(ctx context.Context, userID string) *int {
+	if s.Unread == nil {
+		return nil
+	}
+	n, err := s.Unread.UnreadNotifications(ctx, userID)
+	if err != nil {
+		if s.Log != nil {
+			s.Log.WarnContext(ctx, "unread notifications unavailable", "user_id", userID, "err", err.Error())
+		}
+		return nil
+	}
+	v := int(max(n, 0))
+	return &v
 }
 
 // pending is UserMe.pending_arbitrations: nil (absent, read as 0) when module arbitration is not wired or its read

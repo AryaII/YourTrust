@@ -31,7 +31,7 @@ func TestFR_AC_6_ParseRoleSwitch(t *testing.T) {
 // TestFR_AC_6_GapMessage: the 403 names every gap with numbers (说明差距) and carries them in details.gaps.
 func TestFR_AC_6_GapMessage(t *testing.T) {
 	d := "health"
-	err := gapError(true, []Gap{{Requirement: GapReviewer}, numGap(GapReputation, &d, 80, 62), numGap(GapReviews, nil, 5, 2)})
+	err := gapError(true, unmet([]condition{{Requirement: GapReviewer}, numCondition(GapReputation, &d, 80, 62), numCondition(GapReviews, nil, 5, 2)}))
 	var ye *yterr.Error
 	require.True(t, errors.As(err, &ye))
 	require.Equal(t, http.StatusForbidden, ye.Status)
@@ -42,7 +42,19 @@ func TestFR_AC_6_GapMessage(t *testing.T) {
 	require.Equal(t, int64(18), *gaps[1].Missing)
 	require.Equal(t, "health", *gaps[1].Domain)
 
-	err = gapError(false, []Gap{numGap(GapReputation, nil, 60, 0)})
+	err = gapError(false, unmet([]condition{numCondition(GapReputation, nil, 60, 0)}))
 	require.True(t, errors.As(err, &ye))
 	require.Equal(t, "暂不满足评审员资格：需要至少一个领域信誉达到 60，目前最高 0，还差 60", ye.Message)
+}
+
+// TestFR_AC_6_UnmetConditions (CI-O-005): a condition is met at the threshold exactly; the gaps are the unmet
+// conditions in their order, with missing = required − current; met ones are left out.
+func TestFR_AC_6_UnmetConditions(t *testing.T) {
+	require.True(t, numCondition(GapReputation, nil, 60, 60).Met)
+	require.False(t, numCondition(GapReputation, nil, 60, 59).Met)
+	gaps := unmet([]condition{{Requirement: GapReviewer, Met: true}, numCondition(GapReputation, nil, 80, 80), numCondition(GapReviews, nil, 5, 3)})
+	require.Len(t, gaps, 1)
+	require.Equal(t, GapReviews, gaps[0].Requirement)
+	require.Equal(t, int64(2), *gaps[0].Missing)
+	require.Nil(t, unmet([]condition{numCondition(GapReputation, nil, 60, 61)}))
 }

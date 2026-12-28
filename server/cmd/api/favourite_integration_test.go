@@ -43,7 +43,8 @@ func TestFR_CL_7_BountyFavouriteProductionWiring_Integration(t *testing.T) {
 	c := loadContract(t)
 
 	poster := testenv.NewUser(t, pool, "human")
-	claimID := testenv.NewClaim(t, pool, poster, false).ID
+	cancelledClaim := testenv.NewClaim(t, pool, poster, false)
+	claimID := cancelledClaim.ID
 	// A cancelled bounty (hold released): it exists and can be saved, and no scan of another test that walks the
 	// whole shared database moves it (an open unfunded bounty would fail their deadline scan's B3 posting).
 	bountyID := ids.NewULID()
@@ -107,8 +108,10 @@ func TestFR_CL_7_BountyFavouriteProductionWiring_Integration(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM favourites WHERE target_id = $1`, bountyID).Scan(&rows))
 	require.Equal(t, 13, rows)
 
-	// Titles through the real adapter (CI-B-023 (4)): a completed bounty (it has a taker) carries the title of its
-	// claim; the cancelled one has no taker, bounty.TakerOf gives no claim, and its row has no title (CI-B-027).
+	// Titles through the real adapter (CI-B-023 (4), CI-B-027): one bounty.ClaimIDsOf call gives the claim of a bounty
+	// in any state, so the completed bounty (it has a taker), the cancelled one and an open one that nobody took all
+	// carry the title of their claim. The open bounty has no hold in the ledger: its deadline is ten years ahead and it
+	// is deleted at the end, so no deadline scan of another test that walks the shared database posts B3 for it.
 	takenClaim := testenv.NewClaim(t, pool, poster, false)
 	taken := ids.NewULID()
 	_, err = pool.Exec(ctx, `INSERT INTO bounties (id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold,
@@ -117,6 +120,18 @@ func TestFR_CL_7_BountyFavouriteProductionWiring_Integration(t *testing.T) {
 		taken, takenClaim.ID, poster, testenv.NewUser(t, pool, "human"))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusCreated, save(u, taken).Code)
+	openClaim := testenv.NewClaim(t, pool, poster, false)
+	openBounty := ids.NewULID()
+	_, err = pool.Exec(ctx, `INSERT INTO bounties (id, claim_id, poster_id, mode, reward, fee, compensation_hold, hold_state,
+		acceptance_criteria, status, deadline)
+		VALUES ($1, $2, $3, 'human', 100, 1, 20, 'held', '请提供原始报道的链接和发布时间', 'open', now() + interval '3650 days')`,
+		openBounty, openClaim.ID, poster)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM favourites WHERE target_id = $1`, openBounty)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM bounties WHERE id = $1`, openBounty)
+	})
+	require.Equal(t, http.StatusCreated, save(u, openBounty).Code)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/favourites", nil)
 	req.Header.Set("Authorization", "Bearer "+u)
 	w = httptest.NewRecorder()
@@ -132,14 +147,10 @@ func TestFR_CL_7_BountyFavouriteProductionWiring_Integration(t *testing.T) {
 		} `json:"items"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
-	require.Len(t, page.Items, 2)
+	require.Len(t, page.Items, 3)
+	want := map[string]string{taken: takenClaim.Title, bountyID: cancelledClaim.Title, openBounty: openClaim.Title}
 	for _, it := range page.Items {
-		if it.TargetID == taken {
-			require.NotNil(t, it.Title)
-			require.Equal(t, takenClaim.Title, *it.Title)
-		} else {
-			require.Equal(t, bountyID, it.TargetID)
-			require.Nil(t, it.Title)
-		}
+		require.NotNil(t, it.Title, "bounty %s has a title", it.TargetID)
+		require.Equal(t, want[it.TargetID], *it.Title)
 	}
 }

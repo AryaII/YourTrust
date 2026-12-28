@@ -252,15 +252,15 @@ type PreviousRound struct {
 	DecidedAt time.Time   // when the deciding panel closed (closed_at)
 }
 
-// previousRound reads round seq of claimID, which ended final, from the panels (CI-B-021 (4)): the deciding panel is
-// the round's newest closed panel (RoundDecidingPanel), its verdict what its votes decided (Decide: C2), the agreed
-// votes those equal to the verdict, and the cut-off its closed_at (also after C9: the flip time is not stored;
-// CI-B-021 (3)). Authors is filled by the caller (account.HeldEvidenceCredit). Two cases still read the settlement
-// round seq wrote (previousRoundFromLedger; the settlement of round seq has always run before round seq+1 exists,
-// because C6 settles it on its own transaction):
-//   - a round whose panels were opened before migration 0014 (verdict_seq NULL): nothing is found on the panels;
-//   - a deciding panel with a dissenter (R1): its verdict is the majority's, or the dissenter's when a review
-//     arbitration upheld the dissent (C9), and neither review_panels nor the claim records which (CI-B-026).
+// previousRound reads round seq of claimID, which ended final, from the panels (CI-B-021 (4), CI-B-026 (1)): the
+// deciding panel is the round's newest closed panel (RoundDecidingPanel); its verdict is its dissenter's vote when a
+// review arbitration upheld the dissent (C9 wrote dissent_upheld_at), otherwise what its votes decided (Decide: C2);
+// the agreed votes are those equal to the verdict, and the cut-off is its closed_at (also after C9: CI-B-021 (3), kept
+// by CI-B-026 (1)). Authors is filled by the caller (account.HeldEvidenceCredit). Only a round whose panels were
+// opened before migration 0014 (verdict_seq NULL: nothing is found on the panels) still reads the settlement round seq
+// wrote (previousRoundFromLedger; the settlement of round seq has always run before round seq+1 exists, because C6
+// settles it on its own transaction). A panel flipped by C9 before migration 0017 has no dissent_upheld_at and is
+// read as its majority (dev data only; README).
 //
 // A deciding panel whose votes make no verdict is a permanent errSettlement.
 func (s *Service) previousRound(ctx context.Context, tx pgx.Tx, claimID string, seq int32) (PreviousRound, error) {
@@ -269,7 +269,7 @@ func (s *Service) previousRound(ctx context.Context, tx pgx.Tx, claimID string, 
 	if err != nil {
 		return PreviousRound{}, fmt.Errorf("deciding panel of round %d: %w", seq, err)
 	}
-	if len(panels) == 0 || panels[0].DissentDecision != nil {
+	if len(panels) == 0 {
 		return s.previousRoundFromLedger(ctx, tx, claimID, seq)
 	}
 	p := panels[0]
@@ -284,6 +284,9 @@ func (s *Service) previousRound(ctx context.Context, tx pgx.Tx, claimID string, 
 		}
 	}
 	verdict := Decide(decisions).Result
+	if p.DissentUpheldAt != nil && p.DissentDecision != nil { // C9: the dissenter's vote is the verdict
+		verdict = *p.DissentDecision
+	}
 	if verdict != DecisionSupported && verdict != DecisionRefuted {
 		return PreviousRound{}, fmt.Errorf("%w: claim %s round %d: deciding panel %s made no verdict", errSettlement, claimID, seq, p.ID)
 	}
@@ -299,7 +302,7 @@ func (s *Service) previousRound(ctx context.Context, tx pgx.Tx, claimID string, 
 	return out, nil
 }
 
-// previousRoundFromLedger is the reading before migration 0014, kept for the two cases previousRound names: the
+// previousRoundFromLedger is the reading before migration 0014, kept for the case previousRound names: the
 // review_agreed rows of round seq on the claim's votes name the deciding panel and its verdict (a final round always
 // has at least one: C2 needs two equal votes, and after C9 the dissenter's vote is the verdict); DecidedAt is that
 // panel's newest vote, which for a panel closed after migration 0014 equals its closed_at (the last vote closes the

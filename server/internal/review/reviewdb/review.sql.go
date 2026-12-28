@@ -631,6 +631,26 @@ func (q *Queries) LockVotePanel(ctx context.Context, id string) (LockVotePanelRo
 	return i, err
 }
 
+const markDissentUpheld = `-- name: MarkDissentUpheld :execrows
+UPDATE review_panels SET dissent_upheld_at = $1
+WHERE id = $2 AND status = 'closed' AND dissent_decision IS NOT NULL AND dissent_upheld_at IS NULL
+`
+
+type MarkDissentUpheldParams struct {
+	UpheldAt *time.Time
+	ID       string
+}
+
+// C9 (CI-B-026 (1)): the dissent of the closed panel @id was upheld at @upheld_at, on FlipVerdict's transaction (the
+// panel row is already locked FOR UPDATE). Only once: a panel flipped before keeps its first time (0 rows).
+func (q *Queries) MarkDissentUpheld(ctx context.Context, arg MarkDissentUpheldParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markDissentUpheld, arg.UpheldAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const markSettlementProcessed = `-- name: MarkSettlementProcessed :execrows
 INSERT INTO processed_events (consumer_group, event_id, processed_at) VALUES ($1, $2, $3)
 ON CONFLICT DO NOTHING
@@ -788,7 +808,7 @@ func (q *Queries) RecusedOnClaim(ctx context.Context, claimID string) ([]string,
 }
 
 const roundDecidingPanel = `-- name: RoundDecidingPanel :many
-SELECT id, closed_at, dissent_decision
+SELECT id, closed_at, dissent_decision, dissent_upheld_at
 FROM review_panels
 WHERE claim_id = $1 AND status = 'closed' AND verdict_seq = $2::integer
 ORDER BY round DESC
@@ -804,12 +824,14 @@ type RoundDecidingPanelRow struct {
 	ID              string
 	ClosedAt        *time.Time
 	DissentDecision *string
+	DissentUpheldAt *time.Time
 }
 
 // The deciding panel of verdict round @verdict_seq (CI-B-021 (4)): the newest closed panel of that round. A round that
 // ended final ended with a C2 (final needs provisional, and only C2 makes a claim provisional), and any panel opened
 // later in the same round (C5) would have to close again before the claim could be final, so the newest one decided.
 // Empty when the round has no panel with verdict_seq set (panels opened before migration 0014: the caller falls back).
+// dissent_upheld_at set: C9 made dissent_decision the verdict (CI-B-026 (1)).
 func (q *Queries) RoundDecidingPanel(ctx context.Context, arg RoundDecidingPanelParams) ([]RoundDecidingPanelRow, error) {
 	rows, err := q.db.Query(ctx, roundDecidingPanel, arg.ClaimID, arg.VerdictSeq)
 	if err != nil {
@@ -819,7 +841,12 @@ func (q *Queries) RoundDecidingPanel(ctx context.Context, arg RoundDecidingPanel
 	var items []RoundDecidingPanelRow
 	for rows.Next() {
 		var i RoundDecidingPanelRow
-		if err := rows.Scan(&i.ID, &i.ClosedAt, &i.DissentDecision); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.ClosedAt,
+			&i.DissentDecision,
+			&i.DissentUpheldAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

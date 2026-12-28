@@ -19,6 +19,7 @@ Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module
 | `logout` | `POST /api/v1/auth/logout` | `auth.Required`; revokes the access token's `jti`; the body is optional (CI-043): with a `refresh_token` that is the caller's, that token is revoked too (an invalid or foreign one is ignored); no body or no `refresh_token` → 200, access token only; a body that is not a JSON object → 400. Redis down → 503 |
 | `getMe` | `GET /api/v1/me` | status and roles read from the DB; banned → 403. Contact data masked; reputation for all 9 domains (missing row = 0) |
 | `getSettings` | `GET /api/v1/settings` | `Gates.Required()` (a banned user may read). No `user_settings` row → the column defaults (`full_url_lookup` and `auto_hint` true, empty list); reading writes no row. `is_reviewer` / `is_arbitrator` come from `users` |
+| `getRoleEligibility` | `GET /api/v1/settings/eligibility` | FR-AC-6, CI-O-005. `Gates.Required()`. 200 `RoleEligibility`: per role every condition the switch checks (`reviewer`: reputation; `arbitrator`: reviewer, reputation, reviews) with `met`, `required`, `current`, `domain` (the best domain, for reputation). Read-only, no lock. AI account: both `eligible=false` |
 | `updateSettings` | `PUT /api/v1/settings` | `Gates.Active()` (banned → 403 `ACCOUNT_BANNED`). Partial update (CI-C-007 (3)), see "Settings" below. Invalid body → 400 `VALIDATION_FAILED`; `details.fields` names each bad field (`skip_domains[3]`); nothing is written |
 
 ## How it works
@@ -113,6 +114,13 @@ Then duplicates are removed (the first keeps its
   `FORBIDDEN`, a message naming every gap and `details.gaps`; nothing is written. AI accounts → 403. Off is always
   allowed; reviewer off also turns arbitrator off. Parameters are read before the transaction; the user row is locked
   `FOR UPDATE`; an unchanged pair writes nothing. Panels already assigned are not touched.
+  **Eligibility (CI-O-005):** `conditions` is the only code that computes a switch's conditions. The switch refuses
+  with the unmet ones (`unmet` → `details.gaps`, same order); `getRoleEligibility` (`Eligibility`) shows all of them
+  for both roles, read on one read-only REPEATABLE READ transaction after the thresholds are read. Tests
+  (`eligibility_integration_test.go`) walk every state (no reputation, below and at each threshold, reviewer off and on,
+  4 and 5 reviews) and check that `eligible` is true exactly when the switch answers 200, and that the gaps are the
+  unmet conditions. The PRD's two further reviewer conditions (real-name certification; no removed content or
+  restriction in the last 30 days) are not checked, on purpose (`docs/deferred.md` row 46).
 - **Public profile** (`profile.go`, FR-AC-7 server half, CI-B-025): `getUserProfile` (`GET /api/v1/users/{user_id}`,
   `Gates.Optional()`: guests read it, a bad token is 401) → 200 `PublicProfile`: nickname, all 9 domain scores,
   `claims_count` and `evidences_count` of what a visitor can open (module claim's `AuthorCounts` through `cmd/api`'s
@@ -122,8 +130,12 @@ Then duplicates are removed (the first keeps its
   deprecated `certifications` (each type once) is still filled until the owner deletes it (`docs/deferred.md` row 42).
 - **Arbitration red dot** (`api.go` `PendingArbitrations`, FR-AC-7, CI-B-025 (1)): `UserMe.pending_arbitrations` on
   `getMe` and on the user of every token pair comes from module arbitration's read-only count through `cmd/api`, on
-  the pool after the user's own reads. Until that function is on main `Deps.Pending` is nil and the field is absent
-  (the contract reads absent as 0); a failing read is logged and leaves the field out rather than failing login.
+  the pool after the user's own reads (`cmd/api`'s `accountPending` over `arbitration.PendingCount`, with the API
+  clock). With `Deps.Pending` nil (module tests) the field is absent (the contract reads absent as 0); a failing read is
+  logged and leaves the field out rather than failing login. `pending_as_arbitrator` and `pending_as_party`
+  (CI-C-017 (5)) wait for a1's split of `PendingCount`.
+- **Notification red dot** (`api.go` `UnreadNotifications`, FR-AC-5, CI-C-016 (5)): `UserMe.unread_notifications`
+  the same way, from module notification's `UnreadCount` through `cmd/api`'s `accountUnread` (on the pool).
 
 ## Not here yet
 
