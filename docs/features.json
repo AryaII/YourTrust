@@ -1832,8 +1832,32 @@
         "go": "TestFR_AC_7",
         "ts": "describe('FR-AC-7'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "8684a2697f8fbbb3a5d5fdbf28d5e12d6c71dbd9",
+        "tests": [
+          "TestFR_AC_7_PublicProfile_Integration",
+          "TestFR_AC_7_ProfileNotFoundAndTokens_Integration",
+          "TestFR_AC_7_ProfileCountsProductionWiring_Integration",
+          "TestFR_AC_7_MyClaimsNewestFirstFoldedIncluded_Integration",
+          "TestFR_AC_7_MyClaimsGuestBannedBadPage_Integration",
+          "TestFR_AC_7_PendingArbitrations_Integration",
+          "TestFR_AC_7_PendingArbitrationsWiring_Integration",
+          "TestFR_AC_7_ListMyArbitrations_ArbitratorOrder_Integration",
+          "TestFR_AC_7_ListMyArbitrations_PartyOrder_Integration",
+          "TestFR_AC_7_ListMyArbitrations_BountyParties_Integration",
+          "TestFR_AC_7_ListMyArbitrations_Review_Integration",
+          "TestFR_AC_7_ListMyArbitrations_Mediation_Integration",
+          "TestFR_AC_7_ListMyArbitrations_PastDeadline_Integration",
+          "TestFR_AC_7_ListMyArbitrations_PendingCount_Integration",
+          "TestFR_AC_7_ListMyArbitrations_SmallPool_Integration",
+          "TestFR_AC_7_ListMyArbitrations_Validation_Integration",
+          "TestFR_AC_7_ListMyArbitrations_ParseFilter",
+          "TestFR_AC_7_ListMyArbitrations_PartyRole"
+        ],
+        "output": "test-fr FR-AC-7: go TestFR_AC_7 passed=18 failed=0 skipped=0 ok (python: no test_pattern; ts: agent C's profile page is merged (#212) and its tests run in C's CI; the sandbox has no node_modules). a1's listMyArbitrations (#214) and the PendingCounts split (#219, wired in #222) are on main.",
+        "journal": "docs/journal/entries/20261228-1000-b-content-my-claims.md"
+      }
     },
     {
       "id": "FR-AC-8",
