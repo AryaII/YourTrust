@@ -2195,6 +2195,8 @@ export interface components {
             searches: number;
             sources_read: number;
             sources_used: number;
+            /** @description How many sources were dropped; `sources_dropped` lists at most 20 of them. Absent on older rows, then a full list means "at least 20" (CI-C-018). */
+            sources_dropped_total?: number;
             sources_dropped: {
                 url: string;
                 /** @enum {string} */
@@ -2523,7 +2525,7 @@ export interface components {
         };
         Notification: {
             id: components["schemas"]["Ulid"];
-            /** @description `<category>.<event>`: `bounty.status_changed`, `claim.status_changed`, `review.assigned`, `arbitration.assigned`, `moderation.result`, `certification.result` (CI-C-016 (4)). A client shows an unknown type by its `title`. */
+            /** @description `<category>.<event>`: `bounty.status_changed`, `claim.status_changed`, `review.assigned`, `arbitration.assigned`, `arbitration.statement_requested` (a party is asked for a statement, CI-B-028 (1)), `moderation.result`, `certification.result` (CI-C-016 (4)). A client shows an unknown type by its `title`. */
             type: string;
             /** @description Chinese plain text written by the server when the notification is made; absent on rows written before CI-C-016. */
             title?: string;

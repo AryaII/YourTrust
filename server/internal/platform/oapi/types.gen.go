@@ -901,10 +901,13 @@ type AiProcess struct {
 		Reason AiProcessSourcesDroppedReason `json:"reason"`
 		Url    string                        `json:"url"`
 	} `json:"sources_dropped"`
-	SourcesRead int                `json:"sources_read"`
-	SourcesUsed int                `json:"sources_used"`
-	Steps       int                `json:"steps"`
-	StoppedBy   AiProcessStoppedBy `json:"stopped_by"`
+
+	// SourcesDroppedTotal How many sources were dropped; `sources_dropped` lists at most 20 of them. Absent on older rows, then a full list means "at least 20" (CI-C-018).
+	SourcesDroppedTotal *int               `json:"sources_dropped_total,omitempty"`
+	SourcesRead         int                `json:"sources_read"`
+	SourcesUsed         int                `json:"sources_used"`
+	Steps               int                `json:"steps"`
+	StoppedBy           AiProcessStoppedBy `json:"stopped_by"`
 }
 
 // AiProcessSourcesDroppedReason defines model for AiProcess.SourcesDropped.Reason.
@@ -1914,7 +1917,7 @@ type Notification struct {
 	// Title Chinese plain text written by the server when the notification is made; absent on rows written before CI-C-016.
 	Title *string `json:"title,omitempty"`
 
-	// Type `<category>.<event>`: `bounty.status_changed`, `claim.status_changed`, `review.assigned`, `arbitration.assigned`, `moderation.result`, `certification.result` (CI-C-016 (4)). A client shows an unknown type by its `title`.
+	// Type `<category>.<event>`: `bounty.status_changed`, `claim.status_changed`, `review.assigned`, `arbitration.assigned`, `arbitration.statement_requested` (a party is asked for a statement, CI-B-028 (1)), `moderation.result`, `certification.result` (CI-C-016 (4)). A client shows an unknown type by its `title`.
 	Type string `json:"type"`
 }
 

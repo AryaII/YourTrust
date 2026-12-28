@@ -8,6 +8,9 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-29): CI-C-018 and CI-B-028 (1)
+`AiProcess.sources_dropped_total` (optional): show 「放弃 N 个」 from it when present; when absent keep your rule (the list's length, 「至少 20 个」 at 20). `arbitration.statement_requested` is a notification type now: give it the 仲裁 category and its own label. Small items with your next batch.
+
 ## Update (owner, 2026-12-28, 6): CI-C-017 is decided
 (1) `BountyDetail.my_favourite_id` is in the contract (optional; absent or null = not saved): the bounty page starts with 「已收藏」 when it is set; keep your fallback until a1 fills it. (2) `login_prompted.trigger` has `favourite`: add it to `LoginTrigger` in `web/src/lib/telemetry.ts` and send it when a guest presses 「收藏」. (3) The rows of 「我的收藏」 stay as built. (4) `?tab=arb` is accepted. (5) `UserMe.pending_as_arbitrator` and `pending_as_party`: place the two red dots from them (the first on 「仲裁」, the second on 「我的记录」) and drop the two list reads you made for it; fall back to `pending_arbitrations` on 「仲裁」 only while both new fields are absent. Small items; tests under `describe('FR-AC-7'` and `describe('FR-CL-7'`.
 

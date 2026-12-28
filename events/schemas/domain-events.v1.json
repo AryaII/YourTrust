@@ -1032,6 +1032,17 @@
                 "system",
                 "admin"
               ]
+            },
+            "taker_id": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/ulid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The taker when the event happened; null or absent when there was none. For notifications, so that a late or replayed event reaches the taker it was about (CI-B-028 (3))."
             }
           },
           "required": [
@@ -1900,6 +1911,11 @@
                 "duration_ms": {
                   "type": "integer",
                   "minimum": 0
+                },
+                "sources_dropped_total": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "How many sources were dropped, before sources_dropped was cut to its maxItems (CI-C-018). Absent = the length of the list."
                 }
               },
               "required": [

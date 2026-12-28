@@ -1752,7 +1752,6 @@
       "related_exceptions": [],
       "test_pattern": {
         "go": "TestFR_AC_5",
-        "python": "test_fr_ac_5",
         "ts": "describe('FR-AC-5'"
       },
       "passes": false,
