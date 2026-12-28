@@ -26,7 +26,7 @@ topics:
       - group: ai-summary-trigger    # enqueue ai.summary_requested when evidence set changes (debounced 30 s)
         events: [evidence.submitted]
       - group: notifier-claims       # P2: notify reviewers/authors/dissenter
-        events: [review.panel_opened, claim.status_changed, review.panel_closed, review.arbitration_opened, review.arbitration_closed]
+        events: [review.panel_opened, claim.status_changed, review.panel_closed, review.arbitration_opened, review.arbitration_status_changed, review.arbitration_closed]   # arbitration_status_changed: the arbitrators and the dissenter on awaiting_statements (CI-B-028 (2))
       - group: telemetry-bridge-claims   # P1: turn claim.created into telemetry claim_created and review arbitration domain events into arbitration_opened/closed (kind=review); owner B (CI-B-001)
         events: [claim.created, review.arbitration_opened, review.arbitration_closed]
   - name: bounty.events
@@ -35,7 +35,7 @@ topics:
     envelope: domain
     events: [bounty.published, bounty.taken, bounty.submitted, bounty.status_changed, arbitration.opened, arbitration.status_changed, arbitration.closed]
     consumers:
-      - group: ai-task-dispatcher    # bounty.submitted -> ai.precheck_requested; bounty.published(mode=ai) -> ai.verify_requested
+      - group: ai-task-dispatcher    # bounty.submitted -> ai.precheck_requested; bounty.published(mode=ai) -> ai.verify_requested (attempt 1 only: the next attempts are written by ai-result-handler with B7, CI-D-016)
         events: [bounty.published, bounty.submitted]
       - group: es-indexer-bounties   # P1
         events: [bounty.published, bounty.status_changed]
