@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -46,6 +47,21 @@ func (d *fakeDir) Claim(_ context.Context, _ pgx.Tx, id string) (ClaimInfo, erro
 		return ClaimInfo{}, ErrClaimNotFound
 	}
 	return c, nil
+}
+
+// FavouriteID reads the favourites row the test inserted (module claim owns the table; cmd/api uses
+// claim.FavouriteID).
+func (d *fakeDir) FavouriteID(ctx context.Context, tx pgx.Tx, userID, bountyID string) (*string, error) {
+	var id string
+	err := tx.QueryRow(ctx, `SELECT id FROM favourites WHERE user_id=$1 AND target_type='bounty' AND target_id=$2`,
+		userID, bountyID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
 }
 
 func (d *fakeDir) Nickname(_ context.Context, _ pgx.Tx, userID string) (string, error) {

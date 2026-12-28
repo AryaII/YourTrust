@@ -77,6 +77,12 @@ func (s *Service) Get(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, callerID
 		d.Taker.Id, d.Taker.Nickname = *b.TakerID, nicks[*b.TakerID]
 	}
 	d.AllowedActions = viewerActions(b, d.MyRole, callerID, cfg, now)
+	// my_favourite_id: the caller's own favourite of this bounty, any role; null for a guest and when not saved.
+	if callerID != "" {
+		if d.MyFavouriteId, err = s.Dir.FavouriteID(ctx, tx, callerID, b.ID); err != nil {
+			return oapi.BountyDetail{}, fmt.Errorf("bounty %s: favourite: %w", b.ID, err)
+		}
+	}
 	// arbitration_id: shown to every logged-in viewer (an id only; getArbitration lets in the parties and the
 	// arbitrators, nobody else). Only a bounty that reached arbitrating can have one (B13).
 	if s.Arbs != nil && hadArbitration(Status(b.Status)) {

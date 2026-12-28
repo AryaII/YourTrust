@@ -247,17 +247,18 @@ func (q *Queries) CountPartyCases(ctx context.Context, arg CountPartyCasesParams
 }
 
 const countPendingCases = `-- name: CountPendingCases :one
-SELECT ((SELECT count(*) FROM arbitration_members m JOIN arbitrations a ON a.id = m.arbitration_id
-        WHERE m.arbitrator_id = $1::char(26) AND m.status = 'active' AND m.vote IS NULL AND a.status = 'deciding')
-     + (SELECT count(*) FROM arbitrations a
+SELECT (SELECT count(*) FROM arbitration_members m JOIN arbitrations a ON a.id = m.arbitration_id
+        WHERE m.arbitrator_id = $1::char(26) AND m.status = 'active' AND m.vote IS NULL AND a.status = 'deciding')::bigint
+     AS as_arbitrator,
+       (SELECT count(*) FROM arbitrations a
         WHERE (a.requested_by = $1::char(26) OR a.bounty_id = ANY($2::bpchar[]))
           AND ((a.status = 'awaiting_statements' AND a.due_at > $3::timestamptz
                 AND NOT EXISTS (SELECT 1 FROM arbitration_statements s
                                 WHERE s.arbitration_id = a.id AND s.user_id = $1::char(26)))
                OR (a.status = 'mediating'
                 AND EXISTS (SELECT 1 FROM arbitration_rounds r WHERE r.arbitration_id = a.id AND r.n = a.round
-                            AND (CASE WHEN a.requested_by = $1::char(26) THEN r.taker_resp ELSE r.poster_resp END) IS NULL)))))::bigint
-     AS pending
+                            AND (CASE WHEN a.requested_by = $1::char(26) THEN r.taker_resp ELSE r.poster_resp END) IS NULL))))::bigint
+     AS as_party
 `
 
 type CountPendingCasesParams struct {
@@ -266,13 +267,19 @@ type CountPendingCasesParams struct {
 	Now    time.Time
 }
 
-// UserMe.pending_arbitrations (module account): the rows of ListArbitratorCases and ListPartyCases with pending true
-// (the same conditions; TestFR_AC_7_ListMyArbitrations_PendingCount_Integration checks that the two agree).
-func (q *Queries) CountPendingCases(ctx context.Context, arg CountPendingCasesParams) (int64, error) {
+type CountPendingCasesRow struct {
+	AsArbitrator int64
+	AsParty      int64
+}
+
+// UserMe.pending_as_arbitrator and pending_as_party (module account, CI-C-017 (5)); their sum is
+// pending_arbitrations. The rows of ListArbitratorCases and of ListPartyCases with pending true (the same conditions;
+// TestFR_AC_7_ListMyArbitrations_PendingCount_Integration checks that each count agrees with its list).
+func (q *Queries) CountPendingCases(ctx context.Context, arg CountPendingCasesParams) (CountPendingCasesRow, error) {
 	row := q.db.QueryRow(ctx, countPendingCases, arg.UserID, arg.Posted, arg.Now)
-	var pending int64
-	err := row.Scan(&pending)
-	return pending, err
+	var i CountPendingCasesRow
+	err := row.Scan(&i.AsArbitrator, &i.AsParty)
+	return i, err
 }
 
 const getArbitration = `-- name: GetArbitration :one

@@ -4,7 +4,7 @@ package arbitration
 // needs from others (Bounties, Reviews, Users, Tickets, Arbitrators, Claims): cmd/ fills them, so arbitration never
 // reads or writes another module's tables (AGENTS.md §3, the CI-040 pattern). The one exception to "cmd/ fills them"
 // is two read-only functions of module bounty's api.go (ArbitratedPostedBy, ClaimIDsOf; both modules are agent A's):
-// PendingCount below is called by module account, which cannot hand this module an adapter, and needs the poster of
+// PendingCounts below is called by module account, which cannot hand this module an adapter, and needs the poster of
 // a kind=bounty case, which only module bounty knows.
 
 import (
@@ -185,25 +185,44 @@ type Claims interface {
 	Titles(ctx context.Context, tx pgx.Tx, claimIDs []string) (map[string]string, error)
 }
 
-// PendingCount is UserMe.pending_arbitrations for module account (CI-B-025 (1)): the cases where userID has something
-// to do now, the rows of listMyArbitrations (both roles) with pending true. An active arbitrator who has not voted
-// while the case is deciding; a party (the taker or the poster of kind bounty, the dissenter of kind review) that owes
-// a statement before the deadline or an answer to the current mediation round. now is the caller's clock (the
+// Pending is what UserMe shows of the caller's arbitrations (CI-C-017 (5)): pending_as_arbitrator, pending_as_party,
+// and their sum pending_arbitrations (Total).
+type Pending struct {
+	AsArbitrator int64 // the red dot on the 仲裁 entry
+	AsParty      int64 // the red dot on 我的记录
+}
+
+// Total is UserMe.pending_arbitrations.
+func (p Pending) Total() int64 { return p.AsArbitrator + p.AsParty }
+
+// PendingCounts is UserMe.pending_as_arbitrator and pending_as_party for module account (CI-C-017 (5), CI-B-025
+// (1)): the cases where userID has something to do now, the rows of listMyArbitrations with pending true, counted per
+// role. As an arbitrator: an active member who has not voted while the case is deciding. As a party (the taker or the
+// poster of kind bounty, the dissenter of kind review): a statement owed before the deadline or an answer to the
+// current mediation round. A user who is a member of one case and a party of another counts in both; a case counts
+// once, in the role the user has in it (a party is never a member of the same case). now is the caller's clock (the
 // statement deadline). Read-only, no lock, on q: the pool, or the caller's transaction (AGENTS.md §8: never a second
 // connection while a transaction is open).
-func PendingCount(ctx context.Context, q Querier, userID string, now time.Time) (int64, error) {
+func PendingCounts(ctx context.Context, q Querier, userID string, now time.Time) (Pending, error) {
 	if !ids.ValidULID(userID) {
-		return 0, nil
+		return Pending{}, nil
 	}
 	posted, err := bounty.ArbitratedPostedBy(ctx, q, userID)
 	if err != nil {
-		return 0, err
+		return Pending{}, err
 	}
-	n, err := arbitrationdb.New(q).CountPendingCases(ctx, arbitrationdb.CountPendingCasesParams{UserID: userID, Posted: posted, Now: now})
+	r, err := arbitrationdb.New(q).CountPendingCases(ctx, arbitrationdb.CountPendingCasesParams{UserID: userID, Posted: posted, Now: now})
 	if err != nil {
-		return 0, fmt.Errorf("pending arbitrations: %w", err)
+		return Pending{}, fmt.Errorf("pending arbitrations: %w", err)
 	}
-	return n, nil
+	return Pending{AsArbitrator: r.AsArbitrator, AsParty: r.AsParty}, nil
+}
+
+// PendingCount is UserMe.pending_arbitrations, PendingCounts(...).Total(). Kept for module account's current
+// interface until a2 switches to PendingCounts (CI-C-017 (5)); the owner removes it with that change.
+func PendingCount(ctx context.Context, q Querier, userID string, now time.Time) (int64, error) {
+	p, err := PendingCounts(ctx, q, userID, now)
+	return p.Total(), err
 }
 
 // Users reads public user data owned by module B (account). It runs on the caller's transaction.

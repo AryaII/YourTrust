@@ -65,17 +65,30 @@ func (h *arbHarness) pendingCount(user string) int64 {
 }
 
 // pendingRows counts the pending items of both lists of user (one page of 50 is enough for these tests).
-func (h *arbHarness) pendingRows(user string) int64 {
+func (h *arbHarness) pendingRows(user string) int64 { return h.pendingRowsByRole(user).Total() }
+
+// pendingRowsByRole counts the pending items of each list of user.
+func (h *arbHarness) pendingRowsByRole(user string) arbitration.Pending {
 	h.t.Helper()
-	var n int64
-	for _, role := range []string{"arbitrator", "party"} {
-		for _, it := range h.arbList(user, role).Items {
-			if it.Pending {
-				n++
-			}
+	var p arbitration.Pending
+	for _, it := range h.arbList(user, "arbitrator").Items {
+		if it.Pending {
+			p.AsArbitrator++
 		}
 	}
-	return n
+	for _, it := range h.arbList(user, "party").Items {
+		if it.Pending {
+			p.AsParty++
+		}
+	}
+	return p
+}
+
+func (h *arbHarness) pendingCounts(user string) arbitration.Pending {
+	h.t.Helper()
+	p, err := arbitration.PendingCounts(context.Background(), h.pool, user, h.clk.Now())
+	require.NoError(h.t, err)
+	return p
 }
 
 // TestFR_AC_7_ListMyArbitrations_Validation_Integration: role is required and must be arbitrator or party; page and
@@ -253,9 +266,10 @@ func TestFR_AC_7_ListMyArbitrations_Review_Integration(t *testing.T) {
 	}
 }
 
-// TestFR_AC_7_ListMyArbitrations_PendingCount_Integration: PendingCount (the SQL of UserMe.pending_arbitrations)
-// counts exactly the pending rows of both lists, for a user who is a party of one case and an arbitrator of another,
-// and it runs on a caller's transaction as well as on the pool.
+// TestFR_AC_7_ListMyArbitrations_PendingCount_Integration: PendingCounts (the SQL of UserMe.pending_as_arbitrator
+// and pending_as_party, CI-C-017 (5)) counts exactly the pending rows of each list, for a user who is a party of one
+// case and an arbitrator of another (counted once in each role); the old PendingCount is their sum
+// (pending_arbitrations). Both run on a caller's transaction as well as on the pool.
 func TestFR_AC_7_ListMyArbitrations_PendingCount_Integration(t *testing.T) {
 	h := newArbHarness(t, 0)
 	arbs := h.arbitrators(3)
@@ -266,16 +280,28 @@ func TestFR_AC_7_ListMyArbitrations_PendingCount_Integration(t *testing.T) {
 	h.mediating(own, 1)
 
 	u := arbs[0]
+	assert.Equal(t, arbitration.Pending{AsArbitrator: 1, AsParty: 1}, h.pendingCounts(u))
 	assert.Equal(t, int64(2), h.pendingCount(u))
-	assert.Equal(t, h.pendingRows(u), h.pendingCount(u))
+	assert.Equal(t, h.pendingRowsByRole(u), h.pendingCounts(u))
 	require.NoError(t, db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
+		p, err := arbitration.PendingCounts(context.Background(), tx, u, h.clk.Now())
+		assert.Equal(t, arbitration.Pending{AsArbitrator: 1, AsParty: 1}, p)
+		if err != nil {
+			return err
+		}
 		n, err := arbitration.PendingCount(context.Background(), tx, u, h.clk.Now())
 		assert.Equal(t, int64(2), n)
 		return err
 	}))
 	for _, x := range []string{own.taker, own.poster, judged.taker, judged.poster, arbs[1]} {
-		assert.Equal(t, h.pendingRows(x), h.pendingCount(x), x)
+		assert.Equal(t, h.pendingRowsByRole(x), h.pendingCounts(x), x)
+		assert.Equal(t, h.pendingCounts(x).Total(), h.pendingCount(x), x)
 	}
+	assert.Equal(t, arbitration.Pending{AsArbitrator: 1}, h.pendingCounts(arbs[1]))
+	assert.Equal(t, arbitration.Pending{AsParty: 1}, h.pendingCounts(own.taker), "the taker owes an answer to round 1")
+	p, err := arbitration.PendingCounts(context.Background(), h.pool, "not-a-ulid", h.clk.Now())
+	require.NoError(t, err)
+	assert.Equal(t, arbitration.Pending{}, p)
 }
 
 // TestFR_AC_7_ListMyArbitrations_SmallPool_Integration: a pool of 2 connections and 12 concurrent lists: every one is

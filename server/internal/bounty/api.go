@@ -203,6 +203,10 @@ type Directory interface {
 	// DomainClaimIDs returns the id of every claim in domain (a yt_domain code), for the hall's domain filter. The
 	// list is unbounded (docs/contract-issues.md CI-A-011).
 	DomainClaimIDs(ctx context.Context, tx pgx.Tx, domain string) ([]string, error)
+	// FavouriteID returns the id of userID's favourite of bountyID (BountyDetail.my_favourite_id, CI-A-029 (1)), nil
+	// when the user has not saved it. Read-only, no lock (module claim owns favourites; cmd/api adapts
+	// claim.FavouriteID).
+	FavouriteID(ctx context.Context, tx pgx.Tx, userID, bountyID string) (*string, error)
 }
 
 // UserSum is what a user's bounties say the ledger must hold for that user (docs/state-machines.md §7). The
@@ -465,7 +469,8 @@ func ArbitratedPostedBy(ctx context.Context, q Querier, posterID string) ([]stri
 }
 
 // ClaimIDsOf returns the claim id of each id of bountyIDs that names a bounty; other ids are absent. For module
-// arbitration (the title of a kind=bounty case). Read-only, no lock, on q (the caller's transaction or the pool).
+// arbitration (the title of a kind=bounty case) and for module claim's adapter in cmd/ (the titles of saved bounties,
+// CI-B-027). Read-only, no lock, on q (the caller's transaction or the pool).
 func ClaimIDsOf(ctx context.Context, q Querier, bountyIDs []string) (map[string]string, error) {
 	out := make(map[string]string, len(bountyIDs))
 	valid := make([]string, 0, len(bountyIDs))

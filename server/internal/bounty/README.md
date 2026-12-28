@@ -212,6 +212,11 @@ malformed id: 404. The body reuses `detail()`, the builder publish already uses.
 - **`arbitration_id`** (FR-AR-1): for a bounty in `arbitrating`, `completed` or `refunded`, read through the
   `Arbitrations` interface (`Deps.Arbitrations`, filled in `cmd/api` with `arbitration.ForBounty`) on the read
   transaction; shown to every logged-in viewer (an id only: `getArbitration` lets in the parties and the arbitrators).
+- **`my_favourite_id`** (CI-A-029 (1), FR-CL-7): the caller's own favourite of the bounty, whatever the role, through
+  `Directory.FavouriteID` (cmd/api: `claim.FavouriteID`, one indexed read on the read transaction); null when not
+  saved. Tests: `TestFR_CL_7_GetBountyMyFavouriteID_Integration` here and
+  `TestFR_CL_7_BountyDetailMyFavouriteID_Integration` in `cmd/api` (addFavourite → id, other user null, removeFavourite
+  → null, bodies against the contract).
 
 Tests: `TestFR_BT_3_GetBounty*` and `TestFR_BT_6_GetBountyRejectReason_Integration` (poster, taker, other and guest;
 every body checked against `BountyDetail` in `api/openapi.yaml`; reject reason by viewer; actions by clock and
