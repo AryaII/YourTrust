@@ -1,21 +1,26 @@
 import type { MouseEvent, ReactNode } from 'react';
-import { Button, Col, Row, Space, Spin, Typography, theme } from 'antd';
+import { Badge, Button, Col, Row, Space, Spin, Typography, theme } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useHref, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { asUiError, unwrap } from '../api/query';
 import type { components } from '../api/schema';
 import { useSession } from '../auth/useSession';
+import { FavouriteLists } from '../components/FavouriteLists';
+import { ArbitrationEntry, MyArbitrations, MyClaims } from '../components/profile/ProfileLists';
+import { ARB_PENDING, useArbitrationEntry } from '../lib/myLists';
 import { QueryError } from '../components/QueryError';
 import { BOUNTY_STATUS_LABEL, cardTitle } from '../lib/bountyLabels';
 import { DOMAIN_LABEL } from '../lib/claimLabels';
 import { pageParam } from '../lib/claimRules';
 import {
+  ARB_VIEW,
   BUILT_TABS,
   PROFILE_FLOW,
   PROFILE_FLOW_TEXT,
   PROFILE_TABS,
   SOON_TEXT,
+  certificationText,
   progressFill,
   scoredDomains,
   tabParam,
@@ -310,12 +315,13 @@ function SettingsLink() {
 
 /**
  * Route `/users/:userId`, 个人主页 (FR-AC-7; guests may read it, FR-AC-8), laid out as the prototype
- * `docs/prototype/Profile.dc.html` (CI-O-004). The header (nickname, certifications) and the tab row; the tab and
- * the page of a list live in the address (`?tab=`, `?page=`). Another user's page, and every page for a guest,
- * shows only 「公开主页」. Built: 公开主页 (reputation per domain, counts), 我发起的悬赏, 我的悬赏接单, 我的账户. Every
- * other tab or section shows 「即将开放」; what each needs from the contract is in CI-D-010. A user who does not
- * exist: the 404 page. Of the prototype's header links only 「设置」 is built, on the own page (CI-D-010); 认证申请,
- * 仲裁 and 联系审核团队 come with their features.
+ * `docs/prototype/Profile.dc.html` (CI-O-004). The header (nickname, 「认证：……」 from `certification_details`) and
+ * the tab row; the tab and the page of each list live in the address (`?tab=`, `?page=`, `?cpage=`, `?apage=`).
+ * Another user's page, and every page for a guest, shows only 「公开主页」. Built: 公开主页 (reputation per domain,
+ * counts), 我发起的说法, 我发起的悬赏, 我参与的仲裁（当事人）, 我的悬赏接单, 我的收藏, 通知, 我的账户, and the view
+ * `?tab=arb` (我担任仲裁员的案件) that 「仲裁」 opens. Every other tab or section shows 「即将开放」; what each needs
+ * from the contract is in CI-D-010. A user who does not exist: the 404 page. Of the prototype's header links
+ * 「设置」 and 「仲裁」 are built, on the own page; 认证申请 is in the user menu and 联系审核团队 comes with its feature.
  */
 export default function UserProfilePage() {
   const { userId = '' } = useParams();
@@ -326,6 +332,8 @@ export default function UserProfilePage() {
     queryKey: ['users', userId, 'profile'],
     queryFn: () => unwrap(api.GET('/api/v1/users/{user_id}', { params: { path: { user_id: userId } } })),
   });
+  // 仲裁 entry and its dot: the own page only (the address names the signed-in user).
+  const arb = useArbitrationEntry(userId, session.status === 'user' && session.user.id === userId);
 
   if (q.isPending || session.status === 'loading') return <Spin />;
   if (q.isError) {
@@ -343,12 +351,15 @@ export default function UserProfilePage() {
     if (id !== 'pub') next.set('tab', id);
     setParams(next);
   };
-  const onPage = (n: number) => {
+  // Two paged lists share a tab, so each has its own key: `page` (bounties, favourites, the arbitrator's cases),
+  // `cpage` (我发起的说法), `apage` (我参与的仲裁).
+  const pageOf = (key: string) => (n: number) => {
     const next = new URLSearchParams(params);
-    if (n <= 1) next.delete('page');
-    else next.set('page', String(n));
+    if (n <= 1) next.delete(key);
+    else next.set(key, String(n));
     setParams(next);
   };
+  const onPage = pageOf('page');
 
   let content: ReactNode;
   if (tab === 'pub') content = <PublicTab p={p} />;
@@ -356,7 +367,7 @@ export default function UserProfilePage() {
     content = (
       <Row gutter={[48, 22]}>
         <Col xs={24} lg={10}>
-          <Soon title="我发起的说法" testId="soon-my-claims" />
+          <MyClaims userId={p.id} page={pageParam(params.get('cpage'))} onPage={pageOf('cpage')} />
         </Col>
         <Col xs={24} lg={14}>
           <Space direction="vertical" size={22} style={{ width: '100%' }}>
@@ -372,7 +383,12 @@ export default function UserProfilePage() {
         <Col xs={24} lg={10}>
           <Space direction="vertical" size={22} style={{ width: '100%' }}>
             <Soon title="我的评论" testId="soon-my-comments" />
-            <Soon title="我参与的仲裁（当事人）" testId="soon-my-arbitrations" />
+            <MyArbitrations
+              userId={p.id}
+              role="party"
+              page={pageParam(params.get('apage'))}
+              onPage={pageOf('apage')}
+            />
           </Space>
         </Col>
         <Col xs={24} lg={14}>
@@ -380,8 +396,11 @@ export default function UserProfilePage() {
         </Col>
       </Row>
     );
+  else if (tab === 'favs') content = <FavouriteLists userId={p.id} page={page} onPage={onPage} />;
   else if (tab === 'mine') content = <AccountTab />;
   else if (tab === 'notice') content = <NotificationCenter embedded />;
+  else if (tab === ARB_VIEW)
+    content = <MyArbitrations userId={p.id} role="arbitrator" page={page} onPage={onPage} />;
   else content = <Soon testId={`soon-tab-${tab}`} />;
 
   return (
@@ -395,10 +414,11 @@ export default function UserProfilePage() {
             {p.nickname}
           </Typography.Title>
           <Typography.Text type="secondary" data-testid="profile-certifications">
-            {`认证：${p.certifications.length ? p.certifications.join(' · ') : '暂无'}`}
+            {certificationText(p)}
           </Typography.Text>
         </div>
         {own && <SettingsLink />}
+        {own && <ArbitrationEntry userId={p.id} assigned={arb.assigned} dot={arb.entryDot} />}
       </div>
       <div style={{ display: 'flex', gap: token.marginXS, flexWrap: 'wrap' }} data-testid="profile-tabs">
         {tabs.map((t) => (
@@ -410,6 +430,11 @@ export default function UserProfilePage() {
             onClick={() => pick(t.id)}
           >
             {t.label}
+            {t.id === 'records' && arb.recordsDot && (
+              <Badge dot data-testid="records-dot" offset={[4, -8]}>
+                <span style={{ position: 'absolute', left: -9999 }}>{ARB_PENDING}</span>
+              </Badge>
+            )}
           </Button>
         ))}
       </div>

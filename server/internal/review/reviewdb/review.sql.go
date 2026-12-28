@@ -387,6 +387,38 @@ func (q *Queries) LatestClosedPanel(ctx context.Context, claimID string) ([]stri
 	return items, nil
 }
 
+const latestClosedPanelClosedAt = `-- name: LatestClosedPanelClosedAt :many
+SELECT id, closed_at FROM review_panels WHERE claim_id = $1 AND status = 'closed' ORDER BY round DESC LIMIT 1
+`
+
+type LatestClosedPanelClosedAtRow struct {
+	ID       string
+	ClosedAt *time.Time
+}
+
+// C8 and C9 with the acceptance time (CI-B-020 (6)): the claim's newest closed panel (the one whose verdict the
+// arbitration judged) and when it closed. closed_at is NULL only for a panel closed before migration 0014 that the
+// back-fill missed.
+func (q *Queries) LatestClosedPanelClosedAt(ctx context.Context, claimID string) ([]LatestClosedPanelClosedAtRow, error) {
+	rows, err := q.db.Query(ctx, latestClosedPanelClosedAt, claimID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LatestClosedPanelClosedAtRow
+	for rows.Next() {
+		var i LatestClosedPanelClosedAtRow
+		if err := rows.Scan(&i.ID, &i.ClosedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listClosedTasks = `-- name: ListClosedTasks :many
 SELECT v.id, v.panel_id, p.claim_id, p.status AS panel_status, p.due_at, v.decision,
        p.dissent_reviewer_id, p.dissent_until
@@ -617,6 +649,25 @@ func (q *Queries) MarkSettlementProcessed(ctx context.Context, arg MarkSettlemen
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const panelForArbitration = `-- name: PanelForArbitration :one
+SELECT claim_id, status, dissent_decision FROM review_panels WHERE id = $1
+`
+
+type PanelForArbitrationRow struct {
+	ClaimID         string
+	Status          string
+	DissentDecision *string
+}
+
+// review.Panel (CI-A-027 (1)): the same facts without a lock, for getArbitration's read-only transaction and the A2
+// draw's exclusions.
+func (q *Queries) PanelForArbitration(ctx context.Context, id string) (PanelForArbitrationRow, error) {
+	row := q.db.QueryRow(ctx, panelForArbitration, id)
+	var i PanelForArbitrationRow
+	err := row.Scan(&i.ClaimID, &i.Status, &i.DissentDecision)
+	return i, err
 }
 
 const panelVotes = `-- name: PanelVotes :many
