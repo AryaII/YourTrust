@@ -245,18 +245,67 @@ func (s *Service) roundChanges(ctx context.Context, tx pgx.Tx, f claim.Settlemen
 
 // PreviousRound is what the settlement of an earlier round credited: the facts an overturn takes back.
 type PreviousRound struct {
+	PanelID   string      // the deciding panel
 	Verdict   string      // the round's final verdict
 	Authors   []string    // the authors holding evidence_supported_verdict on the claim (account.HeldEvidenceCredit)
 	Agreed    []PanelVote // review_agreed: the deciding panel's votes for that verdict
-	DecidedAt time.Time   // when the deciding panel closed (its newest vote)
+	DecidedAt time.Time   // when the deciding panel closed (closed_at)
 }
 
-// previousRound reads round seq of claimID from what its settlement wrote: the review_agreed rows of that round on the
-// claim's votes name the deciding panel and its verdict (a final round always has at least one: C2 needs two equal
-// votes, and after C9 the dissenter's vote is the verdict). Authors is filled by the caller (account.HeldEvidenceCredit).
-// DecidedAt is the close of the deciding panel, also after C9 (the flip time is not stored; CI-B-021 (3)). The settlement of round seq has always run before round seq+1 exists (C6 settles it on its own transaction), and
-// reputation_events is append-only, so the answer is the round as it was settled. No row → a permanent errSettlement.
+// previousRound reads round seq of claimID, which ended final, from the panels (CI-B-021 (4)): the deciding panel is
+// the round's newest closed panel (RoundDecidingPanel), its verdict what its votes decided (Decide: C2), the agreed
+// votes those equal to the verdict, and the cut-off its closed_at (also after C9: the flip time is not stored;
+// CI-B-021 (3)). Authors is filled by the caller (account.HeldEvidenceCredit). Two cases still read the settlement
+// round seq wrote (previousRoundFromLedger; the settlement of round seq has always run before round seq+1 exists,
+// because C6 settles it on its own transaction):
+//   - a round whose panels were opened before migration 0014 (verdict_seq NULL): nothing is found on the panels;
+//   - a deciding panel with a dissenter (R1): its verdict is the majority's, or the dissenter's when a review
+//     arbitration upheld the dissent (C9), and neither review_panels nor the claim records which (CI-B-026).
+//
+// A deciding panel whose votes make no verdict is a permanent errSettlement.
 func (s *Service) previousRound(ctx context.Context, tx pgx.Tx, claimID string, seq int32) (PreviousRound, error) {
+	q := reviewdb.New(tx)
+	panels, err := q.RoundDecidingPanel(ctx, reviewdb.RoundDecidingPanelParams{ClaimID: claimID, VerdictSeq: seq})
+	if err != nil {
+		return PreviousRound{}, fmt.Errorf("deciding panel of round %d: %w", seq, err)
+	}
+	if len(panels) == 0 || panels[0].DissentDecision != nil {
+		return s.previousRoundFromLedger(ctx, tx, claimID, seq)
+	}
+	p := panels[0]
+	rows, err := q.PanelVotes(ctx, p.ID)
+	if err != nil {
+		return PreviousRound{}, fmt.Errorf("panel votes: %w", err)
+	}
+	decisions := make(map[string]string, len(rows))
+	for _, r := range rows {
+		if r.Status == "voted" && r.Decision != nil {
+			decisions[r.ReviewerID] = *r.Decision
+		}
+	}
+	verdict := Decide(decisions).Result
+	if verdict != DecisionSupported && verdict != DecisionRefuted {
+		return PreviousRound{}, fmt.Errorf("%w: claim %s round %d: deciding panel %s made no verdict", errSettlement, claimID, seq, p.ID)
+	}
+	if p.ClosedAt == nil {
+		return PreviousRound{}, fmt.Errorf("%w: claim %s round %d: closed panel %s has no closed_at", errSettlement, claimID, seq, p.ID)
+	}
+	out := PreviousRound{PanelID: p.ID, Verdict: verdict, DecidedAt: *p.ClosedAt}
+	for _, r := range rows { // PanelVotes orders by reviewer_id, as previousRoundFromLedger's credits are
+		if r.Status == "voted" && r.Decision != nil && *r.Decision == verdict {
+			out.Agreed = append(out.Agreed, PanelVote{ID: r.ID, ReviewerID: r.ReviewerID, Decision: *r.Decision})
+		}
+	}
+	return out, nil
+}
+
+// previousRoundFromLedger is the reading before migration 0014, kept for the two cases previousRound names: the
+// review_agreed rows of round seq on the claim's votes name the deciding panel and its verdict (a final round always
+// has at least one: C2 needs two equal votes, and after C9 the dissenter's vote is the verdict); DecidedAt is that
+// panel's newest vote, which for a panel closed after migration 0014 equals its closed_at (the last vote closes the
+// panel at the same instant), while the closed_at back-filled for older panels is updated_at, set by the touch trigger
+// from the database clock. reputation_events is append-only, so the answer is the round as it was settled. No row → a permanent errSettlement.
+func (s *Service) previousRoundFromLedger(ctx context.Context, tx pgx.Tx, claimID string, seq int32) (PreviousRound, error) {
 	cast, err := reviewdb.New(tx).ClaimCastVotes(ctx, claimID)
 	if err != nil {
 		return PreviousRound{}, fmt.Errorf("claim votes: %w", err)
@@ -274,7 +323,7 @@ func (s *Service) previousRound(ctx context.Context, tx pgx.Tx, claimID string, 
 		return PreviousRound{}, fmt.Errorf("%w: claim %s round %d has no settled review_agreed row", errSettlement, claimID, seq)
 	}
 	first := byID[agreed[0].RefID]
-	out := PreviousRound{Verdict: first.Decision}
+	out := PreviousRound{PanelID: first.PanelID, Verdict: first.Decision}
 	for _, a := range agreed {
 		v := byID[a.RefID]
 		if v.Decision != first.Decision || v.PanelID != first.PanelID {

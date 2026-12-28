@@ -85,28 +85,29 @@ func (q *Queries) ClaimCastVotes(ctx context.Context, claimID string) ([]ClaimCa
 
 const closePanel = `-- name: ClosePanel :execrows
 UPDATE review_panels
-SET status = 'closed', dissent_reviewer_id = $1,
-    dissent_decision = $2, dissent_until = $3,
-    version = version + 1, updated_at = $4
+SET status = 'closed', closed_at = $1::timestamptz, dissent_reviewer_id = $2,
+    dissent_decision = $3, dissent_until = $4,
+    version = version + 1, updated_at = $1
 WHERE id = $5 AND status = 'open' AND version = $6
 `
 
 type ClosePanelParams struct {
+	Now               time.Time
 	DissentReviewerID *string
 	DissentDecision   *string
 	DissentUntil      *time.Time
-	Now               time.Time
 	ID                string
 	Version           int32
 }
 
-// C2 or C3 with R1: state and version in WHERE (docs/state-machines.md §0 rule 2).
+// C2 or C3 with R1: state and version in WHERE (docs/state-machines.md §0 rule 2); closed_at is the cut-off of the
+// verdict the panel made (CI-B-021 (4)).
 func (q *Queries) ClosePanel(ctx context.Context, arg ClosePanelParams) (int64, error) {
 	result, err := q.db.Exec(ctx, closePanel,
+		arg.Now,
 		arg.DissentReviewerID,
 		arg.DissentDecision,
 		arg.DissentUntil,
-		arg.Now,
 		arg.ID,
 		arg.Version,
 	)
@@ -308,24 +309,27 @@ func (q *Queries) InsertAssignment(ctx context.Context, arg InsertAssignmentPara
 }
 
 const insertPanel = `-- name: InsertPanel :exec
-INSERT INTO review_panels (id, claim_id, status, round, due_at, created_at, updated_at)
-VALUES ($1, $2, 'open', $3, $4, $5, $5)
+INSERT INTO review_panels (id, claim_id, status, round, verdict_seq, due_at, created_at, updated_at)
+VALUES ($1, $2, 'open', $3, $4::integer, $5, $6, $6)
 `
 
 type InsertPanelParams struct {
-	ID      string
-	ClaimID string
-	Round   int32
-	DueAt   *time.Time
-	Now     time.Time
+	ID         string
+	ClaimID    string
+	Round      int32
+	VerdictSeq int32
+	DueAt      *time.Time
+	Now        time.Time
 }
 
-// C1: due_at = opened + review.vote_hours, the voting deadline of the panel (CI-B-017 (4)).
+// C1, C5, C6: due_at = opened + review.vote_hours, the voting deadline of the panel (CI-B-017 (4)); verdict_seq = the
+// claim's verdict round the panel belongs to (C1 and C5: the claim's verdict_seq; C6: the new one; CI-B-021 (4)).
 func (q *Queries) InsertPanel(ctx context.Context, arg InsertPanelParams) error {
 	_, err := q.db.Exec(ctx, insertPanel,
 		arg.ID,
 		arg.ClaimID,
 		arg.Round,
+		arg.VerdictSeq,
 		arg.DueAt,
 		arg.Now,
 	)
@@ -725,6 +729,49 @@ func (q *Queries) RecusedOnClaim(ctx context.Context, claimID string) ([]string,
 			return nil, err
 		}
 		items = append(items, reviewer_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const roundDecidingPanel = `-- name: RoundDecidingPanel :many
+SELECT id, closed_at, dissent_decision
+FROM review_panels
+WHERE claim_id = $1 AND status = 'closed' AND verdict_seq = $2::integer
+ORDER BY round DESC
+LIMIT 1
+`
+
+type RoundDecidingPanelParams struct {
+	ClaimID    string
+	VerdictSeq int32
+}
+
+type RoundDecidingPanelRow struct {
+	ID              string
+	ClosedAt        *time.Time
+	DissentDecision *string
+}
+
+// The deciding panel of verdict round @verdict_seq (CI-B-021 (4)): the newest closed panel of that round. A round that
+// ended final ended with a C2 (final needs provisional, and only C2 makes a claim provisional), and any panel opened
+// later in the same round (C5) would have to close again before the claim could be final, so the newest one decided.
+// Empty when the round has no panel with verdict_seq set (panels opened before migration 0014: the caller falls back).
+func (q *Queries) RoundDecidingPanel(ctx context.Context, arg RoundDecidingPanelParams) ([]RoundDecidingPanelRow, error) {
+	rows, err := q.db.Query(ctx, roundDecidingPanel, arg.ClaimID, arg.VerdictSeq)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RoundDecidingPanelRow
+	for rows.Next() {
+		var i RoundDecidingPanelRow
+		if err := rows.Scan(&i.ID, &i.ClosedAt, &i.DissentDecision); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

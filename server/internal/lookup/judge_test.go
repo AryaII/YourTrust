@@ -285,6 +285,20 @@ func TestFR_PL_6_AIJudgeRequest(t *testing.T) {
 	require.Equal(t, `"标题"`, string(ai.req["title"]))
 }
 
+// TestFR_PL_6_URLHashPassedThrough: a valid JudgeRequest.url_hash goes to ai-service as is (CI-B-022), so ai-service
+// can cache the answer; an explicit null is the same as absent (url_hash: null).
+func TestFR_PL_6_URLHashPassedThrough(t *testing.T) {
+	f, cs := claimsOf(1)
+	ai := newFakeAIService(t, http.StatusOK, `{"result":"ok","verdict":"unsure","same_claim_id":null,"reason":null,"model":"m","tokens_in":1,"tokens_out":1}`)
+	h := newJudgeHarness(t, f, AIJudge{URL: ai.srv.URL, Token: testAIToken})
+	hash := strings.Repeat("0123456789abcdef", 4)
+	decodeJudge(t, h.post(`{"candidate_ids":["`+cs[0]+`"],"url_hash":"`+hash+`"}`, user()))
+	require.Equal(t, `"`+hash+`"`, string(ai.req["url_hash"]))
+
+	decodeJudge(t, h.post(`{"candidate_ids":["`+cs[0]+`"],"url_hash":null}`, user()))
+	require.Equal(t, "null", string(ai.req["url_hash"]))
+}
+
 // TestFR_PL_6_E15_Timeout: ai-service slower than the 3 s limit (shortened here) → 200 result=timeout, answered at
 // the limit, not when ai-service finally answers.
 func TestFR_PL_6_E15_Timeout(t *testing.T) {
@@ -443,6 +457,12 @@ func TestFR_PL_6_Validation(t *testing.T) {
 		"snippet over 500":    {`{"candidate_ids":["` + cs[0] + `"],"snippet":"` + strings.Repeat("文", MaxSnippet+1) + `"}`, "snippet"},
 		"ids not strings":     {`{"candidate_ids":[1]}`, "body"},
 		"body over the limit": {`{"candidate_ids":["` + cs[0] + `"],"snippet":"` + strings.Repeat("x", maxBody) + `"}`, "body"},
+		"url_hash upper-case": {`{"candidate_ids":["` + cs[0] + `"],"url_hash":"` + strings.Repeat("A", 64) + `"}`, "url_hash"},
+		"url_hash too short":  {`{"candidate_ids":["` + cs[0] + `"],"url_hash":"` + strings.Repeat("a", 63) + `"}`, "url_hash"},
+		"url_hash too long":   {`{"candidate_ids":["` + cs[0] + `"],"url_hash":"` + strings.Repeat("a", 65) + `"}`, "url_hash"},
+		"url_hash not hex":    {`{"candidate_ids":["` + cs[0] + `"],"url_hash":"` + strings.Repeat("g", 64) + `"}`, "url_hash"},
+		"url_hash empty":      {`{"candidate_ids":["` + cs[0] + `"],"url_hash":""}`, "url_hash"},
+		"url_hash a number":   {`{"candidate_ids":["` + cs[0] + `"],"url_hash":1}`, "body"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := h.post(tc.body, user())
