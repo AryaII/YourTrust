@@ -30,6 +30,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
 	"github.com/AryaII/yourtrust/server/internal/platform/kafka"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
+	"github.com/AryaII/yourtrust/server/internal/platform/params"
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
 )
 
@@ -105,7 +106,9 @@ func clearFuture(t *testing.T, pool *pgxpool.Pool) {
 
 func partitionsAt(t *testing.T, pool *pgxpool.Pool, now time.Time) *Partitions {
 	t.Helper()
-	return &Partitions{Pool: pool, Clock: clock.NewFake(now), Log: quiet}
+	clk := clock.NewFake(now)
+	// the real config_params row telemetry.retain_days (migration 0014, 90 days)
+	return &Partitions{Pool: pool, Clock: clk, Params: params.New(pool, clk), Log: quiet}
 }
 
 // A redelivered batch and a duplicate inside one batch are written once (ON CONFLICT DO NOTHING on event_id).
@@ -267,7 +270,8 @@ func TestNfrEvt_PoolOfTwoTwelveConcurrent_Integration(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			res, err := (&Partitions{Pool: pool, Clock: clock.NewFake(time.Date(2043, 1, 1, 0, 0, 0, 0, time.UTC)), Log: quiet}).Ensure(ctx)
+			// each job reads telemetry.retain_days on the same 2-connection pool before its DDL transactions
+			res, err := partitionsAt(t, pool, time.Date(2043, 1, 1, 0, 0, 0, 0, time.UTC)).Ensure(ctx)
 			assert.NoError(t, err)
 			mu.Lock()
 			for _, n := range res.Created {
@@ -316,17 +320,20 @@ func TestNfrEvt_EndToEndThroughKafka_Integration(t *testing.T) {
 	t.Cleanup(func() { _ = prod.Close() })
 
 	e := httpx.NewEngine(quiet)
-	httpx.Mount(e, []httpx.Module{Module(Deps{Producer: prod, NS: n, Clock: clock.Real{}, Gates: auth.Gates{User: fakeVerifier{}}, Log: quiet})})
-	a, b := newID(), newID()
+	httpx.Mount(e, []httpx.Module{Module(Deps{Producer: prod, NS: n, Clock: clock.Real{}, Gates: auth.Gates{User: fakeVerifier{}},
+		Params: params.New(pool, clock.Real{}), Log: quiet})})
+	a, b, old := newID(), newID(), newID()
 	evA := panelOpened(a)
 	evA["event_time"] = time.Now().UTC().Format(time.RFC3339Nano)
 	evB := map[string]any{"event_id": b, "event_name": "login_prompted", "event_time": time.Now().UTC().Format(time.RFC3339Nano),
 		"client": "web", "props": map[string]any{"trigger": "vote"}}
-	body, _ := json.Marshal(map[string]any{"events": []any{evA, evB}})
+	// CI-D-013 (1): older than telemetry.retain_days (90 in config_params) → dropped at ingest, never stored
+	evOld := eventAt(old, time.Now().UTC().AddDate(0, 0, -92).Format(time.RFC3339Nano))
+	body, _ := json.Marshal(map[string]any{"events": []any{evA, evB, evOld}})
 	for range 2 {
 		w := post(e, string(body), "good")
 		require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
-		require.JSONEq(t, `{"accepted":2,"dropped":0}`, w.Body.String())
+		require.JSONEq(t, `{"accepted":2,"dropped":1}`, w.Body.String())
 	}
 
 	group := n.Group(GroupWriter + "-test-" + strings.ReplaceAll(newID(), "-", "")[:12])
@@ -342,6 +349,7 @@ func TestNfrEvt_EndToEndThroughKafka_Integration(t *testing.T) {
 	cancel()
 	<-done
 	require.Len(t, whereIs(t, pool, a), 1)
+	require.Empty(t, whereIs(t, pool, old))
 	var uid *string
 	require.NoError(t, pool.QueryRow(context.Background(), "SELECT user_id FROM telemetry_events WHERE event_id = $1", b).Scan(&uid))
 	require.NotNil(t, uid)
