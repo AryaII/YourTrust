@@ -605,7 +605,7 @@ var badProcesses = map[string]string{
 
 // CI-A-030 (3): a status=ok result whose process breaks the event schema is B3b, like invalid evidence: refunded in
 // the same transaction (reason ai_failed), no take, no submission, the task cleared. The same process on a task that
-// is not current, or on a bounty that left the verifier's states, is ignored and writes nothing.
+// is not current (redelivered after the refund, or superseded by a newer attempt) is ignored and writes nothing.
 func TestFR_BT_11_InvalidProcessIsB3b_Integration(t *testing.T) {
 	h := newHarness(t)
 	poster, ai := h.user(), h.aiUser()

@@ -325,8 +325,8 @@ The ai-task-dispatcher and the ai-result-handler in `cmd/worker` (agent D) call,
 Idempotency rests on the column: a task that is not the bounty's current one (an older attempt, a pre-check task, a
 task never recorded) is ignored, and applying a task (B5 or B3b) clears the column in the same transaction, so a
 redelivery of the same result finds no bounty. Clearing matters after B7: the bounty is `in_progress` again with the
-AI as taker, and until the dispatcher records the next attempt a redelivered old result would otherwise submit the
-same evidence a second time (CI-A-030 (1)). A refused guard is ignored with its reason (`deadline_passed`,
+AI as taker, and a redelivered old result would otherwise still be the current task (when no `NextVerify` hook is
+wired, or on a replay that arrives before B7's transaction) and submit the same evidence a second time (CI-A-030 (1)). A refused guard is ignored with its reason (`deadline_passed`,
 `taker_excluded`) and leaves the task in place. Ignored means nothing written. `bounty_events.note` no longer carries
 the task. The caller passes UTrust AI's id `0000000000000000000000YTA1` as `AIUserID` (`docs/conventions.md` §1).
 `getBounty` returns `Submission.ai_process` (null for a human's submission), with the optional
