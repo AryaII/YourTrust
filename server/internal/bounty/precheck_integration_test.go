@@ -279,6 +279,13 @@ func TestFR_BT_5_E61_ThirdFailureReopens_Integration(t *testing.T) {
 	reason, actor, _ := h.lastEvent(id)
 	assert.Equal(t, "reopened", reason)
 	assert.Equal(t, string(ActorSystem), actor)
+	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM outbox_events WHERE aggregate_id=$1 AND event_type=$2
+		AND payload->'payload'->>'reason'='reopened' AND payload->'payload'->>'taker_id'=$3`, id, EventStatusChanged, taker),
+		"B8's event names the taker it removes (CI-B-028 (3))")
+	parties, err := PartiesOf(context.Background(), h.pool, id)
+	require.NoError(t, err)
+	assert.Equal(t, Parties{BountyID: id, PosterID: poster, TakerID: "", ClaimID: parties.ClaimID}, parties,
+		"PartiesOf: no taker after the reopen")
 	assert.Equal(t, int64(0), h.count(`SELECT count(*) FROM bounties WHERE taker_id=$1
 		AND status IN ('in_progress','ai_precheck','pending_acceptance','rejected','arbitrating')`, taker),
 		"the bounty no longer counts toward the old taker's unfinished limit (E51)")

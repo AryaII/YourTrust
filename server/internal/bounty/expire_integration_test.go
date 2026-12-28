@@ -63,7 +63,16 @@ func (h *harness) requireRefundedBy(id, poster, from, reason string, fundedWith 
 	var producer string
 	require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT payload->'payload', payload->>'producer' FROM outbox_events
 		WHERE aggregate_id=$1 AND event_type=$2 AND payload->'payload'->>'to_status'='refunded'`, id, EventStatusChanged).Scan(&payload, &producer))
-	assert.JSONEq(t, `{"bounty_id":"`+id+`","from_status":"`+from+`","to_status":"refunded","reason":"`+reason+`","actor_type":"system"}`, string(payload))
+	takerField := "" // B3 (from open) has no taker; B6 names the taker it ended (CI-B-028 (3))
+	var tk *string
+	require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT taker_id FROM bounties WHERE id=$1`, id).Scan(&tk))
+	if from == "open" {
+		assert.Nil(t, tk)
+	} else {
+		require.NotNil(t, tk)
+		takerField = `,"taker_id":"` + *tk + `"`
+	}
+	assert.JSONEq(t, `{"bounty_id":"`+id+`","from_status":"`+from+`","to_status":"refunded","reason":"`+reason+`","actor_type":"system"`+takerField+`}`, string(payload))
 	assert.Equal(t, outbox.ProducerServer, producer, "bounty.events lists only server (CI-A-004)")
 
 	assert.Equal(t, int64(1), h.txnCount("bounty:"+id+":refund"))

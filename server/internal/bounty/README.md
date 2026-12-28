@@ -430,6 +430,15 @@ bounty's current taker; the domain comes from module claim, composed in `cmd/wor
 completed bounty keeps its taker, so the answer for one is final. Read-only, no lock, on the caller's transaction.
 Tests: `TestFR_RV_6_TakerOf*` (named after the consumer's feature; a completed bounty, an open one, missing and malformed ids, B8-reopened, a 1-connection pool).
 
+`PartiesOf(ctx, q, bountyID) (Parties, error)` for the notifications of module claim (CI-B-028 (3)): `Parties{BountyID,
+PosterID, TakerID, ClaimID}` of a bounty in any state, `TakerID` "" when it has no taker now (open, reopened by B8);
+`ErrBountyNotFound` for an unknown or malformed id. Read-only, no lock, on a `Querier` (the pool or the caller's
+transaction). Every `bounty.status_changed` carries the optional `taker_id`: the taker when the event happened (the new
+taker on B2, the taker being removed on B8, the bounty's taker otherwise), absent when there was none (B3 `no_taker`,
+B4 `cancelled`, B3b from `open`). A consumer of a late or replayed event uses `taker_id`, not `PartiesOf`, for the taker.
+Tests: `TestFR_AC_5_BountyPartiesOf_Integration`, `TestFR_AC_5_StatusChangedTakerIDOnAIRules_Integration`, B8 in
+`TestFR_BT_5_E61_ThirdFailureReopens_Integration`, and the whole-payload checks of B2, B5, B6, B10–B13, B3/B6 scans.
+
 `UserSums(ctx, tx, userIDs)` for the ledger reconciliation (NFR-CONS, CI-A-008 (2)): per user, as poster Σ `fee`
 (consumption), Σ `reward + compensation_hold` of bounties that have not ended (frozen), Σ `reward` of completed bounties
 (paid out); as taker Σ `reward` of completed bounties (earned). `CompensatedBounties(ctx, tx, userIDs)` lists the
