@@ -7,6 +7,7 @@ package claimdb
 
 import (
 	"context"
+	"time"
 )
 
 const authorCounts = `-- name: AuthorCounts :one
@@ -22,11 +23,88 @@ type AuthorCountsRow struct {
 }
 
 // getUserProfile (FR-AC-7): the public counts of one author, what a visitor can open. claims: created and not folded;
-// evidences: active, on a claim that is not folded. evidences uses idx_evidences_author; claims has no index on
-// creator_id, so the first count scans claims (CI-B-025 (3)).
+// evidences: active, on a claim that is not folded. evidences uses idx_evidences_author, claims
+// idx_claims_creator (migration 0016, CI-B-025 (3)).
 func (q *Queries) AuthorCounts(ctx context.Context, userID string) (AuthorCountsRow, error) {
 	row := q.db.QueryRow(ctx, authorCounts, userID)
 	var i AuthorCountsRow
 	err := row.Scan(&i.Claims, &i.Evidences)
 	return i, err
+}
+
+const countMyClaims = `-- name: CountMyClaims :one
+SELECT count(*) FROM claims WHERE creator_id = $1 AND status IN ('normal', 'folded')
+`
+
+func (q *Queries) CountMyClaims(ctx context.Context, creatorID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countMyClaims, creatorID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const listMyClaims = `-- name: ListMyClaims :many
+SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count, comment_count,
+       hot_score, last_activity_at, created_at
+FROM claims
+WHERE creator_id = $1 AND status IN ('normal', 'folded')
+ORDER BY created_at DESC, id DESC
+LIMIT $3 OFFSET $2
+`
+
+type ListMyClaimsParams struct {
+	CreatorID string
+	Off       int32
+	Lim       int32
+}
+
+type ListMyClaimsRow struct {
+	ID             string
+	Title          string
+	Domain         string
+	Status         string
+	VerdictState   string
+	Verdict        *string
+	VoteCount      int32
+	EvidenceCount  int32
+	CommentCount   int32
+	HotScore       float64
+	LastActivityAt time.Time
+	CreatedAt      time.Time
+}
+
+// listMyClaims (FR-AC-7, CI-B-025 (1)): the caller's own claims, folded ones included, newest first, id breaking
+// ties so paging is stable. idx_claims_creator (creator_id, status, created_at DESC, migration 0016) finds them;
+// status IN (both values) keeps the index usable for the two halves.
+func (q *Queries) ListMyClaims(ctx context.Context, arg ListMyClaimsParams) ([]ListMyClaimsRow, error) {
+	rows, err := q.db.Query(ctx, listMyClaims, arg.CreatorID, arg.Off, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMyClaimsRow
+	for rows.Next() {
+		var i ListMyClaimsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Domain,
+			&i.Status,
+			&i.VerdictState,
+			&i.Verdict,
+			&i.VoteCount,
+			&i.EvidenceCount,
+			&i.CommentCount,
+			&i.HotScore,
+			&i.LastActivityAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

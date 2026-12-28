@@ -5,6 +5,7 @@ package account
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -43,6 +44,10 @@ type profileBody struct {
 	ClaimsCount    int      `json:"claims_count"`
 	EvidencesCount int      `json:"evidences_count"`
 	Certifications []string `json:"certifications"`
+	Details        []struct {
+		Type   string  `json:"type"`
+		Domain *string `json:"domain"`
+	} `json:"certification_details"`
 }
 
 // TestFR_AC_7_PublicProfile_Integration: a guest reads nickname, the score in all 9 domains, the two counts and the
@@ -52,7 +57,7 @@ func TestFR_AC_7_PublicProfile_Integration(t *testing.T) {
 	ctx := context.Background()
 	id := testenv.NewUser(t, h.pool, "human")
 	h.score(id, "health", 72)
-	for _, c := range [][3]string{{"real_name", "", "approved"}, {"domain", "health", "approved"}, {"domain", "finance", "approved"}, {"media", "", "pending"}} {
+	for _, c := range [][3]string{{"real_name", "", "approved"}, {"domain", "health", "approved"}, {"domain", "finance", "approved"}, {"domain", "health", "approved"}, {"media", "", "pending"}} {
 		var d any
 		if c[1] != "" {
 			d = c[1]
@@ -82,6 +87,12 @@ func TestFR_AC_7_PublicProfile_Integration(t *testing.T) {
 	require.Equal(t, 3, p.ClaimsCount)
 	require.Equal(t, 7, p.EvidencesCount)
 	require.Equal(t, []string{"real_name", "domain"}, p.Certifications)
+	require.Len(t, p.Details, 3, "certification_details: each approved (type, domain) once, the pending one left out")
+	require.Equal(t, "real_name", p.Details[0].Type)
+	require.Nil(t, p.Details[0].Domain)
+	require.Equal(t, "domain", p.Details[1].Type)
+	require.Equal(t, "health", *p.Details[1].Domain)
+	require.Equal(t, "finance", *p.Details[2].Domain)
 
 	_, tok := h.settingsUser()
 	w = h.do(http.MethodGet, "/api/v1/users/"+id, tok, nil)
@@ -107,5 +118,50 @@ func TestFR_AC_7_ProfileNotFoundAndTokens_Integration(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.NotContains(t, w.Body.String(), "banned")
 	require.Contains(t, w.Body.String(), `"certifications":[]`)
+	require.Contains(t, w.Body.String(), `"certification_details":[]`)
 	checkProfileSchema(t, w.Body.Bytes())
+}
+
+type fixedPending struct {
+	n   int
+	err error
+}
+
+func (f fixedPending) PendingArbitrations(context.Context, string) (int, error) { return f.n, f.err }
+
+// TestFR_AC_7_PendingArbitrations_Integration: UserMe.pending_arbitrations comes from module arbitration's count
+// (through cmd/api): present on getMe and on the user of a token pair when wired; absent (read as 0) when module
+// arbitration is not wired, and absent when its read fails, which never fails getMe or register (the red dot only).
+func TestFR_AC_7_PendingArbitrations_Integration(t *testing.T) {
+	cases := []struct {
+		name    string
+		pending PendingArbitrations
+		want    string // "" = absent
+	}{
+		{"wired", fixedPending{n: 2}, `"pending_arbitrations":2`},
+		{"not wired", nil, ""},
+		{"read failed", fixedPending{err: errors.New("arbitration down")}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, opts{pending: c.pending})
+			_, tok := h.settingsUser()
+			w := h.do(http.MethodGet, "/api/v1/me", tok, nil)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			if c.want == "" {
+				require.NotContains(t, w.Body.String(), "pending_arbitrations")
+			} else {
+				require.Contains(t, w.Body.String(), c.want)
+			}
+
+			email, phone, nick := uniq()
+			w = h.register(email, phone, nick, "secret123")
+			require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+			if c.want == "" {
+				require.NotContains(t, w.Body.String(), "pending_arbitrations")
+			} else {
+				require.Contains(t, w.Body.String(), c.want, "the user of a token pair carries it too")
+			}
+		})
+	}
 }

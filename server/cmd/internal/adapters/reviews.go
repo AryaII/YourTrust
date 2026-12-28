@@ -102,15 +102,15 @@ func (r Reviews) PauseObservation(ctx context.Context, tx pgx.Tx, claimID string
 	return reviewErr(r.Side.PauseObservation(ctx, tx, claimID))
 }
 
-// ResumeObservation is C8. acceptedAt is not passed on yet: module B's ResumeObservation does not take it (CI-B-020
-// (6), docs/contract-issues.md CI-A-027 (3)); when it does, this is the only line to change.
-func (r Reviews) ResumeObservation(ctx context.Context, tx pgx.Tx, claimID string, _, now time.Time) error {
-	return reviewErr(r.Side.ResumeObservation(ctx, tx, claimID, now))
+// ResumeObservation is C8. acceptedAt is the time the arbitration was accepted: evidence between the deciding panel's
+// close and it sends the claim to C5 (CI-B-020 (6), CI-A-027 (3)).
+func (r Reviews) ResumeObservation(ctx context.Context, tx pgx.Tx, claimID string, acceptedAt, now time.Time) error {
+	return reviewErr(r.Side.ResumeObservation(ctx, tx, claimID, acceptedAt, now))
 }
 
 // FlipVerdict is C9; acceptedAt as in ResumeObservation.
-func (r Reviews) FlipVerdict(ctx context.Context, tx pgx.Tx, panelID string, _, now time.Time) error {
-	return reviewErr(r.Side.FlipVerdict(ctx, tx, panelID, now))
+func (r Reviews) FlipVerdict(ctx context.Context, tx pgx.Tx, panelID string, acceptedAt, now time.Time) error {
+	return reviewErr(r.Side.FlipVerdict(ctx, tx, panelID, acceptedAt, now))
 }
 
 // Forget drops the cached claim page (claim.PageCache in production).

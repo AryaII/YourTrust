@@ -31,7 +31,10 @@ import (
 
 // fakeBounties is a BountyChecker over a fixed set of ids; it reads on the transaction it is given, so a call made
 // outside the idempotency transaction (or on a closed one) fails the test.
-type fakeBounties struct{ known map[string]bool }
+type fakeBounties struct {
+	known  map[string]bool
+	claims map[string]string // bounty → claim, for BountyClaims (a bounty not here has no claim to give)
+}
 
 func (f fakeBounties) BountyExists(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
 	var one int
@@ -39,6 +42,20 @@ func (f fakeBounties) BountyExists(ctx context.Context, tx pgx.Tx, id string) (b
 		return false, err
 	}
 	return f.known[id], nil
+}
+
+func (f fakeBounties) BountyClaims(ctx context.Context, tx pgx.Tx, bountyIDs []string) (map[string]string, error) {
+	var one int
+	if err := tx.QueryRow(ctx, `SELECT 1`).Scan(&one); err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, id := range bountyIDs {
+		if c, ok := f.claims[id]; ok {
+			out[id] = c
+		}
+	}
+	return out, nil
 }
 
 type favHarness struct {
@@ -354,4 +371,52 @@ func TestFR_CL_7_GuestAndBanned_Integration(t *testing.T) {
 	}
 	require.Equal(t, 1, h.rows(u))
 	require.Equal(t, http.StatusOK, h.do(http.MethodGet, "/api/v1/favourites", u, "", nil).Code)
+}
+
+// TestFR_CL_7_Titles_Integration (CI-B-023 (4)): each row carries the title, so 我的收藏 needs no request per row: a
+// claim row the claim's title, a bounty row the title of the bounty's claim (from module bounty, on the read's
+// transaction). No title for a bounty whose claim module bounty does not give, nor for a claim folded after it was
+// saved by someone who is not its creator (the claim page is 404 for them); the creator still sees their own.
+func TestFR_CL_7_Titles_Integration(t *testing.T) {
+	ctx := context.Background()
+	pool := testenv.PG(t)
+	other := testenv.NewUser(t, pool, "human")
+	u := testenv.NewUser(t, pool, "human")
+	plain := testenv.NewClaim(t, pool, other, false)
+	ofBounty := testenv.NewClaim(t, pool, other, false)
+	laterFolded := testenv.NewClaim(t, pool, other, false)
+	ownFolded := testenv.NewClaim(t, pool, u, true)
+	withClaim, withoutClaim := ids.NewULID(), ids.NewULID()
+	h := newFavHarness(t, 0, fakeBounties{
+		known:  map[string]bool{withClaim: true, withoutClaim: true},
+		claims: map[string]string{withClaim: ofBounty.ID},
+	})
+
+	want := map[string]*string{}
+	for _, s := range []struct {
+		typ, target string
+		title       *string
+	}{
+		{FavouriteClaim, plain.ID, &plain.Title},
+		{FavouriteBounty, withClaim, &ofBounty.Title},
+		{FavouriteBounty, withoutClaim, nil},
+		{FavouriteClaim, laterFolded.ID, nil},
+		{FavouriteClaim, ownFolded.ID, &ownFolded.Title},
+	} {
+		f := decodeFav(t, h.add(u, "", s.typ, s.target))
+		want[f.Id] = s.title
+	}
+	_, err := h.pool.Exec(ctx, `UPDATE claims SET status = 'folded' WHERE id = $1`, laterFolded.ID)
+	require.NoError(t, err)
+
+	w := h.do(http.MethodGet, "/api/v1/favourites", u, "", nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	schemaCheck(t, "FavouritePage", w.Body.Bytes())
+	var p oapi.FavouritePage
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &p))
+	require.Len(t, p.Items, len(want))
+	for _, it := range p.Items {
+		require.Equal(t, want[it.Id], it.Title, "favourite %s (%s %s)", it.Id, it.TargetType, it.TargetId)
+	}
+	require.NotContains(t, w.Body.String(), laterFolded.Title, "a folded claim's title is not shown to others")
 }

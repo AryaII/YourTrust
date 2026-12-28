@@ -171,7 +171,7 @@ func TestFR_RV_5_C5_SuppressedWhileArbitrationOpen_Integration(t *testing.T) {
 
 	h.clk.Advance(time.Hour)
 	require.NoError(t, db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
-		return side.ResumeObservation(context.Background(), tx, d.claim, h.clk.Now())
+		return side.ResumeObservation(context.Background(), tx, d.claim, h.clk.Now(), h.clk.Now())
 	}))
 	assert.Equal(t, SkipNoNewEvidence, h.reopen(d.claim).Skip, "evidence from the pause does not count after C8")
 

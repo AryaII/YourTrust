@@ -17,6 +17,16 @@ import (
 // ErrUserNotFound is returned when the user id names no user.
 var ErrUserNotFound = errors.New("user not found")
 
+// PendingArbitrations gives UserMe.pending_arbitrations, the red dot on the 仲裁 entry (FR-AC-7, CI-B-025 (1)): the
+// cases where userID is an active arbitrator who has not voted in deciding, or a party who still owes a statement or
+// an answer to the open mediation round. Module arbitration owns the data; cmd/api adapts its read-only function. It
+// runs on the pool with no transaction open. nil in Deps (as long as module arbitration's function is not on main):
+// the field is absent, which the contract reads as 0. An error is logged and the field left out: a missing red dot
+// must not fail login or getMe.
+type PendingArbitrations interface {
+	PendingArbitrations(ctx context.Context, userID string) (int, error)
+}
+
 // Directory reads public user data on the caller's transaction, so a request that already holds a transaction never
 // takes a second pool connection (AGENTS.md §8).
 type Directory struct{}
