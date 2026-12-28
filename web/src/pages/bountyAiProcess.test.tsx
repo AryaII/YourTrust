@@ -115,6 +115,7 @@ describe('FR-BT-11 AI 核实过程', { timeout: 20_000 }, () => {
     expect(within(panel).getByTestId('ai-process-dropped')).toHaveTextContent(
       '放弃的来源（列出其中 20 个）：',
     );
+    expect(panel.querySelector('a')).toBeNull();
   });
 
   it('CI-C-018 a total equal to the list (5 of 5) reads 「放弃 5 个」 and the list has no 「列出其中」', async () => {
