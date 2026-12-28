@@ -1,8 +1,11 @@
 package arbitration
 
 // api.go is the only part of this package other modules may use (make lint-deps). It also declares what this module
-// needs from others (Bounties, Reviews, Users, Tickets, Arbitrators): cmd/ fills them, so arbitration never imports
-// another module's package and never reads or writes another module's tables (AGENTS.md §3, the CI-040 pattern).
+// needs from others (Bounties, Reviews, Users, Tickets, Arbitrators, Claims): cmd/ fills them, so arbitration never
+// reads or writes another module's tables (AGENTS.md §3, the CI-040 pattern). The one exception to "cmd/ fills them"
+// is two read-only functions of module bounty's api.go (ArbitratedPostedBy, ClaimIDsOf; both modules are agent A's):
+// PendingCount below is called by module account, which cannot hand this module an adapter, and needs the poster of
+// a kind=bounty case, which only module bounty knows.
 
 import (
 	"context"
@@ -14,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/AryaII/yourtrust/server/internal/arbitration/arbitrationdb"
+	"github.com/AryaII/yourtrust/server/internal/bounty"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 )
 
@@ -172,6 +176,34 @@ type Arbitrators interface {
 	// and the arbitrator switch on, a reputation of at least MinReputation in the claim's domain and at least
 	// MinReviews review votes cast, minus Exclude. It runs on the caller's transaction (AGENTS.md §8).
 	Eligible(ctx context.Context, tx pgx.Tx, f ArbitratorFilter) ([]string, error)
+}
+
+// Claims reads claim data owned by module B (claim). It runs on the caller's transaction, without a lock (a read-only
+// transaction may call it).
+type Claims interface {
+	// Titles returns the title of each id of claimIDs that names a claim; absent ids are left out of the map.
+	Titles(ctx context.Context, tx pgx.Tx, claimIDs []string) (map[string]string, error)
+}
+
+// PendingCount is UserMe.pending_arbitrations for module account (CI-B-025 (1)): the cases where userID has something
+// to do now, the rows of listMyArbitrations (both roles) with pending true. An active arbitrator who has not voted
+// while the case is deciding; a party (the taker or the poster of kind bounty, the dissenter of kind review) that owes
+// a statement before the deadline or an answer to the current mediation round. now is the caller's clock (the
+// statement deadline). Read-only, no lock, on q: the pool, or the caller's transaction (AGENTS.md §8: never a second
+// connection while a transaction is open).
+func PendingCount(ctx context.Context, q Querier, userID string, now time.Time) (int64, error) {
+	if !ids.ValidULID(userID) {
+		return 0, nil
+	}
+	posted, err := bounty.ArbitratedPostedBy(ctx, q, userID)
+	if err != nil {
+		return 0, err
+	}
+	n, err := arbitrationdb.New(q).CountPendingCases(ctx, arbitrationdb.CountPendingCasesParams{UserID: userID, Posted: posted, Now: now})
+	if err != nil {
+		return 0, fmt.Errorf("pending arbitrations: %w", err)
+	}
+	return n, nil
 }
 
 // Users reads public user data owned by module B (account). It runs on the caller's transaction.

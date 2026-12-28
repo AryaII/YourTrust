@@ -326,8 +326,8 @@ func TestFR_RV_8_E63_ConcurrentRequests_Integration(t *testing.T) {
 
 // TestFR_RV_8_Assign_Integration: R3. The three panel reviewers (the dissenter among them) and the claim's creator are
 // eligible arbitrators in the claim's domain and are still never drawn; three other eligible users are. Fewer than
-// three after the exclusions → the case stays accepted. The draw writes review.arbitration_status_changed (no
-// arbitrator ids: its schema has none) and due_at = now + 48 h; the dissenter is then offered the statement.
+// three after the exclusions → the case stays accepted. The draw writes review.arbitration_status_changed with the
+// three arbitrator ids (CI-A-027 (2)) and due_at = now + 48 h; the dissenter is then offered the statement.
 func TestFR_RV_8_Assign_Integration(t *testing.T) {
 	h := newArbHarness(t, 0)
 	c := h.reviewAccepted("refuted")
@@ -357,7 +357,12 @@ func TestFR_RV_8_Assign_Integration(t *testing.T) {
 	assert.True(t, due.Equal(h.clk.Now().Add(48*time.Hour)), due)
 	ev := h.rvEvents(c.claim, arbitration.EventReviewStatusChanged)
 	require.Len(t, ev, 1)
-	assert.Equal(t, []string{"arbitration_id", "claim_id", "from_status", "to_status"}, keysOf(ev[0]))
+	assert.Equal(t, []string{"arbitration_id", "arbitrator_ids", "claim_id", "from_status", "to_status"}, keysOf(ev[0]))
+	gotIDs := []string{}
+	for _, id := range ev[0]["arbitrator_ids"].([]any) {
+		gotIDs = append(gotIDs, id.(string))
+	}
+	assert.Equal(t, want, gotIDs, "arbitrator_ids: the three drawn, so the notification consumer knows whom to tell (CI-A-027 (2))")
 	assert.Equal(t, "accepted", ev[0]["from_status"])
 	assert.Equal(t, "awaiting_statements", ev[0]["to_status"])
 
@@ -393,6 +398,7 @@ func TestFR_RV_8_Statement_Integration(t *testing.T) {
 	require.Len(t, ev, 2)
 	assert.Equal(t, "awaiting_statements", ev[1]["from_status"])
 	assert.Equal(t, "deciding", ev[1]["to_status"])
+	assert.NotContains(t, ev[1], "arbitrator_ids", "arbitrator_ids only when to_status=awaiting_statements (CI-A-027 (2))")
 
 	h.step(path, c.dissenter, body, http.StatusConflict)
 	va := arbView(t, h.getArb(arbs[1], c.arb))
