@@ -21,8 +21,9 @@ func (a accountUnread) UnreadNotifications(ctx context.Context, userID string) (
 	return notification.UnreadCount(ctx, a.pool, userID)
 }
 
-// accountPending adapts module arbitration's read-only PendingCount to account.PendingArbitrations
-// (UserMe.pending_arbitrations, FR-AC-7, CI-B-025 (1)). On the pool with the API clock (the statement deadline).
+// accountPending adapts module arbitration's read-only PendingCounts to account.PendingArbitrations
+// (UserMe.pending_as_arbitrator, pending_as_party and their sum pending_arbitrations; FR-AC-7, CI-B-025 (1), CI-C-017
+// (5)). On the pool with the API clock (the statement deadline).
 type accountPending struct {
 	pool *pgxpool.Pool
 	clk  clock.Clock
@@ -30,7 +31,7 @@ type accountPending struct {
 
 var _ account.PendingArbitrations = accountPending{}
 
-func (a accountPending) PendingArbitrations(ctx context.Context, userID string) (int, error) {
-	n, err := arbitration.PendingCount(ctx, a.pool, userID, a.clk.Now())
-	return int(n), err
+func (a accountPending) PendingArbitrations(ctx context.Context, userID string) (account.Pending, error) {
+	p, err := arbitration.PendingCounts(ctx, a.pool, userID, a.clk.Now())
+	return account.Pending{AsArbitrator: int(p.AsArbitrator), AsParty: int(p.AsParty)}, err
 }

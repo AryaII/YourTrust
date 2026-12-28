@@ -468,6 +468,37 @@ func ArbitratedPostedBy(ctx context.Context, q Querier, posterID string) ([]stri
 	return append(out, rows...), nil
 }
 
+// Parties is who a bounty is about, in any state: the poster, the taker ("" when it has none now) and the claim.
+type Parties struct {
+	BountyID string
+	PosterID string
+	TakerID  string
+	ClaimID  string
+}
+
+// PartiesOf returns the Parties of bountyID, for the notifications of module claim (CI-B-028 (3)): the poster of a
+// bounty without a taker (B3 no_taker, B8 reopened, B3b from open), and the current taker if any. The taker at the
+// time of an event is in bounty.status_changed's taker_id: use that one for a late or replayed event. Errors:
+// ErrBountyNotFound when no bounty has that id (a malformed id included); test it with errors.Is. Read-only, no lock,
+// on q (the caller's transaction or the pool, AGENTS.md §8).
+func PartiesOf(ctx context.Context, q Querier, bountyID string) (Parties, error) {
+	if !ids.ValidULID(bountyID) {
+		return Parties{}, ErrBountyNotFound
+	}
+	b, err := bountydb.New(q).GetBounty(ctx, bountyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Parties{}, ErrBountyNotFound
+	}
+	if err != nil {
+		return Parties{}, fmt.Errorf("bounty parties: %w", err)
+	}
+	p := Parties{BountyID: b.ID, PosterID: b.PosterID, ClaimID: b.ClaimID}
+	if b.TakerID != nil {
+		p.TakerID = *b.TakerID
+	}
+	return p, nil
+}
+
 // ClaimIDsOf returns the claim id of each id of bountyIDs that names a bounty; other ids are absent. For module
 // arbitration (the title of a kind=bounty case) and for module claim's adapter in cmd/ (the titles of saved bounties,
 // CI-B-027). Read-only, no lock, on q (the caller's transaction or the pool).

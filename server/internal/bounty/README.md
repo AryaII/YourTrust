@@ -302,35 +302,43 @@ The ai-task-dispatcher and the ai-result-handler in `cmd/worker` (agent D) call,
 - `RecordVerifyTask(ctx, tx, bountyID, taskID)` (`api.go`, CI-A-028 (1)) in the transaction that writes
   `ai.verify_requested`, on every attempt: `bounties.ai_verify_task_id` (migration 0017) becomes the new task. Only on a
   `mode=ai` bounty in `open` or `in_progress`; `recorded=false` otherwise (do not send the task).
-- `Service.ApplyVerifyResult` for `ai.verify_completed` `status=ok`: validate ids (→ `ErrVerifyMismatch`) and `process`
-  against the event schema (optional; → `ErrVerifyInvalid`); lock the bounty **by `task_id`** (none → ignored,
-  `not_current`; `mode=human`, or a `bounty_id` that is not the task's → `ErrVerifyMismatch`); not `open` and not
-  `in_progress` with the AI as taker → ignored (`stale`); evidence empty or against the rules of a human submission
-  (1–10 items, each with an http(s) `source_url`) → **B3b** in the same transaction (CI-A-028 (5)); then on `open` B2 as
+- `Service.ApplyVerifyResult` for `ai.verify_completed` `status=ok`: validate ids (→ `ErrVerifyMismatch`); lock the
+  bounty **by `task_id`** (none → ignored, `not_current`; `mode=human`, or a `bounty_id` that is not the task's →
+  `ErrVerifyMismatch`); not `open` and not `in_progress` with the AI as taker → ignored (`stale`); a `process` against
+  the event schema (optional, absent → `ai_process` null; CI-A-030 (3)), or evidence empty or against the rules of a
+  human submission (1–10 items, each with an http(s) `source_url`; CI-A-028 (5)) → **B3b** in the same transaction
+  (`ErrVerifyInvalid` never leaves the function); then on `open` B2 as
   the AI user (guards in the contract's order: now < deadline, E59, excluded; neither E50 nor E51 for the AI, CI-A-028
   (2)) and B5; on `in_progress` (the next attempt after B7) B5 alone. Submission written by the same `submitLocked` as
   a human's (row, `submission_count`, `bounty.submitted` → pre-check), `process` in `ai_process`.
 - `Service.FailVerifyTask(ctx, tx, taskID, now)` for `status=failed` and for the `ai.task_failed` of a verify task,
   found by `task_id` as well: B3b from `open` or `in_progress` (P-REFUND, fee kept, `reason=ai_failed`,
   `actor_type=system`).
-- The pre-check (precheck.go): B7 leaves an AI bounty `in_progress` for the dispatcher's next attempt; the third
-  failure is B8b (refunded, `ai_failed`; B8 is refused on `mode=ai`).
+- The pre-check (precheck.go): B7 leaves an AI bounty `in_progress` and `ApplyPrecheckResult` returns
+  `PrecheckApplied.NextVerifyAttempt` (the incremented `pre_check_count` + 1, so 2 or 3; 0 for a human bounty, B8b and
+  every other rule). The ai-result-handler (`cmd/worker/ai_result_job.go`) then calls its `NextVerify` hook on the
+  same transaction with that attempt and the event's reasons as feedback; a3's hook writes `ai.verify_requested` and
+  calls `RecordVerifyTask`, and its error rolls B7 back, so B7 and the next request commit together (CI-D-016 (1)).
+  A nil hook logs and lets B7 commit alone. The third failure is B8b (refunded, `ai_failed`; B8 is refused on
+  `mode=ai`).
 
 Idempotency rests on the column: a task that is not the bounty's current one (an older attempt, a pre-check task, a
 task never recorded) is ignored, and applying a task (B5 or B3b) clears the column in the same transaction, so a
 redelivery of the same result finds no bounty. Clearing matters after B7: the bounty is `in_progress` again with the
-AI as taker, and until the dispatcher records the next attempt a redelivered old result would otherwise submit the
-same evidence a second time (CI-A-030 (1)). A refused guard is ignored with its reason (`deadline_passed`,
+AI as taker, and a redelivered old result would otherwise still be the current task (when no `NextVerify` hook is
+wired, or on a replay that arrives before B7's transaction) and submit the same evidence a second time (CI-A-030 (1)). A refused guard is ignored with its reason (`deadline_passed`,
 `taker_excluded`) and leaves the task in place. Ignored means nothing written. `bounty_events.note` no longer carries
 the task. The caller passes UTrust AI's id `0000000000000000000000YTA1` as `AIUserID` (`docs/conventions.md` §1).
-`getBounty` returns `Submission.ai_process` (null for a human's submission). The reconciliation needs no change: a
+`getBounty` returns `Submission.ai_process` (null for a human's submission), with the optional
+`sources_dropped_total` when the event sent it (an integer ≥ the length of `sources_dropped`, else B3b; absent stays
+absent; CI-C-018). The reconciliation needs no change: a
 refunded bounty freezes nothing and its fee is consumption, whatever the reason.
 
 `GET /internal/ai/verify-input/{bounty_id}` (`verify_input.go`, `getVerifyInput`, CI-D-015 (1)(2)): one read-only
 REPEATABLE READ transaction; the bounty's claim and `acceptance_criteria` (`requirements`), the claim's title and
-current `evidence_hash` through `VerifyClaims` (cmd/api's `verifyClaims`: the title from the temporary
-`sqlDirectory`, the hash from `claim.SnapshotOn`, the same as `getClaimEvidenceSnapshot`; CI-A-030 (2) asks a2 for one
-function in `claim/api.go`), `claim_text` null (claims have no body), and `previous_items` = the items of the
+current `evidence_hash` through `VerifyClaims` (cmd/api's `verifyClaims` calls a2's `claim.VerifyFacts` on the same
+transaction, CI-A-030 (2): the hash is the one `getClaimEvidenceSnapshot` returns), `claim_text` null (claims have no
+body), and `previous_items` = the items of the
 submission whose pre-check failed last (`precheck_status='fail'`, newest), `[]` before any return. Any state, any
 mode; 404 `NOT_FOUND` for an unknown or malformed id.
 
@@ -338,13 +346,16 @@ Tests: `TestFR_BT_11_*` here (publish `mode=ai` with E1 at reward + 1; ok → B2
 `ai_process` on `getBounty`, task cleared; human submission `ai_process` null; `RecordVerifyTask` guards, overwrite,
 uniqueness; a superseded task's result and failure ignored; replay; B3b from open and from in_progress; the first
 result redelivered after B7 ignored, next attempt B5 seq 2; B8b on the third return; B3b/B8b refused on
-`mode=human`, B8 refused on `mode=ai`; mismatches and invalid process; invalid evidence → B3b (8 cases, and from
+`mode=human`, B8 refused on `mode=ai`; mismatches; invalid process → B3b (9 cases, from in_progress, a superseded task ignored); invalid evidence → B3b (8 cases, and from
 in_progress); deadline guards; E51 not applied to the AI (4 takes); 8 deliveries racing a failure → one winner, 8
 `not_current`; 12 results on a 2-connection pool; `getVerifyInput` against the schema, previous items per round, any
 state, 404; unit tests of the rules, guards, validators and the `VerifyInput` struct), in `cmd/api`
 (`TestFR_BT_11_VerifyInputToken`, `TestFR_BT_11_ServeMountsVerifyInput_Integration`: production adapter, the hash is
 accepted by the evidence route) and `TestFR_BT_11_ReconcileAIFailed_Integration` in `cmd/worker` (B3b ×2 and B8b
-reconcile to zero; a second refund and a refund-less `refunded` are reported).
+reconcile to zero; a second refund and a refund-less `refunded` are reported), and `TestFR_BT_11_HandlerNextVerify*` in
+`cmd/worker` (a fake hook: called once after B7 with attempt 2 then 3 and the event's reasons, its write committed
+with B7, not again on a redelivery; not called on B8b, B9 or a human B7; a hook error rolls back B7 and the
+`processed_events` row; 12 results on a 2-connection pool).
 
 ## Bounty hall (FR-BT-1, FR-AC-8) — `GET /api/v1/bounties` (`list.go`)
 
@@ -418,6 +429,15 @@ bounty's current taker; the domain comes from module claim, composed in `cmd/wor
 `ErrBountyNotFound` (no such bounty, malformed id included) and `ErrNoTaker` (never taken, or reopened by B8). A
 completed bounty keeps its taker, so the answer for one is final. Read-only, no lock, on the caller's transaction.
 Tests: `TestFR_RV_6_TakerOf*` (named after the consumer's feature; a completed bounty, an open one, missing and malformed ids, B8-reopened, a 1-connection pool).
+
+`PartiesOf(ctx, q, bountyID) (Parties, error)` for the notifications of module claim (CI-B-028 (3)): `Parties{BountyID,
+PosterID, TakerID, ClaimID}` of a bounty in any state, `TakerID` "" when it has no taker now (open, reopened by B8);
+`ErrBountyNotFound` for an unknown or malformed id. Read-only, no lock, on a `Querier` (the pool or the caller's
+transaction). Every `bounty.status_changed` carries the optional `taker_id`: the taker when the event happened (the new
+taker on B2, the taker being removed on B8, the bounty's taker otherwise), absent when there was none (B3 `no_taker`,
+B4 `cancelled`, B3b from `open`). A consumer of a late or replayed event uses `taker_id`, not `PartiesOf`, for the taker.
+Tests: `TestFR_AC_5_BountyPartiesOf_Integration`, `TestFR_AC_5_StatusChangedTakerIDOnAIRules_Integration`, B8 in
+`TestFR_BT_5_E61_ThirdFailureReopens_Integration`, and the whole-payload checks of B2, B5, B6, B10–B13, B3/B6 scans.
 
 `UserSums(ctx, tx, userIDs)` for the ledger reconciliation (NFR-CONS, CI-A-008 (2)): per user, as poster Σ `fee`
 (consumption), Σ `reward + compensation_hold` of bounties that have not ended (frozen), Σ `reward` of completed bounties

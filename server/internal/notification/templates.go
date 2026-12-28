@@ -125,6 +125,26 @@ func arbitrationNotes(arbitrationID, bountyID, claimTitle string, arbitrators []
 	return out
 }
 
+// reviewArbitrationNotes: review.arbitration_status_changed to awaiting_statements (R3 drew the arbitrators) →
+// 「你被指派为仲裁员」 for each arbitrator and 「你的案件请你陈述」 for the dissenter (the only party who states, R3a), all
+// linking to the case. dissenter "" (not found) leaves the arbitrators' notes only.
+func reviewArbitrationNotes(arbitrationID, claimID, claimTitle string, arbitrators []string, dissenter string) []note {
+	facts := map[string]string{"arbitration_id": arbitrationID, "claim_id": claimID}
+	q := quote(claimTitle)
+	out := make([]note, 0, len(arbitrators)+1)
+	for _, a := range arbitrators {
+		out = append(out, note{UserID: a, Type: TypeArbitrationAssigned, Title: "你被指派为仲裁员",
+			Body: clip(fmt.Sprintf("说法「%s」的评审异议仲裁需要你参与裁决，异议评审员提交陈述后，请在裁决期内阅读并投票。", q)),
+			Link: &link{linkArbitration, arbitrationID}, Facts: facts})
+	}
+	if dissenter != "" {
+		out = append(out, note{UserID: dissenter, Type: TypeArbitrationStatement, Title: "你的案件请你陈述",
+			Body: clip(fmt.Sprintf("你对说法「%s」评审结论提出的异议已进入仲裁，仲裁员已选定，请在陈述期内提交你的陈述。", q)),
+			Link: &link{linkArbitration, arbitrationID}, Facts: facts})
+	}
+	return out
+}
+
 // reviewNotes: review.panel_opened (C1, C5, C6) → 「你被抽选为评审员」 for each reviewer, linking to the panel.
 func reviewNotes(panelID, claimID, claimTitle string, reviewers []string) []note {
 	out := make([]note, 0, len(reviewers))
@@ -166,15 +186,18 @@ func claimNote(claimID, from, to string, verdict *string, h ClaimHead) (note, bo
 	return n, h.CreatorID != ""
 }
 
-// Requested is the payload of notification.requested (events/schemas: user_id, type, payload) for the two types whose
-// producers will be this module's moderation and certification code (FR-MD, FR-AC-2); the text is written here from
-// these facts, never by the producer.
+// Requested is the payload of notification.requested (events/schemas: user_id, type, payload) for the types written
+// through the writer: review.assigned for a replacement reviewer (module review, CI-B-028 (4)), and the two whose
+// producers will be the moderation and certification code (FR-MD, FR-AC-2); the text is written here from these
+// facts, never by the producer.
 type Requested struct {
+	// review.assigned (ReviewAssignedFacts)
+	PanelID string `json:"panel_id"`
 	// moderation.result
 	Role       string `json:"role"`        // "reporter" (the one who reported) or "author" (the one reported)
 	Outcome    string `json:"outcome"`     // moderation: "removed" | "kept"; certification: "approved" | "rejected" | "needs_more"
 	TargetType string `json:"target_type"` // "claim" | "evidence" | "comment"
-	ClaimID    string `json:"claim_id"`    // the claim the target belongs to (the link); optional
+	ClaimID    string `json:"claim_id"`    // moderation: the claim the target belongs to (the link), optional; review.assigned: the panel's claim
 	// certification.result
 	CertificationID string `json:"certification_id"`
 	CertType        string `json:"cert_type"` // "real_name" | "domain" | "media"

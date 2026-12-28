@@ -123,24 +123,43 @@ func TestFR_AC_7_ProfileNotFoundAndTokens_Integration(t *testing.T) {
 }
 
 type fixedPending struct {
-	n   int
+	p   Pending
 	err error
 }
 
-func (f fixedPending) PendingArbitrations(context.Context, string) (int, error) { return f.n, f.err }
+func (f fixedPending) PendingArbitrations(context.Context, string) (Pending, error) {
+	return f.p, f.err
+}
 
-// TestFR_AC_7_PendingArbitrations_Integration: UserMe.pending_arbitrations comes from module arbitration's count
-// (through cmd/api): present on getMe and on the user of a token pair when wired; absent (read as 0) when module
-// arbitration is not wired, and absent when its read fails, which never fails getMe or register (the red dot only).
+// TestFR_AC_7_PendingArbitrations_Integration: UserMe.pending_as_arbitrator, pending_as_party and their sum
+// pending_arbitrations come from module arbitration's counts (through cmd/api, CI-C-017 (5)): present on getMe and on
+// the user of a token pair when wired, zeros included; all three absent (read as 0) when module arbitration is not
+// wired, and all three absent when its read fails, which never fails getMe or register (the red dots only).
 func TestFR_AC_7_PendingArbitrations_Integration(t *testing.T) {
+	fields := []string{"pending_arbitrations", "pending_as_arbitrator", "pending_as_party"}
 	cases := []struct {
 		name    string
 		pending PendingArbitrations
-		want    string // "" = absent
+		want    []string // nil = the three are absent
 	}{
-		{"wired", fixedPending{n: 2}, `"pending_arbitrations":2`},
-		{"not wired", nil, ""},
-		{"read failed", fixedPending{err: errors.New("arbitration down")}, ""},
+		{"wired", fixedPending{p: Pending{AsArbitrator: 2, AsParty: 1}},
+			[]string{`"pending_arbitrations":3`, `"pending_as_arbitrator":2`, `"pending_as_party":1`}},
+		{"wired, nothing pending", fixedPending{},
+			[]string{`"pending_arbitrations":0`, `"pending_as_arbitrator":0`, `"pending_as_party":0`}},
+		{"not wired", nil, nil},
+		{"read failed", fixedPending{err: errors.New("arbitration down")}, nil},
+	}
+	check := func(t *testing.T, body string, want []string) {
+		t.Helper()
+		if want == nil {
+			for _, f := range fields {
+				require.NotContains(t, body, f)
+			}
+			return
+		}
+		for _, w := range want {
+			require.Contains(t, body, w)
+		}
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -148,20 +167,12 @@ func TestFR_AC_7_PendingArbitrations_Integration(t *testing.T) {
 			_, tok := h.settingsUser()
 			w := h.do(http.MethodGet, "/api/v1/me", tok, nil)
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-			if c.want == "" {
-				require.NotContains(t, w.Body.String(), "pending_arbitrations")
-			} else {
-				require.Contains(t, w.Body.String(), c.want)
-			}
+			check(t, w.Body.String(), c.want)
 
 			email, phone, nick := uniq()
 			w = h.register(email, phone, nick, "secret123")
 			require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
-			if c.want == "" {
-				require.NotContains(t, w.Body.String(), "pending_arbitrations")
-			} else {
-				require.Contains(t, w.Body.String(), c.want, "the user of a token pair carries it too")
-			}
+			check(t, w.Body.String(), c.want) // the user of a token pair carries them too
 		})
 	}
 }

@@ -127,7 +127,7 @@ func TestFR_BT_4_Submit_Integration(t *testing.T) {
 	var sc, sub json.RawMessage
 	require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT payload->'payload' FROM outbox_events
 		WHERE aggregate_id=$1 AND event_type=$2 AND payload->'payload'->>'to_status'='ai_precheck'`, id, EventStatusChanged).Scan(&sc))
-	assert.JSONEq(t, `{"bounty_id":"`+id+`","from_status":"in_progress","to_status":"ai_precheck","reason":"submitted","actor_type":"user"}`, string(sc))
+	assert.JSONEq(t, `{"bounty_id":"`+id+`","from_status":"in_progress","to_status":"ai_precheck","reason":"submitted","actor_type":"user","taker_id":"`+taker+`"}`, string(sc))
 	require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT payload->'payload' FROM outbox_events
 		WHERE aggregate_id=$1 AND event_type=$2`, id, EventSubmitted).Scan(&sub))
 	assert.JSONEq(t, `{"bounty_id":"`+id+`","submission_id":"`+subID+`","seq":1}`, string(sub))

@@ -105,6 +105,7 @@ func TestFR_BT_3_TakeOpen_Integration(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &env))
 	assert.Equal(t, map[string]any{
 		"bounty_id": id, "from_status": "open", "to_status": "in_progress", "reason": "taken", "actor_type": "user",
+		"taker_id": taker, // B2: the new taker (CI-B-028 (3))
 	}, env.Payload)
 
 	assert.Equal(t, before.txns, h.snap(id, poster).txns, "B2 posts nothing")

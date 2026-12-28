@@ -137,7 +137,7 @@ func TestFR_BT_2_E2_CancelOpenHuman_Integration(t *testing.T) {
 	assert.Equal(t, AggregateType, env.AggregateType)
 	assert.Equal(t, map[string]any{
 		"bounty_id": id, "from_status": "open", "to_status": "cancelled", "reason": "cancelled", "actor_type": "user",
-	}, env.Payload, "exactly the schema's properties (additionalProperties: false)")
+	}, env.Payload, "exactly the schema's properties (additionalProperties: false); no taker, no taker_id")
 	assert.Equal(t, int64(2), h.count(`SELECT count(*) FROM outbox_events WHERE event_type='ledger.posted'
 		AND payload->'payload'->>'ref_id'=$1 AND payload->'payload'->>'biz_key' IN ($2, $3)`,
 		id, "bounty:"+id+":refund", "bounty:"+id+":hold_release"))
