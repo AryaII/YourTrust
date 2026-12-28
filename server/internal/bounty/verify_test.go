@@ -3,6 +3,7 @@ package bounty
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -102,4 +103,26 @@ func TestFR_BT_11_VerifyProcess(t *testing.T) {
 	}
 	_, err = verifyProcess(json.RawMessage(`{"steps":1}`))
 	assert.ErrorIs(t, err, ErrVerifyInvalid)
+}
+
+// CI-C-018: sources_dropped_total is optional; when present an integer ≥ the length of sources_dropped.
+func TestFR_BT_11_VerifyProcessDroppedTotal(t *testing.T) {
+	const head = `{"steps":1,"searches":1,"sources_read":1,"sources_used":1,"stopped_by":"finished","duration_ms":1,` +
+		`"sources_dropped":[{"url":"https://a.example/x","reason":"duplicate"}]`
+	for total, ok := range map[string]bool{`1`: true, `25`: true, `0`: false, `-1`: false, `1.5`: false, `null`: false,
+		`"1"`: false, `true`: false} {
+		out, err := verifyProcess(json.RawMessage(head + `,"sources_dropped_total":` + total + `}`))
+		if !ok {
+			assert.ErrorIs(t, err, ErrVerifyInvalid, total)
+			assert.Contains(t, err.Error(), "sources_dropped_total", total)
+			continue
+		}
+		require.NoError(t, err, total)
+		var got map[string]any
+		require.NoError(t, json.Unmarshal(out, &got))
+		assert.Equal(t, total, fmt.Sprint(got["sources_dropped_total"]), "stored as sent")
+	}
+	out, err := verifyProcess(json.RawMessage(head + `}`))
+	require.NoError(t, err)
+	assert.NotContains(t, string(out), "sources_dropped_total", "absent stays absent")
 }

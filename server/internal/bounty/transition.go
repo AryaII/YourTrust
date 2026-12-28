@@ -39,6 +39,9 @@ type statusChangedPayload struct {
 	ToStatus   string `json:"to_status"`
 	Reason     string `json:"reason"`
 	ActorType  string `json:"actor_type"`
+	// TakerID is the taker when the event happened, absent when there was none (CI-B-028 (3)): the new taker on B2,
+	// the taker being removed on B8, the bounty's taker otherwise.
+	TakerID *string `json:"taker_id,omitempty"`
 }
 
 // lockForTransition loads bounty id FOR UPDATE in tx. Unknown or malformed id → 404.
@@ -195,10 +198,15 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Tri
 		return bountydb.Bounty{}, fmt.Errorf("transition %s %s: %w", rule.ID, b.ID, err)
 	}
 
+	eventTaker := taker // B2: the new taker; every rule but B8 keeps it
+	if eventTaker == nil {
+		eventTaker = b.TakerID // B8: the taker it removes
+	}
 	if _, err := s.Out.Write(ctx, tx, outbox.Event{
 		Topic: outbox.TopicBounty, EventType: EventStatusChanged, AggregateType: AggregateType, AggregateID: b.ID,
 		PartitionKey: b.ID, Payload: statusChangedPayload{
 			BountyID: b.ID, FromStatus: fromStr, ToStatus: string(rule.To), Reason: rule.Reason, ActorType: string(rule.Actor),
+			TakerID: eventTaker,
 		},
 	}); err != nil {
 		return bountydb.Bounty{}, fmt.Errorf("outbox %s: %w", EventStatusChanged, err)

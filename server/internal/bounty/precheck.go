@@ -8,7 +8,8 @@ package bounty
 //   - fail with fewer than PrecheckReturns earlier failures → B7 (back to in_progress, pre_check_count + 1);
 //   - fail after PrecheckReturns earlier failures → B8 (reopened: open, no taker, old taker excluded, deadline
 //     unchanged, all submissions kept; E4, E61); on a mode=ai bounty B8b instead (refunded, reason ai_failed,
-//     FR-BT-11), and B7 leaves it in_progress for the dispatcher to request the verifier's next attempt;
+//     FR-BT-11), and B7 leaves it in_progress and returns NextVerifyAttempt, which the ai-result-handler requests on
+//     the same transaction (CI-D-016 (1));
 //   - ai.task_failed of a pre-check task → B9b (pending_acceptance with ai_precheck_skipped, E54);
 //   - no result within bounty.precheck_timeout_minutes (the worker's timeout scan, ExpirePrechecks) → B9b as well
 //     (CI-A-013 (3)).
@@ -75,11 +76,16 @@ type PrecheckFailure struct {
 	Retryable bool
 }
 
-// PrecheckApplied says what a result did: the rule id (B7, B8, B9, B9b), or "" when it was ignored as a duplicate or
-// as stale.
+// PrecheckApplied says what a result did: the rule id (B7, B8, B8b, B9, B9b), or "" when it was ignored as a
+// duplicate or as stale.
 type PrecheckApplied struct {
 	Rule     string
 	BountyID string
+	// NextVerifyAttempt is the attempt number of the verifier's next ai.verify_requested when the result put a
+	// mode=ai bounty back in in_progress (B7): the incremented pre_check_count + 1, so 2 or 3. 0 otherwise: a human
+	// bounty, the third return (B8b), any other rule, or an ignored result. The caller requests that attempt on the
+	// same transaction (CI-D-016 (1)).
+	NextVerifyAttempt int
 }
 
 // storedResult is bounty_submissions.ai_precheck_result after the outcome, written whole by SetPrecheckOutcome; the
@@ -240,5 +246,11 @@ func (s *Service) finishPrecheck(ctx context.Context, tx pgx.Tx, tm Timing, b bo
 		return PrecheckApplied{}, fmt.Errorf("precheck outcome of %s: %d rows updated", sub.ID, n)
 	}
 	rule, _ := Lookup(Status(b.Status), trig)
-	return PrecheckApplied{Rule: rule.ID, BountyID: b.ID}, nil
+	out := PrecheckApplied{Rule: rule.ID, BountyID: b.ID}
+	if trig == TrigPrecheckFailed && b.Mode == ModeAI {
+		// b is the row before B7: pre_check_count counts the earlier returns, the attempt that just failed is
+		// pre_check_count + 1, so the next one is pre_check_count + 2 (the incremented count + 1)
+		out.NextVerifyAttempt = int(b.PreCheckCount) + 2
+	}
+	return out, nil
 }

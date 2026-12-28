@@ -118,7 +118,7 @@ func (h *harness) requireCompletedBy(id, poster, taker, reason string, actor Act
 	var producer string
 	require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT payload->'payload', payload->>'producer' FROM outbox_events
 		WHERE aggregate_id=$1 AND event_type=$2 AND payload->'payload'->>'to_status'='completed'`, id, EventStatusChanged).Scan(&payload, &producer))
-	assert.JSONEq(t, `{"bounty_id":"`+id+`","from_status":"pending_acceptance","to_status":"completed","reason":"`+reason+`","actor_type":"`+string(actor)+`"}`, string(payload))
+	assert.JSONEq(t, `{"bounty_id":"`+id+`","from_status":"pending_acceptance","to_status":"completed","reason":"`+reason+`","actor_type":"`+string(actor)+`","taker_id":"`+taker+`"}`, string(payload))
 	assert.Equal(t, outbox.ProducerServer, producer)
 
 	assert.Equal(t, int64(1), h.txnCount("bounty:"+id+":settle"))
@@ -206,7 +206,7 @@ func TestFR_BT_6_Reject_Integration(t *testing.T) {
 	var payload json.RawMessage
 	require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT payload->'payload' FROM outbox_events
 		WHERE aggregate_id=$1 AND event_type=$2 AND payload->'payload'->>'to_status'='rejected'`, id, EventStatusChanged).Scan(&payload))
-	assert.JSONEq(t, `{"bounty_id":"`+id+`","from_status":"pending_acceptance","to_status":"rejected","reason":"rejected","actor_type":"user"}`, string(payload))
+	assert.JSONEq(t, `{"bounty_id":"`+id+`","from_status":"pending_acceptance","to_status":"rejected","reason":"rejected","actor_type":"user","taker_id":"`+taker+`"}`, string(payload))
 
 	// the auto-accept scan never touches a rejected bounty, even when its new due_at has passed.
 	h.clk.Advance(72 * time.Hour)

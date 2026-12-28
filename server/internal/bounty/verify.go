@@ -9,7 +9,8 @@ package bounty
 //     (bounties.ai_verify_task_id, migration 0017); each attempt overwrites it (CI-A-028 (1));
 //   - ai.verify_completed status=ok → ApplyVerifyResult: B2 (take as the AI user, only while open) and B5 (submit the
 //     event's evidence) in one transaction, the event's process stored in bounty_submissions.ai_process; evidence
-//     that is empty or breaks the submission rules is B3b instead (CI-A-028 (5));
+//     that is empty or breaks the submission rules, or a process against the schema, is B3b instead (CI-A-028 (5),
+//     CI-A-030 (3));
 //   - ai.verify_completed status=failed, or the ai.task_failed of a verify task → FailVerifyTask: B3b (open or
 //     in_progress → refunded, P-REFUND, ai_failed).
 //
@@ -48,8 +49,8 @@ var (
 	// ErrVerifyMismatch: a malformed id, a result whose bounty_id is not the bounty its task is recorded on, or a task
 	// recorded on a mode=human bounty. It can never apply; the consumer skips it (kafka.Permanent).
 	ErrVerifyMismatch = errors.New("verify result does not match an AI bounty")
-	// ErrVerifyInvalid: the process of an ok result breaks the event schema. It can never apply; the consumer skips
-	// it. Evidence that breaks the rules of a submission is not this error: it is B3b (CI-A-028 (5)).
+	// ErrVerifyInvalid: the evidence or the process of an ok result breaks the rules (verifyEvidenceRefs,
+	// verifyProcess). ApplyVerifyResult never returns it: on the current task it is B3b (CI-A-028 (5), CI-A-030 (3)).
 	ErrVerifyInvalid = errors.New("verify result invalid")
 )
 
@@ -112,12 +113,13 @@ func (s *Service) VerifyConfig(ctx context.Context) (VerifyConfig, error) {
 // ApplyVerifyResult applies an ai.verify_completed with status=ok on tx (FR-BT-11). cfg must have been read before tx
 // opened (VerifyConfig). In order:
 //
-//  1. validate the ids (malformed → ErrVerifyMismatch) and the process (breaks the event schema → ErrVerifyInvalid);
+//  1. validate the ids (malformed → ErrVerifyMismatch);
 //  2. lock the bounty whose current verify task is TaskID; none → ignored (not_current); a mode=human bounty or
 //     another BountyID → ErrVerifyMismatch;
 //  3. not open, and not in_progress with the AI as taker → ignored (stale);
-//  4. evidence empty or breaking the submission rules (E52: 1–10 items, each with stance, a 1–1000 character body and
-//     an http(s) source_url) → B3b, as FailVerifyTask (CI-A-028 (5));
+//  4. a process that breaks the event schema (CI-A-030 (3)), or evidence empty or breaking the submission rules
+//     (E52: 1–10 items, each with stance, a 1–1000 character body and an http(s) source_url; CI-A-028 (5)) → B3b, as
+//     FailVerifyTask;
 //  5. open: B2 as the AI user with the guards of docs/state-machines.md B2 in the contract's order (deadline, E59 as
 //     ErrVerifyMismatch, excluded; neither E50 nor E51 applies to the AI, CI-A-028 (2)); a refused guard → ignored,
 //     nothing written. in_progress with the AI as taker (the next attempt after B7): no take;
@@ -129,10 +131,6 @@ func (s *Service) VerifyConfig(ctx context.Context) (VerifyConfig, error) {
 func (s *Service) ApplyVerifyResult(ctx context.Context, tx pgx.Tx, cfg VerifyConfig, r VerifyResult, now time.Time) (VerifyApplied, error) {
 	if !ids.ValidULID(r.TaskID) || !ids.ValidULID(r.AIUserID) || (r.BountyID != "" && !ids.ValidULID(r.BountyID)) {
 		return VerifyApplied{}, fmt.Errorf("%w: malformed id", ErrVerifyMismatch)
-	}
-	process, err := verifyProcess(r.Process)
-	if err != nil {
-		return VerifyApplied{}, err
 	}
 
 	b, found, err := lockVerifyTask(ctx, tx, r.TaskID)
@@ -152,10 +150,14 @@ func (s *Service) ApplyVerifyResult(ctx context.Context, tx pgx.Tx, cfg VerifyCo
 		return out, nil
 	}
 
-	refs, err := verifyEvidenceRefs(r.Evidence)
+	process, err := verifyProcess(r.Process)
+	var refs []byte
+	if err == nil {
+		refs, err = verifyEvidenceRefs(r.Evidence)
+	}
 	if errors.Is(err, ErrVerifyInvalid) {
-		// the verifier delivered nothing usable: refund now instead of freezing the reward until the deadline
-		// (CI-A-028 (5))
+		// the verifier delivered nothing usable (evidence or process against the rules): refund now instead of
+		// freezing the reward until the deadline (CI-A-028 (5), CI-A-030 (3))
 		return s.failVerifyLocked(ctx, tx, b, r.TaskID, now)
 	}
 	if err != nil {
@@ -327,6 +329,8 @@ type processIn struct {
 	SourcesDropped *[]droppedIn `json:"sources_dropped"`
 	StoppedBy      *string      `json:"stopped_by"`
 	DurationMs     *int64       `json:"duration_ms"`
+	// SourcesDroppedTotal is optional (CI-C-018): raw, so that an explicit null (not allowed) differs from absent.
+	SourcesDroppedTotal json.RawMessage `json:"sources_dropped_total"`
 }
 
 type droppedIn struct {
@@ -334,9 +338,11 @@ type droppedIn struct {
 	Reason *string `json:"reason"`
 }
 
-// verifyProcess validates payload.process against the event schema (every field required, no other field, counts
-// ≥ 0, at most 20 dropped sources with a url of at most 2048 characters and one of the five reasons, stopped_by one
-// of four) and returns the oapi.AiProcess form to store; nil when the event has no process (it is optional there).
+// verifyProcess validates payload.process against the event schema (every field required but sources_dropped_total,
+// no other field, counts ≥ 0, at most 20 dropped sources with a url of at most 2048 characters and one of the five
+// reasons, stopped_by one of four, and sources_dropped_total when present an integer of at least the length of the
+// list, CI-C-018) and returns the oapi.AiProcess form to store; nil when the event has no process (it is optional
+// there).
 func verifyProcess(raw json.RawMessage) ([]byte, error) {
 	if len(bytes.TrimSpace(raw)) == 0 || string(bytes.TrimSpace(raw)) == "null" {
 		return nil, nil
@@ -382,6 +388,15 @@ func verifyProcess(raw json.RawMessage) ([]byte, error) {
 			return nil, bad(fmt.Sprintf("sources_dropped[%d].reason", i))
 		}
 		out.SourcesDropped[i].Url, out.SourcesDropped[i].Reason = *d.URL, reason
+	}
+	if p.SourcesDroppedTotal != nil { // absent = the length of the list; stored only when sent
+		var total int64
+		if err := json.Unmarshal(p.SourcesDroppedTotal, &total); err != nil ||
+			string(bytes.TrimSpace(p.SourcesDroppedTotal)) == "null" || total < int64(len(out.SourcesDropped)) {
+			return nil, bad("sources_dropped_total")
+		}
+		t := int(total)
+		out.SourcesDroppedTotal = &t
 	}
 	return json.Marshal(out)
 }

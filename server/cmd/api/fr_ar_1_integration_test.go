@@ -318,7 +318,7 @@ func TestFR_AR_1_RequestArbitration_Integration(t *testing.T) {
 	assert.Equal(t, b.id, opened.Key)
 	assert.Equal(t, "bounty", opened.Agg)
 	assert.Equal(t, map[string]any{"arbitration_id": v.Id, "bounty_id": b.id, "compensation_hold": float64(40)}, opened.Payload)
-	assert.Equal(t, `{"reason": "arbitration_requested", "bounty_id": "`+b.id+`", "to_status": "arbitrating", "actor_type": "user", "from_status": "rejected"}`,
+	assert.Equal(t, `{"reason": "arbitration_requested", "taker_id": "`+b.taker+`", "bounty_id": "`+b.id+`", "to_status": "arbitrating", "actor_type": "user", "from_status": "rejected"}`,
 		h.str(`SELECT (payload->'payload')::text FROM outbox_events WHERE aggregate_id = $1
 			AND event_type = 'bounty.status_changed' ORDER BY created_at DESC LIMIT 1`, b.id))
 
