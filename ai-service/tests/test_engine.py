@@ -603,7 +603,7 @@ def test_fr_bt_5_consumer_start_failure_closes_producer_and_is_retried() -> None
 
 def test_fr_bt_5_handler_without_budget_is_rejected_at_startup() -> None:
     with pytest.raises(ValueError, match="budget"):
-        make_rig(handlers={"ai.verify_requested": StubPrecheck()})
+        make_rig(handlers={"ai.screen_requested": StubPrecheck()})
 
 
 def test_fr_bt_5_waiting_duplicate_reuses_retryable_failure() -> None:

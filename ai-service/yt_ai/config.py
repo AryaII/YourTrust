@@ -50,7 +50,7 @@ class Settings(BaseModel):
     daily_budget_judge: int = Field(default=500_000, ge=0)  # YT_AI_DAILY_BUDGET_JUDGE: tokens in+out per day
     judge_cache_ttl_s: float = Field(default=86_400.0, ge=0, le=604_800)  # YT_AI_JUDGE_CACHE_TTL_S: 24 h; 0 = off
     judge_cache_size: int = Field(default=10_000, ge=0)  # YT_AI_JUDGE_CACHE_SIZE: entries; 0 = no cache
-    # Search (architecture §10.4; PR 4). Not wired into a task yet: the verify agent (FR-BT-11) is P2.
+    # Search (architecture §10.4; PR 4). Used by the verify agent (FR-BT-11, `search` tool).
     search_primary: str = "fake"  # YT_AI_SEARCH_PRIMARY: fake | tavily | serper (production: tavily)
     search_fallback: str = ""  # YT_AI_SEARCH_FALLBACK: "" (none) | fake | tavily | serper (production: serper)
     tavily_api_key: str = Field(default="", repr=False)  # YT_AI_TAVILY_API_KEY
@@ -62,6 +62,19 @@ class Settings(BaseModel):
         default=86_400.0, ge=0, le=604_800
     )  # YT_AI_SEARCH_CACHE_TTL_S: 24 h; 0 = no cache
     search_cache_size: int = Field(default=1000, ge=0)  # YT_AI_SEARCH_CACHE_SIZE: entries; 0 = no cache
+    # FR-BT-11 the AI verifier (yt_ai/tasks/verify.py): the limits of one run; `process.stopped_by` names the one that
+    # ended it. Searches per run are YT_AI_SEARCH_MAX_PER_TASK above. Placeholders for the owner.
+    verify_max_steps: int = Field(default=8, ge=2, le=30)  # YT_AI_VERIFY_MAX_STEPS: model steps (repairs not counted)
+    verify_max_pages: int = Field(default=6, ge=1, le=30)  # YT_AI_VERIFY_MAX_PAGES: read_page calls per run
+    verify_max_tokens: int = Field(default=120_000, ge=1)  # YT_AI_VERIFY_MAX_TOKENS: tokens in+out per run
+    verify_max_wall_s: float = Field(default=180.0, gt=0, le=1800)  # YT_AI_VERIFY_MAX_WALL_S: wall time per run
+    verify_max_output_tokens: int = Field(default=1024, ge=1)  # YT_AI_VERIFY_MAX_OUTPUT_TOKENS: per model call
+    verify_page_chars: int = Field(default=6000, ge=500, le=50_000)  # YT_AI_VERIFY_PAGE_CHARS: page text shown
+    verify_input_max_chars: int = Field(default=40_000, ge=2000)  # YT_AI_VERIFY_INPUT_MAX_CHARS: all tool results
+    daily_budget_verify: int = Field(default=2_000_000, ge=0)  # YT_AI_DAILY_BUDGET_VERIFY: tokens in+out per day
+    # read_page (yt_ai/pages.py): public http(s) addresses only, checked again after every redirect.
+    page_timeout_s: float = Field(default=8.0, gt=0, le=60)  # YT_AI_PAGE_TIMEOUT_S: one page, all redirects
+    page_max_bytes: int = Field(default=2_000_000, ge=10_000, le=20_000_000)  # YT_AI_PAGE_MAX_BYTES: body cap
 
     @field_validator("ns")
     @classmethod
@@ -103,6 +116,8 @@ class Settings(BaseModel):
     def _caps(self) -> Settings:
         if self.input_max_chars < self.item_max_chars:
             raise ValueError("YT_AI_INPUT_MAX_CHARS must be at least YT_AI_ITEM_MAX_CHARS")
+        if self.verify_input_max_chars < self.verify_page_chars:
+            raise ValueError("YT_AI_VERIFY_INPUT_MAX_CHARS must be at least YT_AI_VERIFY_PAGE_CHARS")
         if self.search_fallback and self.search_fallback == self.search_primary:
             raise ValueError("YT_AI_SEARCH_FALLBACK must differ from YT_AI_SEARCH_PRIMARY")
         return self
@@ -180,4 +195,14 @@ def load(env: Mapping[str, str] | None = None) -> Settings:
         search_timeout_s=_float(e, "YT_AI_SEARCH_TIMEOUT_S", 8.0),
         search_cache_ttl_s=_float(e, "YT_AI_SEARCH_CACHE_TTL_S", 86_400.0),
         search_cache_size=_int(e, "YT_AI_SEARCH_CACHE_SIZE", 1000),
+        verify_max_steps=_int(e, "YT_AI_VERIFY_MAX_STEPS", 8),
+        verify_max_pages=_int(e, "YT_AI_VERIFY_MAX_PAGES", 6),
+        verify_max_tokens=_int(e, "YT_AI_VERIFY_MAX_TOKENS", 120_000),
+        verify_max_wall_s=_float(e, "YT_AI_VERIFY_MAX_WALL_S", 180.0),
+        verify_max_output_tokens=_int(e, "YT_AI_VERIFY_MAX_OUTPUT_TOKENS", 1024),
+        verify_page_chars=_int(e, "YT_AI_VERIFY_PAGE_CHARS", 6000),
+        verify_input_max_chars=_int(e, "YT_AI_VERIFY_INPUT_MAX_CHARS", 40_000),
+        daily_budget_verify=_int(e, "YT_AI_DAILY_BUDGET_VERIFY", 2_000_000),
+        page_timeout_s=_float(e, "YT_AI_PAGE_TIMEOUT_S", 8.0),
+        page_max_bytes=_int(e, "YT_AI_PAGE_MAX_BYTES", 2_000_000),
     )

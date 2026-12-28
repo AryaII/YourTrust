@@ -55,12 +55,28 @@ class EvidenceItem:
     evidence_id: str
     stance: str  # support | refute
     text: str  # untrusted
+    source_url: str | None = None  # untrusted; shown to the verifier (claim_evidence), never fetched for it
+
+
+@dataclass(frozen=True)
+class VerifyInput:
+    """What the AI verifier needs about a bounty (FR-BT-11). STAND-IN: `api/internal.openapi.yaml` has no route for it
+    yet (docs/contract-issues.md CI-D-015); only the fake serves it. Every text field is untrusted data."""
+
+    bounty_id: str
+    claim_id: str
+    claim_title: str  # untrusted
+    requirements: str  # bounties.acceptance_criteria (untrusted)
+    evidence_hash: str  # the claim's current evidence hash, echoed to the evidence route by the `claim_evidence` tool
+    claim_text: str | None = None  # untrusted; the claim's description, if the server has one
 
 
 class ContentSource(Protocol):
     async def precheck_input(self, bounty_id: str, submission_id: str) -> PrecheckInput: ...
 
     async def evidence(self, claim_id: str, evidence_hash: str) -> list[EvidenceItem]: ...
+
+    async def verify_input(self, bounty_id: str) -> VerifyInput: ...
 
 
 class UnconfiguredContentSource:
@@ -73,6 +89,9 @@ class UnconfiguredContentSource:
     async def evidence(self, claim_id: str, evidence_hash: str) -> list[EvidenceItem]:
         raise ContentUnavailable("content source not configured")
 
+    async def verify_input(self, bounty_id: str) -> VerifyInput:
+        raise ContentUnavailable("content source not configured")
+
 
 class FakeContentSource:
     """Test double. `down` makes the next N reads raise an outage (ContentUnavailable from ConnectionRefusedError:
@@ -83,6 +102,7 @@ class FakeContentSource:
         self,
         prechecks: Mapping[str, PrecheckInput] | None = None,  # key: submission_id
         evidence: Mapping[str, list[EvidenceItem]] | None = None,  # key: evidence_hash
+        verifies: Mapping[str, VerifyInput] | None = None,  # key: bounty_id
         outages: int = 0,
         down: int = 0,
         changed: frozenset[str] = frozenset(),
@@ -90,6 +110,7 @@ class FakeContentSource:
     ) -> None:
         self._prechecks = dict(prechecks or {})
         self._evidence = dict(evidence or {})
+        self._verifies = dict(verifies or {})
         self.outages = outages
         self.down = down
         self._changed = changed
@@ -118,3 +139,9 @@ class FakeContentSource:
         if evidence_hash in self._changed:
             raise ContentChanged("evidence changed")
         return list(self._evidence.get(evidence_hash, []))
+
+    async def verify_input(self, bounty_id: str) -> VerifyInput:
+        await self._enter(bounty_id)
+        if bounty_id not in self._verifies:
+            raise ContentChanged("unknown bounty")
+        return self._verifies[bounty_id]

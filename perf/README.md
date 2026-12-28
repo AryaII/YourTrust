@@ -51,6 +51,11 @@ healthy (server **and** worker running: the worker indexes claims and builds the
 2. Smoke first, a few seconds per scenario: `make perf PROFILE=smoke` → three k6 summaries, every threshold ✓.
 3. Full run: `make perf` (about 13 + 6 + 3 minutes) or one scenario at a time: `make perf SCENARIOS=s1_read`.
    Results: the k6 summary in the terminal and `perf/.data/<scenario>-full.summary.json`.
+   Report only (CI-D-014 (2)): the write scenarios also print `report_write_within_300ms`, the share of
+   successful writes (all write routes of the scenario together; failed requests are left out) answered within
+   `targets.write_p99_report_ms` (300 ms); their combined P99 is within 300 ms exactly when it is ≥ 99 %. It has
+   no threshold and never fails a run (the pass target stays 500 ms). Per route: the Go driver prints a
+   `report only:` line for each write route.
 4. Write the result into `docs/perf/` (architecture §13: environment, version, command, numbers, bottleneck).
 
 If it fails: `network yourtrust_default not found` → the stack is not up or the compose project has another name:

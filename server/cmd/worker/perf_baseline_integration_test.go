@@ -264,6 +264,13 @@ func TestNfrPerf_Baseline_Integration(t *testing.T) {
 		}
 		t.Logf("%-14s %7d %6d %8.1f %8.1f %8.1f %8.1f  %v", r, len(v), n, percentile(v, 50), percentile(v, 95), percentile(v, 99), v[len(v)-1], errs[r])
 		assert.LessOrEqual(t, percentile(v, 99), p99Target, "%s: P99 (PRD: at most the target)", r)
+		if sc.Kind == "write" { // CI-D-014 (2): printed, never failing
+			verdict := "over"
+			if percentile(v, 99) <= cfg.Targets.WriteP99ReportMs {
+				verdict = "within"
+			}
+			t.Logf("  report only: %s P99 %.1f ms, %s %.0f ms", r, percentile(v, 99), verdict, cfg.Targets.WriteP99ReportMs)
+		}
 	}
 	variants := make([]string, 0, len(byVariant))
 	for v := range byVariant {

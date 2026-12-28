@@ -147,6 +147,10 @@ class TaskContext:
         self._first: datetime | None = None
         self._last: datetime | None = None
 
+    def clock(self) -> datetime:
+        """The injected clock (tests never really wait)."""
+        return self._clock()
+
     @property
     def latency_ms(self) -> int:
         """From the start of the first model call to the end of the last one (injected clock)."""
@@ -286,7 +290,11 @@ class TaskEngine:
         unknown = set(handlers) - set(TASK_NAMES)
         if unknown:
             raise ValueError(f"handlers for unknown task types: {sorted(unknown)}")
-        budgets = {"precheck": settings.daily_budget_precheck, "summary": settings.daily_budget_summary}
+        budgets = {
+            "precheck": settings.daily_budget_precheck,
+            "summary": settings.daily_budget_summary,
+            "verify": settings.daily_budget_verify,
+        }
         unbudgeted = {TASK_NAMES[et] for et in handlers} - set(budgets)
         if unbudgeted:  # a missing budget would read as 0 and fail every task with BUDGET_EXHAUSTED
             raise ValueError(f"no daily budget configured for task types: {sorted(unbudgeted)}")
