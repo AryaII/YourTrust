@@ -49,13 +49,15 @@ type reviewOpenedPayload struct {
 	PanelID       string `json:"panel_id"`
 }
 
-// reviewStatusChangedPayload has no arbitrator_ids: the schema of review.arbitration_status_changed does not allow it
-// (additionalProperties: false; docs/contract-issues.md CI-A-027 (2)).
+// reviewStatusChangedPayload: ArbitratorIDs are the three assigned arbitrators, only when ToStatus is
+// awaiting_statements (R3 through A2), as in arbitration.status_changed, so the notification consumer knows whom to
+// tell; absent otherwise (docs/contract-issues.md CI-A-027 (2)).
 type reviewStatusChangedPayload struct {
-	ArbitrationID string `json:"arbitration_id"`
-	ClaimID       string `json:"claim_id"`
-	FromStatus    string `json:"from_status"`
-	ToStatus      string `json:"to_status"`
+	ArbitrationID string   `json:"arbitration_id"`
+	ClaimID       string   `json:"claim_id"`
+	FromStatus    string   `json:"from_status"`
+	ToStatus      string   `json:"to_status"`
+	ArbitratorIDs []string `json:"arbitrator_ids,omitempty"`
 }
 
 // reviewClosedPayload: verdict is the claim's verdict after the case (R5: the dissenter's vote; R4: the one it had).
@@ -272,7 +274,9 @@ func (s *Service) statusEvent(ctx context.Context, tx pgx.Tx, na arbitrationdb.A
 		ev = outbox.Event{
 			Topic: topicClaim, EventType: EventReviewStatusChanged, AggregateType: aggregateClaim,
 			AggregateID: *na.ClaimID, PartitionKey: *na.ClaimID,
-			Payload: reviewStatusChangedPayload{ArbitrationID: na.ID, ClaimID: *na.ClaimID, FromStatus: from, ToStatus: na.Status},
+			Payload: reviewStatusChangedPayload{
+				ArbitrationID: na.ID, ClaimID: *na.ClaimID, FromStatus: from, ToStatus: na.Status, ArbitratorIDs: arbitratorIDs,
+			},
 		}
 	} else {
 		if na.BountyID == nil {

@@ -308,7 +308,7 @@ non-dissenter of the panel R2 judges, so that case answers 403, not 409.
 
 **R3** (the A2 scan): the same draw, excluding the panel's three reviewers (the dissenter among them), the claim's
 creator and every earlier member; the reputation is counted in the claim's domain. `due_at` = now +
-`statement_hours`; `review.arbitration_status_changed` (its schema has no `arbitrator_ids`, CI-A-027 (2)). A8 and the
+`statement_hours`; `review.arbitration_status_changed` with `arbitrator_ids` = the three drawn (only on this transition, CI-A-027 (2)). A8 and the
 deciding expiry use the same exclusions (`conflicts` in `review.go`).
 
 **R3a** (`submitStatement`, `stateReview`): only the dissenter (anyone else 403), while `awaiting_statements` and
