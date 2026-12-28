@@ -48,8 +48,9 @@ type Service struct {
 	Params  *params.Reader
 	Clock   clock.Clock
 	Log     *slog.Logger
-	Reviews ReviewCounts // switchArbitrator (FR-AC-6); NoReviewCounts when not wired
-	Authors AuthorCounts // getUserProfile (FR-AC-7); NoAuthorCounts when not wired
+	Reviews ReviewCounts        // switchArbitrator (FR-AC-6); NoReviewCounts when not wired
+	Authors AuthorCounts        // getUserProfile (FR-AC-7); NoAuthorCounts when not wired
+	Pending PendingArbitrations // UserMe.pending_arbitrations (FR-AC-7); nil: the field is absent
 }
 
 // authConfig is the config_params of this module (seed 0002: auth.*).
@@ -345,7 +346,26 @@ func (s *Service) me(ctx context.Context, u accountdb.User) (oapi.UserMe, error)
 	if err != nil {
 		return oapi.UserMe{}, err
 	}
-	return userMe(u, reps, certs), nil
+	me := userMe(u, reps, certs)
+	me.PendingArbitrations = s.pending(ctx, u.ID)
+	return me, nil
+}
+
+// pending is UserMe.pending_arbitrations: nil (absent, read as 0) when module arbitration is not wired or its read
+// failed (logged; the red dot is not worth failing login or getMe for).
+func (s *Service) pending(ctx context.Context, userID string) *int {
+	if s.Pending == nil {
+		return nil
+	}
+	n, err := s.Pending.PendingArbitrations(ctx, userID)
+	if err != nil {
+		if s.Log != nil {
+			s.Log.WarnContext(ctx, "pending arbitrations unavailable", "user_id", userID, "err", err.Error())
+		}
+		return nil
+	}
+	n = max(n, 0)
+	return &n
 }
 
 func (s *Service) issue(ctx context.Context, u accountdb.User, cfg authConfig) (oapi.TokenPair, error) {

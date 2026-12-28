@@ -34,3 +34,8 @@ SELECT count(*) FROM favourites WHERE user_id = @user_id;
 -- name: MyFavouriteID :one
 -- getClaim's my_favourite_id: the caller's favourite of one target, or no row.
 SELECT id FROM favourites WHERE user_id = @user_id AND target_type = @target_type AND target_id = @target_id;
+-- name: FavouriteClaimTitles :many
+-- The titles for listFavourites (CI-B-023 (4)): one read for the claims of a page (claim targets and the claims of
+-- bounty targets). A folded claim is returned with its status and creator, so the caller shows its title to its creator
+-- only, as getClaim shows the claim.
+SELECT id, title, status, creator_id FROM claims WHERE id = ANY(@ids::bpchar[]);

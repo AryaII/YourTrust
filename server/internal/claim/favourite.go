@@ -39,6 +39,9 @@ var (
 // §8). cmd/api implements it with module bounty's exported function; nil = NoBounties (every bounty is unknown).
 type BountyChecker interface {
 	BountyExists(ctx context.Context, tx pgx.Tx, bountyID string) (bool, error)
+	// BountyClaims maps each of bountyIDs to the claim it is about, for the title of a bounty row of listFavourites
+	// (CI-B-023 (4)). A bounty whose claim module bounty does not give is absent from the map (its row has no title).
+	BountyClaims(ctx context.Context, tx pgx.Tx, bountyIDs []string) (map[string]string, error)
 }
 
 // NoBounties is BountyChecker when module bounty is not wired (module tests): no bounty exists.
@@ -46,6 +49,11 @@ type NoBounties struct{}
 
 // BountyExists reports false.
 func (NoBounties) BountyExists(context.Context, pgx.Tx, string) (bool, error) { return false, nil }
+
+// BountyClaims knows no bounty.
+func (NoBounties) BountyClaims(context.Context, pgx.Tx, []string) (map[string]string, error) {
+	return map[string]string{}, nil
+}
 
 func bounties(b BountyChecker) BountyChecker {
 	if b == nil {
@@ -155,11 +163,18 @@ func (s *Service) Favourites(ctx context.Context, userID string, pq PageQuery) (
 		if err != nil {
 			return fmt.Errorf("list favourites: %w", err)
 		}
+		titles, err := s.favouriteTitles(ctx, tx, userID, rows)
+		if err != nil {
+			return err
+		}
 		page.Items = sized(page.Items, len(rows)) // the generated item type is anonymous; items is [] when empty
 		for i, r := range rows {
 			it := &page.Items[i]
 			it.CreatedAt, it.Id, it.TargetId = r.CreatedAt.UTC(), r.ID, r.TargetID
 			it.TargetType = oapi.FavouritePageItemsTargetType(r.TargetType)
+			if t, ok := titles[r.ID]; ok {
+				it.Title = &t
+			}
 		}
 		n := int(total)
 		page.Total = &n
@@ -167,6 +182,59 @@ func (s *Service) Favourites(ctx context.Context, userID string, pq PageQuery) (
 		return nil
 	})
 	return page, err
+}
+
+// favouriteTitles maps favourite id → title for one page (CI-B-023 (4)): a claim row gets the claim's title, a bounty
+// row the title of the bounty's claim (module bounty gives the claim through Bounties.BountyClaims, on tx; this module
+// never reads bounties). Two reads whatever the page size. No title when the claim is unknown, when module bounty
+// does not give the bounty's claim, or when the claim is folded and the caller is not its creator (getClaim's rule:
+// the list must not show what the claim page hides).
+func (s *Service) favouriteTitles(ctx context.Context, tx pgx.Tx, userID string, rows []claimdb.ListFavouritesRow) (map[string]string, error) {
+	var bountyIDs []string
+	for _, r := range rows {
+		if r.TargetType == FavouriteBounty {
+			bountyIDs = append(bountyIDs, r.TargetID)
+		}
+	}
+	bountyClaim := map[string]string{}
+	if len(bountyIDs) > 0 {
+		var err error
+		if bountyClaim, err = s.Bounties.BountyClaims(ctx, tx, bountyIDs); err != nil {
+			return nil, fmt.Errorf("favourite bounty claims: %w", err)
+		}
+	}
+	claimOf := make(map[string]string, len(rows)) // favourite id → claim id
+	claimIDs := make([]string, 0, len(rows))
+	for _, r := range rows {
+		c := r.TargetID
+		if r.TargetType == FavouriteBounty {
+			c = bountyClaim[r.TargetID]
+		}
+		if c != "" {
+			claimOf[r.ID] = c
+			claimIDs = append(claimIDs, c)
+		}
+	}
+	out := make(map[string]string, len(rows))
+	if len(claimIDs) == 0 {
+		return out, nil
+	}
+	cs, err := claimdb.New(tx).FavouriteClaimTitles(ctx, claimIDs)
+	if err != nil {
+		return nil, fmt.Errorf("favourite titles: %w", err)
+	}
+	title := make(map[string]string, len(cs))
+	for _, c := range cs {
+		if visible(Viewer{LoggedIn: true, UserID: userID}, c.Status, c.CreatorID) {
+			title[c.ID] = c.Title
+		}
+	}
+	for favID, c := range claimOf {
+		if t, ok := title[c]; ok {
+			out[favID] = t
+		}
+	}
+	return out, nil
 }
 
 // MyFavouriteID is ClaimDetail.my_favourite_id: the caller's favourite of claimID, or nil. q is the pool.

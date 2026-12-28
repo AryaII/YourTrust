@@ -1,0 +1,6 @@
+# 收藏列表的标题：悬赏的说法只能从“接单人”那里拿到 / Favourite titles: a bounty's claim is only exported together with its taker
+- agent: b-content (a2) · feature: FR-CL-7 follow-up (CI-B-023 (4)) · type: contract gap, design trade-off
+- context / 背景: `FavouritePage` 每行加了可选的 `title`；悬赏行要用悬赏所属说法的标题，且必须经 a1 的接口，不能读 `bounties`。/ Each `FavouritePage` row got an optional `title`; a bounty row uses the title of the bounty's claim, through a1's interface, never by reading `bounties`.
+- found / 发现: a1 唯一给出悬赏 `claim_id` 的导出函数是 `TakerOf`，没有接单人的悬赏（最常被收藏的 open 悬赏）拿不到说法。/ a1's only export that gives a bounty's `claim_id` is `TakerOf`; a bounty without a taker (the open ones, saved most) gives no claim.
+- decision / 决定: 接口按批量设计（`BountyClaims(ids)`），适配器暂时逐条调 `TakerOf`，未接单的行不带 `title`（字段可选），开 CI-B-027 请 a1 导出批量函数，届时只改适配器。折叠的说法只有作者能在列表里看到标题，和 `getClaim` 用同一个 `visible`。/ The interface is a batch (`BountyClaims(ids)`); the adapter calls `TakerOf` per bounty for now, untaken rows carry no `title` (optional), and CI-B-027 asks a1 for a batch export, after which only the adapter changes. A folded claim's title is shown only to its creator, with the same `visible` as `getClaim`.
+- interview / 面试: 列表里冗余字段也要走详情页的可见性规则，否则列表就成了绕过 404 的旁路。/ A denormalised list field must follow the detail page's visibility rule, or the list becomes a way around the 404.

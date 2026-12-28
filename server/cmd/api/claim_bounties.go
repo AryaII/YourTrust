@@ -29,3 +29,23 @@ func (claimBounties) BountyExists(ctx context.Context, tx pgx.Tx, bountyID strin
 		return false, err
 	}
 }
+
+// BountyClaims gives the claim of each bounty for the titles of listFavourites (CI-B-023 (4)). Module bounty exports
+// the claim of a bounty only with its taker (bounty.TakerOf), so a bounty without a taker (open, cancelled before a
+// take, reopened) is absent and its row has no title, and the read is one TakerOf per bounty (at most a page, 50).
+// docs/contract-issues.md CI-B-027 asks a1 for a batch read of the claim of any bounty; this method is then the only
+// place to change.
+func (claimBounties) BountyClaims(ctx context.Context, tx pgx.Tx, bountyIDs []string) (map[string]string, error) {
+	out := make(map[string]string, len(bountyIDs))
+	for _, id := range bountyIDs {
+		ref, err := bounty.TakerOf(ctx, tx, id)
+		switch {
+		case err == nil:
+			out[id] = ref.ClaimID
+		case errors.Is(err, bounty.ErrNoTaker), errors.Is(err, bounty.ErrBountyNotFound):
+		default:
+			return nil, err
+		}
+	}
+	return out, nil
+}
