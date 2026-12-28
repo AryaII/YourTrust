@@ -1103,6 +1103,60 @@ const web: ScreenCase[] = [
     ready: '我的悬赏接单',
     afterReady: '当前：',
   },
+  // 我的收藏 (FR-CL-7): two saved claims (one row without a title) and one saved bounty.
+  {
+    file: 'web-profile-favourites',
+    app: 'web',
+    path: `/users/${USER.id}?tab=favs`,
+    signedIn: true,
+    routes: {
+      [`GET /api/v1/users/${USER.id}`]: { body: PROFILE_OWN },
+      'GET /api/v1/favourites': {
+        body: page([
+          {
+            id: '01HZ8K3M5Q7R9T1V3X5Z7B9F01',
+            target_type: 'claim',
+            target_id: CLAIM_ID,
+            title: '喝咖啡会导致骨质疏松',
+            created_at: '2026-12-27T08:00:00Z',
+          },
+          {
+            id: '01HZ8K3M5Q7R9T1V3X5Z7B9F02',
+            target_type: 'bounty',
+            target_id: BOUNTY_ID,
+            title: '某品牌奶粉批次是否在召回名单内',
+            created_at: '2026-12-26T08:00:00Z',
+          },
+          {
+            id: '01HZ8K3M5Q7R9T1V3X5Z7B9F03',
+            target_type: 'claim',
+            target_id: '01HZ8K3M5Q7R9T1V3X5Z7B9C09',
+            title: '手机充电到 100% 会伤电池',
+            created_at: '2026-12-25T08:00:00Z',
+          },
+        ]),
+      },
+    },
+    ready: '收藏的悬赏',
+    afterReady: '取消收藏',
+  },
+  {
+    file: 'web-profile-favourites-empty',
+    app: 'web',
+    path: '/favourites',
+    signedIn: true,
+    routes: { 'GET /api/v1/favourites': { body: page([]) } },
+    ready: '还没有收藏的悬赏',
+  },
+  // The claim page of a reader who saved it (FR-CL-7): 已收藏 filled, right of the verdict.
+  {
+    file: 'web-claim-favourite',
+    app: 'web',
+    path: `/claims/${CLAIM_ID}`,
+    signedIn: true,
+    routes: claimRoutes(detail({ my_favourite_id: '01HZ8K3M5Q7R9T1V3X5Z7B9F01' })),
+    ready: '已收藏',
+  },
   {
     file: 'web-profile-account',
     app: 'web',

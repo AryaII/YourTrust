@@ -5,6 +5,7 @@ import { api } from '../api/client';
 import { asUiError, unwrap } from '../api/query';
 import type { components } from '../api/schema';
 import { ExternalLink, MaterialLinks } from '../components/ExternalLink';
+import { FavouriteButton } from '../components/FavouriteButton';
 import { QueryError } from '../components/QueryError';
 import { BountyActions } from '../components/bounty/BountyActions';
 import {
@@ -179,9 +180,21 @@ export default function BountyDetailPage() {
         data-testid="bounty-detail"
         style={{ display: 'flex', flexDirection: 'column', gap: token.marginXS }}
       >
-        <Typography.Title level={1} style={{ margin: 0, fontSize: token.fontSizeHeading2 }}>
-          {b.claim.title}
-        </Typography.Title>
+        {/* The prototype (`Detail.dc.html`) puts 收藏 right of the title (FR-CL-7). */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: token.margin,
+            flexWrap: 'wrap',
+          }}
+        >
+          <Typography.Title level={1} style={{ margin: 0, fontSize: token.fontSizeHeading2 }}>
+            {b.claim.title}
+          </Typography.Title>
+          <FavouriteButton target="bounty" targetId={b.id} />
+        </div>
         <Typography.Text type="secondary">
           悬赏{' '}
           <Typography.Text strong data-testid="bounty-reward">

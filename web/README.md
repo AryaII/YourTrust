@@ -328,9 +328,25 @@ ctrl- or middle-click is left to the browser); of the prototype's header links o
   claim title (link to the bounty), a 5-step bar, the flow line (posted only) and 「当前：<state>　N 积分」; 20 per page.
   The query key carries the user id.
 - 我的账户 (`getWallet`): available, 冻结中, 去充值 and the rule line; the entries stay on `/wallet`.
-- Everything else (服务评价, 历史贡献, 我发起的说法, 验收后评价回访, 我的评论, 我参与的仲裁, and the tabs 我的收藏, 通知,
+- 我的收藏: the favourite lists below.
+- Everything else (服务评价, 历史贡献, 我发起的说法, 验收后评价回访, 我的评论, 我参与的仲裁, and the tabs 通知,
   积分商城) shows its heading and 「即将开放」; what each needs is in CI-D-010.
 - Tests: `src/pages/profilePrototype.test.tsx`; screenshot cases `web-profile-*` in `screens/cases.ts`.
+
+### Favourites (FR-CL-7)
+
+- `FavouriteButton` (`src/components/FavouriteButton.tsx`): 「收藏 / 已收藏」 right of the verdict on the claim page
+  and right of the title on the bounty page, filled and `aria-pressed` when saved, with 「已收藏，可在个人主页查看进展
+  （进度）」 after a save. The claim page starts from `ClaimDetail.my_favourite_id`; `BountyDetail` has no such field
+  (CI-C-017 (1)), so the bounty page starts at 「收藏」 and a save of a saved bounty returns the existing row
+  (CI-B-023 (2)). `addFavourite` carries an `Idempotency-Key` kept until a definitive answer; a 404 on
+  `removeFavourite` counts as removed; one request at a time; an answer for another user is dropped. A guest gets
+  the login prompt (trigger `other`, CI-C-017 (2)).
+- `FavouriteLists` (`src/components/FavouriteLists.tsx`) on `/favourites` (login only) and in the profile tab
+  我的收藏: one `listFavourites` page (20) split into 收藏的说法 and 收藏的悬赏, a row is the `title` as a link, 收藏于
+  and 取消收藏; no request per row, so the prototype's state chip and progress bar are not shown (CI-C-017 (3)).
+- Tests: `src/pages/favourites.test.tsx` (`describe('FR-CL-7'`); screenshot cases `web-profile-favourites*`,
+  `web-claim-favourite`.
 
 ## Review page (FR-RV-1, FR-RV-2; CI-B-018 (3))
 

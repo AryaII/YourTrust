@@ -12,7 +12,7 @@ import {
   Typography,
   theme as antTheme,
 } from 'antd';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api/client';
@@ -20,6 +20,7 @@ import type { components } from '../api/schema';
 import { asUiError, unwrap } from '../api/query';
 import { useSession } from '../auth/useSession';
 import { ExternalLink, MaterialLinks } from '../components/ExternalLink';
+import { FavouriteButton } from '../components/FavouriteButton';
 import { QueryError } from '../components/QueryError';
 import { AiSummaryCard } from '../components/claim/AiSummaryCard';
 import { useAiSummary } from '../components/claim/useAiSummary';
@@ -252,6 +253,7 @@ export default function ClaimDetailPage() {
   const { status, user } = useSession();
   const { token } = antTheme.useToken();
   const [tab, setTab] = useState('evidence');
+  const qc = useQueryClient();
 
   const detail = useQuery({
     queryKey: ['claims', claimId, 'detail'],
@@ -356,11 +358,19 @@ export default function ClaimDetailPage() {
         <Typography.Title level={1} style={{ margin: 0, fontSize: 30 }}>
           {c.title}
         </Typography.Title>
-        <Space wrap>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
           <Tag color={VERDICT_COLOR[c.verdict_state]} style={{ fontWeight: 700, padding: '2px 12px' }}>
             {verdictText(c)}
           </Tag>
-        </Space>
+          <span style={{ flex: 1 }} />
+          {/* FR-CL-7: right of the verdict, as the prototype draws it. */}
+          <FavouriteButton
+            target="claim"
+            targetId={claimId}
+            savedId={d.my_favourite_id}
+            onChanged={() => void qc.invalidateQueries({ queryKey: ['claims', claimId, 'detail'] })}
+          />
+        </div>
       </div>
       <Row gutter={[40, 24]} wrap>
         <Col flex="1 1 480px" style={{ minWidth: 0 }}>

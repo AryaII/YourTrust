@@ -20,7 +20,7 @@ export const PROFILE_TABS: readonly { id: ProfileTab; label: string }[] = [
 ];
 
 /** The tabs whose content is built now (CI-O-004); the others show one line 「即将开放」. */
-export const BUILT_TABS: readonly ProfileTab[] = ['pub', 'created', 'records', 'notice', 'mine'];
+export const BUILT_TABS: readonly ProfileTab[] = ['pub', 'created', 'records', 'favs', 'notice', 'mine'];
 
 export const SOON_TEXT = '即将开放';
 

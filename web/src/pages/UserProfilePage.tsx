@@ -6,6 +6,7 @@ import { api } from '../api/client';
 import { asUiError, unwrap } from '../api/query';
 import type { components } from '../api/schema';
 import { useSession } from '../auth/useSession';
+import { FavouriteLists } from '../components/FavouriteLists';
 import { QueryError } from '../components/QueryError';
 import { BOUNTY_STATUS_LABEL, cardTitle } from '../lib/bountyLabels';
 import { DOMAIN_LABEL } from '../lib/claimLabels';
@@ -380,6 +381,7 @@ export default function UserProfilePage() {
         </Col>
       </Row>
     );
+  else if (tab === 'favs') content = <FavouriteLists userId={p.id} page={page} onPage={onPage} />;
   else if (tab === 'mine') content = <AccountTab />;
   else if (tab === 'notice') content = <NotificationCenter embedded />;
   else content = <Soon testId={`soon-tab-${tab}`} />;
