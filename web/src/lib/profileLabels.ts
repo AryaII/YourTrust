@@ -1,13 +1,28 @@
 import type { BountyStatus } from './bountyLabels';
 import type { components } from '../api/schema';
+import { DOMAIN_LABEL } from './claimLabels';
 
 type Reputation = components['schemas']['Reputation'];
+
+/**
+ * 仲裁 in the header opens this own-only view (`?tab=arb`, 我担任仲裁员的案件): not in the tab row, because the
+ * prototype's target screen (`ArbitrationPanel.dc.html`) is not in `docs/prototype/` (CI-C-017 (4)).
+ */
+export const ARB_VIEW = 'arb' as const;
 
 /**
  * The tabs of the profile page, in the order of the prototype `docs/prototype/Profile.dc.html`. Only 「公开主页」 is
  * shown on another user's page or to a guest; the others are the owner's own (「仅自己可见」, FR-AC-7).
  */
-export type ProfileTab = 'pub' | 'created' | 'records' | 'favs' | 'notice' | 'mine' | 'shop';
+export type ProfileTab =
+  | 'pub'
+  | 'created'
+  | 'records'
+  | 'favs'
+  | 'notice'
+  | 'mine'
+  | 'shop'
+  | typeof ARB_VIEW;
 
 export const PROFILE_TABS: readonly { id: ProfileTab; label: string }[] = [
   { id: 'pub', label: '公开主页' },
@@ -20,13 +35,22 @@ export const PROFILE_TABS: readonly { id: ProfileTab; label: string }[] = [
 ];
 
 /** The tabs whose content is built now (CI-O-004); the others show one line 「即将开放」. */
-export const BUILT_TABS: readonly ProfileTab[] = ['pub', 'created', 'records', 'notice', 'mine'];
+export const BUILT_TABS: readonly ProfileTab[] = [
+  'pub',
+  'created',
+  'records',
+  'favs',
+  'notice',
+  'mine',
+  ARB_VIEW,
+];
 
 export const SOON_TEXT = '即将开放';
 
 /** `?tab=` of the address, own keys only; anything else is 「公开主页」. */
 export function tabParam(raw: string | null, own: boolean): ProfileTab {
   if (!own || raw === null) return 'pub';
+  if (raw === ARB_VIEW) return ARB_VIEW;
   return PROFILE_TABS.some((t) => t.id === raw) ? (raw as ProfileTab) : 'pub';
 }
 
@@ -72,4 +96,39 @@ const FILLED: Record<BountyStatus, number> = {
  */
 export function progressFill(status: BountyStatus): { filled: number; muted: boolean } {
   return { filled: FILLED[status], muted: status === 'refunded' || status === 'cancelled' };
+}
+
+/** `ArbitrationView.status` in words, for the rows of 我参与的仲裁 and 我担任仲裁员的案件; unknown values as sent. */
+export const ARB_STATUS_LABEL: Record<string, string> = {
+  accepted: '已受理',
+  awaiting_statements: '陈述中',
+  mediating: '调解中',
+  deciding: '裁决中',
+  closed: '已结案',
+};
+
+const CERT_LABEL: Record<string, string> = {
+  real_name: '实名认证',
+  domain: '领域认证',
+  media: '媒体从业认证',
+};
+
+type CertDetail = NonNullable<components['schemas']['PublicProfile']['certification_details']>[number];
+
+/**
+ * 「认证：……」 of the header (CI-B-025 (2)): from `certification_details`, a domain certification with its domain
+ * (「领域认证：健康」); the deprecated `certifications` only when a server does not send the details yet. An unknown
+ * type is shown as sent; none is 「暂无」.
+ */
+export function certificationText(p: {
+  certifications: readonly string[];
+  certification_details?: readonly CertDetail[];
+}): string {
+  const items = p.certification_details
+    ? p.certification_details.map((c) => {
+        const label = CERT_LABEL[c.type] ?? c.type;
+        return c.type === 'domain' && c.domain ? `${label}：${DOMAIN_LABEL[c.domain] ?? c.domain}` : label;
+      })
+    : p.certifications.map((t) => CERT_LABEL[t] ?? t);
+  return `认证：${items.length ? items.join(' · ') : '暂无'}`;
 }

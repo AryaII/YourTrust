@@ -317,20 +317,50 @@ reasons, the reject reason and the timeline. All user and AI text is plain text.
 
 `/users/:userId` (guests may read it) is laid out as `docs/prototype/Profile.dc.html`: the nickname, 「认证：……」
 and the tab row in the prototype's order. The own page (signed-in user = `:userId`) has all seven tabs; another
-user's page and a guest see only 「公开主页」, and `?tab=` is ignored there. Tab and page live in the address
-(`?tab=created|records|favs|notice|mine|shop`, `?page=`). Helpers in `src/lib/profileLabels.ts`.
-The own page also has 「设置」 right of the name (a real link to `/settings`: a plain click stays in the app, a
-ctrl- or middle-click is left to the browser); of the prototype's header links only this one is built (CI-D-010).
+user's page and a guest see only 「公开主页」, and `?tab=` is ignored there. Tab and pages live in the address
+(`?tab=created|records|favs|notice|mine|shop|arb`, `?page=`, `?cpage=` for 我发起的说法, `?apage=` for 我参与的仲裁).
+Helpers in `src/lib/profileLabels.ts` and `src/lib/myLists.ts`; lists in `src/components/profile/ProfileLists.tsx`.
+The own page also has 「设置」 and 「仲裁」 right of the name (real links: a plain click stays in the app, a ctrl- or
+middle-click is left to the browser).
 
+- 「认证：……」 comes from `certification_details` (「实名认证 · 领域认证：健康」); the deprecated `certifications` only
+  when a server does not send the details (CI-B-025 (2)).
+- 「仲裁」 (FR-AC-7): clickable only when `listMyArbitrations?role=arbitrator&page_size=1` has a row; it opens the view
+  `?tab=arb`, 我担任仲裁员的案件 (not in the tab row: the prototype's target screen is not in the repository,
+  CI-C-017 (4)). Otherwise greyed but focusable (`aria-disabled`, the reason 「没有被指派给你的仲裁案件」 as its title
+  and description; a press does nothing). Red dot: `getMe`'s `pending_arbitrations` > 0 (absent = 0); the number
+  counts both roles, so the dot goes where the to-do is: on 「仲裁」 when the first `role=arbitrator` row is
+  `pending`, on 「我的记录」 when the first `role=party` row is (the server lists to-dos first; one row of each is
+  asked for; CI-C-017 (5)). Another user's page and a guest ask nothing for it.
 - 公开主页 (`getUserProfile`): 分领域核实信誉, one bar per domain with a score above 0, highest first; the counts
   `claims_count`, `evidences_count`. A 404 is the 404 page.
-- 我发起的 → 「我发起的悬赏」 (`listBounties?mine=posted`), 我的记录 → 「我的悬赏接单」 (`mine=taken`): a row is the
-  claim title (link to the bounty), a 5-step bar, the flow line (posted only) and 「当前：<state>　N 积分」; 20 per page.
-  The query key carries the user id.
+- 我发起的 → 「我发起的说法」 (`listMyClaims`: title link, the verdict chip or 「已折叠」, 「证据 N 条 · 观点 N 条」) and
+  「我发起的悬赏」 (`listBounties?mine=posted`); 我的记录 → 「我参与的仲裁（当事人）」 (`listMyArbitrations?role=party`:
+  the claim title links to `/arbitrations/{id}`, 「待你处理」 when `pending`, the state, kind, own role and the
+  deadline) and 「我的悬赏接单」 (`mine=taken`). A bounty row is the claim title (link to the bounty), a 5-step bar,
+  the flow line (posted only) and 「当前：<state>　N 积分」. 20 per page; every query key carries the user id.
+  `ArbitrationPage` has `total` and no `has_more`, so its 下一页 uses `page × page_size < total`.
 - 我的账户 (`getWallet`): available, 冻结中, 去充值 and the rule line; the entries stay on `/wallet`.
-- Everything else (服务评价, 历史贡献, 我发起的说法, 验收后评价回访, 我的评论, 我参与的仲裁, and the tabs 我的收藏, 通知,
-  积分商城) shows its heading and 「即将开放」; what each needs is in CI-D-010.
-- Tests: `src/pages/profilePrototype.test.tsx`; screenshot cases `web-profile-*` in `screens/cases.ts`.
+- 我的收藏: the favourite lists below.
+- Everything else (服务评价, 历史贡献, 验收后评价回访, 我的评论, and the tab 积分商城) shows its heading and
+  「即将开放」; what each needs is in CI-D-010.
+- Tests: `src/pages/profilePrototype.test.tsx`, `src/pages/profileData.test.tsx` (`describe('FR-AC-7'`); screenshot
+  cases `web-profile-*` in `screens/cases.ts`.
+
+### Favourites (FR-CL-7)
+
+- `FavouriteButton` (`src/components/FavouriteButton.tsx`): 「收藏 / 已收藏」 right of the verdict on the claim page
+  and right of the title on the bounty page, filled and `aria-pressed` when saved, with 「已收藏，可在个人主页查看进展
+  （进度）」 after a save. The claim page starts from `ClaimDetail.my_favourite_id`; `BountyDetail` has no such field
+  (CI-C-017 (1)), so the bounty page starts at 「收藏」 and a save of a saved bounty returns the existing row
+  (CI-B-023 (2)). `addFavourite` carries an `Idempotency-Key` kept until a definitive answer; a 404 on
+  `removeFavourite` counts as removed; one request at a time; an answer for another user is dropped. A guest gets
+  the login prompt (trigger `other`, CI-C-017 (2)).
+- `FavouriteLists` (`src/components/FavouriteLists.tsx`) on `/favourites` (login only) and in the profile tab
+  我的收藏: one `listFavourites` page (20) split into 收藏的说法 and 收藏的悬赏, a row is the `title` as a link, 收藏于
+  and 取消收藏; no request per row, so the prototype's state chip and progress bar are not shown (CI-C-017 (3)).
+- Tests: `src/pages/favourites.test.tsx` (`describe('FR-CL-7'`); screenshot cases `web-profile-favourites*`,
+  `web-claim-favourite`.
 
 ## Review page (FR-RV-1, FR-RV-2; CI-B-018 (3))
 

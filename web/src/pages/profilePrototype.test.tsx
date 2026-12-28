@@ -163,8 +163,8 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
     expect(screen.getByTestId('profile-header')).toContainElement(link);
     expect(follows(h1, link)).toBe(true);
     expect(follows(link, screen.getByTestId('profile-tabs'))).toBe(true);
-    // Only 设置 of the prototype's header links is built (CI-D-010).
-    for (const name of ['认证申请', '仲裁', '联系审核团队']) expect(screen.queryByText(name)).toBeNull();
+    // 设置 and 仲裁 (FR-AC-7) of the prototype's header links are built (CI-D-010).
+    for (const name of ['认证申请', '联系审核团队']) expect(screen.queryByText(name)).toBeNull();
   });
 
   it('own page: a click on 「设置」 opens the settings page inside the app', async () => {
@@ -267,7 +267,6 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
     expect(screen.getByRole('heading', { level: 2, name: '我发起的悬赏' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 2, name: '我发起的说法' })).toBeInTheDocument();
 
-    expect(screen.getByTestId('soon-my-claims')).toHaveTextContent('我发起的说法即将开放');
     expect(screen.getByTestId('soon-rating')).toHaveTextContent('验收后评价回访即将开放');
   });
 
@@ -297,7 +296,7 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
     expect(screen.queryAllByTestId('profile-bounty')).toHaveLength(0);
   });
 
-  it('我的记录: only 我的悬赏接单 is built (mine=taken, no flow line); 我的评论 and 我参与的仲裁 are 即将开放', async () => {
+  it('我的记录: 我的悬赏接单 (mine=taken, no flow line); 我的评论 is 即将开放', async () => {
     const api = signedIn({
       [BOUNTIES]: () => json(200, page([bounty(3, { status: 'in_progress', reward: 90 })])),
     });
@@ -308,7 +307,6 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
     expect(within(row!).queryByText(PROFILE_FLOW_TEXT)).toBeNull();
     expect(within(screen.getByTestId('profile-taken')).getByText('我的悬赏接单')).toBeInTheDocument();
     expect(screen.getByTestId('soon-my-comments')).toHaveTextContent('我的评论即将开放');
-    expect(screen.getByTestId('soon-my-arbitrations')).toHaveTextContent('我参与的仲裁（当事人）即将开放');
   });
 
   it('我的记录 empty', async () => {
@@ -343,22 +341,29 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
     expect(screen.getByTestId('profile-frozen')).toHaveTextContent('冻结中 0');
   });
 
-  it.each([
-    ['favs', '我的收藏（仅自己可见）'],
-    ['shop', '积分商城（仅自己可见）'],
-  ])('the tab %s is shown with one line 即将开放 and asks for nothing', async (id, label) => {
-    const api = signedIn();
-    renderApp(`${OWN_PATH}?tab=${id}`);
-    await header();
-    await waitFor(() => expect(pressed()).toEqual([label]));
-    expect(screen.getByTestId(`soon-tab-${id}`)).toHaveTextContent(/^即将开放$/);
-    // the header's red dot (FR-AC-5) reads the notifications on every signed-in page
-    const own = (p: string) =>
-      !['/api/v1/events', '/api/v1/auth/refresh', '/api/v1/notifications'].includes(p);
-    expect(api.calls.filter((c) => own(c.path))).toEqual([
-      expect.objectContaining({ path: `/api/v1/users/${USER.id}` }),
-    ]);
-  });
+  it.each([['shop', '积分商城（仅自己可见）']])(
+    'the tab %s is shown with one line 即将开放 and asks for nothing',
+    async (id, label) => {
+      const api = signedIn();
+      renderApp(`${OWN_PATH}?tab=${id}`);
+      await header();
+      await waitFor(() => expect(pressed()).toEqual([label]));
+      expect(screen.getByTestId(`soon-tab-${id}`)).toHaveTextContent(/^即将开放$/);
+      // the header's red dot (FR-AC-5) reads the notifications on every signed-in page; the own page's 仲裁 entry
+      // reads getMe and one row of listMyArbitrations (FR-AC-7)
+      const own = (p: string) =>
+        ![
+          '/api/v1/events',
+          '/api/v1/auth/refresh',
+          '/api/v1/notifications',
+          '/api/v1/me',
+          '/api/v1/arbitrations',
+        ].includes(p);
+      expect(api.calls.filter((c) => own(c.path))).toEqual([
+        expect.objectContaining({ path: `/api/v1/users/${USER.id}` }),
+      ]);
+    },
+  );
 });
 
 describe('FR-AC-7 profile helpers', () => {
