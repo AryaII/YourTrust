@@ -27,8 +27,10 @@ type claimDir struct {
 	claim bounty.ClaimInfo
 }
 
-func (d claimDir) Claim(context.Context, pgx.Tx, string) (bounty.ClaimInfo, error) { return d.claim, nil }
-func (d claimDir) Nickname(context.Context, pgx.Tx, string) (string, error)        { return "poster", nil }
+func (d claimDir) Claim(context.Context, pgx.Tx, string) (bounty.ClaimInfo, error) {
+	return d.claim, nil
+}
+func (d claimDir) Nickname(context.Context, pgx.Tx, string) (string, error) { return "poster", nil }
 
 // TestFR_BT_11_ReconcileAIFailed_Integration: the reconciliation knows B3b and B8b. Three AI bounties of one poster
 // end refunded with reason ai_failed (B3b from open, B3b from in_progress after a return, B8b after the third return)
@@ -73,10 +75,21 @@ func TestFR_BT_11_ReconcileAIFailed_Integration(t *testing.T) {
 		}))
 		return id
 	}
+	// record is what the ai-task-dispatcher does with ai.verify_requested (CI-A-028 (1)).
+	record := func(id string) string {
+		task := ids.NewULID()
+		require.NoError(t, db.InTx(ctx, pool, func(tx pgx.Tx) error {
+			ok, err := bounty.RecordVerifyTask(ctx, tx, id, task)
+			require.True(t, ok)
+			return err
+		}))
+		return task
+	}
 	verify := func(id string) string {
 		var sub string
+		task := record(id)
 		require.NoError(t, db.InTx(ctx, pool, func(tx pgx.Tx) error {
-			got, err := svc.ApplyVerifyResult(ctx, tx, vcfg, bounty.VerifyResult{TaskID: ids.NewULID(), BountyID: id, AIUserID: ai,
+			got, err := svc.ApplyVerifyResult(ctx, tx, vcfg, bounty.VerifyResult{TaskID: task, BountyID: id, AIUserID: ai,
 				Evidence: []bounty.VerifyEvidence{{Stance: "refute", Body: "官方公告。", SourceURL: "https://gov.example/n/1"}}}, clk.Now())
 			sub = got.SubmissionID
 			return err
@@ -95,8 +108,9 @@ func TestFR_BT_11_ReconcileAIFailed_Integration(t *testing.T) {
 		return rule
 	}
 	failVerify := func(id string) {
+		task := record(id)
 		require.NoError(t, db.InTx(ctx, pool, func(tx pgx.Tx) error {
-			got, err := svc.FailVerify(ctx, tx, bounty.VerifyFailure{TaskID: ids.NewULID(), BountyID: id}, clk.Now())
+			got, err := svc.FailVerifyTask(ctx, tx, task, clk.Now())
 			require.Equal(t, "B3b", got.Rule)
 			return err
 		}))

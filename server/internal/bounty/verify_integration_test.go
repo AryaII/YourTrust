@@ -23,8 +23,9 @@ import (
 )
 
 // FR-BT-11, the bounty module's half: UTrust AI as the taker of a mode=ai bounty (docs/state-machines.md §1 "AI
-// bounties", B3b, B8b). The ai-result-handler of cmd/worker parses ai.verify_completed and ai.task_failed and calls
-// ApplyVerifyResult and FailVerify; here they are called directly, each in its own transaction.
+// bounties", B3b, B8b). The ai-task-dispatcher records each verify task on the bounty (RecordVerifyTask, CI-A-028);
+// the ai-result-handler of cmd/worker parses ai.verify_completed and ai.task_failed and calls ApplyVerifyResult and
+// FailVerifyTask. Here they are called directly, each in its own transaction.
 
 const okProcess = `{"steps":6,"searches":3,"sources_read":4,"sources_used":2,
 	"sources_dropped":[{"url":"https://a.example/x","reason":"not_grounded"},{"url":"https://b.example/y","reason":"unreachable"}],
@@ -40,7 +41,36 @@ func (h *harness) publishedAIAPI(poster string, reward int64) string {
 	return decode[oapi.BountyDetail](h.t, w).Bounty.Id
 }
 
-func verifyOK(bountyID, ai string) VerifyResult {
+// recordVerifyTask calls RecordVerifyTask in its own transaction.
+func (h *harness) recordVerifyTask(bountyID, task string) bool {
+	h.t.Helper()
+	var ok bool
+	require.NoError(h.t, db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
+		var err error
+		ok, err = RecordVerifyTask(context.Background(), tx, bountyID, task)
+		return err
+	}))
+	return ok
+}
+
+// dispatch records a new verify task on bountyID, as the dispatcher does with ai.verify_requested, and returns it.
+func (h *harness) dispatch(bountyID string) string {
+	h.t.Helper()
+	task := ids.NewULID()
+	require.True(h.t, h.recordVerifyTask(bountyID, task), "the task is recorded on %s", bountyID)
+	return task
+}
+
+// verifyOK dispatches a new task on bountyID and returns an ok result of it.
+func (h *harness) verifyOK(bountyID, ai string) VerifyResult {
+	h.t.Helper()
+	r := verifyResult(bountyID, ai)
+	r.TaskID = h.dispatch(bountyID)
+	return r
+}
+
+// verifyResult is an ok result with two valid items, of a task that was never recorded.
+func verifyResult(bountyID, ai string) VerifyResult {
 	return VerifyResult{TaskID: ids.NewULID(), BountyID: bountyID, AIUserID: ai, Process: json.RawMessage(okProcess),
 		Evidence: []VerifyEvidence{
 			{Stance: "refute", Body: "市交通委 12 月 3 日公告：票价不变。", SourceURL: "https://jtw.example.gov.cn/notice/1203"},
@@ -63,12 +93,12 @@ func (h *harness) applyVerify(r VerifyResult) (VerifyApplied, error) {
 	return out, err
 }
 
-func (h *harness) failVerify(f VerifyFailure) (VerifyApplied, error) {
+func (h *harness) failVerify(taskID string) (VerifyApplied, error) {
 	ctx := context.Background()
 	var out VerifyApplied
 	err := db.InTx(ctx, h.pool, func(tx pgx.Tx) error {
 		var err error
-		out, err = h.svc.FailVerify(ctx, tx, f, h.clk.Now())
+		out, err = h.svc.FailVerifyTask(ctx, tx, taskID, h.clk.Now())
 		return err
 	})
 	return out, err
@@ -92,8 +122,19 @@ func (h *harness) statusOf(id string) string {
 	return s
 }
 
-// ok result on an open AI bounty: B2 and B5 in one transaction as the AI user, process stored, no money moves; the
-// poster sees the submission with ai_process on getBounty.
+// verifyTaskOf is bounties.ai_verify_task_id of id, "" when NULL.
+func (h *harness) verifyTaskOf(id string) string {
+	h.t.Helper()
+	var task *string
+	require.NoError(h.t, h.pool.QueryRow(context.Background(), `SELECT ai_verify_task_id FROM bounties WHERE id=$1`, id).Scan(&task))
+	if task == nil {
+		return ""
+	}
+	return *task
+}
+
+// ok result on an open AI bounty: B2 and B5 in one transaction as the AI user, process stored, no money moves, the
+// task cleared and no task id in bounty_events.note; the poster sees the submission with ai_process on getBounty.
 func TestFR_BT_11_VerifyOK_TakesAndSubmits_Integration(t *testing.T) {
 	h := newHarness(t)
 	poster, ai := h.user(), h.aiUser()
@@ -101,7 +142,8 @@ func TestFR_BT_11_VerifyOK_TakesAndSubmits_Integration(t *testing.T) {
 	id := h.publishedAIAPI(poster, 100)
 	before := h.writes(id)
 
-	r := verifyOK(id, ai)
+	r := h.verifyOK(id, ai)
+	assert.Equal(t, r.TaskID, h.verifyTaskOf(id))
 	got, err := h.applyVerify(r)
 	require.NoError(t, err)
 	assert.Equal(t, "B2+B5", got.Rule)
@@ -109,12 +151,12 @@ func TestFR_BT_11_VerifyOK_TakesAndSubmits_Integration(t *testing.T) {
 	require.NotEmpty(t, got.SubmissionID)
 
 	assert.Equal(t, "ai_precheck", h.statusOf(id))
+	assert.Empty(t, h.verifyTaskOf(id), "the applied task is cleared")
 	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounties WHERE id=$1 AND taker_id=$2 AND submission_count=1`, id, ai))
-	note := "verify_task:" + r.TaskID
 	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounty_events WHERE bounty_id=$1 AND from_status='open'
-		AND to_status='in_progress' AND reason='taken' AND actor_type='user' AND actor_id=$2 AND note=$3`, id, ai, note))
+		AND to_status='in_progress' AND reason='taken' AND actor_type='user' AND actor_id=$2 AND note IS NULL`, id, ai))
 	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounty_events WHERE bounty_id=$1 AND from_status='in_progress'
-		AND to_status='ai_precheck' AND reason='submitted' AND actor_id=$2 AND note=$3`, id, ai, note))
+		AND to_status='ai_precheck' AND reason='submitted' AND actor_id=$2 AND note IS NULL`, id, ai))
 	assert.Equal(t, int64(2), h.count(`SELECT count(*) FROM outbox_events WHERE aggregate_id=$1 AND event_type=$2`, id, EventStatusChanged))
 	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM outbox_events WHERE aggregate_id=$1 AND event_type=$2
 		AND payload->'payload'->>'submission_id'=$3 AND (payload->'payload'->>'seq')::int=1`, id, EventSubmitted, got.SubmissionID))
@@ -163,78 +205,147 @@ func TestFR_BT_11_HumanSubmissionHasNoProcess_Integration(t *testing.T) {
 	assert.Contains(t, h.get(poster, id).Body.String(), `"ai_process":null`)
 }
 
-// Idempotent on task_id: the same result again (a redelivery with another event_id) changes nothing; a result of
-// another task while the bounty waits on the pre-check is stale and changes nothing.
+// RecordVerifyTask (CI-A-028 (1)): only on a mode=ai bounty in open or in_progress; each attempt overwrites the
+// previous task; a malformed id or a task already recorded on another bounty is an error.
+func TestFR_BT_11_RecordVerifyTask_Integration(t *testing.T) {
+	h := newHarness(t)
+	poster, ai := h.user(), h.aiUser()
+	h.fund(poster, 1000)
+	human := h.published(poster, 100)
+	id := h.publishedAIAPI(poster, 100)
+	other := h.publishedAIAPI(poster, 100)
+
+	assert.False(t, h.recordVerifyTask(human, ids.NewULID()), "never on a mode=human bounty")
+	assert.Empty(t, h.verifyTaskOf(human))
+	assert.False(t, h.recordVerifyTask(ids.NewULID(), ids.NewULID()), "unknown bounty")
+
+	first := h.dispatch(id)
+	second := h.dispatch(id)
+	assert.Equal(t, second, h.verifyTaskOf(id), "the new attempt overwrites the task")
+
+	err := db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
+		_, err := RecordVerifyTask(context.Background(), tx, other, second)
+		return err
+	})
+	assert.Error(t, err, "one task, one bounty (uq_bounties_ai_verify_task)")
+	for _, c := range [][2]string{{"x", first}, {id, "x"}} {
+		err := db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
+			_, err := RecordVerifyTask(context.Background(), tx, c[0], c[1])
+			return err
+		})
+		assert.Error(t, err, "malformed id %v", c)
+	}
+	assert.Equal(t, second, h.verifyTaskOf(id))
+
+	// in ai_precheck the bounty does not wait for the verifier: nothing is recorded.
+	_, err = h.applyVerify(VerifyResult{TaskID: second, BountyID: id, AIUserID: ai, Evidence: verifyResult(id, ai).Evidence})
+	require.NoError(t, err)
+	assert.Equal(t, "ai_precheck", h.statusOf(id))
+	assert.False(t, h.recordVerifyTask(id, ids.NewULID()))
+	assert.Empty(t, h.verifyTaskOf(id))
+}
+
+// Only the current task is applied (CI-A-028 (1)(6)): after a new attempt is recorded, the result and the failure of
+// the previous task are ignored (not_current) and nothing is written; the current task's result applies.
+func TestFR_BT_11_SupersededTaskIgnored_Integration(t *testing.T) {
+	h := newHarness(t)
+	poster, ai := h.user(), h.aiUser()
+	h.fund(poster, 1000)
+	id := h.publishedAIAPI(poster, 100)
+	old := h.verifyOK(id, ai)
+	current := h.verifyOK(id, ai)
+	before := h.writes(id)
+
+	got, err := h.applyVerify(old)
+	require.NoError(t, err)
+	assert.Equal(t, VerifyApplied{Ignored: VerifyNotCurrent}, got)
+	got, err = h.failVerify(old.TaskID)
+	require.NoError(t, err)
+	assert.Equal(t, VerifyApplied{Ignored: VerifyNotCurrent}, got, "a failure of an older attempt never refunds")
+	got, err = h.failVerify(ids.NewULID())
+	require.NoError(t, err)
+	assert.Equal(t, VerifyNotCurrent, got.Ignored, "a task never recorded (or a pre-check task)")
+	assert.Equal(t, before, h.writes(id))
+	assert.Equal(t, "open", h.statusOf(id))
+	assert.Equal(t, current.TaskID, h.verifyTaskOf(id))
+
+	got, err = h.applyVerify(current)
+	require.NoError(t, err)
+	assert.Equal(t, "B2+B5", got.Rule)
+}
+
+// Idempotent on the column: the same result again (a redelivery with another event_id) finds no bounty and changes
+// nothing; neither does a failure of the same task.
 func TestFR_BT_11_VerifyReplay_Integration(t *testing.T) {
 	h := newHarness(t)
 	poster, ai := h.user(), h.aiUser()
 	h.fund(poster, 1000)
 	id := h.publishedAIAPI(poster, 100)
-	r := verifyOK(id, ai)
+	r := h.verifyOK(id, ai)
 	_, err := h.applyVerify(r)
 	require.NoError(t, err)
 	after := h.writes(id)
 
 	got, err := h.applyVerify(r)
 	require.NoError(t, err)
-	assert.Equal(t, VerifyApplied{BountyID: id, Ignored: VerifyDuplicate}, got)
-	got, err = h.failVerify(VerifyFailure{TaskID: r.TaskID, BountyID: id})
+	assert.Equal(t, VerifyApplied{Ignored: VerifyNotCurrent}, got)
+	got, err = h.failVerify(r.TaskID)
 	require.NoError(t, err)
-	assert.Equal(t, VerifyDuplicate, got.Ignored, "a failure of a task that already delivered never refunds")
-	got, err = h.applyVerify(verifyOK(id, ai))
-	require.NoError(t, err)
-	assert.Equal(t, VerifyStale, got.Ignored)
-	got, err = h.failVerify(VerifyFailure{TaskID: ids.NewULID(), BountyID: id})
-	require.NoError(t, err)
-	assert.Equal(t, VerifyStale, got.Ignored, "B3b only from open or in_progress")
+	assert.Equal(t, VerifyNotCurrent, got.Ignored, "a failure of a task that already delivered never refunds")
 	assert.Equal(t, after, h.writes(id))
 	assert.Equal(t, "ai_precheck", h.statusOf(id))
 }
 
 // B3b from open: status=failed (or the verify task's ai.task_failed) refunds the reward; the fee is kept; nothing was
-// held, so there is no P-RELEASE. Replaying the same failure changes nothing.
+// held, so there is no P-RELEASE. Replaying the same failure, or a late ok result of the same task, changes nothing.
 func TestFR_BT_11_B3b_FailedWhileOpen_Integration(t *testing.T) {
 	h := newHarness(t)
 	poster := h.user()
 	h.fund(poster, 1000)
 	id := h.publishedAIAPI(poster, 100)
-	task := ids.NewULID()
+	task := h.dispatch(id)
 
-	got, err := h.failVerify(VerifyFailure{TaskID: task, BountyID: id})
+	got, err := h.failVerify(task)
 	require.NoError(t, err)
 	assert.Equal(t, VerifyApplied{Rule: "B3b", BountyID: id}, got)
 	assert.Equal(t, "refunded", h.statusOf(id))
+	assert.Empty(t, h.verifyTaskOf(id))
 	assert.Equal(t, int64(999), h.balance(poster, ledger.KindAvailable), "reward back, fee kept")
 	assert.Zero(t, h.balance(poster, ledger.KindFrozen))
 	assert.Equal(t, int64(1), h.txnCount("bounty:"+id+":refund"))
 	assert.Zero(t, h.txnCount("bounty:"+id+":release"))
 	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounty_events WHERE bounty_id=$1 AND from_status='open'
-		AND to_status='refunded' AND reason='ai_failed' AND actor_type='system' AND actor_id IS NULL AND note=$2`, id, "verify_task:"+task))
+		AND to_status='refunded' AND reason='ai_failed' AND actor_type='system' AND actor_id IS NULL AND note IS NULL`, id))
 	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM outbox_events WHERE aggregate_id=$1 AND event_type=$2
 		AND payload->'payload'->>'reason'='ai_failed' AND payload->'payload'->>'to_status'='refunded'`, id, EventStatusChanged))
 	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounties WHERE id=$1 AND hold_state='none'`, id))
 
 	after := h.writes(id)
-	got, err = h.failVerify(VerifyFailure{TaskID: task, BountyID: id})
+	got, err = h.failVerify(task)
 	require.NoError(t, err)
-	assert.Equal(t, VerifyDuplicate, got.Ignored)
-	got, err = h.applyVerify(verifyOK(id, h.aiUser()))
+	assert.Equal(t, VerifyNotCurrent, got.Ignored)
+	late := verifyResult(id, h.aiUser())
+	late.TaskID = task
+	got, err = h.applyVerify(late)
 	require.NoError(t, err)
-	assert.Equal(t, VerifyStale, got.Ignored, "a late ok result never revives a refunded bounty")
+	assert.Equal(t, VerifyNotCurrent, got.Ignored, "a late ok result never revives a refunded bounty")
+	assert.False(t, h.recordVerifyTask(id, ids.NewULID()), "no new attempt on a refunded bounty")
 	assert.Equal(t, after, h.writes(id))
 	assert.Equal(t, int64(999), h.balance(poster, ledger.KindAvailable))
 	requireLedgerInvariants(t, h.pool)
 }
 
 // The pre-check returns the AI's submission (B7): the bounty stays in_progress with the AI as taker, so the
-// dispatcher can request the next attempt. That attempt's ok result is B5 alone (seq 2); a failure of the following
-// attempt is B3b from in_progress.
+// dispatcher can request the next attempt. A redelivery of the first result before that is ignored (it would submit
+// the same evidence again); the next attempt's ok result is B5 alone (seq 2); a failure of the following attempt is
+// B3b from in_progress.
 func TestFR_BT_11_NextAttemptAndB3bFromInProgress_Integration(t *testing.T) {
 	h := newHarness(t)
 	poster, ai := h.user(), h.aiUser()
 	h.fund(poster, 1000)
 	id := h.publishedAIAPI(poster, 100)
-	first, err := h.applyVerify(verifyOK(id, ai))
+	r1 := h.verifyOK(id, ai)
+	first, err := h.applyVerify(r1)
 	require.NoError(t, err)
 
 	pr, err := h.applyResult(precheckResult(id, first.SubmissionID, 1, false))
@@ -243,7 +354,13 @@ func TestFR_BT_11_NextAttemptAndB3bFromInProgress_Integration(t *testing.T) {
 	assert.Equal(t, "in_progress", h.statusOf(id))
 	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounties WHERE id=$1 AND taker_id=$2 AND pre_check_count=1`, id, ai))
 
-	second, err := h.applyVerify(verifyOK(id, ai))
+	before := h.writes(id)
+	got, err := h.applyVerify(r1)
+	require.NoError(t, err)
+	assert.Equal(t, VerifyNotCurrent, got.Ignored, "the first result redelivered after B7 does not submit again")
+	assert.Equal(t, before, h.writes(id))
+
+	second, err := h.applyVerify(h.verifyOK(id, ai))
 	require.NoError(t, err)
 	assert.Equal(t, "B5", second.Rule)
 	assert.Equal(t, 2, h.seqOf(second.SubmissionID))
@@ -252,7 +369,7 @@ func TestFR_BT_11_NextAttemptAndB3bFromInProgress_Integration(t *testing.T) {
 	pr, err = h.applyResult(precheckResult(id, second.SubmissionID, 2, false))
 	require.NoError(t, err)
 	assert.Equal(t, "B7", pr.Rule)
-	got, err := h.failVerify(VerifyFailure{TaskID: ids.NewULID(), BountyID: id})
+	got, err = h.failVerify(h.dispatch(id))
 	require.NoError(t, err)
 	assert.Equal(t, "B3b", got.Rule)
 	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounty_events WHERE bounty_id=$1 AND from_status='in_progress'
@@ -271,7 +388,7 @@ func TestFR_BT_11_B8b_ThirdReturnRefunds_Integration(t *testing.T) {
 	id := h.publishedAIAPI(poster, 100)
 	var last PrecheckApplied
 	for round := 1; round <= 3; round++ {
-		v, err := h.applyVerify(verifyOK(id, ai))
+		v, err := h.applyVerify(h.verifyOK(id, ai))
 		require.NoError(t, err)
 		require.NotEmpty(t, v.Rule, "round %d", round)
 		last, err = h.applyResult(precheckResult(id, v.SubmissionID, round, false))
@@ -316,7 +433,7 @@ func TestFR_BT_11_AIFailedOnlyForAIBounties_Integration(t *testing.T) {
 	// B8 on an AI bounty in ai_precheck with two returns is refused (B8b replaces it).
 	aiUser := h.aiUser()
 	for round := 1; round <= 3; round++ {
-		v, err := h.applyVerify(verifyOK(ai, aiUser))
+		v, err := h.applyVerify(h.verifyOK(ai, aiUser))
 		require.NoError(t, err)
 		if round == 3 {
 			break
@@ -336,51 +453,46 @@ func TestFR_BT_11_AIFailedOnlyForAIBounties_Integration(t *testing.T) {
 	assert.Equal(t, before, h.writes(ai))
 }
 
-// Results that can never apply: a human bounty, an unknown bounty, malformed ids, evidence or process against the
-// schema. Errors, nothing written.
+// Results that can never apply: a task on a human bounty, a result naming another bounty than its task's, malformed
+// ids, the AI as poster (E59), a process against the schema. Errors, nothing written.
 func TestFR_BT_11_VerifyRejectsInvalid_Integration(t *testing.T) {
 	h := newHarness(t)
 	poster, ai := h.user(), h.aiUser()
 	h.fund(poster, 1000)
 	human := h.published(poster, 100)
 	id := h.publishedAIAPI(poster, 100)
+	other := h.publishedAIAPI(poster, 100)
+	ctx := context.Background()
 
-	_, err := h.applyVerify(verifyOK(human, ai))
+	// RecordVerifyTask never writes a task on a human bounty; force one to prove the mode check.
+	forced := ids.NewULID()
+	_, err := h.pool.Exec(ctx, `UPDATE bounties SET ai_verify_task_id=$2 WHERE id=$1`, human, forced)
+	require.NoError(t, err)
+	hb := h.writes(human)
+	r := verifyResult(human, ai)
+	r.TaskID = forced
+	_, err = h.applyVerify(r)
 	assert.ErrorIs(t, err, ErrVerifyMismatch)
-	_, err = h.failVerify(VerifyFailure{TaskID: ids.NewULID(), BountyID: human})
+	_, err = h.failVerify(forced)
 	assert.ErrorIs(t, err, ErrVerifyMismatch)
-	_, err = h.applyVerify(verifyOK(ids.NewULID(), ai))
-	assert.ErrorIs(t, err, ErrVerifyMismatch)
-	_, err = h.failVerify(VerifyFailure{TaskID: "x", BountyID: id})
-	assert.ErrorIs(t, err, ErrVerifyMismatch)
-	_, err = h.applyVerify(verifyOK(id, poster))
-	assert.ErrorIs(t, err, ErrVerifyMismatch, "E59: the poster is never the taker")
+	assert.Equal(t, hb, h.writes(human))
+	_, err = h.pool.Exec(ctx, `UPDATE bounties SET ai_verify_task_id=NULL WHERE id=$1`, human)
+	require.NoError(t, err)
 
 	before := h.writes(id)
-	ev := func(mut func(*VerifyEvidence)) VerifyResult {
-		r := verifyOK(id, ai)
-		mut(&r.Evidence[0])
-		return r
-	}
-	eleven := verifyOK(id, ai)
-	for len(eleven.Evidence) < 11 {
-		eleven.Evidence = append(eleven.Evidence, eleven.Evidence[0])
-	}
-	none := verifyOK(id, ai)
-	none.Evidence = nil
-	for name, r := range map[string]VerifyResult{
-		"no evidence":       none,
-		"11 items (E52)":    eleven,
-		"no source_url":     ev(func(e *VerifyEvidence) { e.SourceURL = "" }),
-		"ftp source":        ev(func(e *VerifyEvidence) { e.SourceURL = "ftp://x.example/a" }),
-		"bad stance":        ev(func(e *VerifyEvidence) { e.Stance = "neutral" }),
-		"empty body":        ev(func(e *VerifyEvidence) { e.Body = "  " }),
-		"body over 1000":    ev(func(e *VerifyEvidence) { e.Body = strings.Repeat("字", 1001) }),
-		"control character": ev(func(e *VerifyEvidence) { e.Body = "a\x07b" }),
-	} {
-		_, err := h.applyVerify(r)
-		assert.ErrorIs(t, err, ErrVerifyInvalid, name)
-	}
+	wrong := h.verifyOK(id, ai)
+	wrong.BountyID = other
+	_, err = h.applyVerify(wrong)
+	assert.ErrorIs(t, err, ErrVerifyMismatch, "the event names another bounty than its task's")
+	malformed := h.verifyOK(id, ai)
+	malformed.BountyID = "x"
+	_, err = h.applyVerify(malformed)
+	assert.ErrorIs(t, err, ErrVerifyMismatch)
+	_, err = h.failVerify("x")
+	assert.ErrorIs(t, err, ErrVerifyMismatch)
+	_, err = h.applyVerify(h.verifyOK(id, poster))
+	assert.ErrorIs(t, err, ErrVerifyMismatch, "E59: the poster is never the taker")
+
 	for name, p := range map[string]string{
 		"missing steps":     `{"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[],"stopped_by":"finished","duration_ms":1}`,
 		"negative":          `{"steps":-1,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[],"stopped_by":"finished","duration_ms":1}`,
@@ -392,7 +504,7 @@ func TestFR_BT_11_VerifyRejectsInvalid_Integration(t *testing.T) {
 		"not an object":     `[1]`,
 		"fractional number": `{"steps":1.5,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[],"stopped_by":"finished","duration_ms":1}`,
 	} {
-		r := verifyOK(id, ai)
+		r := h.verifyOK(id, ai)
 		r.Process = json.RawMessage(p)
 		_, err := h.applyVerify(r)
 		assert.ErrorIs(t, err, ErrVerifyInvalid, name)
@@ -401,70 +513,121 @@ func TestFR_BT_11_VerifyRejectsInvalid_Integration(t *testing.T) {
 	assert.Equal(t, "open", h.statusOf(id))
 
 	// process is optional in the event: without it the submission is stored with ai_process null.
-	r := verifyOK(id, ai)
+	r = h.verifyOK(id, ai)
 	r.Process = nil
 	got, err := h.applyVerify(r)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounty_submissions WHERE id=$1 AND ai_process IS NULL`, got.SubmissionID))
 }
 
+// CI-A-028 (5): a status=ok result with no item, or with an item that breaks the submission rules (E52), is B3b: the
+// reward is refunded in the same transaction (reason ai_failed), no take, no submission. From open and from
+// in_progress (an attempt after B7).
+func TestFR_BT_11_InvalidEvidenceIsB3b_Integration(t *testing.T) {
+	h := newHarness(t)
+	poster, ai := h.user(), h.aiUser()
+	h.fund(poster, 100000)
+	cases := map[string]func(*VerifyResult){
+		"no evidence":       func(r *VerifyResult) { r.Evidence = nil },
+		"11 items (E52)":    func(r *VerifyResult) { r.Evidence = append(r.Evidence, make([]VerifyEvidence, 9)...) },
+		"no source_url":     func(r *VerifyResult) { r.Evidence[0].SourceURL = "" },
+		"ftp source":        func(r *VerifyResult) { r.Evidence[0].SourceURL = "ftp://x.example/a" },
+		"bad stance":        func(r *VerifyResult) { r.Evidence[0].Stance = "neutral" },
+		"empty body":        func(r *VerifyResult) { r.Evidence[0].Body = "  " },
+		"body over 1000":    func(r *VerifyResult) { r.Evidence[0].Body = strings.Repeat("字", 1001) },
+		"control character": func(r *VerifyResult) { r.Evidence[0].Body = "a\x07b" },
+	}
+	for name, mut := range cases {
+		id := h.publishedAIAPI(poster, 100)
+		r := h.verifyOK(id, ai)
+		mut(&r)
+		got, err := h.applyVerify(r)
+		require.NoError(t, err, name)
+		assert.Equal(t, VerifyApplied{Rule: "B3b", BountyID: id}, got, name)
+		assert.Equal(t, "refunded", h.statusOf(id), name)
+		assert.Empty(t, h.verifyTaskOf(id), name)
+		assert.Zero(t, h.count(`SELECT count(*) FROM bounty_submissions WHERE bounty_id=$1`, id), name)
+		assert.Zero(t, h.count(`SELECT count(*) FROM bounty_events WHERE bounty_id=$1 AND reason='taken'`, id), name)
+		assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounty_events WHERE bounty_id=$1 AND from_status='open'
+			AND to_status='refunded' AND reason='ai_failed'`, id), name)
+		assert.Equal(t, int64(1), h.txnCount("bounty:"+id+":refund"), name)
+	}
+
+	id := h.publishedAIAPI(poster, 100)
+	v, err := h.applyVerify(h.verifyOK(id, ai))
+	require.NoError(t, err)
+	_, err = h.applyResult(precheckResult(id, v.SubmissionID, 1, false))
+	require.NoError(t, err)
+	r := h.verifyOK(id, ai)
+	r.Evidence = nil
+	got, err := h.applyVerify(r)
+	require.NoError(t, err)
+	assert.Equal(t, "B3b", got.Rule)
+	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounty_events WHERE bounty_id=$1 AND from_status='in_progress'
+		AND to_status='refunded' AND reason='ai_failed'`, id))
+	assert.Equal(t, int64(1), h.count(`SELECT count(*) FROM bounty_submissions WHERE bounty_id=$1`, id), "only the first attempt's")
+	requireLedgerInvariants(t, h.pool)
+}
+
 // Guards of B2 and B5 for the AI: after the deadline (B2 needs now < deadline, B5 now ≤ deadline) the result is
-// ignored and B3 or B6 refunds at the scan; E51 counts the AI's unfinished bounties like anyone's (CI-A-028 (2)).
+// ignored and B3 or B6 refunds at the scan.
 func TestFR_BT_11_VerifyGuards_Integration(t *testing.T) {
 	h := newHarness(t)
 	poster, ai := h.user(), h.aiUser()
 	h.fund(poster, 10000)
 
 	open := h.publishedAIAPI(poster, 100)
+	r := h.verifyOK(open, ai)
 	h.clk.Advance(48 * time.Hour) // == deadline
 	before := h.writes(open)
-	got, err := h.applyVerify(verifyOK(open, ai))
+	got, err := h.applyVerify(r)
 	require.NoError(t, err)
 	assert.Equal(t, VerifyDeadlinePassed, got.Ignored)
 	assert.Equal(t, before, h.writes(open))
+	assert.Equal(t, r.TaskID, h.verifyTaskOf(open), "an ignored result leaves the task as it is")
 
 	// in_progress after B7, the next attempt lands after the deadline: B5 refused, nothing written.
 	h2 := newHarness(t)
 	p2, ai2 := h2.user(), h2.aiUser()
 	h2.fund(p2, 1000)
 	id := h2.publishedAIAPI(p2, 100)
-	v, err := h2.applyVerify(verifyOK(id, ai2))
+	v, err := h2.applyVerify(h2.verifyOK(id, ai2))
 	require.NoError(t, err)
 	_, err = h2.applyResult(precheckResult(id, v.SubmissionID, 1, false))
 	require.NoError(t, err)
+	r2 := h2.verifyOK(id, ai2)
 	h2.clk.Advance(48*time.Hour + time.Second)
 	before = h2.writes(id)
-	got, err = h2.applyVerify(verifyOK(id, ai2))
+	got, err = h2.applyVerify(r2)
 	require.NoError(t, err)
 	assert.Equal(t, VerifyDeadlinePassed, got.Ignored)
 	assert.Equal(t, before, h2.writes(id))
-
-	// E51: an AI user with 3 unfinished bounties takes no fourth.
-	h3 := newHarness(t)
-	p3, ai3 := h3.user(), h3.aiUser()
-	h3.fund(p3, 10000)
-	for i := 0; i < 3; i++ {
-		got, err := h3.applyVerify(verifyOK(h3.publishedAIAPI(p3, 10), ai3))
-		require.NoError(t, err)
-		require.Equal(t, "B2+B5", got.Rule)
-	}
-	fourth := h3.publishedAIAPI(p3, 10)
-	before = h3.writes(fourth)
-	got, err = h3.applyVerify(verifyOK(fourth, ai3))
-	require.NoError(t, err)
-	assert.Equal(t, VerifyTakerLimit, got.Ignored)
-	assert.Equal(t, before, h3.writes(fourth))
-	assert.Equal(t, "open", h3.statusOf(fourth))
 }
 
-// Concurrency: the same ok result delivered 8 times at once and a failure racing it: exactly one of them changes the
-// bounty, under the row lock.
+// CI-A-028 (2): E51 does not apply to a kind=ai taker. The AI user with 3 unfinished bounties takes a fourth (a human
+// would get 409 TAKER_LIMIT_REACHED).
+func TestFR_BT_11_E51NotAppliedToAI_Integration(t *testing.T) {
+	h := newHarness(t)
+	poster, ai := h.user(), h.aiUser()
+	h.fund(poster, 10000)
+	for i := 0; i < 4; i++ {
+		id := h.publishedAIAPI(poster, 10)
+		got, err := h.applyVerify(h.verifyOK(id, ai))
+		require.NoError(t, err)
+		require.Equal(t, "B2+B5", got.Rule, "take %d", i+1)
+	}
+	assert.Equal(t, int64(4), h.count(`SELECT count(*) FROM bounties WHERE taker_id=$1 AND status='ai_precheck'`, ai))
+	requireLedgerInvariants(t, h.pool)
+}
+
+// Concurrency: the same ok result delivered 8 times at once and a failure of the same task racing it: exactly one of
+// them changes the bounty; the others find the task cleared (not_current).
 func TestFR_BT_11_VerifyConcurrent_Integration(t *testing.T) {
 	h := newHarness(t)
 	poster, ai := h.user(), h.aiUser()
 	h.fund(poster, 1000)
 	id := h.publishedAIAPI(poster, 100)
-	r := verifyOK(id, ai)
+	r := h.verifyOK(id, ai)
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -476,7 +639,7 @@ func TestFR_BT_11_VerifyConcurrent_Integration(t *testing.T) {
 			var got VerifyApplied
 			var err error
 			if i == 8 {
-				got, err = h.failVerify(VerifyFailure{TaskID: ids.NewULID(), BountyID: id})
+				got, err = h.failVerify(r.TaskID)
 			} else {
 				got, err = h.applyVerify(r)
 			}
@@ -489,11 +652,10 @@ func TestFR_BT_11_VerifyConcurrent_Integration(t *testing.T) {
 	wg.Wait()
 	winners := rules["B2+B5|"] + rules["B3b|"]
 	assert.Equal(t, 1, winners, "exactly one winner: %v", rules)
+	assert.Equal(t, 8, rules["|"+VerifyNotCurrent], "%v", rules)
 	if rules["B2+B5|"] == 1 {
-		assert.Equal(t, map[string]int{"B2+B5|": 1, "|duplicate": 7, "|stale": 1}, rules)
 		assert.Equal(t, "ai_precheck", h.statusOf(id))
 	} else {
-		assert.Equal(t, map[string]int{"B3b|": 1, "|stale": 8}, rules)
 		assert.Equal(t, "refunded", h.statusOf(id))
 	}
 	assert.LessOrEqual(t, h.count(`SELECT count(*) FROM bounty_submissions WHERE bounty_id=$1`, id), int64(1))
@@ -501,7 +663,7 @@ func TestFR_BT_11_VerifyConcurrent_Integration(t *testing.T) {
 }
 
 // AGENTS.md §8: 12 verify results at once on a 2-connection pool all finish (no second connection inside the
-// transaction). Four AI users take three bounties each (E51).
+// transaction).
 func TestFR_BT_11_VerifyPoolBound_Integration(t *testing.T) {
 	h := buildHarnessPool(t, true, 2)
 	poster := h.user()
@@ -510,7 +672,7 @@ func TestFR_BT_11_VerifyPoolBound_Integration(t *testing.T) {
 	for a := 0; a < 4; a++ {
 		ai := h.aiUser()
 		for i := 0; i < 3; i++ {
-			jobs = append(jobs, verifyOK(h.publishedAIAPI(poster, 10), ai))
+			jobs = append(jobs, h.verifyOK(h.publishedAIAPI(poster, 10), ai))
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

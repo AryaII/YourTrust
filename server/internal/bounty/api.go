@@ -101,6 +101,24 @@ func RecordPrecheckTask(ctx context.Context, tx pgx.Tx, submissionID, taskID str
 	return n == 1, nil
 }
 
+// RecordVerifyTask records, on the caller's transaction, that taskID is the verify task dispatched now for the AI
+// bounty bountyID (bounties.ai_verify_task_id, migration 0017; CI-A-028 (1)). The ai-task-dispatcher calls it in the
+// transaction that writes ai.verify_requested, on every attempt: the new task replaces the previous one, whose result
+// or failure is then ignored (ApplyVerifyResult, FailVerifyTask). It writes nothing when the bounty is not a mode=ai
+// bounty in open or in_progress (unknown, refunded, taken over by the pre-check…); recorded reports whether it wrote,
+// and a dispatcher that gets false should not send the task. A taskID already recorded on another bounty is an error
+// (uq_bounties_ai_verify_task).
+func RecordVerifyTask(ctx context.Context, tx pgx.Tx, bountyID, taskID string) (recorded bool, err error) {
+	if !ids.ValidULID(bountyID) || !ids.ValidULID(taskID) {
+		return false, errors.New("record verify task: malformed id")
+	}
+	n, err := bountydb.New(tx).RecordVerifyTask(ctx, bountydb.RecordVerifyTaskParams{ID: bountyID, TaskID: &taskID})
+	if err != nil {
+		return false, fmt.Errorf("record verify task: %w", err)
+	}
+	return n == 1, nil
+}
+
 // Material is one verified submission material: an object the taker uploaded through presignUpload.
 type Material struct {
 	Key  string // the key the taker sent in material_keys

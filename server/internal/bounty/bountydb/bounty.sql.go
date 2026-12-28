@@ -70,6 +70,25 @@ func (q *Queries) BountyClaimIDs(ctx context.Context, ids []string) ([]BountyCla
 	return items, nil
 }
 
+const clearVerifyTask = `-- name: ClearVerifyTask :execrows
+UPDATE bounties SET ai_verify_task_id = NULL WHERE id = $1 AND ai_verify_task_id = $2
+`
+
+type ClearVerifyTaskParams struct {
+	ID     string
+	TaskID *string
+}
+
+// FR-BT-11: the result or the failure of the current verify task has been applied; a redelivery of it (another
+// event_id) then finds no bounty, also after B7 has put the bounty back in in_progress for the next attempt.
+func (q *Queries) ClearVerifyTask(ctx context.Context, arg ClearVerifyTaskParams) (int64, error) {
+	result, err := q.db.Exec(ctx, clearVerifyTask, arg.ID, arg.TaskID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const countBounties = `-- name: CountBounties :one
 SELECT count(*) FROM bounties
 WHERE ($1::text IS NULL OR status = $1::text)
@@ -270,6 +289,24 @@ func (q *Queries) GetPrecheckInput(ctx context.Context, id string) (GetPrecheckI
 	return i, err
 }
 
+const getVerifyInputBounty = `-- name: GetVerifyInputBounty :one
+SELECT id, claim_id, acceptance_criteria FROM bounties WHERE id = $1
+`
+
+type GetVerifyInputBountyRow struct {
+	ID                 string
+	ClaimID            string
+	AcceptanceCriteria string
+}
+
+// getVerifyInput: the bounty's claim and acceptance criteria, in any state.
+func (q *Queries) GetVerifyInputBounty(ctx context.Context, id string) (GetVerifyInputBountyRow, error) {
+	row := q.db.QueryRow(ctx, getVerifyInputBounty, id)
+	var i GetVerifyInputBountyRow
+	err := row.Scan(&i.ID, &i.ClaimID, &i.AcceptanceCriteria)
+	return i, err
+}
+
 const insertBounty = `-- name: InsertBounty :one
 INSERT INTO bounties (id, claim_id, poster_id, mode, reward, fee, compensation_hold, hold_state,
                       acceptance_criteria, min_reputation, status, deadline, created_at, updated_at)
@@ -426,6 +463,20 @@ func (q *Queries) InsertSubmission(ctx context.Context, arg InsertSubmissionPara
 		&i.AiProcess,
 	)
 	return i, err
+}
+
+const lastReturnedSubmissionItems = `-- name: LastReturnedSubmissionItems :one
+SELECT evidence_refs FROM bounty_submissions
+WHERE bounty_id = $1 AND precheck_status = 'fail'
+ORDER BY created_at DESC, id DESC LIMIT 1
+`
+
+// getVerifyInput (CI-D-015 (1)): the evidence of the submission the pre-check returned last (B7), newest first.
+func (q *Queries) LastReturnedSubmissionItems(ctx context.Context, bountyID string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, lastReturnedSubmissionItems, bountyID)
+	var evidence_refs []byte
+	err := row.Scan(&evidence_refs)
+	return evidence_refs, err
 }
 
 const listAcceptanceDue = `-- name: ListAcceptanceDue :many
@@ -1066,6 +1117,43 @@ func (q *Queries) LockBounty(ctx context.Context, id string) (Bounty, error) {
 	return i, err
 }
 
+const lockBountyByVerifyTask = `-- name: LockBountyByVerifyTask :one
+SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at, ai_verify_task_id FROM bounties WHERE ai_verify_task_id = $1 FOR UPDATE
+`
+
+// FR-BT-11, CI-A-028 (1): the bounty whose current verify task is task_id (uq_bounties_ai_verify_task), locked.
+func (q *Queries) LockBountyByVerifyTask(ctx context.Context, taskID *string) (Bounty, error) {
+	row := q.db.QueryRow(ctx, lockBountyByVerifyTask, taskID)
+	var i Bounty
+	err := row.Scan(
+		&i.ID,
+		&i.ClaimID,
+		&i.PosterID,
+		&i.TakerID,
+		&i.Mode,
+		&i.Reward,
+		&i.Fee,
+		&i.CompensationHold,
+		&i.HoldState,
+		&i.AcceptanceCriteria,
+		&i.MinReputation,
+		&i.Status,
+		&i.Deadline,
+		&i.DueAt,
+		&i.PreCheckCount,
+		&i.SubmissionCount,
+		&i.RejectReason,
+		&i.ExcludedTakerIds,
+		&i.AiPrecheckSkipped,
+		&i.ResultPublicAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.AiVerifyTaskID,
+	)
+	return i, err
+}
+
 const lockDeadlineDue = `-- name: LockDeadlineDue :many
 SELECT id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold, hold_state, acceptance_criteria, min_reputation, status, deadline, due_at, pre_check_count, submission_count, reject_reason, excluded_taker_ids, ai_precheck_skipped, result_public_at, version, created_at, updated_at, ai_verify_task_id FROM bounties
 WHERE id = $1 AND status IN ('open', 'in_progress') AND deadline <= $2::timestamptz
@@ -1494,6 +1582,26 @@ func (q *Queries) RecordPrecheckTask(ctx context.Context, arg RecordPrecheckTask
 	return result.RowsAffected(), nil
 }
 
+const recordVerifyTask = `-- name: RecordVerifyTask :execrows
+UPDATE bounties SET ai_verify_task_id = $1
+WHERE id = $2 AND mode = 'ai' AND status IN ('open', 'in_progress')
+`
+
+type RecordVerifyTaskParams struct {
+	TaskID *string
+	ID     string
+}
+
+// FR-BT-11, CI-A-028 (1): the verify task the dispatcher sends now for an AI bounty that still waits for the
+// verifier. Each attempt overwrites the previous task; a bounty in any other state or mode is left as it is.
+func (q *Queries) RecordVerifyTask(ctx context.Context, arg RecordVerifyTaskParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordVerifyTask, arg.TaskID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setPrecheckOutcome = `-- name: SetPrecheckOutcome :execrows
 UPDATE bounty_submissions
 SET precheck_status = $1, updated_at = $2::timestamptz, ai_precheck_result = $3::jsonb
@@ -1627,22 +1735,4 @@ func (q *Queries) TransitionBounty(ctx context.Context, arg TransitionBountyPara
 		&i.AiVerifyTaskID,
 	)
 	return i, err
-}
-
-const verifyTaskSeen = `-- name: VerifyTaskSeen :one
-SELECT EXISTS (SELECT 1 FROM bounty_events WHERE bounty_id = $1 AND note = $2::text) AS seen
-`
-
-type VerifyTaskSeenParams struct {
-	BountyID string
-	Note     string
-}
-
-// FR-BT-11: has a result of this AI verify task already changed the bounty? The verify path stores the task in the
-// note of every bounty_events row it writes (B2, B5, B3b); idx_bounty_events_bounty narrows it to one bounty.
-func (q *Queries) VerifyTaskSeen(ctx context.Context, arg VerifyTaskSeenParams) (bool, error) {
-	row := q.db.QueryRow(ctx, verifyTaskSeen, arg.BountyID, arg.Note)
-	var seen bool
-	err := row.Scan(&seen)
-	return seen, err
 }

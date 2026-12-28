@@ -257,10 +257,30 @@ LIMIT @lim;
 -- wins, the other writes nothing). The current submission is locked next with LockSubmission and checked again.
 SELECT * FROM bounties WHERE id = @id AND status = 'ai_precheck' FOR UPDATE SKIP LOCKED;
 
--- name: VerifyTaskSeen :one
--- FR-BT-11: has a result of this AI verify task already changed the bounty? The verify path stores the task in the
--- note of every bounty_events row it writes (B2, B5, B3b); idx_bounty_events_bounty narrows it to one bounty.
-SELECT EXISTS (SELECT 1 FROM bounty_events WHERE bounty_id = @bounty_id AND note = @note::text) AS seen;
+-- name: RecordVerifyTask :execrows
+-- FR-BT-11, CI-A-028 (1): the verify task the dispatcher sends now for an AI bounty that still waits for the
+-- verifier. Each attempt overwrites the previous task; a bounty in any other state or mode is left as it is.
+UPDATE bounties SET ai_verify_task_id = @task_id
+WHERE id = @id AND mode = 'ai' AND status IN ('open', 'in_progress');
+
+-- name: LockBountyByVerifyTask :one
+-- FR-BT-11, CI-A-028 (1): the bounty whose current verify task is task_id (uq_bounties_ai_verify_task), locked.
+SELECT * FROM bounties WHERE ai_verify_task_id = @task_id FOR UPDATE;
+
+-- name: ClearVerifyTask :execrows
+-- FR-BT-11: the result or the failure of the current verify task has been applied; a redelivery of it (another
+-- event_id) then finds no bounty, also after B7 has put the bounty back in in_progress for the next attempt.
+UPDATE bounties SET ai_verify_task_id = NULL WHERE id = @id AND ai_verify_task_id = @task_id;
+
+-- name: LastReturnedSubmissionItems :one
+-- getVerifyInput (CI-D-015 (1)): the evidence of the submission the pre-check returned last (B7), newest first.
+SELECT evidence_refs FROM bounty_submissions
+WHERE bounty_id = @bounty_id AND precheck_status = 'fail'
+ORDER BY created_at DESC, id DESC LIMIT 1;
+
+-- name: GetVerifyInputBounty :one
+-- getVerifyInput: the bounty's claim and acceptance criteria, in any state.
+SELECT id, claim_id, acceptance_criteria FROM bounties WHERE id = @id;
 
 -- name: SetSubmissionAIProcess :execrows
 -- FR-BT-11: what the AI verifier did for this submission (ai.verify_completed.payload.process, migration 0015).

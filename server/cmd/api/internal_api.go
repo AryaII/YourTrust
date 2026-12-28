@@ -2,8 +2,8 @@ package main
 
 // internal_api.go: the internal read-only API that ai-service calls (api/internal.openapi.yaml, CI-D-001 (1)(2)).
 // One group, /internal/ai, behind one X-Internal-Token check; each owner module registers its own route on it
-// (claim: getClaimEvidenceSnapshot; bounty, agent A: getPrecheckInput). The check lives here, not in a module, so a
-// module never imports another for it. Nginx does not route /internal/ to the server.
+// (claim: getClaimEvidenceSnapshot; bounty, agent A: getPrecheckInput, getVerifyInput). The check lives here, not in
+// a module, so a module never imports another for it. Nginx does not route /internal/ to the server.
 
 import (
 	"crypto/sha256"
@@ -53,7 +53,7 @@ func mountInternal(e gin.IRouter, token string, pool *pgxpool.Pool, clk clock.Cl
 	}
 	g := e.Group("/internal/ai", requireInternalToken(token))
 	claim.RegisterInternal(g, claim.Deps{Pool: pool, Clock: clk, Log: log})
-	bounty.RegisterInternal(g, bounty.InternalDeps{Pool: pool})
+	bounty.RegisterInternal(g, bounty.InternalDeps{Pool: pool, Claims: verifyClaims{}})
 }
 
 // mountAll mounts everything serve exposes: the public modules (wire) and the internal group. serve and
