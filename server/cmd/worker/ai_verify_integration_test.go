@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -254,7 +255,7 @@ func TestFR_BT_11_VerifyResultSubmitsAsTheAIUser_Integration(t *testing.T) {
 // nothing; a result naming another bounty than its task's is permanent and leaves no trace.
 func TestFR_BT_11_VerifyFailuresRefund_Integration(t *testing.T) {
 	pool := testenv.PG(t)
-	a := newAIBounties(t, pool, 5)
+	a := newAIBounties(t, pool, 7)
 	d, h := newDispatcher(pool), newVerifyResultHandler(pool)
 	ctx := context.Background()
 
@@ -277,6 +278,25 @@ func TestFR_BT_11_VerifyFailuresRefund_Integration(t *testing.T) {
 	require.NoError(t, h.Handle(ctx, resultRecord(t, uuid.New(), eventVerifyComplete, p)))
 	s, _ = bountyState(t, pool, empty)
 	assert.Equal(t, "refunded", s, "evidence that breaks the submission rules is B3b (CI-A-028 (5))")
+
+	// over the schema's limits too: refunded at once, not skipped (the reward would stay frozen until the deadline)
+	for name, items := range map[string][]map[string]any{
+		"11 items": func() []map[string]any {
+			out := make([]map[string]any, 11)
+			for i := range out {
+				out[i] = map[string]any{"stance": "support", "body": "x", "source_url": "https://a.example/"}
+			}
+			return out
+		}(),
+		"body 1001 chars": {{"stance": "support", "body": strings.Repeat("字", 1001), "source_url": "https://a.example/"}},
+	} {
+		id, task := dispatched(t, a, d)
+		p = verifyOK(task, id)
+		p["evidence"] = items
+		require.NoError(t, h.Handle(ctx, resultRecord(t, uuid.New(), eventVerifyComplete, p)), name)
+		s, _ = bountyState(t, pool, id)
+		assert.Equal(t, "refunded", s, name)
+	}
 
 	stale, st := dispatched(t, a, d)
 	require.NoError(t, db.InTx(ctx, pool, func(tx pgx.Tx) error { // a newer task replaces it

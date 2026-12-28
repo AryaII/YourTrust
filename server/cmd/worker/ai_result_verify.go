@@ -11,8 +11,10 @@ package main
 //
 // One transaction per event with its processed_events row (onceTx): a redelivered event_id writes nothing, and the
 // bounty module applies only the task recorded on the bounty now, so a result of an older attempt, or the same result
-// under another event_id, changes nothing either. The payload is checked against the event schema here (a payload
-// that breaks it is skipped, kafka.Permanent); the rules of a submission beyond the schema are the bounty module's.
+// under another event_id, changes nothing either. This handler checks the payload's shape (an object of the schema's
+// keys and types, the required keys, the ids, status, model, the counts); a payload that breaks it is skipped
+// (kafka.Permanent: the DLQ, replayable after a fix). The content of evidence and process is the bounty module's to
+// judge: what breaks it is B3b there (CI-A-028 (5), CI-A-030 (3)).
 // AI output is advice: this handler only passes it on, the bounty module decides (AGENTS.md §8). Evidence bodies and
 // URLs are never logged.
 
@@ -39,16 +41,11 @@ const (
 	taskVerify          = "verify"
 )
 
-// Limits of the ai.verify_completed payload schema.
+// Fields of the ai.verify_completed payload schema that this handler checks.
 const (
-	maxVerifyEvidence   = 10
-	maxVerifyBodyLen    = 1000
-	maxVerifySourceLen  = 2048
-	maxVerifyModelLen   = 64
-	verifyStatusOK      = "ok"
-	verifyStatusFailed  = "failed"
-	verifyStanceSupport = "support"
-	verifyStanceRefute  = "refute"
+	maxVerifyModelLen  = 64
+	verifyStatusOK     = "ok"
+	verifyStatusFailed = "failed"
 )
 
 // verifyApplier is what the handler needs from *bounty.Service (a fake in unit tests).
@@ -107,26 +104,31 @@ func parseVerifyCompleted(raw json.RawMessage, aiUserID string) (verifyApply, er
 		return verifyApply{}, badResult("ai.verify_completed payload misses a required field")
 	}
 	ok := ids.ValidULID(*p.TaskID) && ids.ValidULID(*p.BountyID) && ids.ValidULID(*p.TraceID) &&
-		(*p.Status == verifyStatusOK || *p.Status == verifyStatusFailed) && len(*p.Evidence) <= maxVerifyEvidence &&
+		(*p.Status == verifyStatusOK || *p.Status == verifyStatusFailed) &&
 		utf8.RuneCountInString(*p.Model) <= maxVerifyModelLen && *p.TokensIn >= 0 && *p.TokensOut >= 0 &&
-		*p.CostMicroCNY >= 0 && string(p.Process) != "null"
-	evidence := make([]bounty.VerifyEvidence, 0, len(*p.Evidence))
-	for _, it := range *p.Evidence {
-		ok = ok && it.Stance != nil && it.Body != nil && it.SourceURL != nil &&
-			(*it.Stance == verifyStanceSupport || *it.Stance == verifyStanceRefute) &&
-			utf8.RuneCountInString(*it.Body) <= maxVerifyBodyLen && utf8.RuneCountInString(*it.SourceURL) <= maxVerifySourceLen
-		if ok {
-			evidence = append(evidence, bounty.VerifyEvidence{Stance: *it.Stance, Body: *it.Body, SourceURL: *it.SourceURL})
-		}
-	}
+		*p.CostMicroCNY >= 0
 	if !ok {
 		return verifyApply{}, badResult("ai.verify_completed payload fails the schema")
 	}
 	if *p.Status == verifyStatusFailed {
 		return verifyApply{taskID: *p.TaskID, what: "completed failed"}, nil
 	}
+	// The evidence and the process are not judged here: their count, lengths, stance, a missing field (passed on as
+	// "") and the process's own schema are the bounty module's, which refunds a result that breaks them (B3b,
+	// CI-A-028 (5), CI-A-030 (3)) instead of leaving the reward frozen until the deadline.
+	evidence := make([]bounty.VerifyEvidence, len(*p.Evidence))
+	for i, it := range *p.Evidence {
+		evidence[i] = bounty.VerifyEvidence{Stance: deref(it.Stance), Body: deref(it.Body), SourceURL: deref(it.SourceURL)}
+	}
 	return verifyApply{ok: true, taskID: *p.TaskID, what: "completed ok", result: bounty.VerifyResult{
 		TaskID: *p.TaskID, BountyID: *p.BountyID, AIUserID: aiUserID, Evidence: evidence, Process: p.Process}}, nil
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 // taskOf reads payload.task of an ai.task_failed; "" when it has none (the full check is the handler's that owns it).

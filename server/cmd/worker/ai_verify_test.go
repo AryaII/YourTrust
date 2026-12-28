@@ -174,13 +174,10 @@ func TestFR_BT_11_VerifyPayloadOutOfSchemaIsPermanent(t *testing.T) {
 		"bad task ulid":       mut(func(p map[string]any) { p["task_id"] = "x" }),
 		"negative tokens":     mut(func(p map[string]any) { p["tokens_in"] = -1 }),
 		"model too long":      mut(func(p map[string]any) { p["model"] = strings.Repeat("m", 65) }),
-		"process null":        mut(func(p map[string]any) { p["process"] = nil }),
-		"11 items":            mut(func(p map[string]any) { p["evidence"] = make([]map[string]any, 11) }),
-		"stance neutral":      mut(item("stance", "neutral")),
-		"item without body":   mut(item("body", nil)),
 		"item unknown key":    mut(item("verdict", "true")),
-		"body 1001 chars":     mut(item("body", strings.Repeat("字", 1001))),
-		"source_url 2049":     mut(item("source_url", "https://a.example/"+strings.Repeat("a", 2031))),
+		"item not an object":  mut(func(p map[string]any) { p["evidence"] = []any{"x"} }),
+		"body a number":       mut(item("body", 7)),
+		"evidence an object":  mut(func(p map[string]any) { p["evidence"] = map[string]any{} }),
 		"task_failed no code": {"task_id": vTask, "task": "verify", "retryable": true},
 	}
 	for name, p := range cases {
@@ -202,15 +199,44 @@ func TestFR_BT_11_VerifyPayloadOutOfSchemaIsPermanent(t *testing.T) {
 	assert.True(t, kafka.IsPermanent(err), "a new event_version needs code first")
 }
 
-// Evidence that the schema allows but a submission does not (an empty list, an empty body, an ftp URL) is the bounty
-// module's to judge (B3b there, CI-A-028 (5)): the handler passes it on.
+// The content of the evidence and of process (count, lengths, stance, a missing field, the URL scheme, a process that
+// breaks its schema) is the bounty module's to judge: B3b there, refunded at once (CI-A-028 (5), CI-A-030 (3)). The
+// handler passes it on instead of skipping it, which would freeze the reward until the deadline.
 func TestFR_BT_11_VerifySubmissionRulesAreTheBountyModules(t *testing.T) {
-	h, fv, _ := newVerifyUnit()
-	p := verifyOKPayload()
-	p["evidence"] = []map[string]any{{"stance": "support", "body": "", "source_url": "ftp://a.example/"}}
-	_, err := h.Handle(context.Background(), verifyEnv(t, eventVerifyComplete, p))
-	require.NoError(t, err)
-	require.Len(t, fv.results, 1)
+	ev := func(stance, body, url string) map[string]any {
+		return map[string]any{"stance": stance, "body": body, "source_url": url}
+	}
+	eleven := make([]map[string]any, 11)
+	for i := range eleven {
+		eleven[i] = ev("support", "x", "https://a.example/")
+	}
+	for name, c := range map[string]struct {
+		set  func(p map[string]any)
+		want []bounty.VerifyEvidence
+	}{
+		"empty list":     {func(p map[string]any) { p["evidence"] = []any{} }, []bounty.VerifyEvidence{}},
+		"empty body ftp": {func(p map[string]any) { p["evidence"] = []any{ev("support", "", "ftp://a.example/")} }, []bounty.VerifyEvidence{{Stance: "support", SourceURL: "ftp://a.example/"}}},
+		"11 items":       {func(p map[string]any) { p["evidence"] = eleven }, nil},
+		"stance neutral": {func(p map[string]any) { p["evidence"] = []any{ev("neutral", "x", "https://a.example/")} }, []bounty.VerifyEvidence{{Stance: "neutral", Body: "x", SourceURL: "https://a.example/"}}},
+		"body missing": {func(p map[string]any) {
+			p["evidence"] = []any{map[string]any{"stance": "support", "source_url": "https://a.example/"}}
+		}, []bounty.VerifyEvidence{{Stance: "support", SourceURL: "https://a.example/"}}},
+		"body 1001 chars": {func(p map[string]any) {
+			p["evidence"] = []any{ev("support", strings.Repeat("字", 1001), "https://a.example/")}
+		}, nil},
+		"process null": {func(p map[string]any) { p["process"] = nil }, nil},
+		"process bad":  {func(p map[string]any) { p["process"] = map[string]any{"steps": -1} }, nil},
+	} {
+		h, fv, _ := newVerifyUnit()
+		p := verifyOKPayload()
+		c.set(p)
+		_, err := h.Handle(context.Background(), verifyEnv(t, eventVerifyComplete, p))
+		require.NoError(t, err, name)
+		require.Len(t, fv.results, 1, name)
+		if c.want != nil {
+			assert.Equal(t, c.want, fv.results[0].Evidence, name)
+		}
+	}
 }
 
 func TestFR_BT_11_VerifyMismatchAndInvalidArePermanent(t *testing.T) {

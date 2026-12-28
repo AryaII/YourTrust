@@ -6,6 +6,8 @@ package main
 //   - the ai-task-dispatcher, attempt 1, on bounty.published with mode=ai (ai_dispatch_job.go);
 //   - the ai-result-handler, attempts 2 and 3, on the transaction that applies B7 to an AI bounty (NextVerify below,
 //     CI-D-016 (1)): the pre-check's reasons are in hand there, and the retry cannot be lost between two steps.
+//     NOT WIRED YET: ai_result_job.go calls it once a1's ApplyPrecheckResult returns NextVerifyAttempt (CI-D-016 (1));
+//     until then a B7 on an AI bounty sends no next attempt and the bounty is refunded at its deadline (B6).
 //
 // Both record the task on the bounty (bounty.RecordVerifyTask, CI-A-028 (1)) on the same transaction as the outbox
 // row: the server applies only the result or failure of the task recorded last. Whether to dispatch is decided by the
@@ -89,7 +91,7 @@ func (v verifyTasks) write(ctx context.Context, tx pgx.Tx, bountyID string, atte
 	return p, true, nil
 }
 
-// NextVerify is the hook of CI-D-016 (1) with the signature agreed there: ai_result_job.go calls it on the transaction
+// NextVerify is the hook of CI-D-016 (1) with the signature agreed there: ai_result_job.go is to call it (not wired yet) on the transaction
 // that applied B7 to a mode=ai bounty, with the next attempt (2 or 3) and the pre-check's reasons as feedback. It
 // writes the next ai.verify_requested and records its task. The bounty was put back in in_progress by B7 on this very
 // transaction, so a bounty that takes no task is a broken invariant: the error rolls B7 back with it, the consumer

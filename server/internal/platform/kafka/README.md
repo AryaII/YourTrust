@@ -16,7 +16,8 @@ is unchanged.
 Jobs that use it (`cmd/worker`, registered from `init`): `outbox-relay` (`relay_job.go`) and `ai-task-dispatcher`
 (`ai_dispatch_job.go`: `bounty.submitted` → one `ai.precheck_requested`; `bounty.published` with `mode=ai` → one
 `ai.verify_requested`, attempt 1); `ai-result-handler` (`ai_result_job.go`, agent A) routes verify results to
-`ai_result_verify.go` (agent D) and writes the next verify attempt after B7 through `ai_verify_task.go` (agent D).
+`ai_result_verify.go` (agent D), and will write the next verify attempt after B7 through `ai_verify_task.go` (agent
+D) once a1's `NextVerifyAttempt` is on main (not wired yet).
 
 ## Guarantees
 
@@ -92,15 +93,18 @@ Jobs that use it (`cmd/worker`, registered from `init`): `outbox-relay` (`relay_
   `bounty.published` with `mode=ai` gives `ai.verify_requested` with `attempt=1` (FR-BT-11), its task recorded on the
   bounty in the same transaction through `bounty.RecordVerifyTask` (CI-A-028 (1)); a bounty that takes no task (not
   an AI bounty in `open` or `in_progress`, or unknown) gets none, with the same WARN line. Attempts 2 and 3 are
-  written by `ai-result-handler` on the transaction that applies B7 (`verifyTasks.NextVerify`,
-  `cmd/worker/ai_verify_task.go`, CI-D-016 (1)). Whether to dispatch is decided by `processed_events`, never by
+  `ai-result-handler`'s, on the transaction that applies B7 (`verifyTasks.NextVerify`, `cmd/worker/ai_verify_task.go`,
+  CI-D-016 (1)); the hook is **not wired yet** (it waits for a1's `NextVerifyAttempt`), so until then a B7 on an AI
+  bounty sends no next attempt and the bounty is refunded at its deadline. Whether to dispatch is decided by `processed_events`, never by
   `bounties.ai_verify_task_id` being NULL (CI-A-030 (1)). Other events write nothing.
 - **Verify results** (`cmd/worker/ai_result_verify.go`, agent D): `ai-result-handler` passes `ai.verify_completed`
-  and the `ai.task_failed` of a verify task to `aiVerifyHandler`, which checks the payload against the event schema
-  (else `kafka.Permanent`), reads `VerifyConfig` before the transaction and calls `bounty.Service.ApplyVerifyResult`
+  and the `ai.task_failed` of a verify task to `aiVerifyHandler`, which checks the payload's shape (keys, types,
+  required keys, ids, status, model, counts; else `kafka.Permanent`), reads `VerifyConfig` before the transaction and calls `bounty.Service.ApplyVerifyResult`
   (status `ok`, as UTrust AI, `adapters.AIUserID`) or `FailVerifyTask` (status `failed`, `ai.task_failed`) on the
-  transaction of its `processed_events` row. `ErrVerifyMismatch` and `ErrVerifyInvalid` are permanent. The rules of a
-  submission beyond the schema (empty list, empty body, a non-http URL) are the bounty module's (B3b there).
+  transaction of its `processed_events` row. `ErrVerifyMismatch` and `ErrVerifyInvalid` are permanent. The content of
+  the evidence (count, lengths, stance, a missing field, a non-http URL) and of `process` is the bounty module's to
+  judge: what breaks it is B3b there (CI-A-028 (5), CI-A-030 (3)), not a skip that would freeze the reward until the
+  deadline.
 
 ## Limits (see CI-D-002)
 

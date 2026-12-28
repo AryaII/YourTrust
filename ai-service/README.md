@@ -304,8 +304,9 @@ messages of the integration tests in the same namespace.
   until a1's PR that accepts it is on main.
 - Server side (Go, `server/cmd/worker`, also agent D, FR-BT-11 part 2): `ai_dispatch_job.go` sends attempt 1 on
   `bounty.published` (`mode=ai`) and records the task on the bounty; `ai_result_verify.go` hands the results to the
-  bounty module; `ai_verify_task.go` has `NextVerify`, the hook of CI-D-016 (1) that writes attempts 2 and 3 with
-  the pre-check's reasons as `feedback` on the B7 transaction. Details in `server/internal/platform/kafka/README.md`.
+  bounty module; `ai_verify_task.go` has `NextVerify`, the hook of CI-D-016 (1) that will write attempts 2 and 3
+  with the pre-check's reasons as `feedback` on the B7 transaction (not wired until a1's `NextVerifyAttempt` is on
+  main). Details in `server/internal/platform/kafka/README.md`.
 
 ### Agent harness (`yt_ai/harness`, owner brief 2026-12-28 (3))
 

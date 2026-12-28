@@ -5,7 +5,8 @@ package main
 // machine. Agent B (a2) added the summary results (FR-PL-3) as a second handler of this one job (aiSummaryHandler,
 // ai_result_summary.go): a consumer group has one reader, so every result type of the topic is routed from here by
 // its event type (and ai.task_failed by its task). Agent D (a3) added the verify results (FR-BT-11) as a third
-// handler (aiVerifyHandler, ai_result_verify.go). Screen results have no handler yet: they are logged and skipped,
+// handler (aiVerifyHandler, ai_result_verify.go); its hook for the next attempt after B7 (verifyTasks.NextVerify,
+// CI-D-016 (1)) is not wired yet. Screen results have no handler yet: they are logged and skipped,
 // with no processed_events row, so the handler that adds them later still sees a replay. Registered from init.
 
 import (

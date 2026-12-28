@@ -53,7 +53,9 @@ func runAIDispatcher(ctx context.Context, d Deps) error {
 //
 //   - bounty.submitted → one ai.precheck_requested (round = the submission's seq);
 //   - bounty.published with mode=ai → one ai.verify_requested with attempt=1 (FR-BT-11), written by verifyTasks
-//     (ai_verify_task.go); attempts 2 and 3 are written by the ai-result-handler with B7 (CI-D-016 (1));
+//     (ai_verify_task.go); attempts 2 and 3 are the ai-result-handler's, with B7 (CI-D-016 (1)): its hook
+//     verifyTasks.NextVerify exists but is NOT wired until a1's NextVerifyAttempt is on main, so until then an AI
+//     bounty returned by the pre-check (B7) gets no next attempt and is refunded at its deadline (B6);
 //   - everything else (mode=human, other bounty events) → nothing.
 //
 // The task is an outbox row with a new task_id, written in the same transaction as the processed_events row of the
@@ -161,7 +163,7 @@ func (a *aiDispatcher) Handle(ctx context.Context, r kafka.Record) error {
 	w := outbox.Writer{Producer: outbox.ProducerWorker, Clock: a.Clock}
 	notRecorded := false
 	err := db.InTx(ctx, a.Pool, func(tx pgx.Tx) error {
-		notRecorded = false // InTx may run the function again
+		notRecorded = false // set only by this run of the function (db.InTx does not retry today; keep it safe if it does)
 		tag, err := tx.Exec(ctx, `INSERT INTO processed_events (consumer_group, event_id) VALUES ($1, $2)
 			ON CONFLICT DO NOTHING`, groupAITaskDispatcher, env.EventID)
 		if err != nil {
