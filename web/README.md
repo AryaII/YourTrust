@@ -312,6 +312,11 @@ reasons, the reject reason and the timeline. All user and AI text is plain text.
 - Accept result / request arbitration (FR-BT-7): the due time says that 48 hours without a reply counts as
   accepting; after an arbitration request the page links to `/arbitrations/:id` (its page comes in a later PR).
 - Anyone else sees the card only outside 待接单 (spec 13.4). 404 → 「悬赏不存在」.
+- 「AI 核实过程」 (FR-BT-11, `AiProcessPanel`): a submission with `ai_process` shows 「搜索 N 次 · 阅读 N 个来源 ·
+  采用 N 个 · 放弃 N 个」 (放弃 = the length of `sources_dropped`; 「至少 20 个」 at the contract's maximum of 20,
+  CI-C-018), each dropped source with its reason in words
+  (无法打开、与问题无关、内容对不上、重复、质量低), how the run ended and how long it took. Every URL is plain text,
+  never a link (CI-D-015 (6): a dropped source can be an attacker's address). No `ai_process`: no panel.
 
 ## Profile page (FR-AC-7, CI-O-004)
 
@@ -328,10 +333,11 @@ middle-click is left to the browser).
 - 「仲裁」 (FR-AC-7): clickable only when `listMyArbitrations?role=arbitrator&page_size=1` has a row; it opens the view
   `?tab=arb`, 我担任仲裁员的案件 (not in the tab row: the prototype's target screen is not in the repository,
   CI-C-017 (4)). Otherwise greyed but focusable (`aria-disabled`, the reason 「没有被指派给你的仲裁案件」 as its title
-  and description; a press does nothing). Red dot: `getMe`'s `pending_arbitrations` > 0 (absent = 0); the number
-  counts both roles, so the dot goes where the to-do is: on 「仲裁」 when the first `role=arbitrator` row is
-  `pending`, on 「我的记录」 when the first `role=party` row is (the server lists to-dos first; one row of each is
-  asked for; CI-C-017 (5)). Another user's page and a guest ask nothing for it.
+  and description; a press does nothing). Red dots from `getMe` (`arbitrationDots` in `src/lib/myLists.ts`,
+  CI-C-017 (5)): `pending_as_arbitrator` > 0 on 「仲裁」, `pending_as_party` > 0 on 「我的记录」 (absent = 0); while
+  a server sends neither field, `pending_arbitrations` > 0 puts the dot on 「仲裁」 only. No list is read for the
+  dots; the one-row `role=arbitrator` probe stays, because only it says whether the entry is clickable. Another
+  user's page and a guest ask nothing for it.
 - 公开主页 (`getUserProfile`): 分领域核实信誉, one bar per domain with a score above 0, highest first; the counts
   `claims_count`, `evidences_count`. A 404 is the 404 page.
 - 我发起的 → 「我发起的说法」 (`listMyClaims`: title link, the verdict chip or 「已折叠」, 「证据 N 条 · 观点 N 条」) and
@@ -351,11 +357,12 @@ middle-click is left to the browser).
 
 - `FavouriteButton` (`src/components/FavouriteButton.tsx`): 「收藏 / 已收藏」 right of the verdict on the claim page
   and right of the title on the bounty page, filled and `aria-pressed` when saved, with 「已收藏，可在个人主页查看进展
-  （进度）」 after a save. The claim page starts from `ClaimDetail.my_favourite_id`; `BountyDetail` has no such field
-  (CI-C-017 (1)), so the bounty page starts at 「收藏」 and a save of a saved bounty returns the existing row
+  （进度）」 after a save. The claim page starts from `ClaimDetail.my_favourite_id`, the bounty page from
+  `BountyDetail.my_favourite_id` (CI-C-017 (1)); either page is read again after a change. Where a server does not
+  send the field yet, the button starts at 「收藏」 and a save of a saved target returns the existing row
   (CI-B-023 (2)). `addFavourite` carries an `Idempotency-Key` kept until a definitive answer; a 404 on
   `removeFavourite` counts as removed; one request at a time; an answer for another user is dropped. A guest gets
-  the login prompt (trigger `other`, CI-C-017 (2)).
+  the login prompt (trigger `favourite`, CI-C-017 (2)).
 - `FavouriteLists` (`src/components/FavouriteLists.tsx`) on `/favourites` (login only) and in the profile tab
   我的收藏: one `listFavourites` page (20) split into 收藏的说法 and 收藏的悬赏, a row is the `title` as a link, 收藏于
   and 取消收藏; no request per row, so the prototype's state chip and progress bar are not shown (CI-C-017 (3)).
@@ -431,6 +438,27 @@ parties and its active arbitrators (`getArbitration`), laid out as `docs/prototy
   statement, the 仲裁记录 log, and points in the mediation line.
 - Tests: `src/pages/arbitration.test.tsx`; screenshot cases `web-arbitration-statement`, `-mediation`, `-vote`,
   `-closed`.
+
+## Account pages (FR-AC-2, FR-AC-5, FR-AC-6)
+
+- `/notifications` (`NotificationsPage`, also the profile tab 通知): each row shows the server's `title` (else the
+  category label, 「悬赏通知」, for a row written before CI-C-016) and `body` as plain text, and the time. With a
+  `link` the title leads to the claim, the bounty, `/arbitrations/{id}`, `/reviews` or `/certifications/new`
+  (`notificationHref`; an id that is not a ULID gives no link); following an unread row marks it read. 「未读」
+  sends `unread_only=true`. The count on the page and the header's red dot come from `UserMe.unread_notifications`
+  (`src/lib/me.ts`, `getMe` read again once a minute and after every mark); a server without the field shows no
+  dot, and the page counts the loaded unread rows instead.
+- `/certifications/new` (`CertificationPage`): the form, 已有认证 (`UserMe.certifications`), and 我的申请 from
+  `listMyCertifications` (every status, newest first, 「加载更多」 by `total`), read again after a submit.
+- `/settings` (`SettingsPage`): the role conditions come from `getRoleEligibility` (CI-O-005) with ✓ or ✗ and the
+  numbers (`conditionText` in `src/lib/roleEligibility.ts`: 「领域信誉 ≥ 60，目前最高 70（健康）」, 「完成 5 次评审，
+  目前 2 次」); `eligible=false` disables 「申请开通」 and lists the gaps under it. The reviewer card adds the two
+  postponed conditions in grey with 「认证功能上线后生效」 and no mark. While that read is pending or failed the PRD
+  wording stays and the button works; the server decides on the request either way (403 message shown). A switch
+  reads the conditions again.
+- Tests: `notifications.test.tsx` (`describe('FR-AC-5'`), `certification.test.tsx` (`describe('FR-AC-2'`),
+  `settings.test.tsx` (`describe('FR-AC-6'`); screenshot cases `web-notifications*`, `web-certification`,
+  `web-settings-*`.
 
 ## Guest gate (FR-AC-8)
 

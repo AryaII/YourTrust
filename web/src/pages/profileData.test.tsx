@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { components } from '../api/schema';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
-import { ARB_ENTRY_OFF, MY_ARBS_EMPTY, MY_CLAIMS_EMPTY, hasMore } from '../lib/myLists';
+import { ARB_ENTRY_OFF, MY_ARBS_EMPTY, MY_CLAIMS_EMPTY, arbitrationDots, hasMore } from '../lib/myLists';
 import { certificationText, tabParam } from '../lib/profileLabels';
 import { claim, page } from '../test/claims';
 import { json, mockFetch, tokenPair, type Handler } from '../test/fetchMock';
@@ -225,7 +225,7 @@ describe('FR-AC-7', () => {
       ).toHaveLength(0);
     });
 
-    it('the red dot on 仲裁 when pending_arbitrations > 0 and the first arbitrator row is pending', async () => {
+    it('an older server (neither pending_as_* field): pending_arbitrations > 0 puts the dot on 仲裁 only', async () => {
       signedIn(
         { [ARBS]: arbHandler({ arbitrator: [arb(5, { pending: true })] }) },
         { pending_arbitrations: 2 },
@@ -259,24 +259,57 @@ describe('FR-AC-7', () => {
       expect(screen.getByTestId('location')).not.toHaveTextContent('tab=arb');
     });
 
-    it('an arbitrator with nothing to vote who owes a statement as a party: the dot is on 我的记录, not on 仲裁', async () => {
-      signedIn(
+    it('CI-C-017 (5) pending_as_party > 0: the dot is on 我的记录, not on 仲裁; no party list is read for it', async () => {
+      const m = signedIn(
         { [ARBS]: arbHandler({ arbitrator: [arb(5)], party: [arb(1, { pending: true })] }) },
-        { pending_arbitrations: 1 },
+        { pending_arbitrations: 1, pending_as_arbitrator: 0, pending_as_party: 1 },
       );
       renderApp(OWN_PATH);
       await screen.findByRole('link', { name: '仲裁' });
       const tab = screen.getByRole('button', { name: /我的记录/ });
       await waitFor(() => expect(within(tab).getByTestId('records-dot')).toBeInTheDocument());
       expect(screen.queryByTestId('arbitration-dot')).toBeNull();
+      // only the one-row probe of the entry (role=arbitrator) is read; no list read places a dot
+      expect(m.to('GET', '/api/v1/arbitrations').map((c) => c.query.get('role'))).toEqual(['arbitrator']);
     });
 
-    it('a party with something to do (not an arbitrator): the dot goes on 我的记录, where the party cases are', async () => {
-      signedIn({ [ARBS]: arbHandler({ party: [arb(1, { pending: true })] }) }, { pending_arbitrations: 1 });
+    it('CI-C-017 (5) pending_as_arbitrator > 0: the dot is on 仲裁 even when the first arbitrator row is not pending', async () => {
+      signedIn(
+        { [ARBS]: arbHandler({ arbitrator: [arb(5, { pending: false })] }) },
+        { pending_arbitrations: 1, pending_as_arbitrator: 1, pending_as_party: 0 },
+      );
       renderApp(OWN_PATH);
-      const tab = await screen.findByRole('button', { name: /我的记录/ });
-      await waitFor(() => expect(within(tab).getByTestId('records-dot')).toBeInTheDocument());
-      expect(screen.queryByTestId('arbitration-dot')).toBeNull();
+      await screen.findByRole('link', { name: /仲裁/ });
+      expect(await screen.findByTestId('arbitration-dot')).toHaveTextContent('有待处理的仲裁');
+      expect(screen.queryByTestId('records-dot')).toBeNull();
+    });
+
+    it('CI-C-017 (5) both counts > 0: both dots', async () => {
+      signedIn(
+        { [ARBS]: arbHandler({ arbitrator: [arb(5)] }) },
+        { pending_arbitrations: 3, pending_as_arbitrator: 1, pending_as_party: 2 },
+      );
+      renderApp(OWN_PATH);
+      expect(await screen.findByTestId('arbitration-dot')).toBeInTheDocument();
+      expect(await screen.findByTestId('records-dot')).toBeInTheDocument();
+    });
+
+    it('arbitrationDots: the split wins; pending_arbitrations only while both new fields are absent, and only on 仲裁', () => {
+      const me = { ...USER } as components['schemas']['UserMe'];
+      expect(arbitrationDots(undefined)).toEqual({ entryDot: false, recordsDot: false });
+      expect(arbitrationDots(me)).toEqual({ entryDot: false, recordsDot: false });
+      expect(arbitrationDots({ ...me, pending_arbitrations: 2 })).toEqual({
+        entryDot: true,
+        recordsDot: false,
+      });
+      expect(arbitrationDots({ ...me, pending_arbitrations: 2, pending_as_party: 2 })).toEqual({
+        entryDot: false,
+        recordsDot: true,
+      });
+      expect(arbitrationDots({ ...me, pending_arbitrations: 2, pending_as_arbitrator: 0 })).toEqual({
+        entryDot: false,
+        recordsDot: false,
+      });
     });
 
     it('another user’s page asks nothing for the entry and shows none; ?tab=arb is ignored there', async () => {
@@ -286,7 +319,8 @@ describe('FR-AC-7', () => {
       expect(screen.queryByTestId('profile-arbitration-entry')).toBeNull();
       expect(screen.getByTestId('profile-tab-pub')).toBeInTheDocument();
       expect(m.to('GET', '/api/v1/arbitrations')).toHaveLength(0);
-      expect(m.to('GET', '/api/v1/me')).toHaveLength(0);
+      // getMe is the header's (the notification dot, FR-AC-5), asked once; the entry adds nothing
+      expect(m.to('GET', '/api/v1/me').length).toBeLessThanOrEqual(1);
     });
 
     it('a guest gets no entry and nothing is asked', async () => {

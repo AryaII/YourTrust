@@ -137,7 +137,7 @@ describe('FR-CL-7', () => {
       expect(await screen.findByText('完整功能请登录')).toBeInTheDocument();
       expect(m.to('POST', '/api/v1/favourites')).toHaveLength(0);
       await waitFor(() => expect(loginPrompts(m.calls)).toHaveLength(1));
-      expect(loginPrompts(m.calls)[0]!.props).toEqual({ trigger: 'other' });
+      expect(loginPrompts(m.calls)[0]!.props).toEqual({ trigger: 'favourite' });
     });
 
     it('a 5xx keeps the key: pressing again resends the same Idempotency-Key, so nothing is saved twice', async () => {
@@ -234,7 +234,40 @@ describe('FR-CL-7', () => {
   });
 
   describe('the button on the bounty page', () => {
-    it('starts as 收藏 (BountyDetail does not say, CI-C-017 (1)); a save of a saved bounty answers the row and shows 已收藏', async () => {
+    it('CI-C-017 (1) my_favourite_id set: starts as 已收藏; 取消收藏 removes that row and the bounty is read again', async () => {
+      let favId: string | null = FAV_ID;
+      const m = signedIn({
+        [BOUNTY_DETAIL]: () =>
+          json(200, { ...bountyDetail(bounty(1, { id: BOUNTY_ID })), my_favourite_id: favId }),
+        [REMOVE]: () => {
+          favId = null;
+          return json(200, { ok: true });
+        },
+      });
+      renderApp(`/bounties/${BOUNTY_ID}`);
+      const b = await button();
+      await waitFor(() => expect(b).toHaveTextContent('已收藏'));
+      expect(b).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(b);
+      await waitFor(() => expect(b).toHaveTextContent(/^收藏$/));
+      expect(m.to('DELETE', `/api/v1/favourites/${FAV_ID}`)).toHaveLength(1);
+      expect(m.to('POST', '/api/v1/favourites')).toHaveLength(0);
+      await waitFor(() => expect(m.to('GET', `/api/v1/bounties/${BOUNTY_ID}`)).toHaveLength(2));
+      expect(b).toHaveTextContent(/^收藏$/);
+    });
+
+    it('CI-C-017 (1) my_favourite_id null: starts as 收藏', async () => {
+      signedIn({
+        [BOUNTY_DETAIL]: () =>
+          json(200, { ...bountyDetail(bounty(1, { id: BOUNTY_ID })), my_favourite_id: null }),
+      });
+      renderApp(`/bounties/${BOUNTY_ID}`);
+      const b = await button();
+      expect(b).toHaveTextContent(/^收藏$/);
+      expect(b).toHaveAttribute('aria-pressed', 'false');
+    });
+
+    it('my_favourite_id absent (older server) starts as 收藏; a save of a saved bounty answers the row and shows 已收藏', async () => {
       const m = signedIn({
         [BOUNTY_DETAIL]: () => json(200, bountyDetail(bounty(1, { id: BOUNTY_ID }))),
         [ADD]: () => json(201, saved({ target_type: 'bounty', target_id: BOUNTY_ID })),
