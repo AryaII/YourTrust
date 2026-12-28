@@ -34,7 +34,7 @@ rows is included. A batch counts from `SendBatch` to `Close`. It includes the ne
 ### What it costs
 
 Outside a request (worker jobs, consumers) the tracer looks up one context value and returns. In a request it adds
-one context value and two atomic additions per statement. The measured cost on a loaded route is in
-`docs/perf/entries/20261228-a-ledger-db-tracer-cost.md`.
+one context value and two atomic additions per statement (about 110 ns and 2 allocations; outside a request about 4 ns, `BenchmarkTracer`). The measured cost on a loaded route is in
+`docs/perf/entries/20261229-a-ledger-db-tracer-cost.md`.
 
 The tracer never reads or keeps the SQL text or the arguments.
