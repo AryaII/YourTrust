@@ -56,7 +56,8 @@ func newIngest(p kafka.Producer, logBuf *bytes.Buffer) *Ingest {
 	if logBuf != nil {
 		w = logBuf
 	}
-	return &Ingest{Producer: p, NS: "a3", Clock: clock.NewFake(testNow), Log: slog.New(slog.NewJSONHandler(w, nil))}
+	return &Ingest{Producer: p, NS: "a3", Clock: clock.NewFake(testNow), Params: fakeParams{days: 90},
+		Log: slog.New(slog.NewJSONHandler(w, nil))}
 }
 
 func rawItems(t *testing.T, evs ...any) []json.RawMessage {
@@ -194,7 +195,7 @@ func newRouter(p kafka.Producer) *gin.Engine {
 	log := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))
 	e := httpx.NewEngine(log)
 	httpx.Mount(e, []httpx.Module{Module(Deps{Producer: p, NS: "", Clock: clock.NewFake(testNow),
-		Gates: auth.Gates{User: fakeVerifier{}}, Log: log})})
+		Gates: auth.Gates{User: fakeVerifier{}}, Params: fakeParams{days: 90}, Log: log})})
 	return e
 }
 

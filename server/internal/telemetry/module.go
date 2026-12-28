@@ -21,13 +21,14 @@ type Deps struct {
 	Producer kafka.Producer // nil = no broker configured (events are dropped as queue_unavailable)
 	NS       ns.NS
 	Clock    clock.Clock
-	Gates    auth.Gates // postEvents: Optional (guests may report, PRD 12.3)
+	Gates    auth.Gates  // postEvents: Optional (guests may report, PRD 12.3)
+	Params   ParamReader // telemetry.retain_days (the retention cut of postEvents, CI-D-013)
 	Log      *slog.Logger
 }
 
 // Module returns the registration of this module; cmd/api mounts it.
 func Module(d Deps) httpx.Module {
-	in := &Ingest{Producer: d.Producer, NS: d.NS, Clock: d.Clock, Log: d.Log}
+	in := &Ingest{Producer: d.Producer, NS: d.NS, Clock: d.Clock, Params: d.Params, Log: d.Log}
 	return httpx.Module{Name: "telemetry", Register: func(r *httpx.Routes) {
 		// security: [{}, bearerAuth]: guests may report; a token that is sent must be valid (401). Nginx limits by IP.
 		r.API.POST("/events", d.Gates.Optional(), func(c *gin.Context) { postEvents(c, in) })

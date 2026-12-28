@@ -254,8 +254,34 @@
         "python": "test_fr_pl_6",
         "ts": "describe('FR-PL-6'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "d92a6c5",
+        "tests": [
+          "TestFR_PL_6_AIJudgeRequest",
+          "TestFR_PL_6_DifferentAndUnsurePassThrough",
+          "TestFR_PL_6_E13_DatabaseFails503",
+          "TestFR_PL_6_E15_AIServiceAnswers",
+          "TestFR_PL_6_E15_AIServiceDown_Integration",
+          "TestFR_PL_6_E15_NotConfigured",
+          "TestFR_PL_6_E15_Timeout",
+          "TestFR_PL_6_GuestBannedAndBadToken",
+          "TestFR_PL_6_InvalidAnswersAreUnavailable",
+          "TestFR_PL_6_NoLiveCandidate",
+          "TestFR_PL_6_OnlyFirstThreeSent",
+          "TestFR_PL_6_PageTextNeverLogged",
+          "TestFR_PL_6_PoolOfTwo_Integration",
+          "TestFR_PL_6_ProductionWiring_Integration",
+          "TestFR_PL_6_RedirectNotFollowed",
+          "TestFR_PL_6_SameMustNameSentCandidate",
+          "TestFR_PL_6_SameNamesSentCandidate",
+          "TestFR_PL_6_URLHashPassedThrough",
+          "TestFR_PL_6_Validation",
+          "test_fr_pl_6_* (59 functions in ai-service/tests, among them 14 test_fr_pl_6_e15_*)"
+        ],
+        "output": "make test-fr FR=FR-PL-6 on d92a6c5 (origin/main): go TestFR_PL_6 passed=19 failed=0 skipped=0 ok (server half, integration tests against PostgreSQL and Redis of namespace a3, E15 as 200 timeout/unavailable, pool of 2); python test_fr_pl_6 passed=1183 failed=0 skipped=0 ok (59 test functions, parametrised over the evaluation and injection cases; E15 model down, budget, timeout). ts describe('FR-PL-6') is C's (a4) and was green in CI when C delivered (#189 side-panel judge button, #205 ai_judge trigger and url_hash); it could not run in the a3 sandbox: extension/node_modules is absent and npm is offline (ENOTCACHED), so per the owner rule of 2026-12-21 it does not block this flip.",
+        "journal": "docs/journal/entries/20261228-0915-d-ai-fr-pl-6-flip.md"
+      }
     },
     {
       "id": "FR-CL-1",

@@ -7,7 +7,7 @@ Owner: agent D (a3). Spec: PRD chapter 12 (埋点); contracts: `api/openapi.yaml
 client ──POST /api/v1/events──▶ api (Ingest: validate, set user_id/received_at) ──▶ <ns>.telemetry.events (key event_id)
 server events (telemetry bridges, A/B) ──outbox──────────────────────────────────────▶ <ns>.telemetry.events
 <ns>.telemetry.events ──group telemetry-writer (worker)──▶ telemetry_events (partitioned by UTC day on event_time)
-worker job telemetry-partitions (hourly): create days ahead, move stray rows out of the default partition, drop > 90 days
+worker job telemetry-partitions (hourly): create days ahead, move stray rows out of the default partition, drop days past telemetry.retain_days
 ```
 
 ## `POST /api/v1/events` (module.go, ingest.go)
@@ -17,7 +17,10 @@ worker job telemetry-partitions (hourly): create days ahead, move stray rows out
   more than 50 items, more than 256 KiB.
 - Each item is judged alone; a bad item never fails the call. It is **dropped and counted** (PRD 12.3 step 3) when:
   `unknown_event` (name not in the schema), `invalid` (does not match its schema branch, or not an object),
-  `server_only` (the event's `x-clients` has neither `plugin` nor `web`), `queue_unavailable` (Kafka did not
+  `server_only` (the event's `x-clients` has neither `plugin` nor `web`), `out_of_range` (`event_time` before the
+  start of the UTC day today − `telemetry.retain_days`, or more than 24 h after now: CI-D-013 (1); if the retention
+  cannot be read within 200 ms only the 24 h rule applies, for 30 s without reading again, and the partition job
+  removes the rest; server events come through the outbox and never meet this check), `queue_unavailable` (Kafka did not
   acknowledge it within 2 s, or no broker is configured).
 - Before validation the server removes any `user_id` and `received_at` from the item, then sets `user_id` from the
   token (absent for a guest) and `received_at` = now (UTC). The answer is always 202 `{accepted, dropped}`.
@@ -53,12 +56,16 @@ retried without limit and not counted; a SQLSTATE class 22 error (PostgreSQL ref
 2. creating a day moves that day's rows out of the default partition in the same transaction (PostgreSQL refuses
    the new partition otherwise): lock the default partition, `CREATE TABLE … (LIKE telemetry_events …)`, copy,
    delete, `ATTACH PARTITION`;
-3. drops the partitions of days before today − 90, and deletes default-partition rows older than that.
+3. drops the partitions of days before today − `telemetry.retain_days` (`config_params`, migration 0014, 90 by
+   default; read on every run, CI-D-013 (2)), and deletes default-partition rows older than that. If the value
+   cannot be read or is outside 1..3650, the run changes nothing and fails (retried next hour): it never drops
+   partitions with a guessed number.
 
 Every change runs under one advisory lock and re-checks the catalogue inside it, so two workers do the work once.
 The DDL is constant SQL (`TestNfrSec_SQLIsParameterised`): the day goes in as a `$1` value through
 `set_config('yt.telemetry_day', …)` and a `DO` block derives the name and bounds with `format('%I', '%L')`.
-A far-future event stays in the default partition until its day is within reach (CI-D-013 (1)).
+postEvents no longer accepts far-future client events (CI-D-013 (1)); a server event with a far-future
+`event_time` still waits in the default partition until its day is within reach.
 
 ## The schema (schema.go, schema_gen.go)
 
@@ -89,5 +96,5 @@ and Kafka for the end-to-end case when `YT_TEST_KAFKA_BROKERS` is set). The part
 2040–2049 and clean those years up; a clock that far ahead also applies the 90-day retention to the real days of
 the test database, as the job would.
 
-Not here (CI-D-013): the daily summary table `telemetry_daily_summary` (PRD 12.3 step 6), `event_time` bounds,
-retention in `config_params`, a backlog metric (observability, P1+).
+Not here: the daily summary table `telemetry_daily_summary` (PRD 12.3 step 6; deferred, `docs/deferred.md` row 41,
+CI-D-013 (3)), a backlog metric (observability, P1+).

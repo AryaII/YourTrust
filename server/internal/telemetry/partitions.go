@@ -18,9 +18,6 @@ const (
 	// DefaultAheadDays: partitions exist for today and the next 3 UTC days, so a worker that is down for a weekend
 	// still finds tomorrow's partition in place.
 	DefaultAheadDays = 3
-	// DefaultRetainDays is the detail retention of PRD 12.3 (明细保留 90 天, initial value): partitions of days
-	// before today − 90 are dropped, and rows that old are deleted from the default partition.
-	DefaultRetainDays = 90
 	// PartitionEvery is how often the worker job runs Ensure.
 	PartitionEvery = time.Hour
 
@@ -93,14 +90,18 @@ $do$`
 // still has rows in the default partition (an event that arrived before its partition existed, or a client clock
 // that was off). Creating a partition moves that day's rows out of the default partition in the same transaction:
 // PostgreSQL refuses a new partition while the default one holds rows of its range. It then drops the partitions
-// of days before today−Retain and deletes default-partition rows older than that. Every change runs under one
+// of days before today−retain and deletes default-partition rows older than that. Every change runs under one
 // advisory lock and re-checks the catalogue inside it, so two workers running Ensure at once do the work once.
+//
+// The retention is read from config_params telemetry.retain_days on every run (CI-D-013 (2)), before any
+// connection is taken for the DDL. If it cannot be read, Ensure changes nothing and fails (retried next hour): it
+// never drops partitions with a guessed number.
 type Partitions struct {
 	Pool   *pgxpool.Pool
 	Clock  clock.Clock
 	Log    *slog.Logger
-	Ahead  int // 0 = DefaultAheadDays
-	Retain int // 0 = DefaultRetainDays
+	Params ParamReader // telemetry.retain_days
+	Ahead  int         // 0 = DefaultAheadDays
 }
 
 // EnsureResult is what one Ensure changed.
@@ -121,18 +122,20 @@ func utcDay(t time.Time) time.Time {
 
 // Ensure brings the partitions in line with the clock (see Partitions).
 func (p *Partitions) Ensure(ctx context.Context) (EnsureResult, error) {
-	ahead, retain := p.Ahead, p.Retain
+	var res EnsureResult
+	ahead := p.Ahead
 	if ahead <= 0 {
 		ahead = DefaultAheadDays
 	}
-	if retain <= 0 {
-		retain = DefaultRetainDays
+	retain, err := retainDays(ctx, p.Params)
+	if err != nil {
+		return res, fmt.Errorf("telemetry retention: %w", err)
 	}
-	today := utcDay(p.Clock.Now())
-	cut := today.AddDate(0, 0, -retain)
+	now := p.Clock.Now()
+	today := utcDay(now)
+	cut := retentionCut(now, retain)
 	last := today.AddDate(0, 0, ahead)
 
-	var res EnsureResult
 	q := telemetrydb.New(p.Pool)
 	names, err := q.ListDayPartitions(ctx)
 	if err != nil {

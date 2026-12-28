@@ -12,6 +12,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 	"github.com/AryaII/yourtrust/server/internal/platform/kafka"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
+	"github.com/AryaII/yourtrust/server/internal/platform/params"
 	"github.com/AryaII/yourtrust/server/internal/telemetry"
 )
 
@@ -33,9 +34,11 @@ func runTelemetryWriter(ctx context.Context, d Deps) error {
 }
 
 // runTelemetryPartitions runs Ensure now and every telemetry.PartitionEvery. A failed run is logged and retried on
-// the next tick; meanwhile events still land (in the default partition) and are moved by the next good run.
+// the next tick; meanwhile events still land (in the default partition) and are moved by the next good run. The
+// retention is config_params telemetry.retain_days, read on every run (30 s cache).
 func runTelemetryPartitions(ctx context.Context, d Deps) error {
-	p := &telemetry.Partitions{Pool: d.Pool, Clock: clock.Real{}, Log: d.Log.With("job", jobTelemetryPartitions)}
+	clk := clock.Real{}
+	p := &telemetry.Partitions{Pool: d.Pool, Clock: clk, Params: params.New(d.Pool, clk), Log: d.Log.With("job", jobTelemetryPartitions)}
 	return everyTick(ctx, telemetry.PartitionEvery, func() {
 		if _, err := p.Ensure(ctx); err != nil && ctx.Err() == nil {
 			p.Log.ErrorContext(ctx, "telemetry partitions failed; retried next hour", "err", err.Error())

@@ -1,0 +1,10 @@
+# 埋点入库前检查 event_time，保留天数改读 config_params / Telemetry checks event_time at ingest; the retention comes from config_params
+- agent: d-ai
+- feature: NFR-EVT (CI-D-013 (1)(2)(7))
+- type: trade-off
+- context: 中文：负责人决定：早于保留期或晚于当前 24 小时的客户端事件在入库前丢弃并计入 `dropped`；保留天数读新参数 `telemetry.retain_days`（0014）。English: owner decision: client events older than the retention or more than 24 h ahead are dropped before storing and counted as `dropped`; the retention is read from the new `telemetry.retain_days` row (0014).
+- problem / decision: 中文：参数读不到时两边该怎么做。入库：不能因为参数让上报失败，只保留 24 小时规则，过旧的由分区任务删。分区任务：读不到就整次不做、下小时重试，绝不拿猜的天数删分区。English: what each side does when the parameter cannot be read. Ingest must not fail over a parameter: only the 24 h rule applies and the partition job removes what is too old. The partition job changes nothing and retries next hour: it never drops partitions with a guessed number.
+- how found: 中文：设计时决定；`TestNfrEvt_EventTimeWindowWithoutRetention`、`TestNfrEvt_PartitionsNeedTheRetention`（Pool 为 nil，任何数据库调用都会 panic）。English: decided in design; `TestNfrEvt_EventTimeWindowWithoutRetention`, `TestNfrEvt_PartitionsNeedTheRetention` (nil Pool: any database call would panic).
+- fix / choice: 中文：入库和分区共用一个截止点（UTC 日 today − retain 的 0 点），被接收的事件不会在下一次分区任务时立刻被删；原因记作 `out_of_range`。没选：读不到时退回常量 90（负责人把天数调大时会误删）。English: ingest and partitions share one cut (00:00 UTC of today − retain), so an accepted event is never removed by the next partition run; the reason is `out_of_range`. Not taken: falling back to the constant 90 (it would drop data after the owner raised the value).
+- result: 中文：`TestNfrEvt` 26 个全部通过（含端到端：真实参数行 90，旧事件 `dropped:1` 且未入库）；两个变异（去掉检查、去掉下界）分别让 10 和 4 个子用例失败。English: all 26 `TestNfrEvt` pass (end to end too: the real row is 90; the old event is `dropped:1` and not stored); two mutations (no check, no lower bound) fail 10 and 4 subcases.
+- follow-up: 中文：(7) 已满足（坏 token 回 401，`TestNfrEvt_PostEvents`），无需改动。English: (7) already holds (a bad token gets 401, `TestNfrEvt_PostEvents`); no change.
