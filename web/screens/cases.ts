@@ -188,12 +188,20 @@ const ARB_ASSIGNED = [
 ];
 
 /**
- * What every own profile page reads besides its tab (FR-AC-7): getMe for the 仲裁 dot and listMyArbitrations (the
+ * What every own profile page reads besides its tab (FR-AC-7): getMe for the dots on 仲裁 and 我的记录 (CI-C-017 (5)) and listMyArbitrations (the
  * one-row probe of the 仲裁 entry, and the lists). The user is an assigned arbitrator with something to do.
  */
 const PROFILE_OWN_ROUTES: Routes = {
   [`GET /api/v1/users/${USER.id}`]: { body: PROFILE_OWN },
-  'GET /api/v1/me': { body: { ...USER, pending_arbitrations: 2 } },
+  'GET /api/v1/me': {
+    body: {
+      ...USER,
+      pending_arbitrations: 2,
+      pending_as_arbitrator: 1,
+      pending_as_party: 1,
+      unread_notifications: 0,
+    },
+  },
   'GET /api/v1/arbitrations': (req) => {
     const rows = req.query.get('role') === 'arbitrator' ? ARB_ASSIGNED : ARB_PARTY;
     const size = Number(req.query.get('page_size') ?? 20);
@@ -392,13 +400,23 @@ const WEB_SETTINGS: Settings = {
   is_arbitrator: false,
 };
 
-/** A notification (FR-AC-5); the contract gives no payload shape, so the payload is empty. */
-const notice = (n: number, type: string, readAt: string | null, at: string) => ({
+/**
+ * A notification (FR-AC-5); `title`, `body` and `link` as the server writes them (CI-C-016 (4)); the payload is
+ * never read.
+ */
+const notice = (
+  n: number,
+  type: string,
+  readAt: string | null,
+  at: string,
+  over: { title?: string; body?: string; link?: { kind: string; id: string } } = {},
+) => ({
   id: `01HZ8K3M5Q7R9T1V3X5Z7B9N${String(n).padStart(2, '0')}`,
   type,
   payload: {},
   read_at: readAt,
   created_at: at,
+  ...over,
 });
 
 const web: ScreenCase[] = [
@@ -921,6 +939,48 @@ const web: ScreenCase[] = [
     },
     ready: '接单条件：健康领域信誉 56，门槛 60，不满足',
   },
+  // FR-BT-11: a UTrust AI submission with its 「AI 核实过程」; the dropped URLs are plain text (CI-D-015 (6)).
+  {
+    file: 'web-bounty-poster-ai-process',
+    app: 'web',
+    path: `/bounties/${BOUNTY_ID}`,
+    signedIn: true,
+    routes: {
+      [BOUNTY]: {
+        body: viewOf(
+          'pending_acceptance',
+          'poster',
+          ['accept'],
+          {
+            taker: { id: '01HZ8K3M5Q7R9T1V3X5Z7B9A11', nickname: 'UTrust AI' },
+            due_at: '2026-12-25T02:00:00Z',
+            submission_count: 1,
+            submissions: [
+              submission(1, {
+                precheck_status: 'skipped',
+                ai_process: {
+                  steps: 9,
+                  searches: 3,
+                  sources_read: 6,
+                  sources_used: 2,
+                  sources_dropped: [
+                    { url: 'https://example.com/old-news', reason: 'irrelevant' },
+                    { url: 'https://example.com/forum/123', reason: 'not_grounded' },
+                    { url: 'https://example.com/gone', reason: 'unreachable' },
+                    { url: 'https://example.com/copy', reason: 'duplicate' },
+                  ],
+                  stopped_by: 'finished',
+                  duration_ms: 125_400,
+                },
+              }),
+            ],
+          },
+          { mode: 'ai', deadline: DEADLINE },
+        ),
+      },
+    },
+    ready: 'AI 核实过程',
+  },
   {
     file: 'web-bounty-poster-open',
     app: 'web',
@@ -1370,14 +1430,35 @@ const web: ScreenCase[] = [
       ready,
     }),
   ),
-  // 设置 (FR-AC-6, Settings.dc.html): both tabs, and a refused switch with the server's gap message.
+  // 设置 (FR-AC-6, Settings.dc.html): both tabs; the conditions with ✓/✗ (CI-O-005); and, without that read, a
+  // refused switch with the server's gap message.
   {
     file: 'web-settings-roles',
     app: 'web',
     path: '/settings',
     signedIn: true,
-    routes: { 'GET /api/v1/settings': { body: { ...WEB_SETTINGS, is_reviewer: true } } },
-    ready: '共同规则',
+    routes: {
+      'GET /api/v1/settings': { body: { ...WEB_SETTINGS, is_reviewer: true } },
+      'GET /api/v1/settings/eligibility': {
+        body: {
+          reviewer: {
+            eligible: true,
+            conditions: [
+              { requirement: 'reputation', met: true, required: 60, current: 70, domain: 'health' },
+            ],
+          },
+          arbitrator: {
+            eligible: false,
+            conditions: [
+              { requirement: 'reviewer', met: true },
+              { requirement: 'reputation', met: false, required: 80, current: 70, domain: 'health' },
+              { requirement: 'reviews', met: false, required: 5, current: 2 },
+            ],
+          },
+        },
+      },
+    },
+    ready: '暂不满足',
   },
   {
     file: 'web-settings-roles-refused',
@@ -1415,11 +1496,24 @@ const web: ScreenCase[] = [
     path: '/notifications',
     signedIn: true,
     routes: {
+      'GET /api/v1/me': { body: { ...USER, unread_notifications: 2 } },
       'GET /api/v1/notifications': {
         body: page([
-          notice(1, 'arbitration.assigned', null, '2026-12-24T01:30:00Z'),
-          notice(2, 'bounty.pending_acceptance', null, '2026-12-24T00:40:00Z'),
-          notice(3, 'certification.more_material', '2026-12-23T08:00:00Z', '2026-12-23T07:30:00Z'),
+          notice(1, 'arbitration.assigned', null, '2026-12-24T01:30:00Z', {
+            title: '你被选为仲裁员',
+            body: '案件「喝咖啡会导致骨质疏松」请在 72 小时内投票。',
+            link: { kind: 'arbitration', id: '01HZ8K3M5Q7R9T1V3X5Z7B9A01' },
+          }),
+          notice(2, 'bounty.status_changed', null, '2026-12-24T00:40:00Z', {
+            title: '悬赏待验收',
+            body: '你的悬赏有新的提交，请在 48 小时内验收。',
+            link: { kind: 'bounty', id: BOUNTY_ID },
+          }),
+          notice(3, 'certification.result', '2026-12-23T08:00:00Z', '2026-12-23T07:30:00Z', {
+            title: '认证申请需要补充材料',
+            link: { kind: 'certification', id: '01HZ8K3M5Q7R9T1V3X5Z7B9R01' },
+          }),
+          // a row written before CI-C-016: no title, the category label
           notice(4, 'claim.verdict', '2026-12-23T08:00:00Z', '2026-12-10T02:00:00Z'),
         ]),
       },
@@ -1434,14 +1528,38 @@ const web: ScreenCase[] = [
     routes: {},
     ready: '还没有通知',
   },
-  // 认证申请 (FR-AC-2, Certify.dc.html): the empty form.
+  // 认证申请 (FR-AC-2, Certify.dc.html): the empty form, and 我的申请 (listMyCertifications, CI-C-016 (6)).
   {
     file: 'web-certification',
     app: 'web',
     path: '/certifications/new',
     signedIn: true,
-    routes: {},
-    ready: '认证的作用',
+    routes: {
+      'GET /api/v1/certifications': {
+        body: {
+          items: [
+            {
+              id: '01HZ8K3M5Q7R9T1V3X5Z7B9R02',
+              type: 'domain',
+              domain: 'health',
+              status: 'pending',
+              created_at: '2026-12-24T02:00:00Z',
+            },
+            {
+              id: '01HZ8K3M5Q7R9T1V3X5Z7B9R01',
+              type: 'real_name',
+              domain: null,
+              status: 'approved',
+              created_at: '2026-12-20T02:00:00Z',
+            },
+          ],
+          page: 1,
+          page_size: 20,
+          total: 2,
+        },
+      },
+    },
+    ready: '领域专业认证（健康）',
   },
   { file: 'web-login-prompt', app: 'web', path: '/wallet', routes: {}, ready: '完整功能请登录' },
   { file: 'web-not-found', app: 'web', path: '/no-such-page', routes: {}, ready: '页面不存在' },

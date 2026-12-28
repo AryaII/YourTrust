@@ -108,15 +108,19 @@ Contract: `docs/state-machines.md` §3 (C1–C9), §2.1 (R1, R2's facts) and §8
   authors who hold `evidence_supported_verdict` on the claim (credited, never taken back: `account.HeldEvidenceCredit`),
   −2 `verdict_overturned_reviewer` to the reviewers round n credited with `review_agreed` (ref the old vote), +3
   `overturn_evidence_author` once per author of an active item with the new stance created after round n's deciding
-  panel closed (after C9 too: the flip time is not stored). A round that confirms the verdict does not pay a holder
+  panel closed (after C9 too: CI-B-021 (3), kept by CI-B-026 (1)). A round that confirms the verdict does not pay a holder
   again (no farming by adding items after the final verdict, CI-B-021 (7)). Round n's deciding panel, verdict and
   cut-off are read from the panels (`previousRound`, CI-B-021 (4), migration 0014): every panel records its verdict
   round (`review_panels.verdict_seq`: C1 and C5 the claim's, C6 the new one) and `closed_at` (set by the closing
   vote); the deciding panel is the round's newest closed panel, its verdict what its votes decided (`Decide`), the
-  agreed votes those equal to it, the cut-off its `closed_at`. Two cases keep the old reading, the append-only
-  `review_agreed` rows round n's settlement wrote (`account.RoundCredits`; `previousRoundFromLedger`): panels opened
-  before migration 0014 (`verdict_seq` NULL), and a deciding panel with a dissenter, whose verdict is the dissenter's
-  when C9 flipped it, which no review table records (CI-B-026). A C3 in round n+1 is no overturn.
+  agreed votes those equal to it, the cut-off its `closed_at`. A deciding panel with a dissenter is read the same
+  way: C9 (`FlipVerdict`) writes `review_panels.dissent_upheld_at` on its transaction (migration 0017, CI-B-026 (1);
+  a repeated flip keeps the first time), and a panel with it has the dissenter's vote as its verdict; without it (no
+  arbitration, or R4 dismissed it) the majority's. The cut-off stays `closed_at` after C9 too (CI-B-026 (1) keeps
+  CI-B-021 (3)). Only panels opened before migration 0014 (`verdict_seq` NULL) keep the old reading, the append-only
+  `review_agreed` rows round n's settlement wrote (`account.RoundCredits`; `previousRoundFromLedger`). A panel that C9
+  flipped before migration 0017 has no `dissent_upheld_at` and is read as its majority: only dev data can have one
+  (C9 and 0017 came within days of each other); `make infra-reset` clears it. A C3 in round n+1 is no overturn.
 - **Who is not drawn again (CI-B-021 (8)).** A new panel never includes the members of the panel whose verdict it
   judges again (`reexaminedPanel`): for C5 and C6 the claim's newest closed panel, for a C1 in a later round (round
   n+1 ended in C3) round n's deciding panel; only that one panel, not every earlier one. "Members" are every task row
@@ -215,5 +219,7 @@ registered. CI-B-021 (4)(8) (`round_integration_test.go`): six own reviewers thr
 panels record `verdict_seq` 0, 0, 1 and `closed_at` at the closing vote; C5 draws the other three, C6 leaves out only
 C5's panel; round 1's C4 reads round 0 from the panels → recompute); five own reviewers: C5 writes nothing, a sixth
 → reopened without the old members; `previousRound` from the panels alone (verdict, agreed votes, `closed_at`,
-panel), and its ledger fallbacks (`verdict_seq` NULL, a dissent panel; C9's flipped verdict), a panel without a
-verdict → `errSettlement`.
+panel), a dissent panel from the panel too (majority without `dissent_upheld_at`, the dissenter's vote with it), the
+ledger fallback for `verdict_seq` NULL, a panel without a verdict → `errSettlement`. CI-B-026 (1)
+(`observation_integration_test.go`): `FlipVerdict` writes `dissent_upheld_at`, a repeat keeps the first time, a
+refused or rolled-back flip writes nothing.
