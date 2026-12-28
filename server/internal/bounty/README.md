@@ -329,7 +329,9 @@ AI as taker, and until the dispatcher records the next attempt a redelivered old
 same evidence a second time (CI-A-030 (1)). A refused guard is ignored with its reason (`deadline_passed`,
 `taker_excluded`) and leaves the task in place. Ignored means nothing written. `bounty_events.note` no longer carries
 the task. The caller passes UTrust AI's id `0000000000000000000000YTA1` as `AIUserID` (`docs/conventions.md` §1).
-`getBounty` returns `Submission.ai_process` (null for a human's submission). The reconciliation needs no change: a
+`getBounty` returns `Submission.ai_process` (null for a human's submission), with the optional
+`sources_dropped_total` when the event sent it (an integer ≥ the length of `sources_dropped`, else B3b; absent stays
+absent; CI-C-018). The reconciliation needs no change: a
 refunded bounty freezes nothing and its fee is consumption, whatever the reason.
 
 `GET /internal/ai/verify-input/{bounty_id}` (`verify_input.go`, `getVerifyInput`, CI-D-015 (1)(2)): one read-only

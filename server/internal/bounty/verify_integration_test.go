@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -187,12 +188,41 @@ func TestFR_BT_11_VerifyOK_TakesAndSubmits_Integration(t *testing.T) {
 	require.Len(t, s.AiProcess.SourcesDropped, 2)
 	assert.Equal(t, oapi.NotGrounded, s.AiProcess.SourcesDropped[0].Reason)
 	assert.Equal(t, "https://a.example/x", s.AiProcess.SourcesDropped[0].Url)
+	assert.Nil(t, s.AiProcess.SourcesDroppedTotal, "absent in the event, absent on the page (CI-C-018)")
+	assert.NotContains(t, stored, "sources_dropped_total")
 	require.Len(t, s.Evidence, 2)
 	assert.Equal(t, oapi.Refute, s.Evidence[0].Stance)
 	require.NotNil(t, s.Evidence[1].SourceUrl)
 	assert.Equal(t, "https://metro.example.com/news/88", *s.Evidence[1].SourceUrl)
 	assert.Equal(t, oapi.SubmissionPrecheckStatusPending, s.PrecheckStatus)
 	requireLedgerInvariants(t, h.pool)
+}
+
+// CI-C-018: an optional sources_dropped_total of at least the length of the list is accepted, stored and returned by
+// getBounty (the count before ai-service cut the list to 20).
+func TestFR_BT_11_SourcesDroppedTotal_Integration(t *testing.T) {
+	h := newHarness(t)
+	poster, ai := h.user(), h.aiUser()
+	h.fund(poster, 1000)
+	for _, total := range []int{2, 37} {
+		id := h.publishedAIAPI(poster, 100)
+		r := h.verifyOK(id, ai)
+		r.Process = json.RawMessage(strings.Replace(okProcess, `"stopped_by"`,
+			`"sources_dropped_total":`+strconv.Itoa(total)+`,"stopped_by"`, 1))
+		got, err := h.applyVerify(r)
+		require.NoError(t, err)
+		require.Equal(t, "B2+B5", got.Rule, "total %d", total)
+
+		w := h.get(poster, id)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		d := decode[oapi.BountyDetail](t, w)
+		require.Len(t, d.Submissions, 1)
+		p := d.Submissions[0].AiProcess
+		require.NotNil(t, p)
+		require.NotNil(t, p.SourcesDroppedTotal)
+		assert.Equal(t, total, *p.SourcesDroppedTotal)
+		assert.Len(t, p.SourcesDropped, 2)
+	}
 }
 
 // A human submission has ai_process null on getBounty.
@@ -566,6 +596,11 @@ var badProcesses = map[string]string{
 	"21 dropped":        `{"steps":1,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[` + strings.Repeat(`{"url":"u","reason":"duplicate"},`, 20) + `{"url":"u","reason":"duplicate"}],"stopped_by":"finished","duration_ms":1}`,
 	"not an object":     `[1]`,
 	"fractional number": `{"steps":1.5,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[],"stopped_by":"finished","duration_ms":1}`,
+	"total below list":  `{"steps":1,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[{"url":"u","reason":"duplicate"}],"sources_dropped_total":0,"stopped_by":"finished","duration_ms":1}`,
+	"total negative":    `{"steps":1,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[],"sources_dropped_total":-1,"stopped_by":"finished","duration_ms":1}`,
+	"total fractional":  `{"steps":1,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[],"sources_dropped_total":2.5,"stopped_by":"finished","duration_ms":1}`,
+	"total null":        `{"steps":1,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[],"sources_dropped_total":null,"stopped_by":"finished","duration_ms":1}`,
+	"total a string":    `{"steps":1,"searches":1,"sources_read":1,"sources_used":1,"sources_dropped":[],"sources_dropped_total":"3","stopped_by":"finished","duration_ms":1}`,
 }
 
 // CI-A-030 (3): a status=ok result whose process breaks the event schema is B3b, like invalid evidence: refunded in

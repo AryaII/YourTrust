@@ -329,6 +329,8 @@ type processIn struct {
 	SourcesDropped *[]droppedIn `json:"sources_dropped"`
 	StoppedBy      *string      `json:"stopped_by"`
 	DurationMs     *int64       `json:"duration_ms"`
+	// SourcesDroppedTotal is optional (CI-C-018): raw, so that an explicit null (not allowed) differs from absent.
+	SourcesDroppedTotal json.RawMessage `json:"sources_dropped_total"`
 }
 
 type droppedIn struct {
@@ -336,9 +338,11 @@ type droppedIn struct {
 	Reason *string `json:"reason"`
 }
 
-// verifyProcess validates payload.process against the event schema (every field required, no other field, counts
-// ≥ 0, at most 20 dropped sources with a url of at most 2048 characters and one of the five reasons, stopped_by one
-// of four) and returns the oapi.AiProcess form to store; nil when the event has no process (it is optional there).
+// verifyProcess validates payload.process against the event schema (every field required but sources_dropped_total,
+// no other field, counts ≥ 0, at most 20 dropped sources with a url of at most 2048 characters and one of the five
+// reasons, stopped_by one of four, and sources_dropped_total when present an integer of at least the length of the
+// list, CI-C-018) and returns the oapi.AiProcess form to store; nil when the event has no process (it is optional
+// there).
 func verifyProcess(raw json.RawMessage) ([]byte, error) {
 	if len(bytes.TrimSpace(raw)) == 0 || string(bytes.TrimSpace(raw)) == "null" {
 		return nil, nil
@@ -384,6 +388,15 @@ func verifyProcess(raw json.RawMessage) ([]byte, error) {
 			return nil, bad(fmt.Sprintf("sources_dropped[%d].reason", i))
 		}
 		out.SourcesDropped[i].Url, out.SourcesDropped[i].Reason = *d.URL, reason
+	}
+	if p.SourcesDroppedTotal != nil { // absent = the length of the list; stored only when sent
+		var total int64
+		if err := json.Unmarshal(p.SourcesDroppedTotal, &total); err != nil ||
+			string(bytes.TrimSpace(p.SourcesDroppedTotal)) == "null" || total < int64(len(out.SourcesDropped)) {
+			return nil, bad("sources_dropped_total")
+		}
+		t := int(total)
+		out.SourcesDroppedTotal = &t
 	}
 	return json.Marshal(out)
 }
