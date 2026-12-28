@@ -52,8 +52,8 @@ func runAIDispatcher(ctx context.Context, d Deps) error {
 // aiDispatcher is the handler of group ai-task-dispatcher.
 //
 //   - bounty.submitted → one ai.precheck_requested (round = the submission's seq);
-//   - bounty.published with mode=ai → one ai.verify_requested (unused until the AI-agent batch: mode=ai publishes are
-//     refused before that, milestone-plan §3);
+//   - bounty.published with mode=ai → one ai.verify_requested with attempt=1 (FR-BT-11), written by verifyTasks
+//     (ai_verify_task.go); attempts 2 and 3 are written by the ai-result-handler with B7 (CI-D-016 (1));
 //   - everything else (mode=human, other bounty events) → nothing.
 //
 // The task is an outbox row with a new task_id, written in the same transaction as the processed_events row of the
@@ -66,6 +66,10 @@ func runAIDispatcher(ctx context.Context, d Deps) error {
 // the pre-check timeout scan skipped it while this group lagged, or it does not exist), no task is written: a task
 // nobody can trace would only spend model budget on a result the bounty module ignores. The source event still
 // counts as processed.
+//
+// A verify task is recorded on its bounty the same way (bounty.RecordVerifyTask, CI-A-028 (1)): the server applies
+// only the result or failure of the task recorded last. A bounty that takes no task (not open or in_progress any
+// more, for example refunded at its deadline while this group lagged, or unknown) gets no ai.verify_requested.
 //
 // round is copied from the event's seq: the n-th submission of this taker on the bounty (CI-A-013 (2)); the
 // dispatcher does not interpret it.
@@ -104,12 +108,6 @@ type precheckRequested struct {
 	BountyID     string `json:"bounty_id"`
 	SubmissionID string `json:"submission_id"`
 	Round        int    `json:"round"`
-}
-
-// verifyRequested is the ai.verify_requested payload (additionalProperties: false).
-type verifyRequested struct {
-	TaskID   string `json:"task_id"`
-	BountyID string `json:"bounty_id"`
 }
 
 var errMalformed = errors.New("malformed bounty event")
@@ -152,8 +150,7 @@ func (a *aiDispatcher) Handle(ctx context.Context, r kafka.Record) error {
 		if p.Mode != "ai" {
 			return nil
 		}
-		task = outbox.Event{EventType: eventVerifyRequest, AggregateID: p.BountyID,
-			Payload: verifyRequested{TaskID: a.NewID(), BountyID: p.BountyID}}
+		task = outbox.Event{EventType: eventVerifyRequest, AggregateID: p.BountyID}
 	default:
 		return nil
 	}
@@ -173,30 +170,40 @@ func (a *aiDispatcher) Handle(ctx context.Context, r kafka.Record) error {
 		if tag.RowsAffected() == 0 {
 			return nil // already dispatched
 		}
-		if p, ok := task.Payload.(precheckRequested); ok {
-			recorded, err := bounty.RecordPrecheckTask(ctx, tx, p.SubmissionID, p.TaskID, a.Clock.Now())
-			if err != nil {
-				return err
-			}
-			if !recorded {
-				notRecorded = true
-				return nil
-			}
+		if task.EventType == eventVerifyRequest {
+			vt := verifyTasks{Clock: a.Clock, NewID: a.NewID}
+			_, recorded, err := vt.write(ctx, tx, task.AggregateID, 1, nil)
+			notRecorded = err == nil && !recorded
+			return err
+		}
+		p := task.Payload.(precheckRequested)
+		recorded, err := bounty.RecordPrecheckTask(ctx, tx, p.SubmissionID, p.TaskID, a.Clock.Now())
+		if err != nil {
+			return err
+		}
+		if !recorded {
+			notRecorded = true
+			return nil
 		}
 		_, err = w.Write(ctx, tx, task)
 		return err
 	})
 	if err == nil && notRecorded {
-		a.logNotRecorded(ctx, task.Payload.(precheckRequested)) // after the commit: once per committed decision
+		a.logNotRecorded(ctx, task) // after the commit: once per committed decision
 	}
 	return err
 }
 
-// logNotRecorded logs, by ids only, a bounty.submitted whose submission took no pre-check task.
-func (a *aiDispatcher) logNotRecorded(ctx context.Context, p precheckRequested) {
+// logNotRecorded logs, by ids only, a source event whose submission or bounty took no task.
+func (a *aiDispatcher) logNotRecorded(ctx context.Context, task outbox.Event) {
 	if a.Log == nil {
 		return
 	}
-	a.Log.WarnContext(ctx, "precheck task not dispatched: the submission has a task or an outcome already, or is unknown",
-		"bounty_id", p.BountyID, "submission_id", p.SubmissionID, "round", p.Round)
+	if p, ok := task.Payload.(precheckRequested); ok {
+		a.Log.WarnContext(ctx, "precheck task not dispatched: the submission has a task or an outcome already, or is unknown",
+			"bounty_id", p.BountyID, "submission_id", p.SubmissionID, "round", p.Round)
+		return
+	}
+	a.Log.WarnContext(ctx, "verify task not dispatched: the bounty is not an AI bounty in open or in_progress, or is unknown",
+		"bounty_id", task.AggregateID, "attempt", 1)
 }

@@ -11,6 +11,7 @@ function of B's `api.go` once B exports one.
 | `Evidences` | `ledger.Evidences` | `tipEvidence` (`cmd/api`), the daily reconciliation (`cmd/worker/reconcile`) | `evidences`, `claims`, `users` |
 | `ArbitrationBounties` | `arbitration.Bounties` | `requestArbitration`, `getArbitration`, `voteArbitration` (`cmd/api`), the A2 scan (`cmd/worker`) | nothing of B: it adapts module bounty's `ArbitrationSide` (both modules are A's) |
 | `Arbitrators` | `arbitration.Arbitrators` | the A2 scan (`cmd/worker`), the FR-AR-2 tests (`cmd/api`) | `users`, `user_domain_reputation`, `review_votes`, `claims` |
+| `AIUserID` (agent D, constant, `ai_user.go`) | — | the verify part of `ai-result-handler` (`cmd/worker/ai_result_verify.go`, FR-BT-11) | nothing: UTrust AI's fixed id `0000000000000000000000YTA1` (migration 0017, conventions §1), passed to `bounty.VerifyResult.AIUserID` |
 | `Reviews` | `arbitration.Reviews` | `requestReviewArbitration`, `getArbitration`, `voteArbitration`, `submitStatement`, `recuseArbitrator` (`cmd/api`), the A2 and due scans (`cmd/worker`) (FR-RV-8) | the writes and `DissentFacts` are module B's `review.ArbitrationSide`; `LatestClosedPanel` (`claims`, `review_panels`) and `Panel` (`review_panels`, `review_votes`, `claims`) are read-only SQL here until B exports them (CI-A-027 (1)); B's errors are mapped to `arbitration.Err*`; the acceptance time is dropped until B's `ResumeObservation` and `FlipVerdict` take it (CI-A-027 (3)) |
 
 `Evidences.ForTip` returns the author and the four refusal facts of CI-A-016 (4) (evidence folded, claim folded,
