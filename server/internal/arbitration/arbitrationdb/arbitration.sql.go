@@ -211,9 +211,13 @@ func (q *Queries) CompensationSplits(ctx context.Context, bountyIds []string) ([
 }
 
 const countArbitratorCases = `-- name: CountArbitratorCases :one
+
 SELECT count(*) FROM arbitration_members m WHERE m.arbitrator_id = $1::char(26)
 `
 
+// listMyArbitrations and PendingCount. KEEP IN SYNC: the pending conditions are written three times, in
+// ListArbitratorCases, ListPartyCases and CountPendingCases, and must equal what allowed_actions offers (service.go
+// view, mediationActions, statementAction). TestFR_AC_7_ListMyArbitrations_* compare the count with the lists.
 // listMyArbitrations role=arbitrator: the cases user_id is or was a member of (recused included).
 // idx_arbitration_members_arbitrator.
 func (q *Queries) CountArbitratorCases(ctx context.Context, userID string) (int64, error) {

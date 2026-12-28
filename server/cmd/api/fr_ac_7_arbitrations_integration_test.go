@@ -304,3 +304,72 @@ func TestFR_AC_7_ListMyArbitrations_SmallPool_Integration(t *testing.T) {
 	}
 	assert.Less(t, time.Since(start), 10*time.Second)
 }
+
+// TestFR_AC_7_ListMyArbitrations_PastDeadline_Integration: deadlines the scans have not acted on yet. A mediation round
+// past its deadline still offers accept (Mediate takes it), so a party that has not answered stays pending; a deciding
+// case past due_at still takes votes, so an arbitrator who has not voted stays pending. Once the case is closed
+// nobody is pending. The count agrees with the lists at each step.
+func TestFR_AC_7_ListMyArbitrations_PastDeadline_Integration(t *testing.T) {
+	h := newArbHarness(t, 0)
+	med := h.accepted(10)
+	h.mediating(med, 1)
+	arbs := h.arbitrators(3)
+	dec := h.accepted(10)
+	h.deciding(dec, arbs)
+
+	h.clk.Advance(48*time.Hour + time.Minute)
+	for _, u := range []string{med.poster, med.taker} {
+		assert.True(t, h.arbList(u, "party").Items[0].Pending, "round over, accept still offered")
+		assert.Equal(t, int64(1), h.pendingCount(u))
+	}
+	g := arbView(t, h.getArb(med.poster, med.arb))
+	assert.Equal(t, []oapi.ArbitrationViewAllowedActions{oapi.ArbitrationViewAllowedActionsMediationAccept}, g.AllowedActions,
+		"the list agrees with allowed_actions")
+	for _, a := range arbs {
+		assert.True(t, h.arbList(a, "arbitrator").Items[0].Pending, "deciding past due_at still takes votes")
+		assert.Equal(t, h.pendingRows(a), h.pendingCount(a))
+	}
+
+	for _, a := range arbs[:2] { // two votes for the same side close the case (A7)
+		w := h.vote(a, ids.NewULID(), dec.arb, "poster", "发起人的拒绝理由成立，材料没有给出原始出处。")
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	}
+	require.Equal(t, "closed", h.str(`SELECT status FROM arbitrations WHERE id = $1`, dec.arb))
+	for _, a := range arbs {
+		assert.Equal(t, []string{dec.arb + "|arbitrator|-|closed"}, arbRows(h.arbList(a, "arbitrator")), "closed: nobody pending")
+		assert.Equal(t, int64(0), h.pendingCount(a))
+	}
+	for _, u := range []string{dec.poster, dec.taker} {
+		assert.False(t, h.arbList(u, "party").Items[0].Pending)
+		assert.Equal(t, int64(0), h.pendingCount(u))
+	}
+}
+
+// TestFR_AC_7_ListMyArbitrations_PartyOrder_Integration: role party with several cases of one poster: pending first
+// although older, then newest first; paging keeps the order and total counts every case. The cases where the user is
+// the taker and those where it is the poster are listed together.
+func TestFR_AC_7_ListMyArbitrations_PartyOrder_Integration(t *testing.T) {
+	h := newArbHarness(t, 0)
+	older := h.accepted(10)
+	_, err := h.assigner(older.claim, h.arbitrators(3)...).Assign(context.Background(), h.pool, older.arb) // awaiting: pending
+	require.NoError(t, err)
+	h.clk.Advance(time.Minute)
+	newer := h.accepted(10) // accepted: not pending
+	h.exec(`UPDATE bounties SET poster_id = $2 WHERE id = $1`, newer.id, older.poster)
+	h.clk.Advance(time.Minute)
+	taken := h.accepted(10) // the same user as the taker of a third case, accepted: not pending
+	h.exec(`UPDATE bounties SET taker_id = $2 WHERE id = $1`, taken.id, older.poster)
+	h.exec(`UPDATE arbitrations SET requested_by = $2 WHERE id = $1`, taken.arb, older.poster)
+
+	u := older.poster
+	assert.Equal(t, []string{older.arb + "|poster|pending|awaiting_statements", taken.arb + "|taker|-|accepted",
+		newer.arb + "|poster|-|accepted"}, arbRows(h.arbList(u, "party")))
+	w := h.listArbs(u, "role=party&page=2&page_size=2")
+	require.Equal(t, http.StatusOK, w.Code)
+	var p oapi.ArbitrationPage
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &p))
+	assert.Equal(t, []string{newer.arb + "|poster|-|accepted"}, arbRows(p))
+	assert.Equal(t, 3, p.Total)
+	assert.Equal(t, int64(1), h.pendingCount(u))
+	assert.Equal(t, h.pendingRows(u), h.pendingCount(u))
+}

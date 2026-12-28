@@ -485,5 +485,7 @@ FR-AC-7, agent B's feature, so the tests carry its id): `Validation` (400 for a 
 401 for a guest, `[]` for no case), `BountyParties` (poster and taker, title, pending through accepted, statements and
 the deadline), `Mediation`, `ArbitratorOrder` (pending first, paging, a vote clears pending, a recused member sees the
 row but not the case), `Review` (the dissenter, then the arbitrators in deciding), `PendingCount` (equals the pending
-rows of both lists; on a transaction too), `SmallPool` (12 lists on a 2-connection pool). Every 200 body is checked
-against `ArbitrationPage`.
+rows of both lists; on a transaction too), `SmallPool` (12 lists on a 2-connection pool), `PastDeadline` (a round past
+its deadline and a deciding case past `due_at` stay pending, as `allowed_actions` does; closed → nobody), `PartyOrder`
+(poster and taker cases together, pending first, paging). Every 200 body is checked against `ArbitrationPage`.
+Unit (`list_test.go`): `ParseFilter` (every bad field in one 400), `PartyRole`.

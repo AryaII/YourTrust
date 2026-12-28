@@ -417,7 +417,8 @@ written in the same transaction and a concurrent request waits, then sees `arbit
 `ArbitrationPartiesOf(ctx, tx, bountyID)` reads poster, taker, claim and hold without a lock (`ErrBountyNotFound`,
 `ErrNoTaker`) for `getArbitration` and A2 (the claim's domain counts for eligibility).
 For `listMyArbitrations` and `UserMe.pending_arbitrations` (module arbitration calls them directly), read-only and
-lock-free on a `bountydb.DBTX` (the pool or the caller's transaction): `ArbitratedPostedBy(ctx, q, posterID)` lists the
+lock-free on a `bounty.Querier` (the pool or the caller's transaction; module bounty must never import module
+arbitration, which imports these): `ArbitratedPostedBy(ctx, q, posterID)` lists the
 bounties a user published that reached `arbitrating` (a `bounty_events` row to it; `idx_bounties_poster`), and
 `ClaimIDsOf(ctx, q, bountyIDs)` maps bounties to their claims.
 `CloseArbitration(ctx, tx, bountyID, ArbitrationClose, now) (compensation, error)` is the bounty side of a closed

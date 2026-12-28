@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/AryaII/yourtrust/server/internal/bounty/bountydb"
 	"github.com/AryaII/yourtrust/server/internal/ledger"
@@ -419,11 +420,21 @@ type Arbitrations interface {
 	ForBounty(ctx context.Context, tx pgx.Tx, bountyID string) (string, error)
 }
 
+// Querier is a pool or a transaction (pgxpool.Pool and pgx.Tx both satisfy it), so other modules can name the type of
+// q in the read functions below without importing bountydb.
+type Querier interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // ArbitratedPostedBy returns the ids of the bounties posterID published that went to arbitration (B13), in ascending
 // order; an empty, non-nil slice when there are none or posterID is malformed. For module arbitration, which has no
 // poster column (the poster is the respondent of a kind=bounty case): listMyArbitrations role=party and
 // UserMe.pending_arbitrations. Read-only, no lock, on q: the caller's transaction or the pool (AGENTS.md §8).
-func ArbitratedPostedBy(ctx context.Context, q bountydb.DBTX, posterID string) ([]string, error) {
+// Direction rule: module arbitration imports these functions, so module bounty must never import module arbitration
+// (it reaches arbitration only through its Arbitrations interface, filled in cmd/api).
+func ArbitratedPostedBy(ctx context.Context, q Querier, posterID string) ([]string, error) {
 	out := []string{}
 	if !ids.ValidULID(posterID) {
 		return out, nil
@@ -437,7 +448,7 @@ func ArbitratedPostedBy(ctx context.Context, q bountydb.DBTX, posterID string) (
 
 // ClaimIDsOf returns the claim id of each id of bountyIDs that names a bounty; other ids are absent. For module
 // arbitration (the title of a kind=bounty case). Read-only, no lock, on q (the caller's transaction or the pool).
-func ClaimIDsOf(ctx context.Context, q bountydb.DBTX, bountyIDs []string) (map[string]string, error) {
+func ClaimIDsOf(ctx context.Context, q Querier, bountyIDs []string) (map[string]string, error) {
 	out := make(map[string]string, len(bountyIDs))
 	valid := make([]string, 0, len(bountyIDs))
 	for _, id := range bountyIDs {

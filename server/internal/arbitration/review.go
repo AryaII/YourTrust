@@ -263,8 +263,8 @@ func (s *Service) closeReview(ctx context.Context, tx pgx.Tx, a arbitrationdb.Ar
 }
 
 // statusEvent writes the status-change event of the case na that moved from `from` without opening or closing:
-// arbitration.status_changed for kind bounty (arbitratorIDs only when it reaches awaiting_statements, CI-A-023 (3)),
-// review.arbitration_status_changed for kind review (claim.events; no arbitrator ids in its schema).
+// arbitration.status_changed for kind bounty, review.arbitration_status_changed for kind review (claim.events).
+// arbitratorIDs only when it reaches awaiting_statements, for both kinds (CI-A-023 (3), CI-A-027 (2)).
 func (s *Service) statusEvent(ctx context.Context, tx pgx.Tx, na arbitrationdb.Arbitration, from string, arbitratorIDs []string) error {
 	var ev outbox.Event
 	if na.Kind == KindReview {

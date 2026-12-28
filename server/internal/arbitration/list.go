@@ -8,7 +8,6 @@ package arbitration
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strconv"
 	"time"
 
@@ -144,7 +143,18 @@ func (s *Service) List(ctx context.Context, tx pgx.Tx, callerID string, f ListFi
 		return oapi.ArbitrationPage{}, err
 	}
 	out := oapi.ArbitrationPage{Page: f.Page, PageSize: f.PageSize, Total: int(total)}
-	out.Items = slices.Grow(out.Items, len(rows)+1)[:len(rows)] // never nil: an empty page is [] in JSON
+	out.Items = make([]struct {
+		BountyId  *oapi.Ulid `json:"bounty_id"`
+		ClaimId   *oapi.Ulid `json:"claim_id"`
+		CreatedAt time.Time  `json:"created_at"`
+		DueAt     *time.Time `json:"due_at"`
+		Id        oapi.Ulid  `json:"id"`
+		Kind      string     `json:"kind"`
+		MyRole    string     `json:"my_role"`
+		Pending   bool       `json:"pending"`
+		Status    string     `json:"status"`
+		Title     string     `json:"title"`
+	}, len(rows)) // never nil: an empty page is [] in JSON
 	for i, r := range rows {
 		it := &out.Items[i]
 		it.Id, it.Kind, it.BountyId, it.ClaimId = r.ID, r.Kind, r.BountyID, r.ClaimID

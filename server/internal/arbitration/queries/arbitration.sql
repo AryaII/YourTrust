@@ -204,6 +204,10 @@ SELECT panel_id::text AS panel_id, id FROM arbitrations
 WHERE panel_id = ANY(@panel_ids::bpchar[])
 ORDER BY panel_id;
 
+-- listMyArbitrations and PendingCount. KEEP IN SYNC: the pending conditions are written three times, in
+-- ListArbitratorCases, ListPartyCases and CountPendingCases, and must equal what allowed_actions offers (service.go
+-- view, mediationActions, statementAction). TestFR_AC_7_ListMyArbitrations_* compare the count with the lists.
+
 -- name: CountArbitratorCases :one
 -- listMyArbitrations role=arbitrator: the cases user_id is or was a member of (recused included).
 -- idx_arbitration_members_arbitrator.
