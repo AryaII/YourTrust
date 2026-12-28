@@ -17,6 +17,8 @@ Source of spec numbers: PRD v1.4 (frozen; v1.3 plus the owner's second round of 
 | `url_hash` | lowercase hex SHA-256 of the **normalised** URL (see §9), 64 chars. |
 | `domain_hash` | first 16 hex chars of SHA-256 of the lower-cased host without `www.` (spec 13.1). Same algorithm in extension, web, server, telemetry. |
 
+**UTrust AI.** The AI user has the fixed id `0000000000000000000000YTA1` (migration 0017). Code that needs it uses this constant through `cmd/internal/adapters`; no module looks the AI user up by `kind`.
+
 ## 2. Time
 
 - All stored times are `timestamptz` in **UTC**. API uses RFC 3339 with `Z`, e.g. `2026-12-17T09:30:00Z`. Pages convert to the user's time zone.
