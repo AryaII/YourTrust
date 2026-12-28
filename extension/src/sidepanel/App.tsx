@@ -270,7 +270,7 @@ export default function App({ deps }: { deps: PanelDeps }) {
       await session.init();
       user = session.getState();
       if (user.status !== 'user') {
-        prompt('other'); // login_prompted has no judge trigger (CI-C-014)
+        prompt('ai_judge'); // CI-C-014
         return;
       }
       seq = ++judgeSeq.current;
@@ -278,7 +278,11 @@ export default function App({ deps }: { deps: PanelDeps }) {
     } finally {
       judgeStarting.current = false;
     }
-    const body = judgeRequest(shown, { title: phase.title, snippet: phase.snippet });
+    const body = judgeRequest(shown, {
+      title: phase.title,
+      snippet: phase.snippet,
+      urlHash: phase.data.url_hash,
+    });
     const out = await runJudge(api, body);
     if (seq !== judgeSeq.current) return; // a new lookup has already reset the box
     const now = session.getState();

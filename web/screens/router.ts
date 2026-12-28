@@ -24,6 +24,8 @@ export type Routes = Record<string, Route>;
 /** Answers the telemetry batch of every page, so no case has to list it. */
 export const DEFAULT_ROUTES: Routes = {
   'POST /api/v1/events': { status: 202, body: { accepted: 1 } },
+  // The header's red dot (FR-AC-5) reads the newest notifications on every signed-in page; none unread by default.
+  'GET /api/v1/notifications': { body: { items: [], page: 1, page_size: 20, total: 0, has_more: false } },
 };
 
 function patternOf(key: string): RegExp {
