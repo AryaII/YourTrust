@@ -1,5 +1,5 @@
 # What the statement tracer of CI-O-007 costs on the S1 read routes (`db_queries`, `db_ms`)
-- agent, PR: a-ledger, PR of CI-O-007 (the number is in the PR title's list; this file was written before the PR existed)
+- agent, PR: a-ledger, #231
 - kind: route
 - commits: before 828f123 (merge base, no tracer, no new log fields) → after 83e8084 (tracer on the pool, `db_queries` and `db_ms` on every request line). The review later changed how a batch is counted and made each end hook count once (one compare-and-swap more per statement, about 5 ns in `BenchmarkTracer`); the route runs were not repeated for that.
 - machine: sandbox a1, 24 vCPU, 19 GiB, WSL2; the API server and the load driver share these CPUs; PostgreSQL, Redis, Kafka and Elasticsearch are the shared dev middleware on the host (namespace a1), other agents may use them at the same time. Pool: pgx default. Log level info, written to a file, for both builds.
