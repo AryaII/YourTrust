@@ -188,12 +188,20 @@ const ARB_ASSIGNED = [
 ];
 
 /**
- * What every own profile page reads besides its tab (FR-AC-7): getMe for the 仲裁 dot and listMyArbitrations (the
+ * What every own profile page reads besides its tab (FR-AC-7): getMe for the dots on 仲裁 and 我的记录 (CI-C-017 (5)) and listMyArbitrations (the
  * one-row probe of the 仲裁 entry, and the lists). The user is an assigned arbitrator with something to do.
  */
 const PROFILE_OWN_ROUTES: Routes = {
   [`GET /api/v1/users/${USER.id}`]: { body: PROFILE_OWN },
-  'GET /api/v1/me': { body: { ...USER, pending_arbitrations: 2 } },
+  'GET /api/v1/me': {
+    body: {
+      ...USER,
+      pending_arbitrations: 2,
+      pending_as_arbitrator: 1,
+      pending_as_party: 1,
+      unread_notifications: 0,
+    },
+  },
   'GET /api/v1/arbitrations': (req) => {
     const rows = req.query.get('role') === 'arbitrator' ? ARB_ASSIGNED : ARB_PARTY;
     const size = Number(req.query.get('page_size') ?? 20);

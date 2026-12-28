@@ -1,6 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { unwrap } from '../api/query';
+import type { components } from '../api/schema';
+import { useMe } from './me';
+
+type UserMe = components['schemas']['UserMe'];
 
 export type ArbRole = 'arbitrator' | 'party';
 
@@ -33,12 +37,23 @@ export function hasMore(
 }
 
 /**
+ * Where the two red dots of the profile go (FR-AC-7, CI-C-017 (5)): `UserMe.pending_as_arbitrator` > 0 puts one on
+ * 「仲裁」, `pending_as_party` > 0 one on 「我的记录」 (the party cases). Both can show. While a server sends neither
+ * field (older server), `pending_arbitrations` > 0 puts the dot on 「仲裁」 only. Absent = 0.
+ */
+export function arbitrationDots(me: UserMe | undefined): { entryDot: boolean; recordsDot: boolean } {
+  if (!me) return { entryDot: false, recordsDot: false };
+  if (me.pending_as_arbitrator === undefined && me.pending_as_party === undefined) {
+    return { entryDot: (me.pending_arbitrations ?? 0) > 0, recordsDot: false };
+  }
+  return { entryDot: (me.pending_as_arbitrator ?? 0) > 0, recordsDot: (me.pending_as_party ?? 0) > 0 };
+}
+
+/**
  * 「仲裁」 in the profile header (FR-AC-7: clickable only for an assigned arbitrator, a red dot when something is
- * waiting). `assigned`: `listMyArbitrations?role=arbitrator` has at least one row (one row is asked for). The dot is
- * `UserMe.pending_arbitrations` > 0 (absent = 0), read fresh from `getMe`; that number counts both roles, so the dot
- * goes where the to-do is: on 「仲裁」 when the first arbitrator row is `pending`, on 「我的记录」 (the party cases)
- * when the first party row is (one row of each role is asked for; CI-C-017 (5)). Both can show. `enabled` is false
- * on another user's page: nothing is asked.
+ * waiting). `assigned`: `listMyArbitrations?role=arbitrator` has at least one row (one row is asked for; `UserMe`
+ * says nothing about being assigned). The dots come from `getMe` (`arbitrationDots`), the same read as the header's
+ * notification dot. `enabled` is false on another user's page: nothing is asked.
  */
 export function useArbitrationEntry(userId: string, enabled: boolean) {
   const probe = useQuery({
@@ -49,27 +64,9 @@ export function useArbitrationEntry(userId: string, enabled: boolean) {
         api.GET('/api/v1/arbitrations', { params: { query: { role: 'arbitrator', page: 1, page_size: 1 } } }),
       ),
   });
-  // The server lists the cases with something to do first, so the first row of each role says whether that role
-  // has a to-do (review finding 1: an arbitrator who also owes a statement as a party).
-  const party = useQuery({
-    queryKey: myArbitrationsKey(userId, 'party', 1, 1),
-    enabled,
-    queryFn: () =>
-      unwrap(
-        api.GET('/api/v1/arbitrations', { params: { query: { role: 'party', page: 1, page_size: 1 } } }),
-      ),
-  });
-  const me = useQuery({
-    queryKey: ['me', userId],
-    enabled,
-    queryFn: () => unwrap(api.GET('/api/v1/me')),
-  });
-  const assigned = (probe.data?.items.length ?? 0) > 0;
-  const pending = (me.data?.pending_arbitrations ?? 0) > 0;
-  // A failed probe shows no dot (and a greyed entry): the lists themselves still show 「待你处理」.
+  const me = useMe(userId, enabled);
   return {
-    assigned,
-    entryDot: pending && probe.data?.items[0]?.pending === true,
-    recordsDot: pending && party.data?.items[0]?.pending === true,
+    assigned: (probe.data?.items.length ?? 0) > 0,
+    ...arbitrationDots(enabled ? me.data : undefined),
   };
 }

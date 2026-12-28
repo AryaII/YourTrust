@@ -1,5 +1,5 @@
 import { Alert, Card, Result, Space, Spin, Steps, Tag, Typography, theme as antTheme } from 'antd';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { asUiError, unwrap } from '../api/query';
@@ -138,6 +138,7 @@ export default function BountyDetailPage() {
   const { bountyId = '' } = useParams();
   const { token } = antTheme.useToken();
   const session = useSession();
+  const qc = useQueryClient();
   const q = useQuery({
     queryKey: bountyKey(bountyId),
     queryFn: () =>
@@ -195,7 +196,14 @@ export default function BountyDetailPage() {
           <Typography.Title level={1} style={{ margin: 0, fontSize: token.fontSizeHeading2 }}>
             {b.claim.title}
           </Typography.Title>
-          <FavouriteButton key={b.id} target="bounty" targetId={b.id} />
+          {/* FR-CL-7: `my_favourite_id` absent (older server) = unknown, null = not saved (CI-C-017 (1)) */}
+          <FavouriteButton
+            key={b.id}
+            target="bounty"
+            targetId={b.id}
+            savedId={d.my_favourite_id}
+            onChanged={() => void qc.invalidateQueries({ queryKey: bountyKey(b.id) })}
+          />
         </div>
         <Typography.Text type="secondary">
           悬赏{' '}
