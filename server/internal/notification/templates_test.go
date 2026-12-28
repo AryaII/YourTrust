@@ -69,6 +69,25 @@ func TestFR_AC_5_ArbitrationAndReviewTemplates(t *testing.T) {
 	}
 	require.Len(t, arbitrationNotes(arb, b, "x", members, BountyFacts{}), 3, "parties unknown: the arbitrators are still told")
 
+	// review-dissent arbitration (CI-B-028 (2)): the arbitrators, then the dissenter; the long title is cut
+	claimID, dissenter := ids.NewULID(), ids.NewULID()
+	rv := reviewArbitrationNotes(arb, claimID, longTitle, members, dissenter)
+	require.Len(t, rv, 4)
+	for i, n := range rv {
+		require.Equal(t, &link{linkArbitration, arb}, n.Link)
+		require.Equal(t, map[string]string{"arbitration_id": arb, "claim_id": claimID}, n.Facts)
+		require.LessOrEqual(t, utf8.RuneCountInString(n.Body), maxBodyRunes)
+		if i < 3 {
+			require.Equal(t, members[i], n.UserID)
+			require.Equal(t, TypeArbitrationAssigned, n.Type)
+		} else {
+			require.Equal(t, dissenter, n.UserID)
+			require.Equal(t, TypeArbitrationStatement, n.Type)
+			require.Equal(t, "你的案件请你陈述", n.Title)
+		}
+	}
+	require.Len(t, reviewArbitrationNotes(arb, claimID, "x", members, ""), 3, "dissenter unknown: the arbitrators are still told")
+
 	panel, c := ids.NewULID(), ids.NewULID()
 	rn := reviewNotes(panel, c, longTitle, members)
 	require.Len(t, rn, 3)

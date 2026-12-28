@@ -31,7 +31,7 @@ type Deps struct {
 	IPLimit   RateLimiter         // register and login: auth.ip_per_minute per client address, each (NFR-SEC); nil: no limit (module tests)
 	Reviews   ReviewCounts        // switchArbitrator: completed reviews (module review through cmd/api); nil: NoReviewCounts
 	Authors   AuthorCounts        // getUserProfile: claims_count, evidences_count (module claim through cmd/api); nil: NoAuthorCounts
-	Pending   PendingArbitrations // UserMe.pending_arbitrations (module arbitration through cmd/api); nil: absent
+	Pending   PendingArbitrations // UserMe.pending_as_arbitrator, pending_as_party and their sum (module arbitration via cmd/api); nil: absent
 	Unread    UnreadNotifications // UserMe.unread_notifications (module notification through cmd/api); nil: absent
 }
 

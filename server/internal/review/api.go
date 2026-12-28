@@ -122,6 +122,22 @@ func Panel(ctx context.Context, tx pgx.Tx, panelID string) (PanelFacts, error) {
 	return f, nil
 }
 
+// Dissenters returns, for each closed panel of claimID that has a dissenter, the dissenter's id (panel id → user id);
+// empty when there is none. For the notifier of review.arbitration_status_changed (FR-AC-5, CI-B-028 (2)): with
+// arbitration.PanelArbitrations it finds the dissenter of a given case, who is asked for a statement. Read-only, no
+// lock, one read on q (the caller's transaction or the pool).
+func Dissenters(ctx context.Context, q reviewdb.DBTX, claimID string) (map[string]string, error) {
+	rows, err := reviewdb.New(q).ClaimDissentPanels(ctx, claimID)
+	if err != nil {
+		return nil, fmt.Errorf("dissent panels of %s: %w", claimID, err)
+	}
+	out := make(map[string]string, len(rows))
+	for _, r := range rows {
+		out[r.ID] = r.DissentReviewerID
+	}
+	return out, nil
+}
+
 // Config keys read by this module (config_params, migration 0002).
 const (
 	KeyPanelSize     = "review.panel_size"

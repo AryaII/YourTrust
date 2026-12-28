@@ -348,7 +348,7 @@ func (s *Service) me(ctx context.Context, u accountdb.User) (oapi.UserMe, error)
 		return oapi.UserMe{}, err
 	}
 	me := userMe(u, reps, certs)
-	me.PendingArbitrations = s.pending(ctx, u.ID)
+	me.PendingAsArbitrator, me.PendingAsParty, me.PendingArbitrations = s.pending(ctx, u.ID)
 	me.UnreadNotifications = s.unread(ctx, u.ID)
 	return me, nil
 }
@@ -370,21 +370,23 @@ func (s *Service) unread(ctx context.Context, userID string) *int {
 	return &v
 }
 
-// pending is UserMe.pending_arbitrations: nil (absent, read as 0) when module arbitration is not wired or its read
-// failed (logged; the red dot is not worth failing login or getMe for).
-func (s *Service) pending(ctx context.Context, userID string) *int {
+// pending is UserMe.pending_as_arbitrator, pending_as_party and pending_arbitrations (their sum, CI-C-017 (5)): all
+// three nil (absent, read as 0) when module arbitration is not wired or its read failed (logged; the red dot is not
+// worth failing login or getMe for).
+func (s *Service) pending(ctx context.Context, userID string) (asArbitrator, asParty, total *int) {
 	if s.Pending == nil {
-		return nil
+		return nil, nil, nil
 	}
-	n, err := s.Pending.PendingArbitrations(ctx, userID)
+	p, err := s.Pending.PendingArbitrations(ctx, userID)
 	if err != nil {
 		if s.Log != nil {
 			s.Log.WarnContext(ctx, "pending arbitrations unavailable", "user_id", userID, "err", err.Error())
 		}
-		return nil
+		return nil, nil, nil
 	}
-	n = max(n, 0)
-	return &n
+	a, b := max(p.AsArbitrator, 0), max(p.AsParty, 0)
+	sum := a + b
+	return &a, &b, &sum
 }
 
 func (s *Service) issue(ctx context.Context, u accountdb.User, cfg authConfig) (oapi.TokenPair, error) {

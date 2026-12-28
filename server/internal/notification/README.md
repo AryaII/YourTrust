@@ -26,28 +26,40 @@ body ≤ 200 characters, a quoted claim title cut to 40. Types are `<category>.<
 | same | `bounty.status_changed`, by `reason` | `bounty.status_changed` | `taken` → poster; `precheck_passed`/`precheck_skipped` → poster (待验收); `accepted`/`auto_accepted` → taker; `rejected` → taker; `result_accepted`/`auto_result_accepted` → poster; `deadline_missed`, `arbitrated`, `mediated` → both | per reason | `bounty` |
 | `notifier-claims` (`claim.events`) | `review.panel_opened` (C1, C5, C6) | `review.assigned` | each of `reviewer_ids` | 你被抽选为评审员 | `review` (the panel) |
 | same | `claim.status_changed` → `provisional` / `final` with a verdict, `in_review` → `no_verdict` | `claim.status_changed` | the claim's creator | 你发起的说法有了初步结论 / 有了定论 / 评审未形成结论 | `claim` |
-| `notification-writer` (`notify.events`) | `notification.requested` `type=moderation.result` | `moderation.result` | `user_id` | 举报已处理 / 你的内容已被删除 | `claim` (optional) |
+| same | `review.arbitration_status_changed` → `awaiting_statements` (R3 drew the panel; CI-B-028 (2)) | `arbitration.assigned` | each of `arbitrator_ids` | 你被指派为仲裁员 | `arbitration` |
+| same | same | `arbitration.statement_requested` | the dissenter (the only party who states, R3a); found by `Facts.ReviewDissenter` | 你的案件请你陈述 | `arbitration` |
+| `notification-writer` (`notify.events`) | `notification.requested` `type=review.assigned`, written by module review on the transaction of a deadline replacement (CI-B-028 (4)) | `review.assigned` | `user_id` (the replacement) | 你被抽选为评审员 | `review` (the panel) |
+| same | `notification.requested` `type=moderation.result` | `moderation.result` | `user_id` | 举报已处理 / 你的内容已被删除 | `claim` (optional) |
 | same | `notification.requested` `type=certification.result` | `certification.result` | `user_id` | 认证已通过 / 认证未通过 / 认证需要补充材料 | `certification` |
 
-`notification.requested` carries facts, never text: `payload.payload` is `Requested` (`api.go`): for
+`notification.requested` carries facts, never text: `payload.payload` is `Requested` (`templates.go`): for
+`review.assigned` `panel_id` and `claim_id` (both required; the writer reads the claim's title, an unknown claim is
+dead-lettered; module review writes it through `api.go` `Request` and `ReviewAssignedFacts`); for
 `moderation.result` `role` (`reporter`/`author`), `outcome` (`removed`/`kept`), `target_type`
 (`claim`/`evidence`/`comment`), optional `claim_id`; for `certification.result` `certification_id`, `cert_type`,
-`outcome` (`approved`/`rejected`/`needs_more`). Their producers come with FR-MD and the certification review; nothing
-emits them yet. A type or a fact without a template is dead-lettered.
+`outcome` (`approved`/`rejected`/`needs_more`). The producers of those two come with the moderation module
+(`docs/deferred.md` row 47) and the certification review; nothing emits them yet. A type or a fact without a template
+is dead-lettered.
 
-**Not told yet (CI-B-028):** a bounty without a taker (`no_taker`, `reopened`, `ai_failed` from `open`): module bounty
-exports the poster only with a taker (`bounty.ArbitrationPartiesOf`); the event is processed and writes nothing. The
-assignment of a review-dissent arbitration (`review.arbitration_status_changed` is not among `notifier-claims`'s events
-in `events/topics.yaml`). A replacement reviewer (CI-B-017 (4): no event is written for a replacement). `precheck_failed`: the taker is read when the message is consumed (the event has no `taker_id`), and after B8 and a
-new B2 a delayed or replayed message would reach the next taker. `cancelled`, `published`, `submitted`,
-`arbitration_requested`, `forced`: the actor is the only party, or the arbitration events say it.
+The dissenter of a review-dissent arbitration: `cmd/internal/adapters.NotificationFacts.ReviewDissenter` reads the
+claim's closed panels with a dissenter (`review.Dissenters`) and module arbitration's `PanelArbitrations` for them, and
+takes the panel whose case is the event's `arbitration_id` (not the newest panel: a delayed message still finds the
+right one). Not found → the arbitrators are told, the dissenter is not.
+
+**Not told yet (CI-B-028 (3), waits for a1's `bounty.PartiesOf` and `bounty.status_changed.taker_id`):** a bounty
+without a taker (`no_taker`, `reopened`, `ai_failed` from `open`): module bounty exports the poster only with a taker
+(`bounty.ArbitrationPartiesOf`); the event is processed and writes nothing. `precheck_failed`: the taker is read when
+the message is consumed (the event has no `taker_id` yet), and after B8 and a new B2 a delayed or replayed message
+would reach the next taker. Not told by design: `cancelled`, `published`, `submitted`, `arbitration_requested`,
+`forced`: the actor is the only party, or the arbitration events say it.
 
 ## How it works
 
 `Handler.Handle` (`consumer.go`) decides from the envelope alone whether the event makes notifications in its group
 (`EventsOf`); an event it does not read is skipped without a `processed_events` row. Otherwise one transaction: the
 group's `processed_events` row (0 rows = handled before: nothing more), the facts (`Facts`, implemented by
-`cmd/internal/adapters.NotificationFacts` over `bounty.ArbitrationPartiesOf` and `claim.Directory.Heads`, read-only on
+`cmd/internal/adapters.NotificationFacts` over `bounty.ArbitrationPartiesOf`, `claim.Directory.Heads`,
+`review.Dissenters` and `arbitration.PanelArbitrations`, read-only on
 that transaction, never a second pool connection) and the rows. So a redelivered message writes nothing twice; a
 message that can never succeed (bad JSON or ids, an unknown bounty or claim, `awaiting_statements` without
 `arbitrator_ids`, a type without a template) is `kafka.Permanent` and goes to `<topic>.dlq`; other errors are retried
@@ -67,5 +79,9 @@ bounty, review and claim notes; no taker → processed, no row; unknown bounty o
 nothing written; `notification.requested`; 12 deliveries of 3 events on a pool of 2 → each written once; the list and
 mark-read API against the contract (paging, `unread_only`, another user's id ignored, read twice keeps `read_at`, 401,
 400, banned 403). `cmd/api/notification_integration_test.go`: the production wiring end to end (real bounty and claim
-rows through the adapters, `getMe.unread_notifications` 1 → 0). `cmd/worker`: the groups read only events
+rows through the adapters, `getMe.unread_notifications` 1 → 0). `TestFR_AC_5_ReviewArbitrationAssigned_Integration`
+and `cmd/api/notification_review_integration_test.go`: review-dissent arbitration (fakes; then R3's real envelope
+through the adapters, a second dissent panel of the same claim not told). `TestFR_AC_5_ReplacementReviewer_Integration`
+and the deadline tests of module review: one `notification.requested` per replacement, none when nothing is replaced,
+written once by twelve scanners on a pool of 2. `cmd/worker`: the groups read only events
 `events/topics.yaml` lists for them.
