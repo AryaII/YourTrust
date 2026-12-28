@@ -21,7 +21,13 @@ describe('screens: website cases draw from their fixtures', () => {
     it(c.file, async () => {
       const routes = { ...DEFAULT_ROUTES, ...routesOf(c) };
       const missing: string[] = [];
+      let calls = 0;
+      let pending = 0;
       vi.stubGlobal('fetch', async (req: Request) => {
+        calls += 1;
+        pending += 1;
+        // decremented on the next macrotask, after the caller has read the answer
+        setTimeout(() => (pending -= 1), 0);
         const url = new URL(req.url);
         const text = req.method === 'GET' ? '' : await req.text();
         const { reply, matched } = answer(routes, {
@@ -48,6 +54,14 @@ describe('screens: website cases draw from their fixtures', () => {
           ? expect(document.body.textContent).toContain(USER.nickname)
           : expect(document.body.textContent).not.toContain(USER.nickname),
       );
+      // Like Playwright's networkidle: a query enabled by another one's answer starts after the ready text.
+      // Wait until no call is in flight and none started in the last 50 ms (bounded: a poll is minutes apart).
+      for (let round = 0; round < 20; round += 1) {
+        const before = calls;
+        await waitFor(() => expect(pending).toBe(0));
+        await new Promise((r) => setTimeout(r, 50));
+        if (calls === before && pending === 0) break;
+      }
       expect(missing).toEqual([]);
     });
   }
