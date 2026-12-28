@@ -23,7 +23,7 @@ body ≤ 200 characters, a quoted claim title cut to 40. Types are `<category>.<
 |---|---|---|---|---|---|
 | `notifier-bounties` (`bounty.events`) | `arbitration.status_changed` → `awaiting_statements` (A2 drew the panel) | `arbitration.assigned` | each of `arbitrator_ids` | 你被指派为仲裁员 | `arbitration` |
 | same | same | `arbitration.statement_requested` (CI-B-028) | the poster and the taker | 你的案件请你陈述 | `arbitration` |
-| same | `bounty.status_changed`, by `reason` | `bounty.status_changed` | `taken` → poster; `precheck_failed` → taker; `precheck_passed`/`precheck_skipped` → poster (待验收); `accepted`/`auto_accepted` → taker; `rejected` → taker; `result_accepted`/`auto_result_accepted` → poster; `deadline_missed`, `arbitrated`, `mediated` → both | per reason | `bounty` |
+| same | `bounty.status_changed`, by `reason` | `bounty.status_changed` | `taken` → poster; `precheck_passed`/`precheck_skipped` → poster (待验收); `accepted`/`auto_accepted` → taker; `rejected` → taker; `result_accepted`/`auto_result_accepted` → poster; `deadline_missed`, `arbitrated`, `mediated` → both | per reason | `bounty` |
 | `notifier-claims` (`claim.events`) | `review.panel_opened` (C1, C5, C6) | `review.assigned` | each of `reviewer_ids` | 你被抽选为评审员 | `review` (the panel) |
 | same | `claim.status_changed` → `provisional` / `final` with a verdict, `in_review` → `no_verdict` | `claim.status_changed` | the claim's creator | 你发起的说法有了初步结论 / 有了定论 / 评审未形成结论 | `claim` |
 | `notification-writer` (`notify.events`) | `notification.requested` `type=moderation.result` | `moderation.result` | `user_id` | 举报已处理 / 你的内容已被删除 | `claim` (optional) |
@@ -38,9 +38,9 @@ emits them yet. A type or a fact without a template is dead-lettered.
 **Not told yet (CI-B-028):** a bounty without a taker (`no_taker`, `reopened`, `ai_failed` from `open`): module bounty
 exports the poster only with a taker (`bounty.ArbitrationPartiesOf`); the event is processed and writes nothing. The
 assignment of a review-dissent arbitration (`review.arbitration_status_changed` is not among `notifier-claims`'s events
-in `events/topics.yaml`). A replacement reviewer (CI-B-017 (4): no event is written for a replacement). `cancelled`,
-`published`, `submitted`, `arbitration_requested`, `forced`: the actor is the only party, or the arbitration events say
-it.
+in `events/topics.yaml`). A replacement reviewer (CI-B-017 (4): no event is written for a replacement). `precheck_failed`: the taker is read when the message is consumed (the event has no `taker_id`), and after B8 and a
+new B2 a delayed or replayed message would reach the next taker. `cancelled`, `published`, `submitted`,
+`arbitration_requested`, `forced`: the actor is the only party, or the arbitration events say it.
 
 ## How it works
 

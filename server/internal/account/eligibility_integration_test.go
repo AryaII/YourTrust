@@ -3,6 +3,7 @@
 package account
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"path/filepath"
@@ -178,6 +179,15 @@ func TestFR_AC_6_Eligibility_AIAndGuest_Integration(t *testing.T) {
 
 	w := h.do(http.MethodGet, "/api/v1/settings/eligibility", "", nil)
 	require.Equal(t, http.StatusUnauthorized, w.Code)
+
+	// a banned user may read the breakdown, but is eligible for nothing: the switch would answer 403 ACCOUNT_BANNED
+	banned, btok := h.settingsUser()
+	h.score(banned, "health", 99)
+	_, err = h.pool.Exec(context.Background(), `UPDATE users SET status = 'banned' WHERE id = $1`, banned)
+	require.NoError(t, err)
+	b = h.eligibility(btok)
+	require.False(t, b.Reviewer.Eligible)
+	require.True(t, b.Reviewer.Conditions[0].Met)
 }
 
 // TestFR_AC_6_Eligibility_PoolOfTwo_Integration: 12 concurrent reads on a pool of 2 connections all answer 200 within

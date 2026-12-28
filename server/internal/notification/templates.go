@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 )
 
 // The table of templates (CI-C-016 (4)): every notification's title and body are written here, from the facts of the
@@ -56,11 +58,12 @@ type bountyText struct{ to, title, body string }
 // bountyTexts maps bounty.status_changed reasons to the parties told and the text (docs/state-machines.md §1). A
 // reason not listed makes no notification: the actor is the only party (published, submitted, cancelled), the
 // arbitration events say it (arbitration_requested), or the parties cannot be read yet (no_taker, reopened, ai_failed,
-// forced; CI-B-028).
+// forced; CI-B-028). The recipient is the taker when the message is consumed (the event carries no taker_id), so a
+// reason after which the taker can change is left out: precheck_failed (B7) may be followed by B8 and a new B2 before a
+// delayed or replayed message is read, and the note would reach the next taker (CI-B-028 (3)). The reasons kept end
+// in a state where the taker is fixed.
 var bountyTexts = map[string][]bountyText{
-	"taken": {{toPoster, "你的悬赏已被接单", "悬赏「%s」已有人接单，核实结果提交后会通知你。"}},
-	"precheck_failed": {{toTaker, "你的提交未通过 AI 初审",
-		"悬赏「%s」的提交未通过 AI 初审，请在截止时间前修改后重新提交。"}},
+	"taken":            {{toPoster, "你的悬赏已被接单", "悬赏「%s」已有人接单，核实结果提交后会通知你。"}},
 	"precheck_passed":  {{toPoster, "你的悬赏进入待验收", "悬赏「%s」的核实结果已提交，请在 48 小时内验收，逾期将自动通过。"}},
 	"precheck_skipped": {{toPoster, "你的悬赏进入待验收", "悬赏「%s」的核实结果已提交（AI 初审未完成），请在 48 小时内验收，逾期将自动通过。"}},
 	"accepted":         {{toTaker, "核实结果已通过验收", "悬赏「%s」已完成，赏金已结算给你。"}},
@@ -202,12 +205,15 @@ func requestedNote(userID, typ string, r Requested) (note, bool) {
 			return note{}, false
 		}
 		if r.ClaimID != "" {
+			if !ids.ValidULID(r.ClaimID) {
+				return note{}, false
+			}
 			n.Link = &link{linkClaim, r.ClaimID}
 			n.Facts["claim_id"] = r.ClaimID
 		}
 	case TypeCertificationResult:
 		c, ok := certLabel[r.CertType]
-		if !ok || r.CertificationID == "" {
+		if !ok || !ids.ValidULID(r.CertificationID) {
 			return note{}, false
 		}
 		switch r.Outcome {

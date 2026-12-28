@@ -41,7 +41,7 @@ func TestFR_AC_5_BountyTemplates(t *testing.T) {
 	require.Equal(t, "悬赏「某路段将封闭一周」的发起人驳回了你的提交。你可以在 48 小时内接受结果或申请仲裁。",
 		bountyNotes(b, "rejected", "某路段将封闭一周", f)[0].Body)
 	require.Empty(t, bountyNotes(b, "rejected", "x", BountyFacts{PosterID: f.PosterID}), "no taker: nobody to tell")
-	for _, r := range []string{"published", "submitted", "cancelled", "arbitration_requested", "no_taker", "reopened", "forced"} {
+	for _, r := range []string{"published", "submitted", "cancelled", "arbitration_requested", "no_taker", "reopened", "forced", "precheck_failed"} {
 		require.Empty(t, bountyNotes(b, r, "x", f), r)
 	}
 }
@@ -131,6 +131,8 @@ func TestFR_AC_5_RequestedTemplates(t *testing.T) {
 		{TypeModerationResult, Requested{Role: "reporter", Outcome: "removed", TargetType: "user"}},
 		{TypeCertificationResult, Requested{CertificationID: cert, CertType: "media", Outcome: "maybe"}},
 		{TypeCertificationResult, Requested{CertType: "media", Outcome: "approved"}},
+		{TypeCertificationResult, Requested{CertificationID: "nope", CertType: "media", Outcome: "approved"}},
+		{TypeModerationResult, Requested{Role: "author", Outcome: "removed", TargetType: "comment", ClaimID: "nope"}},
 		{TypeBountyStatus, Requested{}}, // written from bounty.events, not requested
 	} {
 		_, ok := requestedNote(u, r.typ, r.r)

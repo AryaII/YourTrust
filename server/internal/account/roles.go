@@ -266,7 +266,9 @@ func (s *Service) Eligibility(ctx context.Context, userID string) (oapi.RoleElig
 		if err != nil {
 			return oapi.RoleEligibility{}, err
 		}
-		d := oapi.RoleEligibilityDetail{Eligible: u.Kind == "human", Conditions: make([]oapi.RoleCondition, 0, len(conds))}
+		// AI accounts never; a banned user cannot call the switch (Gates.Active → 403 ACCOUNT_BANNED), so eligible=true
+		// would promise a switch that fails.
+		d := oapi.RoleEligibilityDetail{Eligible: u.Kind == "human" && u.Status != "banned", Conditions: make([]oapi.RoleCondition, 0, len(conds))}
 		for _, c := range conds {
 			d.Eligible = d.Eligible && c.Met
 			rc := oapi.RoleCondition{Requirement: c.Requirement, Met: c.Met, Required: intPtr(c.Required), Current: intPtr(c.Current)}

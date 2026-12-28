@@ -438,3 +438,50 @@ func TestFR_AC_5_ListAndMarkRead_Integration(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, w.Code)
 	assert.Contains(t, w.Body.String(), "ACCOUNT_BANNED")
 }
+
+// TestFR_AC_5_MarkRead_PoolOfTwo_Integration: 12 concurrent markNotificationsRead calls (ids and all) by four users on
+// a pool of 2 connections all answer 200 within the deadline, and every row of those users ends read.
+func TestFR_AC_5_MarkRead_PoolOfTwo_Integration(t *testing.T) {
+	h := newHarness(t, 2)
+	ctx := context.Background()
+	users := make([]string, 4)
+	rowIDs := map[string]string{}
+	for i := range users {
+		bountyID, _, _, arbs := h.arbitrationCase()
+		require.NoError(t, h.handler(GroupBounties).Handle(ctx, event(uuid.Nil, "arbitration.status_changed", map[string]any{
+			"arbitration_id": ids.NewULID(), "bounty_id": bountyID, "to_status": "awaiting_statements", "arbitrator_ids": arbs})))
+		users[i] = arbs[0]
+		var id string
+		require.NoError(t, h.pool.QueryRow(ctx, `SELECT id FROM notifications WHERE user_id = $1`, users[i]).Scan(&id))
+		rowIDs[users[i]] = id
+	}
+	codes := make([]int, 12)
+	var wg sync.WaitGroup
+	for i := range codes {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			u := users[i%4]
+			body := `{"all":true}`
+			if i%2 == 0 {
+				body = `{"ids":["` + rowIDs[u] + `"]}`
+			}
+			codes[i] = h.do(http.MethodPost, "/api/v1/notifications/read", u, body).Code
+		}(i)
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("markNotificationsRead did not finish on a pool of 2 connections")
+	}
+	for _, c := range codes {
+		require.Equal(t, http.StatusOK, c)
+	}
+	for _, u := range users {
+		n, err := UnreadCount(ctx, h.pool, u)
+		require.NoError(t, err)
+		require.Zero(t, n)
+	}
+}
