@@ -102,5 +102,6 @@ func TestFR_PL_3_InternalRouteMounted(t *testing.T) {
 			got = append(got, r.Method+" "+r.Path)
 		}
 	}
-	require.ElementsMatch(t, []string{"GET /internal/ai/evidence/:claim_id", "GET /internal/ai/precheck-input/:submission_id"}, got)
+	require.ElementsMatch(t, []string{"GET /internal/ai/evidence/:claim_id", "GET /internal/ai/precheck-input/:submission_id",
+		"GET /internal/ai/verify-input/:bounty_id"}, got)
 }

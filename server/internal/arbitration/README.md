@@ -371,12 +371,15 @@ read-only REPEATABLE READ transaction, so `total` and the page are one snapshot.
 - Order: `pending` first, then `created_at` and `id` descending. `title` is the title of the claim the case is about:
   the case's own claim (kind review) or the bounty's (`bounty.ClaimIDsOf`), read through `Claims` (module B's table).
 
-`PendingCount(ctx, q, userID, now)` in `api.go` counts the same pending rows of both lists, for module B's
-`UserMe.pending_arbitrations` (B must not read these tables). It is read-only and lock-free on a `Querier` (the pool,
-or the caller's transaction). Its SQL (`CountPendingCases`) repeats the conditions of the two list queries;
-`TestFR_AC_7_ListMyArbitrations_PendingCount_Integration` checks that the two agree.
+`PendingCounts(ctx, q, userID, now)` in `api.go` counts the same pending rows, per list, for module B's
+`UserMe.pending_as_arbitrator` and `pending_as_party` (CI-C-017 (5); B must not read these tables);
+`Pending.Total()` is `pending_arbitrations`. A user who is a member of one case and a party of another counts in
+both; a case counts once, in the caller's role in it. It is read-only and lock-free on a `Querier` (the pool, or the
+caller's transaction). Its SQL (`CountPendingCases`, two columns) repeats the conditions of the two list queries;
+`TestFR_AC_7_ListMyArbitrations_PendingCount_Integration` checks that each count agrees with its list. The old
+`PendingCount` (the sum) stays until a2's account interface moves to `PendingCounts`; the owner then removes it.
 
-Plans on the test database (3 107 cases). `role=arbitrator` uses the member index:
+Plans on the test database (3 107 cases; `role=party` re-measured at 3 671). `role=arbitrator` uses the member index:
 
 ```
 Limit -> Sort (a.created_at DESC) -> Nested Loop
@@ -384,9 +387,16 @@ Limit -> Sort (a.created_at DESC) -> Nested Loop
   -> Index Scan using arbitrations_pkey on arbitrations a  Index Cond: (id = m.arbitration_id)
 ```
 
-`role=party` (and `PendingCount`) has no index on `requested_by`, so it is a full scan even with `enable_seqscan = off`
-(`Seq Scan on arbitrations a  Filter: ((requested_by = ...) OR (bounty_id = ANY (...)))`). Proposed in CI-A-029 (2):
-`idx_arbitrations_requested_by`.
+`role=party` (and the party count of `PendingCounts`) uses `idx_arbitrations_requested_by` (migration 0018,
+CI-A-029 (2)) and the unique key on `bounty_id`, combined by a bitmap OR; before 0018 it was a full scan:
+
+```
+Limit -> Sort (created_at DESC, id DESC) -> Bitmap Heap Scan on arbitrations a
+  Recheck Cond: ((requested_by = ...) OR (bounty_id = ANY (...)))
+  -> BitmapOr
+     -> Bitmap Index Scan on idx_arbitrations_requested_by  Index Cond: (requested_by = ...)
+     -> Bitmap Index Scan on arbitrations_bounty_id_key  Index Cond: (bounty_id = ANY (...))
+```
 
 ## Offered to other modules (`api.go`)
 
@@ -424,8 +434,8 @@ snapshot; AGENTS.md §8):
 
 None of them may take a second pool connection inside the transaction (AGENTS.md §8).
 
-Exception: `list.go` and `PendingCount` call two read-only functions of module bounty's `api.go` directly
-(`ArbitratedPostedBy`, `ClaimIDsOf`; both modules are agent A's, lint-deps allows `api.go` names). `PendingCount` is
+Exception: `list.go` and `PendingCounts` call two read-only functions of module bounty's `api.go` directly
+(`ArbitratedPostedBy`, `ClaimIDsOf`; both modules are agent A's, lint-deps allows `api.go` names). `PendingCounts` is
 called by module account, which cannot hand this module an adapter, and needs the poster of a kind bounty case.
 
 ## Tests
@@ -480,12 +490,12 @@ Unit (`service_test.go`): malformed ids answer without a query; `NoTickets` is t
 (`vote_test.go`): `ParseVote`, the kind rule (422), the shape and weights of `Draw`, the configuration bounds.
 Mutation check: removing the E6 lookup of step 2 fails both E6 tests (409 `ILLEGAL_STATE_TRANSITION` instead).
 
-`cmd/api/fr_ac_7_arbitrations_integration_test.go` (`listMyArbitrations`, `PendingCount`; the operation is tagged
+`cmd/api/fr_ac_7_arbitrations_integration_test.go` (`listMyArbitrations`, `PendingCounts`; the operation is tagged
 FR-AC-7, agent B's feature, so the tests carry its id): `Validation` (400 for a missing or unknown role and bad paging,
 401 for a guest, `[]` for no case), `BountyParties` (poster and taker, title, pending through accepted, statements and
 the deadline), `Mediation`, `ArbitratorOrder` (pending first, paging, a vote clears pending, a recused member sees the
-row but not the case), `Review` (the dissenter, then the arbitrators in deciding), `PendingCount` (equals the pending
-rows of both lists; on a transaction too), `SmallPool` (12 lists on a 2-connection pool), `PastDeadline` (a round past
+row but not the case), `Review` (the dissenter, then the arbitrators in deciding), `PendingCount` (each count of
+`PendingCounts` equals the pending rows of its list, the old `PendingCount` their sum; on a transaction too), `SmallPool` (12 lists on a 2-connection pool), `PastDeadline` (a round past
 its deadline and a deciding case past `due_at` stay pending, as `allowed_actions` does; closed → nobody), `PartyOrder`
 (poster and taker cases together, pending first, paging). Every 200 body is checked against `ArbitrationPage`.
 Unit (`list_test.go`): `ParseFilter` (every bad field in one 400), `PartyRole`.

@@ -247,16 +247,18 @@ ORDER BY pending DESC, a.created_at DESC, a.id DESC
 LIMIT @lim OFFSET @off;
 
 -- name: CountPendingCases :one
--- UserMe.pending_arbitrations (module account): the rows of ListArbitratorCases and ListPartyCases with pending true
--- (the same conditions; TestFR_AC_7_ListMyArbitrations_PendingCount_Integration checks that the two agree).
-SELECT ((SELECT count(*) FROM arbitration_members m JOIN arbitrations a ON a.id = m.arbitration_id
-        WHERE m.arbitrator_id = @user_id::char(26) AND m.status = 'active' AND m.vote IS NULL AND a.status = 'deciding')
-     + (SELECT count(*) FROM arbitrations a
+-- UserMe.pending_as_arbitrator and pending_as_party (module account, CI-C-017 (5)); their sum is
+-- pending_arbitrations. The rows of ListArbitratorCases and of ListPartyCases with pending true (the same conditions;
+-- TestFR_AC_7_ListMyArbitrations_PendingCount_Integration checks that each count agrees with its list).
+SELECT (SELECT count(*) FROM arbitration_members m JOIN arbitrations a ON a.id = m.arbitration_id
+        WHERE m.arbitrator_id = @user_id::char(26) AND m.status = 'active' AND m.vote IS NULL AND a.status = 'deciding')::bigint
+     AS as_arbitrator,
+       (SELECT count(*) FROM arbitrations a
         WHERE (a.requested_by = @user_id::char(26) OR a.bounty_id = ANY(@posted::bpchar[]))
           AND ((a.status = 'awaiting_statements' AND a.due_at > @now::timestamptz
                 AND NOT EXISTS (SELECT 1 FROM arbitration_statements s
                                 WHERE s.arbitration_id = a.id AND s.user_id = @user_id::char(26)))
                OR (a.status = 'mediating'
                 AND EXISTS (SELECT 1 FROM arbitration_rounds r WHERE r.arbitration_id = a.id AND r.n = a.round
-                            AND (CASE WHEN a.requested_by = @user_id::char(26) THEN r.taker_resp ELSE r.poster_resp END) IS NULL)))))::bigint
-     AS pending;
+                            AND (CASE WHEN a.requested_by = @user_id::char(26) THEN r.taker_resp ELSE r.poster_resp END) IS NULL))))::bigint
+     AS as_party;
