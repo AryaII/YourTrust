@@ -286,7 +286,8 @@ describe('FR-AC-7', () => {
       expect(screen.queryByTestId('profile-arbitration-entry')).toBeNull();
       expect(screen.getByTestId('profile-tab-pub')).toBeInTheDocument();
       expect(m.to('GET', '/api/v1/arbitrations')).toHaveLength(0);
-      expect(m.to('GET', '/api/v1/me')).toHaveLength(0);
+      // getMe is the header's (the notification dot, FR-AC-5), asked once; the entry adds nothing
+      expect(m.to('GET', '/api/v1/me').length).toBeLessThanOrEqual(1);
     });
 
     it('a guest gets no entry and nothing is asked', async () => {

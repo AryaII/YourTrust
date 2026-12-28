@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { components } from '../api/schema';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
-import { notificationCategory } from '../lib/notifications';
+import { notificationCategory, notificationHref } from '../lib/notifications';
 import { page } from '../test/claims';
 import { USER, apiError, json, mockFetch, tokenPair, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
@@ -14,6 +14,8 @@ type Notification = components['schemas']['Notification'];
 
 const LIST = 'GET /api/v1/notifications';
 const READ = 'POST /api/v1/notifications/read';
+const ME = 'GET /api/v1/me';
+const me = (unread: number | undefined) => ({ ...USER, unread_notifications: unread });
 
 function note(n: number, over: Partial<Notification> = {}): Notification {
   return {
@@ -76,9 +78,10 @@ describe('FR-AC-5', () => {
     expect(within(r[2]!).queryByRole('button', { name: '标为已读' })).toBeNull();
   });
 
-  it('the header shows a red dot while a notification is unread; marking all read sends all and the dot goes', async () => {
+  it('the header dot and the count come from UserMe.unread_notifications; marking all read sends all and both go', async () => {
     let allRead = false;
     const m = signedIn({
+      [ME]: () => json(200, me(allRead ? 0 : 7)),
       [LIST]: () =>
         json(200, page([note(1, { read_at: allRead ? READ_AT : null }), note(2, { read_at: READ_AT })])),
       [READ]: () => {
@@ -89,6 +92,8 @@ describe('FR-AC-5', () => {
     renderApp('/notifications');
     await rows();
     await waitFor(() => expect(dot()).not.toBeNull());
+    // the server's count, not the one unread row loaded
+    await waitFor(() => expect(screen.getByTestId('unread-count')).toHaveTextContent(/^7 条未读$/));
     fireEvent.click(screen.getByRole('button', { name: '全部标为已读' }));
     await waitFor(() => expect(m.to('POST', '/api/v1/notifications/read')).toHaveLength(1));
     expect(m.to('POST', '/api/v1/notifications/read')[0]!.body).toEqual({ all: true });
@@ -114,22 +119,106 @@ describe('FR-AC-5', () => {
     expect((await rows())[0]!.dataset.unread).toBe('false');
   });
 
-  it('the 未读 filter shows the unread rows only', async () => {
-    signedIn({ [LIST]: () => json(200, page([note(1), note(2, { read_at: READ_AT })])) });
+  it('CI-C-016 (5) the 未读 filter asks the server (unread_only=true) and shows what it answers', async () => {
+    const m = signedIn({
+      [LIST]: (c) =>
+        c.query.get('unread_only') === 'true'
+          ? json(200, page([note(5)]))
+          : json(200, page([note(1, { read_at: READ_AT }), note(2, { read_at: READ_AT })])),
+    });
     renderApp('/notifications');
-    await rows();
+    expect(await rows()).toHaveLength(2);
+    expect(m.to('GET', '/api/v1/notifications')[0]!.query.has('unread_only')).toBe(false);
     fireEvent.click(screen.getByText('未读'));
     await waitFor(() => expect(screen.getAllByTestId('notification')).toHaveLength(1));
     expect(screen.getByTestId('notification').dataset.unread).toBe('true');
+    const sent = m.to('GET', '/api/v1/notifications').at(-1)!.query;
+    expect(sent.get('unread_only')).toBe('true');
+    expect(sent.get('page')).toBe('1');
   });
 
   it('the 未读 filter with nothing unread reads 没有未读消息', async () => {
-    signedIn({ [LIST]: () => json(200, page([note(1, { read_at: READ_AT })])) });
+    signedIn({
+      [LIST]: (c) =>
+        c.query.get('unread_only') === 'true'
+          ? json(200, page([]))
+          : json(200, page([note(1, { read_at: READ_AT })])),
+    });
     renderApp('/notifications');
     await rows();
     fireEvent.click(screen.getByText('未读'));
     await waitFor(() => expect(screen.queryAllByTestId('notification')).toHaveLength(0));
-    expect(screen.getAllByText(MSG_NO_UNREAD).length).toBeGreaterThanOrEqual(1);
+    expect((await screen.findAllByText(MSG_NO_UNREAD)).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('CI-C-016 (4) a row shows the server title and body as plain text; without a title the category stays', async () => {
+    signedIn({
+      [LIST]: () =>
+        json(
+          200,
+          page([
+            note(1, {
+              title: '<b>悬赏待验收</b>',
+              body: '你的悬赏「某说法」有新的提交，请在 48 小时内验收。',
+            }),
+            note(2, { type: 'review.assigned' }),
+          ]),
+        ),
+    });
+    renderApp('/notifications');
+    const r = await rows();
+    expect(within(r[0]!).getByText('<b>悬赏待验收</b>')).toBeInTheDocument();
+    expect(r[0]!.querySelector('b')).toBeNull();
+    expect(within(r[0]!).getByTestId('notification-body')).toHaveTextContent(
+      '你的悬赏「某说法」有新的提交，请在 48 小时内验收。',
+    );
+    expect(within(r[0]!).queryByText('悬赏通知')).toBeNull();
+    expect(within(r[1]!).getByText('评审通知')).toBeInTheDocument();
+    expect(within(r[1]!).queryByTestId('notification-body')).toBeNull();
+  });
+
+  it('CI-C-016 (4) a row with a link leads to its page; following an unread one marks it read', async () => {
+    const BID = '01HZ8K3M5Q7R9T1V3X5Z7B9B01';
+    const m = signedIn({
+      [LIST]: () =>
+        json(200, page([note(1, { title: '悬赏待验收', link: { kind: 'bounty', id: BID } }), note(2)])),
+      [READ]: () => json(200, { ok: true }),
+    });
+    renderApp('/notifications');
+    const r = await rows();
+    expect(within(r[1]!).queryByTestId('notification-link')).toBeNull();
+    const link = within(r[0]!).getByRole('link', { name: '悬赏待验收' });
+    expect(link).toHaveAttribute('href', `/bounties/${BID}`);
+    fireEvent.click(link);
+    await waitFor(() => expect(m.to('POST', '/api/v1/notifications/read')).toHaveLength(1));
+    expect(m.to('POST', '/api/v1/notifications/read')[0]!.body).toEqual({ ids: [note(1).id] });
+    await waitFor(() => expect(m.to('GET', `/api/v1/bounties/${BID}`).length).toBeGreaterThan(0));
+  });
+
+  it('a page other than the notifications reads getMe for the dot, never the notification list', async () => {
+    const m = signedIn({ [ME]: () => json(200, me(2)), 'GET /api/v1/claims/hot': () => json(200, page([])) });
+    renderApp('/');
+    await waitFor(() => expect(dot()).not.toBeNull());
+    expect(m.to('GET', '/api/v1/notifications')).toHaveLength(0);
+  });
+
+  it('unread_notifications absent or 0: no dot', async () => {
+    signedIn({ [ME]: () => json(200, me(undefined)), 'GET /api/v1/claims/hot': () => json(200, page([])) });
+    renderApp('/');
+    await screen.findByTestId('user-entry');
+    await waitFor(() => expect(screen.queryByTestId('unread-dot')).toBeNull());
+  });
+
+  it('notificationHref: each kind, an unknown kind and an id that is not a ULID', () => {
+    const id = '01HZ8K3M5Q7R9T1V3X5Z7B9B01';
+    expect(notificationHref({ kind: 'claim', id })).toBe(`/claims/${id}`);
+    expect(notificationHref({ kind: 'bounty', id })).toBe(`/bounties/${id}`);
+    expect(notificationHref({ kind: 'arbitration', id })).toBe(`/arbitrations/${id}`);
+    expect(notificationHref({ kind: 'review', id })).toBe('/reviews');
+    expect(notificationHref({ kind: 'certification', id })).toBe('/certifications/new');
+    expect(notificationHref({ kind: 'shop', id })).toBeNull();
+    expect(notificationHref({ kind: 'claim', id: '../admin/users' })).toBeNull();
+    expect(notificationHref(undefined)).toBeNull();
   });
 
   it('no notification at all: 还没有通知', async () => {

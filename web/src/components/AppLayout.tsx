@@ -1,13 +1,11 @@
 import { Suspense } from 'react';
 import { Badge, Button, Dropdown, Layout, Menu, Space, Spin, Typography } from 'antd';
-import { useQuery } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { api, session } from '../api/client';
-import { unwrap } from '../api/query';
+import { session } from '../api/client';
 import { authHref } from '../auth/redirect';
 import { useLoginPrompt, useSession } from '../auth/useSession';
 import { guestShortId } from '../lib/anonId';
-import { NOTIFICATIONS_KEY, NOTIFICATIONS_PAGE_SIZE, isUnread } from '../lib/notifications';
+import { useMe } from '../lib/me';
 import { routes } from '../routes';
 
 /**
@@ -17,23 +15,12 @@ import { routes } from '../routes';
 const NAV = ['/', '/claims/new', '/bounties', '/bounties/new'] as const;
 
 /**
- * FR-AC-5 red dot: an unread notification among the newest page. `listNotifications` has no unread count
- * (CI-C-016 (5)), so an unread one further down shows no dot. Reading or marking on the notification page refreshes
- * it (same key prefix). Signed-in users only: a guest never sees a dot (FR-AC-8).
+ * FR-AC-5 red dot: `UserMe.unread_notifications` > 0 (absent = 0; CI-C-016 (5)), from `getMe`, read again once a
+ * minute and after a mark on the notification page. Signed-in users only: a guest never sees a dot (FR-AC-8).
  */
-function useUnreadDot(enabled: boolean): boolean {
-  const q = useQuery({
-    queryKey: [...NOTIFICATIONS_KEY, 'dot'],
-    queryFn: () =>
-      unwrap(
-        api.GET('/api/v1/notifications', {
-          params: { query: { page: 1, page_size: NOTIFICATIONS_PAGE_SIZE } },
-        }),
-      ),
-    enabled,
-    refetchInterval: 60_000,
-  });
-  return enabled && (q.data?.items.some(isUnread) ?? false);
+function useUnreadDot(userId: string, enabled: boolean): boolean {
+  const me = useMe(userId, enabled, true);
+  return enabled && (me.data?.unread_notifications ?? 0) > 0;
 }
 
 function UserEntry() {
@@ -42,7 +29,7 @@ function UserEntry() {
   const navigate = useNavigate();
   const loc = useLocation();
   const back = `${loc.pathname}${loc.search}`;
-  const dot = useUnreadDot(state.status === 'user');
+  const dot = useUnreadDot(state.status === 'user' ? state.user.id : '', state.status === 'user');
 
   if (state.status === 'loading') return <Spin size="small" />;
 
