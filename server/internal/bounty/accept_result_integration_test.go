@@ -70,7 +70,7 @@ func (h *harness) requireResultRefundedBy(id, poster, taker, reason string, acto
 	var producer string
 	require.NoError(t, h.pool.QueryRow(context.Background(), `SELECT payload->'payload', payload->>'producer' FROM outbox_events
 		WHERE aggregate_id=$1 AND event_type=$2 AND payload->'payload'->>'to_status'='refunded'`, id, EventStatusChanged).Scan(&payload, &producer))
-	assert.JSONEq(t, `{"bounty_id":"`+id+`","from_status":"rejected","to_status":"refunded","reason":"`+reason+`","actor_type":"`+string(actor)+`"}`, string(payload))
+	assert.JSONEq(t, `{"bounty_id":"`+id+`","from_status":"rejected","to_status":"refunded","reason":"`+reason+`","actor_type":"`+string(actor)+`","taker_id":"`+taker+`"}`, string(payload))
 	assert.Equal(t, outbox.ProducerServer, producer)
 
 	assert.Equal(t, int64(1), h.txnCount("bounty:"+id+":refund"))
