@@ -9,13 +9,15 @@ import { answer, DEFAULT_ROUTES } from './router';
 /**
  * Every website case of the screenshot script, drawn in jsdom from the same routes: its `ready` text appears and
  * every API call it makes has a fixture. This runs in CI; the pictures themselves need a browser (`npm run screens`).
+ * A case with `act` is drawn up to its `ready` text: the click needs a browser, the load does not. The calls made
+ * after the click are checked only by the screenshot run.
  * The side-panel cases are checked by the panel's own tests (extension/src/sidepanel/*.test.tsx) with the same texts.
  */
 beforeEach(resetAll);
 afterEach(() => vi.unstubAllGlobals());
 
 describe('screens: website cases draw from their fixtures', () => {
-  for (const c of CASES.filter((x) => x.app === 'web' && !x.act)) {
+  for (const c of CASES.filter((x) => x.app === 'web')) {
     it(c.file, async () => {
       const routes = { ...DEFAULT_ROUTES, ...routesOf(c) };
       const missing: string[] = [];
