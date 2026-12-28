@@ -430,17 +430,41 @@ func TestFR_BT_1_E34_ClaimFolded_Integration(t *testing.T) {
 	h.requireNothingWritten(poster, 1000, 0)
 }
 
-// E57 / features.json rule 5: mode=ai publishing is refused until the AI-agent batch.
-func TestFR_BT_1_E57_ModeAIUnavailable_Integration(t *testing.T) {
+// FR-BT-11: mode=ai publishing is accepted (the AI_UNAVAILABLE refusal is gone). B1 for mode=ai: no hold
+// (compensation_hold 0, hold_state none), reward frozen, fee charged; E1 needs reward + 1 only, not the 20 % hold.
+func TestFR_BT_11_PublishModeAI_Integration(t *testing.T) {
 	h := newHarness(t)
 	poster, claim := h.user(), h.newClaim(false)
-	h.fund(poster, 1000)
+	h.fund(poster, 100) // reward 100 for the AI needs 100 + 1
 	body := h.req(claim, 100)
 	body["mode"] = "ai"
 	w := h.publish(poster, body)
-	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
-	assert.Equal(t, string(oapi.AIUNAVAILABLE), errCode(t, w))
-	h.requireNothingWritten(poster, 1000, 0)
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	assert.Equal(t, string(oapi.INSUFFICIENTBALANCE), errCode(t, w))
+	assert.Equal(t, map[string]any{"required": float64(101), "available": float64(100)}, decode[map[string]any](t, w)["details"])
+	h.requireNothingWritten(poster, 100, 0)
+
+	h.fund(poster, 1) // exactly enough
+	w = h.publish(poster, body)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	d := decode[oapi.BountyDetail](t, w)
+	assert.Equal(t, oapi.BountySummaryModeAi, d.Bounty.Mode)
+	assert.Equal(t, oapi.BountySummaryStatusOpen, d.Bounty.Status)
+	assert.Equal(t, oapi.Points(0), d.CompensationHold)
+	assert.Equal(t, oapi.BountyDetailHoldStateNone, d.HoldState)
+	assert.Zero(t, h.balance(poster, ledger.KindAvailable))
+	assert.Equal(t, int64(100), h.balance(poster, ledger.KindFrozen))
+
+	var raw []byte
+	require.NoError(t, h.pool.QueryRow(context.Background(),
+		`SELECT payload FROM outbox_events WHERE event_type=$1 AND aggregate_id=$2`, EventPublished, d.Bounty.Id).Scan(&raw))
+	var env struct {
+		Payload map[string]any `json:"payload"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &env))
+	assert.Equal(t, "ai", env.Payload["mode"], "the dispatcher turns this into ai.verify_requested")
+	assert.Equal(t, float64(0), env.Payload["compensation_hold"])
+	requireLedgerInvariants(t, h.pool)
 }
 
 func TestFR_BT_1_RequestValidation_Integration(t *testing.T) {

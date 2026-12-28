@@ -59,10 +59,9 @@ var DayZone = time.FixedZone("UTC+8", 8*3600)
 
 // Errors. E1, E34, E47 and E57 wording follows the PRD; the rest are drafts (docs/contract-issues.md CI-041).
 var (
-	errAIUnavailable = yterr.New(http.StatusServiceUnavailable, oapi.AIUNAVAILABLE, "AI 暂不可用，请选择真人接单")
-	errClaimFolded   = yterr.New(http.StatusConflict, oapi.CLAIMFOLDED, "该说法已折叠，不能发布悬赏")
-	errDailyLimit    = yterr.New(http.StatusTooManyRequests, oapi.DAILYPUBLISHLIMIT, "今天的发布次数已用完，请明天再发")
-	errInsufficient  = yterr.New(http.StatusConflict, oapi.INSUFFICIENTBALANCE, "余额不足")
+	errClaimFolded  = yterr.New(http.StatusConflict, oapi.CLAIMFOLDED, "该说法已折叠，不能发布悬赏")
+	errDailyLimit   = yterr.New(http.StatusTooManyRequests, oapi.DAILYPUBLISHLIMIT, "今天的发布次数已用完，请明天再发")
+	errInsufficient = yterr.New(http.StatusConflict, oapi.INSUFFICIENTBALANCE, "余额不足")
 )
 
 // Service implements the bounty use cases.
@@ -254,9 +253,6 @@ func DayBounds(now time.Time) (start, end time.Time) {
 func (s *Service) Publish(ctx context.Context, tx pgx.Tx, cfg PublishConfig, posterID string, in PublishInput, now time.Time) (oapi.BountyDetail, error) {
 	rule, _ := Lookup(StatusNone, TrigPublish)
 
-	if in.Mode == ModeAI { // features.json rule 5: the AI taker ships with the ai-agent batch
-		return oapi.BountyDetail{}, errAIUnavailable
-	}
 	claim, err := s.Dir.Claim(ctx, tx, in.ClaimID)
 	if errors.Is(err, ErrClaimNotFound) {
 		return oapi.BountyDetail{}, yterr.Validation("说法不存在", yterr.FieldError{Field: "claim_id", Rule: "exists", Message: "说法不存在"})

@@ -57,6 +57,9 @@ const (
 	TrigMediated            Trigger = "mediated"
 	TrigForceRefund         Trigger = "force_refund"
 	TrigForceComplete       Trigger = "force_complete"
+	// TrigAIFailed: the AI verifier could not deliver (B3b, from open or in_progress), or the pre-check returned the
+	// AI's submission a third time (B8b, from ai_precheck, replacing B8). mode=ai only (FR-BT-11).
+	TrigAIFailed Trigger = "ai_failed"
 )
 
 // AllTriggers lists every trigger.
@@ -64,7 +67,7 @@ var AllTriggers = []Trigger{
 	TrigPublish, TrigTake, TrigDeadlinePassed, TrigCancel, TrigSubmit, TrigPrecheckFailed, TrigPrecheckFailedFinal,
 	TrigPrecheckPassed, TrigPrecheckSkipped, TrigAccept, TrigAutoAccept, TrigReject, TrigAcceptResult,
 	TrigAutoAcceptResult, TrigRequestArbitration, TrigArbitratedTaker, TrigArbitratedPoster, TrigMediated,
-	TrigForceRefund, TrigForceComplete,
+	TrigForceRefund, TrigForceComplete, TrigAIFailed,
 }
 
 // Actor is bounty_events.actor_type.
@@ -119,11 +122,16 @@ var Rules = func() []Rule {
 		{"B1", StatusNone, TrigPublish, StatusOpen, "published", ActorUser, []Posting{PPublish}},
 		{"B2", StatusOpen, TrigTake, StatusInProgress, "taken", ActorUser, nil},
 		{"B3", StatusOpen, TrigDeadlinePassed, StatusRefunded, "no_taker", ActorSystem, refundRelease},
+		// B3b and B8b (mode=ai, FR-BT-11): the contract names P-REFUND only. P-RELEASE is listed as on every refund
+		// and builds nothing, because an AI bounty never holds anything (hold_state 'none', postingsFor).
+		{"B3b", StatusOpen, TrigAIFailed, StatusRefunded, "ai_failed", ActorSystem, refundRelease},
+		{"B3b", StatusInProgress, TrigAIFailed, StatusRefunded, "ai_failed", ActorSystem, refundRelease},
 		{"B4", StatusOpen, TrigCancel, StatusCancelled, "cancelled", ActorUser, refundRelease},
 		{"B5", StatusInProgress, TrigSubmit, StatusAIPrecheck, "submitted", ActorUser, nil},
 		{"B6", StatusInProgress, TrigDeadlinePassed, StatusRefunded, "deadline_missed", ActorSystem, refundRelease},
 		{"B7", StatusAIPrecheck, TrigPrecheckFailed, StatusInProgress, "precheck_failed", ActorSystem, nil},
 		{"B8", StatusAIPrecheck, TrigPrecheckFailedFinal, StatusOpen, "reopened", ActorSystem, nil},
+		{"B8b", StatusAIPrecheck, TrigAIFailed, StatusRefunded, "ai_failed", ActorSystem, refundRelease},
 		{"B9", StatusAIPrecheck, TrigPrecheckPassed, StatusPendingAcceptance, "precheck_passed", ActorSystem, nil},
 		{"B9b", StatusAIPrecheck, TrigPrecheckSkipped, StatusPendingAcceptance, "precheck_skipped", ActorSystem, nil},
 		{"B10", StatusPendingAcceptance, TrigAccept, StatusCompleted, "accepted", ActorUser, []Posting{PSettle, PRelease}},

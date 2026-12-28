@@ -124,13 +124,18 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Tri
 			return bountydb.Bounty{}, yterr.ErrIllegalState
 		}
 	case TrigPrecheckFailedFinal:
-		if b.PreCheckCount < PrecheckReturns {
+		// B8b replaces B8 on an AI bounty: a reopen would wait for a taker nobody may be (FR-BT-11).
+		if b.PreCheckCount < PrecheckReturns || b.Mode == ModeAI {
 			return bountydb.Bounty{}, yterr.ErrIllegalState
 		}
 		if b.TakerID == nil {
 			return bountydb.Bounty{}, fmt.Errorf("transition %s %s: reopen without a taker", rule.ID, b.ID)
 		}
 		taker = nil
+	case TrigAIFailed: // B3b, B8b: mode=ai only; B8b only on the third failure, as B8
+		if b.Mode != ModeAI || (from == StatusAIPrecheck && b.PreCheckCount < PrecheckReturns) {
+			return bountydb.Bounty{}, yterr.ErrIllegalState
+		}
 	}
 
 	cols, err := ruleColumns(b, rule, now, eff)
@@ -180,7 +185,7 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Tri
 	fromStr := string(from)
 	if _, err := q.InsertBountyEvent(ctx, bountydb.InsertBountyEventParams{
 		ID: ids.NewULID(), BountyID: b.ID, FromStatus: &fromStr, ToStatus: string(rule.To), ActorType: string(rule.Actor),
-		ActorID: actorID, Reason: rule.Reason, CreatedAt: now,
+		ActorID: actorID, Reason: rule.Reason, Note: eff.EventNote, CreatedAt: now,
 	}); err != nil {
 		return bountydb.Bounty{}, fmt.Errorf("insert bounty event: %w", err)
 	}

@@ -54,6 +54,9 @@ type Effects struct {
 	RejectReason string        // B11: validated by ParseReject
 	Compensation *Compensation // B14: who shares the hold and by which percentages (P-COMPENSATE)
 	Mediation    *Mediation    // B16: the ratio of the accepted mediation round (P-MEDIATE)
+	// EventNote is stored in bounty_events.note (internal, never shown). The AI verifier path (FR-BT-11) writes the
+	// verify task there, so a result of the same task is recognised and changes nothing (verify.go).
+	EventNote *string
 }
 
 // Mediation is the input of P-MEDIATE (B16, outcome mediated; docs/conventions.md §3): the ratio of the round that
