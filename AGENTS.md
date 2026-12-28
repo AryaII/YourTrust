@@ -58,6 +58,7 @@ yourself**: write the problem to `docs/contract-issues.md` and carry on with som
 | `tests/e2e/`, `perf/` | **Owner + test agent** (phase 2 and 4); `perf/` also **D** (a3) from 2026-12-27 (NFR-PERF scripts) | Testcontainers, k6 |
 | `server/internal/telemetry/` (new) | **D** (a3) from 2026-12-27 | NFR-EVT: the telemetry path (batch upload, validation, idempotent insert, daily partitions); what it needs from `platform/` goes through A or a `CI-D-*` entry |
 | `docs/journal/`, `docs/interview/` | each agent writes entries; **journal agent** curates | see §7 |
+| `docs/perf/` | each agent writes its own files in `entries/`; the `README.md` there: **Human owner** | before-and-after measurements, `docs/conventions.md` §15 |
 
 Modules never import each other's packages or read each other's tables. A and B talk through
 the OpenAPI surface, domain events (outbox → Kafka) and small interfaces owned by `platform`.
@@ -113,6 +114,7 @@ make ns-drop NS=a1                      # delete everything of namespace a1
 - Money, state transitions and idempotency have **negative tests**: illegal transition → 409, replay → same result, concurrent requests → exactly one winner.
 - Directory `README.md` updated; a short self-test note in the PR.
 - `docs/features.json` entry flipped to `passes: true` with test output in `evidence`. **Which tests count** (owner decision 2026-12-21): every test of your own layer (Go, Python) that the feature's `test_pattern` and `related_exceptions` name must exist and pass. A test that belongs to another layer and cannot exist yet (agent C's frontend tests, milestone M4) does not block the flip; C's tests must be green when C delivers.
+- A change that adds or changes an index, a query on a loaded route, a batch or a cache, or that says something got faster, carries **before-and-after numbers**: the table in the PR description and one file in `docs/perf/entries/` (`docs/conventions.md` §15 says when, how and which fields; from 2026-12-29, CI-O-006). Other changes need none.
 - A journal entry exists if a §7 trigger fired.
 
 ## 7. Development journal (feeds the interview material)

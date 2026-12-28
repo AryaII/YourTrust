@@ -145,3 +145,30 @@ Both CI-004 (telemetry `reason` list) and CI-012 (telemetry topic) were found be
 | Money formulas | this file §3 | PRD 5 and 6 | fixtures in the tests |
 
 The file `docs/doc-sync-map.md` lists the PRD and architecture sections behind each row, so the owner knows what to touch after a contract change.
+
+## 15. Performance evidence: before-and-after numbers (CI-O-006)
+
+An optimisation without a number is a claim. From 2026-12-29 the numbers are taken when the change is made, in one format and in one place. Before that they were asked for case by case: those of migrations 0012, 0014 and 0016 are in module READMEs, migration 0018 has plans only, and the batch lookup of CI-B-027 was never timed.
+
+**When a PR needs them.** (a) It adds, drops or changes an index. (b) It adds or rewrites a query that runs on a route of the load scenarios (`perf/config.json`) or in a job that runs every minute. (c) It replaces per-row calls by a batch call, or adds or removes a cache. (d) Its title or description says that something got faster or cheaper. (e) In `web/` or `extension/`: it adds a runtime dependency, or changes how many requests a page sends when it opens. No other PR needs them: do not measure for its own sake.
+
+**How.** Before and after are taken in one sitting: the same data, the same machine, the same tool, minutes apart. Two numbers from different days are not a comparison.
+
+| Kind | "Before" is | How |
+|---|---|---|
+| query (a, b) | the same transaction after `DROP INDEX`, or the old statement | A script in your module's `testdata/`: one transaction that ends in `ROLLBACK` (the seed rows included), on your own namespace database with nothing else running, as module bounty's `explain_list_indexes.sql` does. `EXPLAIN (ANALYZE, BUFFERS)`. The time is the median of at least 20 runs with `make perf-queries` (agent D builds it; until it is on main, at least 5 runs by hand, and say so) |
+| batch (c) | the per-row calls | As a query, and also: count the statements, and time both sides over real connections, so that the round trips count |
+| route (b, c, d) | the server built from the merge base | `make perf-compare` (agent D builds it; until then the Go driver of the perf README): a fixed rate that the "before" build passes, 5 s of warm-up that is not measured, three runs each, both builds on the same migration version |
+| page (e) | the build of the merge base | The gzip size of the changed chunks from the build output; the number of API requests on first load, counted in the page test |
+
+**What to record.** A field that could not be collected is written "not collected" with the reason; it is never left out and never estimated.
+
+- Always: the date, the agent, both commits, the machine (sandbox aN or the owner's host, and what shares it), the rows in the tables involved, the command, the number of runs.
+- Query and batch: the plan node and the index it uses, rows read and rows returned, the execution time in ms (median), buffers (hit + read), statements per request.
+- Route: offered and achieved QPS, the seconds measured, the requests sent, the error rate and the errors by status, P50, P95, P99 and max per route.
+- Resources during a route run: the server's CPU and memory; PostgreSQL connections that are active, idle in a transaction, or waiting on a lock (the maximum of 1 s samples); `seq_scan` and `idx_scan` of the tables involved (the difference over the run); Redis `keyspace_hits` and `keyspace_misses` (the difference); the outbox rows still pending at the end; the consumer lag where the tool can read it.
+- Not available in this version: the goroutine count, GC pauses, the time a request waits for a pool connection, statements per request counted by the server, statement statistics (`pg_stat_statements`). The metrics of §8 are specified, but the server does not export them yet.
+
+**Where.** (1) The table in the PR description. (2) One file `docs/perf/entries/YYYYMMDD-<agent>-<topic>.md` from the template in `docs/perf/README.md`: one file per measurement, as in the journal, so that no two agents edit the same file. (3) The module README names the entry in one line and does not repeat the numbers (§14). The journal entry of type `perf` (AGENTS.md §7) may be the one line that names the perf entry.
+
+**Reading the numbers.** A sandbox run shares its CPUs with the load driver and its middleware with the other agents: its numbers compare before with after, and say nothing about capacity. Capacity numbers come only from the owner's k6 run on the host. A measurement that shows no gain, or a loss, is recorded as it is; the PR then says why the change is still wanted, or drops it.

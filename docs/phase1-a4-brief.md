@@ -8,6 +8,9 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-29, 2): before-and-after numbers for two kinds of page change (CI-O-006)
+`docs/conventions.md` §15 (e) and one new bullet in `AGENTS.md` §6. A PR of yours needs numbers only when it adds a runtime dependency to `web/` or `extension/`, or changes how many requests a page sends when it opens: the gzip size of the changed chunks from the build output, before (the merge base) and after, and the number of API requests on first load, counted in the page test. The table goes into the PR description and one file in `docs/perf/entries/` (the template is in `docs/perf/README.md`). Nothing to measure for past PRs; other page work needs no numbers.
+
 ## Update (owner, 2026-12-29): CI-C-018 and CI-B-028 (1)
 `AiProcess.sources_dropped_total` (optional): show 「放弃 N 个」 from it when present; when absent keep your rule (the list's length, 「至少 20 个」 at 20). `arbitration.statement_requested` is a notification type now: give it the 仲裁 category and its own label. Small items with your next batch.
 
