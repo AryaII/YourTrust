@@ -53,7 +53,7 @@ func (h *harness) eligibility(tok string) eligBody {
 	return b
 }
 
-func i64(n int64) *int64 { return &n }
+func i64(n int64) *int64   { return &n }
 func str(s string) *string { return &s }
 
 // TestFR_AC_6_Eligibility_Conditions_Integration: the reviewer role lists reputation; the arbitrator role lists

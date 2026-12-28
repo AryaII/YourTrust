@@ -76,9 +76,11 @@ func TestFR_AC_5_ProductionWiring_Integration(t *testing.T) {
 		schema := c.ids["getMe"].Op.Responses.Status(http.StatusOK).Value.Content["application/json"].Schema.Value
 		require.NoError(t, schema.VisitJSON(raw), "getMe matches the contract")
 		var me struct {
-			Unread *int `json:"unread_notifications"`
+			Unread  *int `json:"unread_notifications"`
+			Pending *int `json:"pending_arbitrations"`
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &me))
+		require.NotNil(t, me.Pending, "pending_arbitrations is wired (arbitration.PendingCount through accountPending)")
 		return me.Unread
 	}
 
