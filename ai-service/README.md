@@ -250,10 +250,13 @@ messages of the integration tests in the same namespace.
   `stance`, `body` ≤ 600, `source_url`, `quote` 8–300 chars); the code runs the tool and appends the result to
   `data.history`. Constant `INSTRUCTIONS`, prompt `verify-v2`; claim, requirements, feedback and every tool result
   are data only.
-- Input: `ContentSource.verify_input(bounty_id)` → claim id and title (and text), acceptance criteria, the claim's
-  current `evidence_hash`. **Stand-in**: `api/internal.openapi.yaml` has no such route (CI-D-015); `HttpContentSource`
-  makes no call and raises an error that counts (3 retries, `INPUT_UNAVAILABLE` + DLQ, replayable once the route
-  exists). `attempt` (default 1) and `feedback` (the pre-check's reasons) come from the task.
+- Input: `ContentSource.verify_input(bounty_id)` = `GET /internal/ai/verify-input/{bounty_id}` (CI-D-015 (1)(2))
+  → claim id, title and text, acceptance criteria, the claim's current `evidence_hash`, and `previous_items` (the
+  submission the pre-check returned last; empty on the first attempt). Answer mapping as for the other routes: 404 →
+  `INPUT_UNAVAILABLE` not retryable; an off-schema 200 or an answer about another bounty counts (3 retries, then
+  DLQ). `attempt` (default 1) and `feedback` (the pre-check's reasons) come from the task; `previous_items` are never
+  shown to the model: the grounding hook drops an item that would publish unchanged (stance, published body and
+  source URL equal after trimming) as `duplicate`.
 - Tools: `search` = the search router (cache, fallback, `YT_AI_SEARCH_MAX_PER_TASK`); `read_page` = `yt_ai/pages.py`
   (below); `claim_evidence` = `/internal/ai/evidence/{claim_id}` with that hash, context only (no engine retry; any
   error answers `unavailable` to the model). Nothing else.

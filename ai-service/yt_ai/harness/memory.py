@@ -5,8 +5,9 @@ Memory and handoff. A run keeps nothing after it ends except its result event an
 the attempt number and the pre-check's reasons (`feedback`). It does not receive the previous run's history, model
 outputs, reasoning or trace: the new run starts from the claim, searches again and must address the reasons. Why:
 the reasons are the only part another agent has checked; carrying the old reasoning forward would carry its mistakes
-forward too, and it would let text from an old page steer a new run. (The returned items themselves are not in the
-task; CI-D-015 (2) proposes adding them so code can refuse an unchanged repeat.)
+forward too, and it would let text from an old page steer a new run. The returned items themselves come with the
+verifier's input (`VerifyInput.previous_items`, CI-D-015 (2)); they are not shown to the model either: the finish hook
+uses them in code to drop an item repeated unchanged (`duplicate`).
 
 Sub-agents. None in this version. The verifier is one agent with one context. The pre-check is a separate agent
 with its own prompt and its own context (yt_ai/tasks/precheck.py): it is reached only through the bounty's state
