@@ -1,0 +1,10 @@
+# 核实任务派发与结果交接：边缘只查形状，证据和 process 的内容归 bounty 模块；B7 后的钩子失败就回滚 / Verify dispatch and results: the edge checks shape only, evidence and process belong to bounty; the hook after B7 fails loudly
+- agent: d-ai
+- feature: FR-BT-11 part 2, dispatcher half (CI-D-016 (1)(2), CI-A-028 (5), CI-A-030 (1)(3))
+- type: bug
+- context: 中文：`bounty.published`（AI）→ 第 1 次 `ai.verify_requested` 并在同一事务里 `RecordVerifyTask`；核实结果 → a1 的 `ApplyVerifyResult` / `FailVerifyTask`；`NextVerify` 钩子（未接线）。English: `bounty.published` (AI) → attempt 1 with `RecordVerifyTask` on the same transaction; verify results → a1's `ApplyVerifyResult` / `FailVerifyTask`; the `NextVerify` hook (not wired).
+- problem / decision: 中文：初版在边缘按完整 schema 校验，超过 10 条证据、正文超 1000 字、process 为 null 都当 `kafka.Permanent` 跳过；可负责人已定（CI-A-028 (5)、CI-A-030 (3)）这些走 B3b 立即退款，跳过会让赏金冻结到截止。English: the first version checked the full schema at the edge and skipped (`kafka.Permanent`) 11 items, a 1001-character body or a null process, but the owner had decided (CI-A-028 (5), CI-A-030 (3)) that these are B3b, refunded at once; a skip freezes the reward until the deadline.
+- how found: 中文：规则 10 的干净上下文评审（重要 1）。English: the clean-context review of rule 10 (important 1).
+- fix / choice: 中文：边缘只查形状（键、类型、必填、id、status、model、计数），证据和 process 的内容原样交给 bounty 模块；钩子在 B7 事务里记不上任务时返回错误，连同 B7 回滚，而不是只记 WARN。English: the edge checks shape only (keys, types, required, ids, status, model, counts) and passes evidence and process content to the bounty module; the hook returns an error (rolling B7 back) when it cannot record a task, instead of a WARN only.
+- result: 中文：新增集成用例 “11 条”“1001 字” → `refunded`；FR-BT-11 的 11 个单元测试和 5 个集成测试通过（含 2 连接池 12 并发）。English: new integration cases "11 items" and "1001 characters" → `refunded`; 11 unit and 5 integration FR-BT-11 tests pass (pool of 2, 12 concurrent included).
+- follow-up: 中文：a1 的 `NextVerifyAttempt` 合入后接钩子；a1 的 `verifyProcess` 对 process 不合 schema 仍返回 `ErrVerifyInvalid`（跳过），尚未按 CI-A-030 (3) 改为 B3b。English: wire the hook once a1's `NextVerifyAttempt` is merged; a1's `verifyProcess` still returns `ErrVerifyInvalid` (skip) for an off-schema process, not yet B3b per CI-A-030 (3).

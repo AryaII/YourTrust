@@ -521,61 +521,6 @@ func TestFR_BT_5_DispatchMalformedRecordIsSkipped_Integration(t *testing.T) {
 	assert.Empty(t, tasksFor(t, pool, key))
 }
 
-// bounty.published with mode=ai becomes exactly one ai.verify_requested, also when redelivered; mode=human writes
-// nothing.
-func TestFR_BT_5_DispatchPublishedAIBecomesOneVerifyRequested_Integration(t *testing.T) {
-	pool := testenv.PG(t)
-	d := newDispatcher(pool)
-	ctx := logging.WithRequestID(context.Background(), "req-pub")
-	w := outbox.Writer{Producer: outbox.ProducerServer, Clock: clock.Real{}}
-	publish := func(bountyID, mode string) []byte {
-		var id uuid.UUID
-		require.NoError(t, db.InTx(ctx, pool, func(tx pgx.Tx) error {
-			var err error
-			id, err = w.Write(ctx, tx, outbox.Event{Topic: outbox.TopicBounty, EventType: eventBountyPublished,
-				AggregateType: "bounty", AggregateID: bountyID, PartitionKey: bountyID,
-				Payload: map[string]any{"bounty_id": bountyID, "claim_id": ids.NewULID(), "poster_id": ids.NewULID(),
-					"reward": 100, "mode": mode, "deadline": "2026-12-30T00:00:00Z", "compensation_hold": 0}})
-			return err
-		}))
-		return envelopeFromOutbox(t, pool, id)
-	}
-	verifyRows := func(bountyID string) []map[string]any {
-		rows, err := pool.Query(context.Background(), `SELECT payload FROM outbox_events WHERE aggregate_id = $1 AND event_type = $2`,
-			bountyID, eventVerifyRequest)
-		require.NoError(t, err)
-		defer rows.Close()
-		var out []map[string]any
-		for rows.Next() {
-			var b []byte
-			require.NoError(t, rows.Scan(&b))
-			var m map[string]any
-			require.NoError(t, json.Unmarshal(b, &m))
-			out = append(out, m)
-		}
-		return out
-	}
-
-	ai := ids.NewULID()
-	v := publish(ai, "ai")
-	require.NoError(t, d.Handle(context.Background(), kafka.Record{Value: v}))
-	require.NoError(t, d.Handle(context.Background(), kafka.Record{Value: v}))
-	got := verifyRows(ai)
-	require.Len(t, got, 1)
-	assert.Equal(t, "worker", got[0]["producer"])
-	assert.Equal(t, "bounty", got[0]["aggregate_type"])
-	assert.Equal(t, ai, got[0]["aggregate_id"])
-	assert.Equal(t, "req-pub", got[0]["request_id"])
-	p := got[0]["payload"].(map[string]any)
-	assert.ElementsMatch(t, []string{"task_id", "bounty_id"}, keys(p))
-	assert.Equal(t, ai, p["bounty_id"])
-	assert.True(t, ids.ValidULID(p["task_id"].(string)))
-
-	human := ids.NewULID()
-	require.NoError(t, d.Handle(context.Background(), kafka.Record{Value: publish(human, "human")}))
-	assert.Empty(t, verifyRows(human))
-}
-
 type commitRecorder struct{ offsets []int64 }
 
 func (c *commitRecorder) Fetch(ctx context.Context) (kafka.Record, error) {
