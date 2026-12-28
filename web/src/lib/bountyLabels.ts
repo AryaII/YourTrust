@@ -91,6 +91,16 @@ export const STOPPED_BY_LABEL: Record<AiProcess['stopped_by'], string> = {
   timeout: '超时停止',
 };
 
+/** A reason or an ending the page does not know yet (a server newer than this page) still reads as words. */
+export const dropReasonText = (r: string) =>
+  (DROP_REASON_LABEL as Record<string, string | undefined>)[r] ?? '其他原因';
+export const stoppedByText = (s: string) =>
+  (STOPPED_BY_LABEL as Record<string, string | undefined>)[s] ?? '已结束';
+
+/** `sources_dropped` holds at most 20 entries (`maxItems`) and the contract has no total: a full list may be cut. */
+export const DROPPED_MAX = 20;
+export const droppedText = (n: number) => (n >= DROPPED_MAX ? `至少 ${n} 个` : `${n} 个`);
+
 /** `duration_ms` in words: 「不到 1 秒」, 「42 秒」, 「2 分 5 秒」 (whole seconds, rounded down). */
 export function durationText(ms: number): string {
   const s = Math.floor(ms / 1000);

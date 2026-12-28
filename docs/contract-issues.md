@@ -1246,4 +1246,12 @@ To add an entry, put it **directly above your own marker line** (`<!-- new entri
 **负责人决定（中文）。** 日期：2026-12-28。(1) 同 CI-A-029 (1)。(2) `login_prompted.trigger` 增加 `favourite`。(3) 这一版每行只有标题、收藏时间和取消收藏，按已做的；原型改成这样（`docs/deferred.md` 第 45 项）。(4) 认可 `?tab=arb`「我担任仲裁员的案件」；原型补上这一页（同第 45 项）。(5) 拆开：`UserMe` 增加可选的 `pending_as_arbitrator` 和 `pending_as_party`，`pending_arbitrations` 保留为两者之和。a1 的 `PendingCount` 返回两个数，a2 透传，a4 用两个数放红点，不再为此读两个列表。
 **Owner decision (English).** 2026-12-28. (1) As CI-A-029 (1). (2) `login_prompted.trigger` gets `favourite`. (3) In this version a row has the title, the time it was saved and the remove button, as built; the prototype is changed to that (row 45 of `docs/deferred.md`). (4) `?tab=arb` 「我担任仲裁员的案件」 is accepted; the prototype gets that page (the same row 45). (5) Split: `UserMe` gets an optional `pending_as_arbitrator` and `pending_as_party`, and `pending_arbitrations` stays as their sum. a1's `PendingCount` returns the two numbers, a2 passes them on, a4 places the red dots from them and no longer reads two lists for it.
 
+### CI-C-018 | open | agent a4 (FR-BT-11 「AI 核实过程」 on the bounty page; not blocking) | `api/openapi.yaml` (`AiProcess.sources_dropped`)
+**问题（中文）。** 负责人的说明要求显示「放弃 N 个」。`AiProcess` 只有 `sources_dropped` 列表，`maxItems: 20`，没有单独的放弃总数；`sources_read − sources_used` 也不是放弃数（打不开的来源可能没算进「阅读」）。放弃超过 20 个时，页面拿不到真实数字。（本批的无上下文评审发现 1。）
+**我的做法（中文）。** 「放弃 N 个」取列表长度；长度达到 20 时显示「至少 20 个」。
+**建议（中文）。** `AiProcess` 加可选的 `sources_dropped_total`（整数，≥ 列表长度），页面有它就用它；或者在描述里写明列表从不截断（a3 的核实员最多放弃 20 个），那样页面去掉「至少」。
+**Problem (English).** The owner's Update asks for 「放弃 N 个」. `AiProcess` has only the `sources_dropped` list, `maxItems: 20`, and no separate dropped total; `sources_read − sources_used` is not the dropped count either (an unreachable source may not count as read). Above 20 dropped sources the page cannot know the real number. (Finding 1 of this batch's clean-context review.)
+**What I did (English).** 「放弃 N 个」 is the list length; at 20 it reads 「至少 20 个」.
+**Proposal (English).** An optional `sources_dropped_total` on `AiProcess` (integer, ≥ the list length), used by the page when present; or a line in the description that the list is never cut (a3's verifier drops at most 20), and the page drops 「至少」.
+
 <!-- new entries of agent C go above this line -->

@@ -254,12 +254,17 @@ describe('FR-AC-6 conditions with ✓/✗ (getRoleEligibility, CI-O-005)', () =>
   });
 
   it('a failed read keeps the PRD conditions and the button: the server decides on the request', async () => {
-    signedIn({
+    const m = signedIn({
       [GET]: () => json(200, settings()),
       [ELIG]: () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用'),
     });
     renderApp('/settings');
     const rv = await card('reviewer');
+    // the failed state, not the pending one (both show the PRD wording): after the one retry of a 503
+    await waitFor(() => expect(screen.getByTestId('roles').dataset.eligibility).toBe('error'), {
+      timeout: 4000,
+    });
+    expect(m.to('GET', '/api/v1/settings/eligibility')).toHaveLength(2);
     expect(within(rv).getByText('至少一个领域信誉 ≥ 60（你目前最高：民生 82）')).toBeInTheDocument();
     expect(within(rv).queryAllByTestId('role-condition')).toHaveLength(0);
     expect(within(rv).getAllByTestId('role-condition-postponed')).toHaveLength(2);

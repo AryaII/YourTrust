@@ -90,6 +90,29 @@ describe('FR-BT-11 AI 核实过程', { timeout: 20_000 }, () => {
     expect(within(panel).getByTestId('ai-process-end')).toHaveTextContent('结束方式：超时停止 · 用时 42 秒');
   });
 
+  it('a full dropped list (20, the contract maximum) reads 「至少 20 个」: the list may have been cut', async () => {
+    const twenty = Array.from({ length: 20 }, (_, i) => ({
+      url: `https://example.com/${i}`,
+      reason: 'irrelevant' as const,
+    }));
+    showPoster(submission(1, { ai_process: { ...PROCESS, sources_dropped: twenty } }));
+    const panel = await screen.findByTestId('ai-process');
+    expect(within(panel).getByTestId('ai-process-counts')).toHaveTextContent('放弃 至少 20 个');
+  });
+
+  it('a reason or an ending this page does not know yet still reads as words, never undefined', async () => {
+    const odd = {
+      ...PROCESS,
+      sources_dropped: [{ url: 'https://example.com/x', reason: 'paywalled' }],
+      stopped_by: 'cancelled',
+    } as unknown as AiProcess;
+    showPoster(submission(1, { ai_process: odd }));
+    const panel = await screen.findByTestId('ai-process');
+    expect(within(panel).getByTestId('ai-process-dropped')).toHaveTextContent('（其他原因）');
+    expect(within(panel).getByTestId('ai-process-end')).toHaveTextContent('结束方式：已结束');
+    expect(panel).not.toHaveTextContent('undefined');
+  });
+
   it('a submission without ai_process (a human taker, or null) shows no panel', async () => {
     showPoster(submission(1, { ai_process: null }));
     await screen.findByTestId('submission');

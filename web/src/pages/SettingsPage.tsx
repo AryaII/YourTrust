@@ -172,7 +172,11 @@ function RolesTab({ settings }: { settings: Settings }) {
 
   return (
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}>
+      <div
+        data-testid="roles"
+        data-eligibility={elig.status}
+        style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}
+      >
         <RoleCard
           role="reviewer"
           title="评审员"

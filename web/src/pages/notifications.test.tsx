@@ -202,6 +202,24 @@ describe('FR-AC-5', () => {
     expect(m.to('GET', '/api/v1/notifications')).toHaveLength(0);
   });
 
+  it('opening the notification centre reads getMe again, so the count is not the one cached by the header', async () => {
+    let unread = 0;
+    const m = signedIn({
+      [ME]: () => json(200, me(unread)),
+      'GET /api/v1/claims/hot': () => json(200, page([])),
+      [LIST]: () => json(200, page([note(1)])),
+    });
+    renderApp('/');
+    await screen.findByTestId('user-entry');
+    await waitFor(() => expect(m.to('GET', '/api/v1/me')).toHaveLength(1));
+    unread = 1; // a notification arrives
+    fireEvent.mouseEnter(screen.getByTestId('user-entry'));
+    fireEvent.click(await screen.findByTestId('menu-notifications'));
+    await rows();
+    await waitFor(() => expect(screen.getByTestId('unread-count')).toHaveTextContent(/^1 条未读$/));
+    expect(m.to('GET', '/api/v1/me')).toHaveLength(2);
+  });
+
   it('unread_notifications absent or 0: no dot', async () => {
     signedIn({ [ME]: () => json(200, me(undefined)), 'GET /api/v1/claims/hot': () => json(200, page([])) });
     renderApp('/');

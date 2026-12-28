@@ -1,6 +1,6 @@
 import { Space, Typography, theme as antTheme } from 'antd';
 import type { components } from '../../api/schema';
-import { DROP_REASON_LABEL, STOPPED_BY_LABEL, durationText } from '../../lib/bountyLabels';
+import { droppedText, dropReasonText, durationText, stoppedByText } from '../../lib/bountyLabels';
 
 type AiProcess = components['schemas']['AiProcess'];
 
@@ -24,7 +24,7 @@ export function AiProcessPanel({ p }: { p: AiProcess }) {
       <Space direction="vertical" size={4} style={{ width: '100%' }}>
         <Typography.Text strong>AI 核实过程</Typography.Text>
         <Typography.Text data-testid="ai-process-counts">
-          {`搜索 ${p.searches} 次 · 阅读 ${p.sources_read} 个来源 · 采用 ${p.sources_used} 个 · 放弃 ${p.sources_dropped.length} 个`}
+          {`搜索 ${p.searches} 次 · 阅读 ${p.sources_read} 个来源 · 采用 ${p.sources_used} 个 · 放弃 ${droppedText(p.sources_dropped.length)}`}
         </Typography.Text>
         {p.sources_dropped.length > 0 && (
           <div data-testid="ai-process-dropped">
@@ -33,14 +33,14 @@ export function AiProcessPanel({ p }: { p: AiProcess }) {
               {p.sources_dropped.map((d, i) => (
                 <li key={i}>
                   <Typography.Text style={{ wordBreak: 'break-all' }}>{d.url}</Typography.Text>
-                  <Typography.Text type="secondary">{`（${DROP_REASON_LABEL[d.reason]}）`}</Typography.Text>
+                  <Typography.Text type="secondary">{`（${dropReasonText(d.reason)}）`}</Typography.Text>
                 </li>
               ))}
             </ul>
           </div>
         )}
         <Typography.Text data-testid="ai-process-end">
-          {`结束方式：${STOPPED_BY_LABEL[p.stopped_by]} · 用时 ${durationText(p.duration_ms)}`}
+          {`结束方式：${stoppedByText(p.stopped_by)} · 用时 ${durationText(p.duration_ms)}`}
         </Typography.Text>
         <Typography.Text type="secondary">
           AI 只整理证据，不替你验收。完整执行轨迹仅管理员可见。

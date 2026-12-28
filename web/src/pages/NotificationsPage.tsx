@@ -40,7 +40,7 @@ export function NotificationCenter({ embedded = false }: { embedded?: boolean })
   const qc = useQueryClient();
   const s = useSession();
   const userId = s.status === 'user' ? s.user.id : '';
-  const me = useMe(userId, s.status === 'user');
+  const me = useMe(userId, s.status === 'user', false, true);
   const [filter, setFilter] = useState<Filter>('all');
   const list = useInfiniteQuery({
     queryKey: [...NOTIFICATIONS_KEY, filter],

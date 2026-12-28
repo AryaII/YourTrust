@@ -15,11 +15,13 @@ export const ME_POLL_MS = 60_000;
  * `pending_as_arbitrator`, `pending_as_party`, `pending_arbitrations`; absent = 0). `enabled` is false for a guest
  * or on another user's page: nothing is asked.
  */
-export function useMe(userId: string, enabled: boolean, poll = false) {
+export function useMe(userId: string, enabled: boolean, poll = false, fresh = false) {
   return useQuery({
     queryKey: meKey(userId),
     enabled,
     queryFn: () => unwrap(api.GET('/api/v1/me')),
     refetchInterval: poll ? ME_POLL_MS : false,
+    // `fresh`: read again on mount even within `staleTime` (the notification page shows the count beside the list)
+    ...(fresh ? { refetchOnMount: 'always' as const } : {}),
   });
 }
