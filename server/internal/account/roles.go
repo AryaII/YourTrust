@@ -165,8 +165,19 @@ func (s *Service) switchRole(ctx context.Context, userID string, arbitrator, ena
 	return s.Settings(ctx, userID)
 }
 
-// gaps lists every unmet requirement of turning the switch on, on tx.
-func (s *Service) gaps(ctx context.Context, tx pgx.Tx, userID string, isReviewer, arbitrator bool, lim roleLimits) ([]Gap, error) {
+// condition is one requirement the switch checks, met or not (CI-O-005): reviewer → reputation; arbitrator →
+// reviewer, reputation, reviews. Required and Current are set for reputation and reviews; Domain is the best domain
+// for reputation (nil when the user has no reputation row).
+type condition struct {
+	Requirement       string
+	Met               bool
+	Domain            *string
+	Required, Current *int64
+}
+
+// conditions lists every condition of turning the switch on, on tx. It is the one place the eligibility is computed:
+// the switch refuses with the unmet ones (gaps), and getRoleEligibility shows all of them, so the two cannot disagree.
+func (s *Service) conditions(ctx context.Context, tx pgx.Tx, userID string, isReviewer, arbitrator bool, lim roleLimits) ([]condition, error) {
 	var domain *string
 	var best int64
 	r, err := accountdb.New(tx).BestReputation(ctx, userID)
@@ -182,28 +193,104 @@ func (s *Service) gaps(ctx context.Context, tx pgx.Tx, userID string, isReviewer
 	if arbitrator {
 		need = lim.arbitratorRep
 	}
-	var gaps []Gap
-	if arbitrator && !isReviewer {
-		gaps = append(gaps, Gap{Requirement: GapReviewer})
+	var out []condition
+	if arbitrator {
+		out = append(out, condition{Requirement: GapReviewer, Met: isReviewer})
 	}
-	if best < need {
-		gaps = append(gaps, numGap(GapReputation, domain, need, best))
-	}
+	out = append(out, numCondition(GapReputation, domain, need, best))
 	if arbitrator {
 		n, err := s.Reviews.CompletedReviews(ctx, tx, userID)
 		if err != nil {
 			return nil, fmt.Errorf("completed reviews: %w", err)
 		}
-		if n < lim.arbitratorReviews {
-			gaps = append(gaps, numGap(GapReviews, nil, lim.arbitratorReviews, n))
-		}
+		out = append(out, numCondition(GapReviews, nil, lim.arbitratorReviews, n))
 	}
-	return gaps, nil
+	return out, nil
 }
 
-func numGap(req string, domain *string, required, current int64) Gap {
-	missing := required - current
-	return Gap{Requirement: req, Domain: domain, Required: &required, Current: &current, Missing: &missing}
+func numCondition(req string, domain *string, required, current int64) condition {
+	return condition{Requirement: req, Met: current >= required, Domain: domain, Required: &required, Current: &current}
+}
+
+// gaps lists every unmet condition of turning the switch on, on tx (details.gaps of the 403).
+func (s *Service) gaps(ctx context.Context, tx pgx.Tx, userID string, isReviewer, arbitrator bool, lim roleLimits) ([]Gap, error) {
+	conds, err := s.conditions(ctx, tx, userID, isReviewer, arbitrator, lim)
+	if err != nil {
+		return nil, err
+	}
+	return unmet(conds), nil
+}
+
+// unmet turns the conditions with Met false into gaps, in their order.
+func unmet(conds []condition) []Gap {
+	var gaps []Gap
+	for _, c := range conds {
+		if c.Met {
+			continue
+		}
+		g := Gap{Requirement: c.Requirement, Domain: c.Domain, Required: c.Required, Current: c.Current}
+		if c.Required != nil && c.Current != nil {
+			missing := *c.Required - *c.Current
+			g.Missing = &missing
+		}
+		gaps = append(gaps, g)
+	}
+	return gaps
+}
+
+// Eligibility is getRoleEligibility (CI-O-005): for each role every condition its switch checks, from conditions (the
+// switch's own code), with eligible = every condition met. An AI account is eligible for neither (the switch refuses
+// it before any condition). Read-only, no lock: the thresholds are read before the transaction opens (a params cache
+// miss takes a pool connection), then the user row, the best reputation and the review count on one read-only
+// REPEATABLE READ transaction, so the two roles see the same moment.
+func (s *Service) Eligibility(ctx context.Context, userID string) (oapi.RoleEligibility, error) {
+	lim, err := s.limits(ctx)
+	if err != nil {
+		return oapi.RoleEligibility{}, err
+	}
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return oapi.RoleEligibility{}, fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	u, err := accountdb.New(tx).GetUserByID(ctx, userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return oapi.RoleEligibility{}, yterr.ErrUnauthenticated
+	}
+	if err != nil {
+		return oapi.RoleEligibility{}, fmt.Errorf("user: %w", err)
+	}
+	var out oapi.RoleEligibility
+	for _, arbitrator := range []bool{false, true} {
+		conds, err := s.conditions(ctx, tx, userID, u.IsReviewer, arbitrator, lim)
+		if err != nil {
+			return oapi.RoleEligibility{}, err
+		}
+		d := oapi.RoleEligibilityDetail{Eligible: u.Kind == "human", Conditions: make([]oapi.RoleCondition, 0, len(conds))}
+		for _, c := range conds {
+			d.Eligible = d.Eligible && c.Met
+			rc := oapi.RoleCondition{Requirement: c.Requirement, Met: c.Met, Required: intPtr(c.Required), Current: intPtr(c.Current)}
+			if c.Domain != nil {
+				dom := oapi.Domain(*c.Domain)
+				rc.Domain = &dom
+			}
+			d.Conditions = append(d.Conditions, rc)
+		}
+		if arbitrator {
+			out.Arbitrator = d
+		} else {
+			out.Reviewer = d
+		}
+	}
+	return out, nil
+}
+
+func intPtr(v *int64) *int {
+	if v == nil {
+		return nil
+	}
+	n := int(*v)
+	return &n
 }
 
 // gapError is 403 FORBIDDEN with a message that names each gap and details {gaps: [...]}.

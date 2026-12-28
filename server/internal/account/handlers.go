@@ -30,6 +30,7 @@ type handlers struct {
 func (h *handlers) routes(r *httpx.Routes, v auth.Verifier, g auth.Gates) {
 	r.API.GET("/settings", g.Required(), h.getSettings)
 	r.API.PUT("/settings", g.Active(), h.updateSettings)
+	r.API.GET("/settings/eligibility", g.Required(), h.getRoleEligibility) // FR-AC-6, CI-O-005
 	r.API.POST("/settings/reviewer", g.Active(), h.switchRole(false))                     // FR-AC-6
 	r.API.POST("/settings/arbitrator", g.Active(), h.switchRole(true))                    // FR-AC-6
 	r.API.POST("/auth/register", ipLimit(h.ipLimit, h.params, "register_ip"), h.register) // security: []; auth.ip_per_minute per address
@@ -163,6 +164,17 @@ func (h *handlers) getSettings(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, s)
+}
+
+// getRoleEligibility: GET /settings/eligibility → 200 RoleEligibility (CI-O-005, roles.go Eligibility).
+func (h *handlers) getRoleEligibility(c *gin.Context) {
+	p, _ := auth.FromContext(c.Request.Context())
+	e, err := h.svc.Eligibility(c.Request.Context(), p.UserID)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, e)
 }
 
 // updateSettings: PUT /settings → 200 Settings. Partial update; skip_domains is replaced as a whole, normalised and
