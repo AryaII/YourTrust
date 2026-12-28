@@ -101,6 +101,24 @@ func RecordPrecheckTask(ctx context.Context, tx pgx.Tx, submissionID, taskID str
 	return n == 1, nil
 }
 
+// RecordVerifyTask records, on the caller's transaction, that taskID is the verify task dispatched now for the AI
+// bounty bountyID (bounties.ai_verify_task_id, migration 0017; CI-A-028 (1)). The ai-task-dispatcher calls it in the
+// transaction that writes ai.verify_requested, on every attempt: the new task replaces the previous one, whose result
+// or failure is then ignored (ApplyVerifyResult, FailVerifyTask). It writes nothing when the bounty is not a mode=ai
+// bounty in open or in_progress (unknown, refunded, taken over by the pre-check…); recorded reports whether it wrote,
+// and a dispatcher that gets false should not send the task. A taskID already recorded on another bounty is an error
+// (uq_bounties_ai_verify_task).
+func RecordVerifyTask(ctx context.Context, tx pgx.Tx, bountyID, taskID string) (recorded bool, err error) {
+	if !ids.ValidULID(bountyID) || !ids.ValidULID(taskID) {
+		return false, errors.New("record verify task: malformed id")
+	}
+	n, err := bountydb.New(tx).RecordVerifyTask(ctx, bountydb.RecordVerifyTaskParams{ID: bountyID, TaskID: &taskID})
+	if err != nil {
+		return false, fmt.Errorf("record verify task: %w", err)
+	}
+	return n == 1, nil
+}
+
 // Material is one verified submission material: an object the taker uploaded through presignUpload.
 type Material struct {
 	Key  string // the key the taker sent in material_keys
@@ -185,6 +203,10 @@ type Directory interface {
 	// DomainClaimIDs returns the id of every claim in domain (a yt_domain code), for the hall's domain filter. The
 	// list is unbounded (docs/contract-issues.md CI-A-011).
 	DomainClaimIDs(ctx context.Context, tx pgx.Tx, domain string) ([]string, error)
+	// FavouriteID returns the id of userID's favourite of bountyID (BountyDetail.my_favourite_id, CI-A-029 (1)), nil
+	// when the user has not saved it. Read-only, no lock (module claim owns favourites; cmd/api adapts
+	// claim.FavouriteID).
+	FavouriteID(ctx context.Context, tx pgx.Tx, userID, bountyID string) (*string, error)
 }
 
 // UserSum is what a user's bounties say the ledger must hold for that user (docs/state-machines.md §7). The
@@ -447,7 +469,8 @@ func ArbitratedPostedBy(ctx context.Context, q Querier, posterID string) ([]stri
 }
 
 // ClaimIDsOf returns the claim id of each id of bountyIDs that names a bounty; other ids are absent. For module
-// arbitration (the title of a kind=bounty case). Read-only, no lock, on q (the caller's transaction or the pool).
+// arbitration (the title of a kind=bounty case) and for module claim's adapter in cmd/ (the titles of saved bounties,
+// CI-B-027). Read-only, no lock, on q (the caller's transaction or the pool).
 func ClaimIDsOf(ctx context.Context, q Querier, bountyIDs []string) (map[string]string, error) {
 	out := make(map[string]string, len(bountyIDs))
 	valid := make([]string, 0, len(bountyIDs))

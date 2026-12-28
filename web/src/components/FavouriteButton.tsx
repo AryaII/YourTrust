@@ -17,11 +17,11 @@ type Local = { owner: string; id: string | null };
  * `Detail.dc.html`): an outlined button that is filled when saved (`aria-pressed`), with 「已收藏，可在个人主页查看
  * 进展」 next to it after a save.
  *
- * - `savedId` is the server's word (`ClaimDetail.my_favourite_id`); `undefined` when the page cannot know (the bounty
- *   page: `BountyDetail` has no such field, CI-C-017 (1)). Then the button starts as 「收藏」; pressing it on a
- *   saved bounty is harmless, because `addFavourite` answers the existing row (CI-B-023 (2)), and the button turns
- *   into 「已收藏」 with the id that 取消收藏 needs.
- * - A guest gets the login prompt (FR-AC-8; trigger `other`: the schema has no favourite trigger, CI-C-017 (2)).
+ * - `savedId` is the server's word (`ClaimDetail.my_favourite_id`, `BountyDetail.my_favourite_id`); `undefined` when
+ *   the page cannot know (a server that does not send the field yet, CI-C-017 (1)). Then the button starts as
+ *   「收藏」; pressing it on a saved target is harmless, because `addFavourite` answers the existing row
+ *   (CI-B-023 (2)), and the button turns into 「已收藏」 with the id that 取消收藏 needs.
+ * - A guest gets the login prompt (FR-AC-8; trigger `favourite`, CI-C-017 (2)).
  * - One request at a time. A save sends an `Idempotency-Key` kept until a definitive answer, so a retry after a 5xx
  *   or a network error cannot save twice. A remove that answers 404 means the row is gone already (CI-B-023 (3)):
  *   shown as not saved.
@@ -67,7 +67,7 @@ export function FavouriteButton({
     // While the session is being restored the reader may be signed in: a press then does nothing (review nit 4).
     if (state.status === 'loading') return;
     if (state.status !== 'user') {
-      prompt('other');
+      prompt('favourite');
       return;
     }
     if (inFlight.current) return;

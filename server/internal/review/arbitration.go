@@ -156,6 +156,11 @@ func (a ArbitrationSide) FlipVerdict(ctx context.Context, tx pgx.Tx, panelID str
 		return err
 	}
 	verdict := *p.DissentDecision
+	// CI-B-026 (1): the panel records that C9 made its dissenter's vote the verdict, so previousRound reads the round's
+	// verdict from the panel. A repeated flip keeps the first time.
+	if _, err := q.MarkDissentUpheld(ctx, reviewdb.MarkDissentUpheldParams{ID: panelID, UpheldAt: &now}); err != nil {
+		return fmt.Errorf("mark dissent upheld: %w", err)
+	}
 	return a.svc.Claims.Transition(ctx, tx, claim.VerdictChange{
 		ClaimID: p.ClaimID, From: claim.VerdictProvisional, To: claim.VerdictProvisional, Verdict: &verdict, DueAt: &due,
 		Version: c.Version, VerdictSeq: c.VerdictSeq, Now: now,

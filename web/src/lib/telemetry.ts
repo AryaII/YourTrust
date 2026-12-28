@@ -20,6 +20,7 @@ export type LoginTrigger =
   | 'bounty'
   | 'bounty_take'
   | 'profile'
+  | 'favourite'
   | 'other';
 
 const SESSION_ID_KEY = 'yt.session_id';

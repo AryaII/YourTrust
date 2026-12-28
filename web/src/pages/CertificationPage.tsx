@@ -1,11 +1,14 @@
 import { useRef, useState } from 'react';
-import { Alert, Button, Card, Form, Input, Radio, Space, Tag, Typography, type UploadFile } from 'antd';
+import { Alert, Button, Card, Form, Input, Radio, Space, Spin, Tag, Typography, type UploadFile } from 'antd';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { networkError, toUiError } from '../api/errors';
+import { unwrap } from '../api/query';
 import type { components } from '../api/schema';
 import { applyFieldErrors } from '../auth/formErrors';
 import { useSession } from '../auth/useSession';
 import { MaterialPicker } from '../components/MaterialPicker';
+import { QueryError } from '../components/QueryError';
 import { DOMAIN_LABEL, type Domain } from '../lib/claimLabels';
 import { MATERIAL_MAX_COUNT, materialFileError } from '../lib/evidenceRules';
 import { useIntentKey } from '../lib/intentKey';
@@ -69,8 +72,8 @@ const FIELDS = ['type', 'domain', 'detail', 'material_keys'] as const;
  * Route `/certifications/new` (FR-AC-2, prototype `docs/prototype/Certify.dc.html`): type (实名、领域、媒体从业),
  * the domain for a domain certification, a plain-text explanation and 1 to 5 materials (image or PDF), sent with an
  * `Idempotency-Key`. Materials are uploaded on submit like evidence materials, and are seen by reviewers only. The
- * side column lists the user's approved certifications (`UserMe.certifications`) and the application just made: the
- * contract has no list of one's applications (CI-C-016 (6)).
+ * side column lists the user's approved certifications (`UserMe.certifications`) and 「我的申请」, every
+ * application in every status from `listMyCertifications` (CI-C-016 (6)), read again after a submit.
  */
 export default function CertificationPage() {
   const state = useSession();
@@ -81,8 +84,9 @@ export default function CertificationPage() {
   const uploads = useMaterialUploads(form);
   const [submitting, setSubmitting] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
-  const [sent, setSent] = useState<Certification[]>([]);
   const [done, setDone] = useState(false);
+  const qc = useQueryClient();
+  const userId = state.status === 'user' ? state.user.id : '';
   const inFlight = useRef(false);
   const t = CERT_TYPES.find((x) => x.value === type)!;
 
@@ -110,7 +114,7 @@ export default function CertificationPage() {
           keys.done();
           uploads.clear();
           form.resetFields();
-          setSent((s) => [data, ...s]);
+          void qc.invalidateQueries({ queryKey: MY_CERTS_KEY });
           setDone(true);
           return;
         }
@@ -230,19 +234,7 @@ export default function CertificationPage() {
               <Typography.Text type="secondary">还没有通过的认证</Typography.Text>
             )}
           </Card>
-          {sent.length > 0 && (
-            <Card size="small" title="刚提交的申请">
-              <Space direction="vertical" size={4} data-testid="certifications-sent">
-                {sent.map((c) => (
-                  <Space key={c.id} wrap>
-                    <Typography.Text strong>{certTitle(c.type, c.domain)}</Typography.Text>
-                    <Tag color={STATUS[c.status].color}>{STATUS[c.status].text}</Tag>
-                    <Typography.Text type="secondary">{formatTime(c.created_at)}</Typography.Text>
-                  </Space>
-                ))}
-              </Space>
-            </Card>
-          )}
+          {userId && <MyApplications userId={userId} />}
           <Card size="small" title="认证的作用">
             <Space direction="vertical" size={4}>
               <Typography.Text>
@@ -255,6 +247,53 @@ export default function CertificationPage() {
         </Space>
       </div>
     </Space>
+  );
+}
+
+const MY_CERTS_KEY = ['certifications', 'mine'] as const;
+const MY_CERTS_PAGE_SIZE = 20;
+export const MSG_NO_APPLICATION = '还没有提交过申请';
+
+/** 「我的申请」 (prototype `Certify.dc.html`): newest first, each with its type, domain, status and time. */
+function MyApplications({ userId }: { userId: string }) {
+  const list = useInfiniteQuery({
+    queryKey: [...MY_CERTS_KEY, userId],
+    queryFn: ({ pageParam }) =>
+      unwrap(
+        api.GET('/api/v1/certifications', {
+          params: { query: { page: pageParam, page_size: MY_CERTS_PAGE_SIZE } },
+        }),
+      ),
+    initialPageParam: 1,
+    // `CertificationPage` has `total`, no `has_more`
+    getNextPageParam: (last) => (last.page * last.page_size < last.total ? last.page + 1 : undefined),
+  });
+  const items = list.data?.pages.flatMap((p) => p.items) ?? [];
+  return (
+    <Card size="small" title="我的申请">
+      {list.isPending ? (
+        <Spin size="small" />
+      ) : list.isError ? (
+        <QueryError error={list.error} onRetry={() => void list.refetch()} />
+      ) : items.length === 0 ? (
+        <Typography.Text type="secondary">{MSG_NO_APPLICATION}</Typography.Text>
+      ) : (
+        <Space direction="vertical" size={4} data-testid="certifications-mine">
+          {items.map((c) => (
+            <Space key={c.id} wrap data-testid="certification-row">
+              <Typography.Text strong>{certTitle(c.type, c.domain)}</Typography.Text>
+              <Tag color={STATUS[c.status].color}>{STATUS[c.status].text}</Tag>
+              <Typography.Text type="secondary">{formatTime(c.created_at)}</Typography.Text>
+            </Space>
+          ))}
+          {list.hasNextPage && (
+            <Button size="small" onClick={() => void list.fetchNextPage()} loading={list.isFetchingNextPage}>
+              加载更多
+            </Button>
+          )}
+        </Space>
+      )}
+    </Card>
   );
 }
 

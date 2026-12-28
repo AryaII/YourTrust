@@ -6,6 +6,7 @@ import { REFRESH_TOKEN_KEY, SESSION_USER_KEY } from '../auth/session';
 import { MSG_SKIP_DUPLICATE, MSG_SKIP_INVALID } from '../lib/skipDomain';
 import { USER, apiError, json, mockFetch, tokenPair, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
+import { conditionText } from '../lib/roleEligibility';
 import { MSG_AUTO_HINT_NOTE, RULES_TEXT } from './SettingsPage';
 
 beforeEach(resetAll);
@@ -131,6 +132,158 @@ describe('FR-AC-6', () => {
     expect(await screen.findByTestId('query-error')).toHaveTextContent('服务暂时不可用');
     fireEvent.click(within(screen.getByTestId('query-error')).getByRole('button'));
     expect(await card('reviewer')).toBeInTheDocument();
+  });
+});
+
+describe('FR-AC-6 conditions with ✓/✗ (getRoleEligibility, CI-O-005)', () => {
+  const ELIG = 'GET /api/v1/settings/eligibility';
+  type Eligibility = components['schemas']['RoleEligibility'];
+  const eligibility = (over: Partial<Eligibility> = {}): Eligibility => ({
+    reviewer: {
+      eligible: true,
+      conditions: [{ requirement: 'reputation', met: true, required: 60, current: 82, domain: 'livelihood' }],
+    },
+    arbitrator: {
+      eligible: false,
+      conditions: [
+        { requirement: 'reviewer', met: false },
+        { requirement: 'reputation', met: true, required: 80, current: 82, domain: 'livelihood' },
+        { requirement: 'reviews', met: false, required: 5, current: 2 },
+      ],
+    },
+    ...over,
+  });
+  const lines = (el: HTMLElement) =>
+    within(el)
+      .getAllByTestId('role-condition')
+      .map(
+        (li) =>
+          `${li.dataset.met === 'true' ? '✓' : '✗'} ${li.textContent!.replace(/^[✓✗](已满足|未满足)：\s*/, '')}`,
+      );
+
+  it('each condition with ✓ or ✗ and its numbers; the reviewer also lists the two postponed ones in grey without a mark', async () => {
+    signedIn({ [GET]: () => json(200, settings()), [ELIG]: () => json(200, eligibility()) });
+    renderApp('/settings');
+    const rv = await card('reviewer');
+    await waitFor(() => expect(within(rv).getAllByTestId('role-condition')).toHaveLength(1));
+    expect(lines(rv)).toEqual(['✓ 领域信誉 ≥ 60，目前最高 82（民生）']);
+    const postponed = within(rv).getAllByTestId('role-condition-postponed');
+    expect(postponed.map((p) => p.textContent)).toEqual([
+      '实名认证（认证功能上线后生效）',
+      '近 30 天无被删内容或限制账号（认证功能上线后生效）',
+    ]);
+    for (const p of postponed) expect(p.textContent).not.toMatch(/[✓✗]/);
+    expect(within(rv).getByRole('button', { name: '申请开通' })).toBeEnabled();
+    const ar = await card('arbitrator');
+    expect(lines(ar)).toEqual([
+      '✗ 已开通评审员',
+      '✓ 领域信誉 ≥ 80，目前最高 82（民生）',
+      '✗ 完成 5 次评审，目前 2 次',
+    ]);
+    expect(within(ar).queryAllByTestId('role-condition-postponed')).toHaveLength(0);
+    // the screen reader hears the mark as words
+    expect(within(ar).getAllByText('未满足：')).toHaveLength(2);
+  });
+
+  it('eligible=false: 「申请开通」 is disabled and the gaps are listed; nothing is sent', async () => {
+    const m = signedIn({ [GET]: () => json(200, settings()), [ELIG]: () => json(200, eligibility()) });
+    renderApp('/settings');
+    const ar = await card('arbitrator');
+    const gaps = await within(ar).findByTestId('role-arbitrator-gaps');
+    expect(gaps).toHaveTextContent('暂不满足：已开通评审员；完成 5 次评审，目前 2 次');
+    const btn = within(ar).getByRole('button', { name: '申请开通' });
+    expect(btn).toBeDisabled();
+    expect(btn).toHaveAttribute('aria-describedby', 'role-arbitrator-gaps');
+    fireEvent.click(btn);
+    expect(m.to('POST', '/api/v1/settings/arbitrator')).toHaveLength(0);
+  });
+
+  it('an enabled role can always be left, whatever the conditions say', async () => {
+    signedIn({
+      [GET]: () => json(200, settings({ is_reviewer: true, is_arbitrator: true })),
+      [ELIG]: () => json(200, eligibility()),
+    });
+    renderApp('/settings');
+    const ar = await card('arbitrator');
+    await within(ar).findAllByTestId('role-condition');
+    expect(within(ar).queryByTestId('role-arbitrator-gaps')).toBeNull();
+    expect(within(ar).getByRole('button', { name: '退出' })).toBeEnabled();
+  });
+
+  it('a switch reads the conditions again (the arbitrator’s 已开通评审员 turns ✓)', async () => {
+    let reviewer = false;
+    const m = signedIn({
+      [GET]: () => json(200, settings()),
+      [ELIG]: () =>
+        json(
+          200,
+          eligibility({
+            arbitrator: {
+              eligible: false,
+              conditions: [
+                { requirement: 'reviewer', met: reviewer },
+                { requirement: 'reviews', met: false, required: 5, current: 2 },
+              ],
+            },
+          }),
+        ),
+      [REVIEWER]: () => {
+        reviewer = true;
+        return json(200, settings({ is_reviewer: true }));
+      },
+    });
+    renderApp('/settings');
+    const ar = await card('arbitrator');
+    await waitFor(() => expect(lines(ar)[0]).toBe('✗ 已开通评审员'));
+    fireEvent.click(within(await card('reviewer')).getByRole('button', { name: '申请开通' }));
+    await waitFor(() => expect(lines(ar)[0]).toBe('✓ 已开通评审员'));
+    expect(m.to('GET', '/api/v1/settings/eligibility')).toHaveLength(2);
+  });
+
+  it('the server still decides: a 403 on an eligible role shows its message', async () => {
+    signedIn({
+      [GET]: () => json(200, settings()),
+      [ELIG]: () => json(200, eligibility()),
+      [REVIEWER]: () => apiError(403, 'FORBIDDEN', '暂不满足评审员资格：领域信誉 ≥ 60，目前最高 58'),
+    });
+    renderApp('/settings');
+    const rv = await card('reviewer');
+    await within(rv).findAllByTestId('role-condition');
+    fireEvent.click(within(rv).getByRole('button', { name: '申请开通' }));
+    expect(await within(rv).findByTestId('role-reviewer-error')).toHaveTextContent('目前最高 58');
+  });
+
+  it('a failed read keeps the PRD conditions and the button: the server decides on the request', async () => {
+    const m = signedIn({
+      [GET]: () => json(200, settings()),
+      [ELIG]: () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用'),
+    });
+    renderApp('/settings');
+    const rv = await card('reviewer');
+    // the failed state, not the pending one (both show the PRD wording): after the one retry of a 503
+    await waitFor(() => expect(screen.getByTestId('roles').dataset.eligibility).toBe('error'), {
+      timeout: 4000,
+    });
+    expect(m.to('GET', '/api/v1/settings/eligibility')).toHaveLength(2);
+    expect(within(rv).getByText('至少一个领域信誉 ≥ 60（你目前最高：民生 82）')).toBeInTheDocument();
+    expect(within(rv).queryAllByTestId('role-condition')).toHaveLength(0);
+    expect(within(rv).getAllByTestId('role-condition-postponed')).toHaveLength(2);
+    expect(within(await card('arbitrator')).getByRole('button', { name: '申请开通' })).toBeEnabled();
+  });
+
+  it('conditionText: each requirement, without numbers, and an unknown one', () => {
+    expect(
+      conditionText({ requirement: 'reputation', met: false, required: 60, current: 70, domain: 'health' }),
+    ).toBe('领域信誉 ≥ 60，目前最高 70（健康）');
+    expect(conditionText({ requirement: 'reputation', met: false, required: 60 })).toBe('领域信誉 ≥ 60');
+    expect(conditionText({ requirement: 'reviews', met: false, required: 5, current: 0 })).toBe(
+      '完成 5 次评审，目前 0 次',
+    );
+    expect(conditionText({ requirement: 'reviewer', met: true })).toBe('已开通评审员');
+    expect(conditionText({ requirement: 'kyc', met: false })).toBe('其他条件');
+    expect(conditionText({ requirement: 'kyc', met: false, required: 1, current: 0 })).toBe(
+      '其他条件：需要 1，目前 0',
+    );
   });
 });
 

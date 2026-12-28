@@ -52,19 +52,31 @@ type internalError struct {
 // errUnknownSubmission: no submission has this id (404 NOT_FOUND).
 var errUnknownSubmission = errors.New("unknown submission")
 
+// InternalPool is the pool the internal routes read from (*pgxpool.Pool satisfies it).
+type InternalPool interface {
+	bountydb.DBTX
+	BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error)
+}
+
 // InternalDeps are what RegisterInternal needs.
 type InternalDeps struct {
-	Pool bountydb.DBTX
+	Pool InternalPool
+	// Claims gives getVerifyInput the claim's title and evidence hash (module claim's data, adapted in cmd/api).
+	Claims VerifyClaims
 }
 
-// RegisterInternal mounts getPrecheckInput on g, which cmd/api has already put behind the X-Internal-Token check
+// RegisterInternal mounts getPrecheckInput and getVerifyInput on g, which cmd/api has already put behind the X-Internal-Token check
 // (the group /internal/ai). Nginx answers 404 for /internal/, so this is never reachable from a browser.
 func RegisterInternal(g gin.IRoutes, d InternalDeps) {
-	h := &internalHandlers{pool: d.Pool}
+	h := &internalHandlers{pool: d.Pool, claims: d.Claims}
 	g.GET("/precheck-input/:submission_id", h.getPrecheckInput)
+	g.GET("/verify-input/:bounty_id", h.getVerifyInput)
 }
 
-type internalHandlers struct{ pool bountydb.DBTX }
+type internalHandlers struct {
+	pool   InternalPool
+	claims VerifyClaims
+}
 
 // getPrecheckInput answers 200 PrecheckInput for a known submission in any state (a late or repeated task still gets
 // an answer), 404 NOT_FOUND for an unknown or malformed id. A database error is a 500 with the public error body;

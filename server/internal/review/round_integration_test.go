@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/AryaII/yourtrust/server/internal/account"
 	"github.com/AryaII/yourtrust/server/internal/claim"
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
@@ -218,10 +217,10 @@ func TestFR_RV_5_ExcludedMembers_TooFewReviewers_NothingWritten_Integration(t *t
 }
 
 // TestFR_RV_5_PreviousRound_FromPanels_Integration: previousRound reads a round whose panels carry verdict_seq from
-// the panels alone: the verdict its votes made, the agreed votes, the cut-off from closed_at (not the vote times) and
-// the panel id, with no settlement of that round in the ledger. The fallbacks read the ledger: a panel without
-// verdict_seq (opened before migration 0014) and a deciding panel with a dissenter (C9 may have flipped it); without a
-// settled round they answer a permanent errSettlement. A deciding panel whose votes made no verdict is one too.
+// the panels alone: the verdict its votes made (the dissenter's vote when C9 marked dissent_upheld_at, CI-B-026 (1)),
+// the agreed votes, the cut-off from closed_at (not the vote times) and the panel id, with no settlement of that round
+// in the ledger. Only a panel without verdict_seq (opened before migration 0014) reads the ledger; without a settled
+// round it answers a permanent errSettlement. A deciding panel whose votes made no verdict is one too.
 func TestFR_RV_5_PreviousRound_FromPanels_Integration(t *testing.T) {
 	h := newHarness(t, 0)
 	d := h.decidedClaim("final", "refuted", nil, [3]string{"refuted", "insufficient", "refuted"}, -1)
@@ -244,20 +243,26 @@ func TestFR_RV_5_PreviousRound_FromPanels_Integration(t *testing.T) {
 	_, err = h.prevRound(legacy.claim, 0)
 	assert.True(t, errors.Is(err, errSettlement), "verdict_seq NULL reads the ledger, which has nothing: %v", err)
 
-	dissent := h.decidedClaim("final", "refuted", nil, [3]string{"supported", "supported", "refuted"}, 2)
-	h.exec(`UPDATE review_panels SET verdict_seq = 0, closed_at = $2 WHERE id = $1`, dissent.panel, cut)
-	_, err = h.prevRound(dissent.claim, 0)
-	assert.True(t, errors.Is(err, errSettlement), "a dissent panel reads the ledger: %v", err)
-	steps, err := account.LoadSteps(context.Background(), h.svc.Params)
-	require.NoError(t, err)
-	require.NoError(t, db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
-		_, err := h.svc.settleTx(context.Background(), tx, steps, dissent.claim, 0)
-		return err
-	}))
-	prev, err = h.prevRound(dissent.claim, 0)
-	require.NoError(t, err)
-	assert.Equal(t, "refuted", prev.Verdict, "C9 upheld the dissent: the settled verdict, not the majority's")
-	assert.Equal(t, dissent.panel, prev.PanelID)
+	// CI-B-026 (1): a deciding panel with a dissenter is read from the panel too, with no settlement in the ledger:
+	// without dissent_upheld_at (no arbitration, or R4 dismissed it) the majority's verdict; with it (C9) the
+	// dissenter's vote, and the dissenter's vote alone is agreed. The cut-off stays closed_at.
+	dismissed := h.decidedClaim("final", "supported", nil, [3]string{"supported", "supported", "refuted"}, 2)
+	h.exec(`UPDATE review_panels SET verdict_seq = 0, closed_at = $2 WHERE id = $1`, dismissed.panel, cut)
+	prev, err = h.prevRound(dismissed.claim, 0)
+	require.NoError(t, err, "a dissent panel no longer needs the ledger")
+	assert.Equal(t, "supported", prev.Verdict, "not upheld: the majority's verdict")
+	assert.Len(t, prev.Agreed, 2)
+
+	upheld := h.decidedClaim("final", "refuted", nil, [3]string{"supported", "supported", "refuted"}, 2)
+	h.exec(`UPDATE review_panels SET verdict_seq = 0, closed_at = $2, dissent_upheld_at = $3 WHERE id = $1`,
+		upheld.panel, cut, cut.Add(time.Hour))
+	prev, err = h.prevRound(upheld.claim, 0)
+	require.NoError(t, err, "an upheld dissent needs no ledger either")
+	assert.Equal(t, "refuted", prev.Verdict, "C9 upheld the dissent: the dissenter's vote, not the majority's")
+	assert.Equal(t, upheld.panel, prev.PanelID)
+	assert.Equal(t, []PanelVote{{ID: upheld.votes[upheld.reviewers[2]], ReviewerID: upheld.reviewers[2], Decision: "refuted"}},
+		prev.Agreed)
+	assert.True(t, cut.Equal(prev.DecidedAt), "the cut-off stays closed_at after C9 (CI-B-026 (1))")
 
 	none := h.decidedClaim("final", "supported", nil, [3]string{"supported", "refuted", "insufficient"}, -1)
 	h.exec(`UPDATE review_panels SET verdict_seq = 0 WHERE id = $1`, none.panel)

@@ -559,6 +559,47 @@ func TestFR_RV_4_FlipVerdict_SettlesTheDissentersVote_Integration(t *testing.T) 
 	assert.ErrorIs(t, err, claim.ErrVerdictConflict, "not the newest closed panel")
 	_, v, _ := h.state(older.claim)
 	assert.Equal(t, "supported", *v)
+	assert.Nil(t, h.upheldAt(older.panel), "a refused flip marks nothing")
+}
+
+// upheldAt reads review_panels.dissent_upheld_at (CI-B-026 (1)).
+func (h *harness) upheldAt(panelID string) *time.Time {
+	h.t.Helper()
+	var at *time.Time
+	require.NoError(h.t, h.pool.QueryRow(context.Background(),
+		`SELECT dissent_upheld_at FROM review_panels WHERE id = $1`, panelID).Scan(&at))
+	return at
+}
+
+// TestFR_RV_4_FlipVerdict_MarksDissentUpheld_Integration (CI-B-026 (1)): C9 writes review_panels.dissent_upheld_at on
+// its transaction, with the time it flipped; a second flip of the same panel (still the newest closed one, still
+// provisional) keeps the first time; a dismissed dissent (no flip) leaves it NULL, and previousRound then reads each
+// panel's verdict from the panel alone.
+func TestFR_RV_4_FlipVerdict_MarksDissentUpheld_Integration(t *testing.T) {
+	h := newHarness(t, 0)
+	side := ArbitrationSide{svc: h.svc}
+	ctx := context.Background()
+	d := h.decidedClaim("provisional", "supported", nil, [3]string{"supported", "refuted", "supported"}, 1)
+	assert.Nil(t, h.upheldAt(d.panel), "not upheld before C9")
+	first := h.clk.Now().Truncate(time.Microsecond)
+	require.NoError(t, db.InTx(ctx, h.pool, func(tx pgx.Tx) error { return side.FlipVerdict(ctx, tx, d.panel, first, first) }))
+	at := h.upheldAt(d.panel)
+	require.NotNil(t, at)
+	assert.True(t, first.Equal(*at), "the flip time: %v", *at)
+
+	later := first.Add(time.Hour)
+	require.NoError(t, db.InTx(ctx, h.pool, func(tx pgx.Tx) error { return side.FlipVerdict(ctx, tx, d.panel, later, later) }))
+	assert.True(t, first.Equal(*h.upheldAt(d.panel)), "a repeated flip keeps the first time")
+
+	rolledBack := h.decidedClaim("provisional", "supported", nil, [3]string{"supported", "refuted", "supported"}, 1)
+	err := db.InTx(ctx, h.pool, func(tx pgx.Tx) error {
+		if err := side.FlipVerdict(ctx, tx, rolledBack.panel, first, first); err != nil {
+			return err
+		}
+		return errors.New("caller fails after C9")
+	})
+	require.Error(t, err)
+	assert.Nil(t, h.upheldAt(rolledBack.panel), "the mark is on the caller's transaction: rolled back with it")
 }
 
 // TestFR_RV_4_DissentFacts_Integration: R2's facts: the dissenter, the vote, the window, whether the panel is the

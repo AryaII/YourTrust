@@ -27,6 +27,14 @@ type PendingArbitrations interface {
 	PendingArbitrations(ctx context.Context, userID string) (int, error)
 }
 
+// UnreadNotifications gives UserMe.unread_notifications, the red dot of the notification centre (FR-AC-5, CI-C-016
+// (5)). Module notification owns the data; cmd/api adapts its read-only function. It runs on the pool with no
+// transaction open. nil in Deps: the field is absent (read as 0). An error is logged and the field left out, as for
+// PendingArbitrations.
+type UnreadNotifications interface {
+	UnreadNotifications(ctx context.Context, userID string) (int64, error)
+}
+
 // Directory reads public user data on the caller's transaction, so a request that already holds a transaction never
 // takes a second pool connection (AGENTS.md §8).
 type Directory struct{}

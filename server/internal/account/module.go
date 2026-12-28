@@ -32,6 +32,7 @@ type Deps struct {
 	Reviews   ReviewCounts        // switchArbitrator: completed reviews (module review through cmd/api); nil: NoReviewCounts
 	Authors   AuthorCounts        // getUserProfile: claims_count, evidences_count (module claim through cmd/api); nil: NoAuthorCounts
 	Pending   PendingArbitrations // UserMe.pending_arbitrations (module arbitration through cmd/api); nil: absent
+	Unread    UnreadNotifications // UserMe.unread_notifications (module notification through cmd/api); nil: absent
 }
 
 // NewService builds the account service from deps.
@@ -46,6 +47,7 @@ func NewService(d Deps) *Service {
 		Guard:   &LoginGuard{Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log, Key: guardKey(d.JWTSecret)},
 		Params:  params.New(d.Pool, d.Clock), Clock: d.Clock, Log: d.Log,
 		Reviews: reviewCounts(d.Reviews), Authors: authorCounts(d.Authors), Pending: d.Pending,
+		Unread: d.Unread,
 	}
 }
 

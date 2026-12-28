@@ -59,9 +59,18 @@ class EvidenceItem:
 
 
 @dataclass(frozen=True)
+class PreviousItem:
+    """One item of the submission the pre-check returned last (`VerifyInput.previous_items[]`, CI-D-015 (2))."""
+
+    stance: str  # support | refute
+    body: str  # untrusted; as published (the model's body plus the quote label)
+    source_url: str | None = None  # untrusted
+
+
+@dataclass(frozen=True)
 class VerifyInput:
-    """What the AI verifier needs about a bounty (FR-BT-11). STAND-IN: `api/internal.openapi.yaml` has no route for it
-    yet (docs/contract-issues.md CI-D-015); only the fake serves it. Every text field is untrusted data."""
+    """`VerifyInput` of api/internal.openapi.yaml (`GET /internal/ai/verify-input/{bounty_id}`, CI-D-015 (1)(2)).
+    Every text field is untrusted data."""
 
     bounty_id: str
     claim_id: str
@@ -69,6 +78,9 @@ class VerifyInput:
     requirements: str  # bounties.acceptance_criteria (untrusted)
     evidence_hash: str  # the claim's current evidence hash, echoed to the evidence route by the `claim_evidence` tool
     claim_text: str | None = None  # untrusted; the claim's description, if the server has one
+    # the submission the pre-check returned last; empty on the first attempt. Code drops an item equal to one of
+    # these (`duplicate`); the model does not see them (harness part 6: a retry receives attempt and feedback only)
+    previous_items: tuple[PreviousItem, ...] = ()
 
 
 class ContentSource(Protocol):

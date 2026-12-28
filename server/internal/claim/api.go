@@ -153,6 +153,29 @@ type Info struct {
 // Directory reads claims for other modules on the caller's transaction (no second pool connection, AGENTS.md §8).
 type Directory struct{}
 
+// Head is the title and the creator of a claim, for the text of a notification (module notification, FR-AC-5).
+type Head struct {
+	Title     string
+	CreatorID string
+}
+
+// Heads returns the title and the creator of each id of claimIDs that names a claim (folded ones too); other ids are
+// absent. Read-only, no lock, on the caller's transaction.
+func (Directory) Heads(ctx context.Context, tx pgx.Tx, claimIDs []string) (map[string]Head, error) {
+	out := make(map[string]Head, len(claimIDs))
+	if len(claimIDs) == 0 {
+		return out, nil
+	}
+	rows, err := claimdb.New(tx).FavouriteClaimTitles(ctx, claimIDs)
+	if err != nil {
+		return nil, fmt.Errorf("claim heads: %w", err)
+	}
+	for _, r := range rows {
+		out[r.ID] = Head{Title: r.Title, CreatorID: r.CreatorID}
+	}
+	return out, nil
+}
+
 // Claim reads the claim and locks its row FOR SHARE until tx ends: a fold that runs at the same time waits for the
 // caller's write, and a write after the fold sees Folded. Unknown id → ErrNotFound. A transaction that holds this
 // FOR SHARE lock must not UPDATE the same claims row later: two such transactions would deadlock upgrading their

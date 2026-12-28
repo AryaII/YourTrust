@@ -1,15 +1,19 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { session } from '../api/client';
+import type { components } from '../api/schema';
 import { REFRESH_TOKEN_KEY, SESSION_USER_KEY } from '../auth/session';
 import { USER, apiError, json, mockFetch, tokenPair, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
-import { MSG_MATERIALS_REQUIRED, MSG_SUBMITTED } from './CertificationPage';
+import { MSG_MATERIALS_REQUIRED, MSG_NO_APPLICATION, MSG_SUBMITTED } from './CertificationPage';
 
 beforeEach(resetAll);
 
 const PATH = '/certifications/new';
 const CREATE = 'POST /api/v1/certifications';
+const MINE = 'GET /api/v1/certifications';
+
+type Certification = components['schemas']['Certification'];
 const PRESIGN = 'POST /api/v1/uploads/presign';
 const CERT_ID = '01HZ8K3M5Q7R9T1V3X5Z7B9R01';
 
@@ -36,21 +40,39 @@ function signedIn(handlers: Record<string, Handler | Handler[]>) {
     },
     'PUT /b/OBJ1': () => new Response(null, { status: 200 }),
     'PUT /b/OBJ2': () => new Response(null, { status: 200 }),
+    // 我的申请 (CI-C-016 (6)): what this test created, for 小明 (access-2) only
+    [MINE]: (c) => json(200, certPage(c.auth?.endsWith('access-2') ? stored : [])),
     ...handlers,
   });
 }
 
+/** Applications the server holds; `created` adds to it, as the server would. */
+let stored: Certification[] = [];
+beforeEach(() => {
+  stored = [];
+});
+
+const certPage = (items: Certification[], page = 1, total = items.length) => ({
+  items,
+  page,
+  page_size: 20,
+  total,
+});
+
 const created =
-  (over: Record<string, unknown> = {}) =>
-  () =>
-    json(201, {
+  (over: Partial<Certification> = {}) =>
+  () => {
+    const c: Certification = {
       id: CERT_ID,
       type: 'domain',
       domain: 'health',
       status: 'pending',
       created_at: '2026-12-24T02:00:00Z',
       ...over,
-    });
+    };
+    stored = [c, ...stored];
+    return json(201, c);
+  };
 
 async function open() {
   renderApp(PATH);
@@ -110,7 +132,9 @@ describe('FR-AC-2', () => {
     });
     expect(call.headers.get('Idempotency-Key')).toMatch(/^[0-9a-f-]{36}$/);
     expect(m.calls.filter((c) => c.method === 'PUT').every((c) => c.auth === null)).toBe(true);
-    expect(screen.getByTestId('certifications-sent')).toHaveTextContent('领域专业认证（健康）审核中');
+    // 我的申请 is read again from the server after the submit (CI-C-016 (6))
+    await waitFor(() => expect(m.to('GET', '/api/v1/certifications')).toHaveLength(2));
+    expect(await screen.findByTestId('certifications-mine')).toHaveTextContent('领域专业认证（健康）审核中');
     // the form is empty again: the next application is a new intent
     expect(within(form).queryByText('proof.pdf')).toBeNull();
   });
@@ -206,12 +230,85 @@ describe('FR-AC-2 negative cases (review of the 2026-12-28 batch)', () => {
     attach(form);
     await within(form).findByText('proof.pdf');
     submit();
-    expect(await screen.findByTestId('certifications-sent')).toBeInTheDocument();
+    expect(await screen.findByTestId('certifications-mine')).toBeInTheDocument();
     localStorage.setItem(SESSION_USER_KEY, OTHER.id);
     act(() => session.syncFromStorage(SESSION_USER_KEY));
     expect(await screen.findByText('小红')).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByTestId('certifications-sent')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('certifications-mine')).toBeNull());
     // 小红 has no approved certification
     expect(screen.queryByTestId('certifications-own')).toBeNull();
+  });
+
+  describe('我的申请 (listMyCertifications, CI-C-016 (6))', () => {
+    const cert = (n: number, over: Partial<Certification> = {}): Certification => ({
+      id: `01HZ8K3M5Q7R9T1V3X5Z7B9R${String(n).padStart(2, '0')}`,
+      type: 'real_name',
+      domain: null,
+      status: 'pending',
+      created_at: '2026-12-24T02:00:00Z',
+      ...over,
+    });
+
+    it('lists every application in every status as the server sends it, newest first', async () => {
+      stored = [
+        cert(3, { type: 'media' }),
+        cert(2, { type: 'domain', domain: 'rule_of_law', status: 'rejected' }),
+        cert(1, { status: 'approved', created_at: '2026-12-20T01:00:00Z' }),
+      ];
+      const m = signedIn({});
+      await open();
+      const rows = await screen.findAllByTestId('certification-row');
+      expect(rows.map((r) => r.textContent)).toEqual([
+        '媒体从业认证审核中2026/12/24 10:00',
+        '领域专业认证（法治）未通过2026/12/24 10:00',
+        '实名认证已通过2026/12/20 09:00',
+      ]);
+      const q = m.to('GET', '/api/v1/certifications')[0]!.query;
+      expect(q.get('page')).toBe('1');
+      expect(q.get('page_size')).toBe('20');
+    });
+
+    it('none yet: 还没有提交过申请', async () => {
+      signedIn({});
+      await open();
+      expect(await screen.findByText(MSG_NO_APPLICATION)).toBeInTheDocument();
+    });
+
+    it('more than one page (total): 「加载更多」 asks for page 2', async () => {
+      const m = signedIn({
+        [MINE]: (c) =>
+          c.query.get('page') === '2'
+            ? json(200, certPage([cert(21)], 2, 21))
+            : json(
+                200,
+                certPage(
+                  Array.from({ length: 20 }, (_, i) => cert(i + 1)),
+                  1,
+                  21,
+                ),
+              ),
+      });
+      await open();
+      expect(await screen.findAllByTestId('certification-row')).toHaveLength(20);
+      fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+      await waitFor(() => expect(screen.getAllByTestId('certification-row')).toHaveLength(21));
+      expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull();
+      expect(m.to('GET', '/api/v1/certifications').map((c) => c.query.get('page'))).toEqual(['1', '2']);
+    });
+
+    it('a failed read has a retry; the form still works', async () => {
+      let up = false;
+      signedIn({
+        [MINE]: () =>
+          up ? json(200, certPage([cert(1)])) : apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用'),
+      });
+      await open();
+      const err = await screen.findByTestId('query-error', {}, { timeout: 4000 });
+      expect(err).toHaveTextContent('服务暂时不可用');
+      expect(screen.getByRole('button', { name: '提交申请' })).toBeEnabled();
+      up = true;
+      fireEvent.click(within(err).getByRole('button'));
+      expect(await screen.findAllByTestId('certification-row')).toHaveLength(1);
+    });
   });
 });

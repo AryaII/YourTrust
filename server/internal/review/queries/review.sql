@@ -156,6 +156,12 @@ SELECT claim_id, status, dissent_decision FROM review_panels WHERE id = @id;
 -- back-fill missed.
 SELECT id, closed_at FROM review_panels WHERE claim_id = @claim_id AND status = 'closed' ORDER BY round DESC LIMIT 1;
 
+-- name: MarkDissentUpheld :execrows
+-- C9 (CI-B-026 (1)): the dissent of the closed panel @id was upheld at @upheld_at, on FlipVerdict's transaction (the
+-- panel row is already locked FOR UPDATE). Only once: a panel flipped before keeps its first time (0 rows).
+UPDATE review_panels SET dissent_upheld_at = @upheld_at
+WHERE id = @id AND status = 'closed' AND dissent_decision IS NOT NULL AND dissent_upheld_at IS NULL;
+
 -- name: ClaimCastVotes :many
 -- Every cast vote of the claim's closed panels (FR-RV-5): the overturn recompute finds round n's deciding panel among
 -- them through the review_agreed rows its settlement wrote.
@@ -179,7 +185,8 @@ WHERE v.reviewer_id = @reviewer_id AND v.status = 'voted' AND p.status = 'closed
 -- ended final ended with a C2 (final needs provisional, and only C2 makes a claim provisional), and any panel opened
 -- later in the same round (C5) would have to close again before the claim could be final, so the newest one decided.
 -- Empty when the round has no panel with verdict_seq set (panels opened before migration 0014: the caller falls back).
-SELECT id, closed_at, dissent_decision
+-- dissent_upheld_at set: C9 made dissent_decision the verdict (CI-B-026 (1)).
+SELECT id, closed_at, dissent_decision, dissent_upheld_at
 FROM review_panels
 WHERE claim_id = @claim_id AND status = 'closed' AND verdict_seq = @verdict_seq::integer
 ORDER BY round DESC

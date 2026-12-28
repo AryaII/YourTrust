@@ -1823,6 +1823,10 @@ export interface components {
             unread_notifications?: number;
             /** @description For the red dot on the 仲裁 entry: cases where the caller is an active arbitrator who has not voted in `deciding`, or a party who still owes a statement or an answer to the open mediation round. Absent = 0 (CI-B-025 (1)). */
             pending_arbitrations?: number;
+            /** @description The part of `pending_arbitrations` where the caller is an arbitrator; the red dot on the 仲裁 entry. Absent = 0 (CI-C-017 (5)). */
+            pending_as_arbitrator?: number;
+            /** @description The part of `pending_arbitrations` where the caller is a party; the red dot on 我的记录. Absent = 0 (CI-C-017 (5)). */
+            pending_as_party?: number;
             /** Format: date-time */
             created_at: string;
         };
@@ -2213,6 +2217,8 @@ export interface components {
         /** @description Viewer-specific (spec 8.1). Only poster and taker see submissions and reject_reason; others get empty arrays/null. A taker sees only its own submissions and their pre-check reasons, also after a reopen (B8) brought a new taker (CI-A-012 (1)); the poster sees all of them, in created_at order. Requires login (guests see cards only). FR-BT-9 (P2, not built; rule changed by CI-C-012 (3)): once a bounty is completed, every signed-in reader gets the accepted submission with, per evidence item, only stance and source_url (the conclusion and the key sources); from result_public_at on (bounty.result_public_days after completion) the accepted submission is returned in full (body, note, materials). Earlier submissions and pre-check reasons stay with the parties. */
         BountyDetail: {
             bounty: components["schemas"]["BountySummary"];
+            /** @description Id of the caller favourite of this bounty, the value removeFavourite takes; null for a guest and when the bounty is not saved (CI-A-029 (1)). Absent on a server that does not fill it yet; treat as null. */
+            my_favourite_id?: components["schemas"]["Ulid"] | null;
             /** @enum {string} */
             my_role: "poster" | "taker" | "other";
             acceptance_criteria: string;

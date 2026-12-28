@@ -2,8 +2,8 @@ package arbitration
 
 // list.go: listMyArbitrations (GET /api/v1/arbitrations?role=arbitrator|party, ArbitrationPage; CI-B-025 (1), owner
 // brief 2026-12-28 (3)): the caller's cases, those with something for the caller to do first, then newest first. It is
-// how an arbitrator finds an assigned case until notifications exist. PendingCount in api.go counts the same rows for
-// UserMe.pending_arbitrations.
+// how an arbitrator finds an assigned case until notifications exist. PendingCounts in api.go counts the same rows for
+// UserMe.pending_as_arbitrator and pending_as_party (their sum is pending_arbitrations).
 
 import (
 	"context"

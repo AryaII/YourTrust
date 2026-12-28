@@ -9,6 +9,7 @@ import (
 
 	"github.com/AryaII/yourtrust/server/internal/account"
 	"github.com/AryaII/yourtrust/server/internal/bounty"
+	"github.com/AryaII/yourtrust/server/internal/claim"
 )
 
 // sqlDirectory is the temporary bounty.Directory: read-only queries on the claims and users tables, which belong
@@ -85,6 +86,11 @@ func (sqlDirectory) DomainClaimIDs(ctx context.Context, tx pgx.Tx, domain string
 		return nil, fmt.Errorf("domain claims: %w", err)
 	}
 	return ids, nil
+}
+
+// FavouriteID delegates to module claim's claim.FavouriteID (one indexed read on the caller's transaction).
+func (sqlDirectory) FavouriteID(ctx context.Context, tx pgx.Tx, userID, bountyID string) (*string, error) {
+	return claim.FavouriteID(ctx, tx, userID, claim.FavouriteBounty, bountyID)
 }
 
 // Taker reads users.kind and the user's score in domain (no row in user_domain_reputation → 0). No lock: a
