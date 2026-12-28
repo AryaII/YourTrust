@@ -71,3 +71,31 @@ export function hallRuleText(mode: 'human' | 'ai', minReputation: number, domain
   if (mode === 'ai') return '由 UTrust AI 核实';
   return minReputation > 0 ? `由真人核实，需要 ${domainLabel} 领域信誉 ≥ ${minReputation}` : '由真人核实';
 }
+
+type AiProcess = components['schemas']['AiProcess'];
+
+/** Why the UTrust AI verifier dropped a source (FR-BT-11), in the words of the owner's Update (2026-12-28, 2). */
+export const DROP_REASON_LABEL: Record<AiProcess['sources_dropped'][number]['reason'], string> = {
+  unreachable: '无法打开',
+  irrelevant: '与问题无关',
+  not_grounded: '内容对不上',
+  duplicate: '重复',
+  low_quality: '质量低',
+};
+
+/** How the verifier's run ended (`AiProcess.stopped_by`). */
+export const STOPPED_BY_LABEL: Record<AiProcess['stopped_by'], string> = {
+  finished: '正常完成',
+  step_limit: '达到步数上限后停止',
+  budget: '达到费用上限后停止',
+  timeout: '超时停止',
+};
+
+/** `duration_ms` in words: 「不到 1 秒」, 「42 秒」, 「2 分 5 秒」 (whole seconds, rounded down). */
+export function durationText(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  if (s < 1) return '不到 1 秒';
+  if (s < 60) return `${s} 秒`;
+  const rest = s % 60;
+  return rest === 0 ? `${Math.floor(s / 60)} 分` : `${Math.floor(s / 60)} 分 ${rest} 秒`;
+}

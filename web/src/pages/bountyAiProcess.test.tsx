@@ -2,7 +2,7 @@ import { screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { components } from '../api/schema';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
-import { durationText } from '../components/bounty/AiProcessPanel';
+import { durationText } from '../lib/bountyLabels';
 import { BOUNTY_ID, submission, viewOf } from '../test/bounties';
 import { json, mockFetch, tokenPair } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';

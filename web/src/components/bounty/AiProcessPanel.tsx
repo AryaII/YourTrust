@@ -1,34 +1,8 @@
 import { Space, Typography, theme as antTheme } from 'antd';
 import type { components } from '../../api/schema';
+import { DROP_REASON_LABEL, STOPPED_BY_LABEL, durationText } from '../../lib/bountyLabels';
 
 type AiProcess = components['schemas']['AiProcess'];
-type DropReason = AiProcess['sources_dropped'][number]['reason'];
-
-/** Why the verifier dropped a source, in the words of the owner's Update (2026-12-28, 2). */
-export const DROP_REASON_LABEL: Record<DropReason, string> = {
-  unreachable: '无法打开',
-  irrelevant: '与问题无关',
-  not_grounded: '内容对不上',
-  duplicate: '重复',
-  low_quality: '质量低',
-};
-
-/** How the run ended (`AiProcess.stopped_by`). */
-export const STOPPED_BY_LABEL: Record<AiProcess['stopped_by'], string> = {
-  finished: '正常完成',
-  step_limit: '达到步数上限后停止',
-  budget: '达到费用上限后停止',
-  timeout: '超时停止',
-};
-
-/** `duration_ms` in words: 「不到 1 秒」, 「42 秒」, 「2 分 5 秒」 (whole seconds, rounded down). */
-export function durationText(ms: number): string {
-  const s = Math.floor(ms / 1000);
-  if (s < 1) return '不到 1 秒';
-  if (s < 60) return `${s} 秒`;
-  const rest = s % 60;
-  return rest === 0 ? `${Math.floor(s / 60)} 分` : `${Math.floor(s / 60)} 分 ${rest} 秒`;
-}
 
 /**
  * 「AI 核实过程」 on a submission made by UTrust AI (FR-BT-11). Counts and reasons only. Every URL is untrusted text
