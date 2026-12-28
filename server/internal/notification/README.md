@@ -67,10 +67,8 @@ message that can never succeed (bad JSON or ids, an unknown bounty or claim, `aw
 `arbitrator_ids`, a type without a template) is `kafka.Permanent` and goes to `<topic>.dlq`; other errors are retried
 (1 s, 5 s, 30 s) then dead-lettered (`kafka.Consumer`). `cmd/worker/notification_jobs.go` registers the three jobs.
 
-Index (`idx_notifications_user_read (user_id, read_at)`, EXPLAIN ANALYZE on 100 087 rows, 400 users × 250, 20 %
-unread): the unread count is a Bitmap Index Scan with `Index Cond: user_id = … AND read_at IS NULL` (50 rows, 0.08
-ms; an index-only scan once the visibility map is set); a page of the list is a Bitmap Index Scan on `user_id` and a
-top-N heapsort of that user's rows (250 rows, 0.3 ms), with `unread_only` the same on `read_at IS NULL` (0.09 ms).
+Index: `idx_notifications_user_read (user_id, read_at)` serves the unread count and the list:
+`docs/perf/entries/20261228-b-content-notifications-unread.md`.
 
 ## Tests
 
