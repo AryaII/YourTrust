@@ -143,18 +143,7 @@ func (s *Service) List(ctx context.Context, tx pgx.Tx, callerID string, f ListFi
 		return oapi.ArbitrationPage{}, err
 	}
 	out := oapi.ArbitrationPage{Page: f.Page, PageSize: f.PageSize, Total: int(total)}
-	out.Items = make([]struct {
-		BountyId  *oapi.Ulid `json:"bounty_id"`
-		ClaimId   *oapi.Ulid `json:"claim_id"`
-		CreatedAt time.Time  `json:"created_at"`
-		DueAt     *time.Time `json:"due_at"`
-		Id        oapi.Ulid  `json:"id"`
-		Kind      string     `json:"kind"`
-		MyRole    string     `json:"my_role"`
-		Pending   bool       `json:"pending"`
-		Status    string     `json:"status"`
-		Title     string     `json:"title"`
-	}, len(rows)) // never nil: an empty page is [] in JSON
+	out.Items = sized(out.Items, len(rows)) // the generated item type is anonymous; never nil: an empty page is [] in JSON
 	for i, r := range rows {
 		it := &out.Items[i]
 		it.Id, it.Kind, it.BountyId, it.ClaimId = r.ID, r.Kind, r.BountyID, r.ClaimID
@@ -168,6 +157,10 @@ func (s *Service) List(ctx context.Context, tx pgx.Tx, callerID string, f ListFi
 	}
 	return out, nil
 }
+
+// sized returns a non-nil slice of n zero elements of S's element type (for generated anonymous item types; the same
+// helper as in module claim, which arbitration may not import).
+func sized[S ~[]E, E any](_ S, n int) S { return make(S, n) }
 
 // partyRole is my_role of a party: the dissenter of kind review, the taker (the applicant) or the poster of kind
 // bounty.

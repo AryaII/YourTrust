@@ -109,9 +109,12 @@ type arbCase struct {
 	arb, claim string
 }
 
-func (h *arbHarness) accepted(reward int64) arbCase {
+func (h *arbHarness) accepted(reward int64) arbCase { return h.acceptedBy(h.user(), reward) }
+
+// acceptedBy is accepted with a given poster (see rejectedBy).
+func (h *arbHarness) acceptedBy(poster string, reward int64) arbCase {
 	h.t.Helper()
-	b := h.rejected(reward)
+	b := h.rejectedBy(poster, reward)
 	w := h.request(b.taker, ids.NewULID(), b.id)
 	require.Equal(h.t, http.StatusCreated, w.Code, w.Body.String())
 	return arbCase{arbBounty: b, arb: arbView(h.t, w).Id, claim: h.str(`SELECT claim_id FROM bounties WHERE id = $1`, b.id)}

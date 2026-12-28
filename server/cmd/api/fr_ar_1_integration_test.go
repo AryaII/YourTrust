@@ -164,16 +164,25 @@ type arbBounty struct{ poster, taker, id string }
 
 // rejected publishes a mode=human bounty of reward with a poster funded with exactly reward + 1 + floor(reward×20/100)
 // (so the poster's available balance is 0 afterwards), and takes it to rejected.
-func (h *arbHarness) rejected(reward int64) arbBounty {
-	b := h.pendingAcceptance(reward)
+func (h *arbHarness) rejected(reward int64) arbBounty { return h.rejectedBy(h.user(), reward) }
+
+// rejectedBy is rejected with a given poster (funded the same way). A test never moves a bounty to another poster by
+// SQL: the hold would stay frozen on the old poster and break the ledger invariants that other packages check over the
+// whole database (internal/bounty requireLedgerInvariants).
+func (h *arbHarness) rejectedBy(poster string, reward int64) arbBounty {
+	b := h.pendingAcceptanceBy(poster, reward)
 	h.step("/api/v1/bounties/"+b.id+"/reject", b.poster, consReject, http.StatusOK)
 	return b
 }
 
 // pendingAcceptance is rejected without the last step.
 func (h *arbHarness) pendingAcceptance(reward int64) arbBounty {
+	return h.pendingAcceptanceBy(h.user(), reward)
+}
+
+func (h *arbHarness) pendingAcceptanceBy(poster string, reward int64) arbBounty {
 	h.t.Helper()
-	b := h.inProgress(reward)
+	b := h.inProgressBy(poster, reward)
 	h.step("/api/v1/bounties/"+b.id+"/submit", b.taker, consSubmission, http.StatusOK)
 	ctx := context.Background()
 	tm, err := h.bsvc.TimingConfig(ctx)
@@ -189,9 +198,11 @@ func (h *arbHarness) pendingAcceptance(reward int64) arbBounty {
 	return b
 }
 
-func (h *arbHarness) inProgress(reward int64) arbBounty {
+func (h *arbHarness) inProgress(reward int64) arbBounty { return h.inProgressBy(h.user(), reward) }
+
+func (h *arbHarness) inProgressBy(poster string, reward int64) arbBounty {
 	h.t.Helper()
-	b := arbBounty{poster: h.user(), taker: h.taker()}
+	b := arbBounty{poster: poster, taker: h.taker()}
 	h.fund(b.poster, reward+1+reward*20/100)
 	claim := testenv.NewClaim(h.t, h.pool, h.user(), false)
 	w := h.send(http.MethodPost, "/api/v1/bounties", b.poster, ids.NewULID(), mustJSON(map[string]any{

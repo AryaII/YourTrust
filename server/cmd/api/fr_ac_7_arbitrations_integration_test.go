@@ -262,8 +262,7 @@ func TestFR_AC_7_ListMyArbitrations_PendingCount_Integration(t *testing.T) {
 	judged := h.accepted(10)
 	h.deciding(judged, arbs)
 	// arbs[0] publishes a bounty that goes to arbitration: a party (poster) of that case, mediating round 1.
-	own := h.accepted(10)
-	h.exec(`UPDATE bounties SET poster_id = $2 WHERE id = $1`, own.id, arbs[0])
+	own := h.acceptedBy(arbs[0], 10)
 	h.mediating(own, 1)
 
 	u := arbs[0]
@@ -354,8 +353,7 @@ func TestFR_AC_7_ListMyArbitrations_PartyOrder_Integration(t *testing.T) {
 	_, err := h.assigner(older.claim, h.arbitrators(3)...).Assign(context.Background(), h.pool, older.arb) // awaiting: pending
 	require.NoError(t, err)
 	h.clk.Advance(time.Minute)
-	newer := h.accepted(10) // accepted: not pending
-	h.exec(`UPDATE bounties SET poster_id = $2 WHERE id = $1`, newer.id, older.poster)
+	newer := h.acceptedBy(older.poster, 10) // accepted: not pending
 	h.clk.Advance(time.Minute)
 	taken := h.accepted(10) // the same user as the taker of a third case, accepted: not pending
 	h.exec(`UPDATE bounties SET taker_id = $2 WHERE id = $1`, taken.id, older.poster)
