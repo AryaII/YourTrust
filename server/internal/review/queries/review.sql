@@ -145,6 +145,17 @@ ON CONFLICT DO NOTHING;
 SELECT id, claim_id, status, dissent_reviewer_id, dissent_decision, dissent_until
 FROM review_panels WHERE id = @id FOR UPDATE;
 
+-- name: PanelForArbitration :one
+-- review.Panel (CI-A-027 (1)): the same facts without a lock, for getArbitration's read-only transaction and the A2
+-- draw's exclusions.
+SELECT claim_id, status, dissent_decision FROM review_panels WHERE id = @id;
+
+-- name: LatestClosedPanelClosedAt :many
+-- C8 and C9 with the acceptance time (CI-B-020 (6)): the claim's newest closed panel (the one whose verdict the
+-- arbitration judged) and when it closed. closed_at is NULL only for a panel closed before migration 0014 that the
+-- back-fill missed.
+SELECT id, closed_at FROM review_panels WHERE claim_id = @claim_id AND status = 'closed' ORDER BY round DESC LIMIT 1;
+
 -- name: ClaimCastVotes :many
 -- Every cast vote of the claim's closed panels (FR-RV-5): the overturn recompute finds round n's deciding panel among
 -- them through the review_agreed rows its settlement wrote.

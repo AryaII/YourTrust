@@ -490,7 +490,7 @@ func TestFR_RV_4_ArbitrationPausesAndRestartsObservation_Integration(t *testing.
 
 	closeAt := h.clk.Now()
 	require.NoError(t, inTx(func(tx pgx.Tx) error {
-		return side.ResumeObservation(context.Background(), tx, d.claim, closeAt)
+		return side.ResumeObservation(context.Background(), tx, d.claim, closeAt, closeAt)
 	}))
 	_, verdict, restarted := h.state(d.claim)
 	require.NotNil(t, restarted)
@@ -505,9 +505,13 @@ func TestFR_RV_4_ArbitrationPausesAndRestartsObservation_Integration(t *testing.
 	require.True(t, h.finalize(d.claim).Finalized)
 
 	for name, f := range map[string]func(tx pgx.Tx) error{
-		"pause":  func(tx pgx.Tx) error { return side.PauseObservation(context.Background(), tx, d.claim) },
-		"resume": func(tx pgx.Tx) error { return side.ResumeObservation(context.Background(), tx, d.claim, h.clk.Now()) },
-		"flip":   func(tx pgx.Tx) error { return side.FlipVerdict(context.Background(), tx, d.panel, h.clk.Now()) },
+		"pause": func(tx pgx.Tx) error { return side.PauseObservation(context.Background(), tx, d.claim) },
+		"resume": func(tx pgx.Tx) error {
+			return side.ResumeObservation(context.Background(), tx, d.claim, h.clk.Now(), h.clk.Now())
+		},
+		"flip": func(tx pgx.Tx) error {
+			return side.FlipVerdict(context.Background(), tx, d.panel, h.clk.Now(), h.clk.Now())
+		},
 	} {
 		v := version()
 		err := inTx(f)
@@ -526,7 +530,7 @@ func TestFR_RV_4_FlipVerdict_SettlesTheDissentersVote_Integration(t *testing.T) 
 	d := h.decidedClaim("provisional", "supported", nil, [3]string{"supported", "refuted", "supported"}, 1)
 	ctx := context.Background()
 	now := h.clk.Now()
-	require.NoError(t, db.InTx(ctx, h.pool, func(tx pgx.Tx) error { return side.FlipVerdict(ctx, tx, d.panel, now) }))
+	require.NoError(t, db.InTx(ctx, h.pool, func(tx pgx.Tx) error { return side.FlipVerdict(ctx, tx, d.panel, now, now) }))
 	st, verdict, due := h.state(d.claim)
 	assert.Equal(t, "provisional", st)
 	assert.Equal(t, "refuted", *verdict)
@@ -551,7 +555,7 @@ func TestFR_RV_4_FlipVerdict_SettlesTheDissentersVote_Integration(t *testing.T) 
 	older := h.decidedClaim("provisional", "supported", nil, [3]string{"supported", "refuted", "supported"}, 1)
 	h.exec(`INSERT INTO review_panels (id, claim_id, status, round, created_at, updated_at) VALUES ($1, $2, 'closed', 2, $3, $3)`,
 		ids.NewULID(), older.claim, h.clk.Now())
-	err := db.InTx(ctx, h.pool, func(tx pgx.Tx) error { return side.FlipVerdict(ctx, tx, older.panel, h.clk.Now()) })
+	err := db.InTx(ctx, h.pool, func(tx pgx.Tx) error { return side.FlipVerdict(ctx, tx, older.panel, h.clk.Now(), h.clk.Now()) })
 	assert.ErrorIs(t, err, claim.ErrVerdictConflict, "not the newest closed panel")
 	_, v, _ := h.state(older.claim)
 	assert.Equal(t, "supported", *v)
