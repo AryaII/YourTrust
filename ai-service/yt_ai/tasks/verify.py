@@ -30,9 +30,11 @@ Grounding is checked by code, never by the prompt (`ground`). An item is kept on
 3. every number in its `body` and at least `MIN_COVERAGE` of its tokens occur in the quote's window, and
 4. quote and body agree on negation.
 Otherwise it is `not_grounded`; the same page and quote twice, or a URL the claim already has as evidence, is
-`duplicate`. While steps remain, a rejected item sends the model back with the reasons; on the last step it is
-dropped. With no item left the result is `status=failed` (B3b refunds). The published body is the model's body plus
-the quote. What code cannot check: whether the stance is right; the pre-check and the poster decide.
+`duplicate`, and so is an item that would publish unchanged (same stance, body and source URL after trimming) one of
+the items the pre-check returned last (`VerifyInput.previous_items`, CI-D-015 (2)). While steps remain, a rejected
+item sends the model back with the reasons; on the last step it is dropped. With no item left the result is
+`status=failed` (B3b refunds). The published body is the model's body plus the quote. What code cannot check:
+whether the stance is right; the pre-check and the poster decide.
 """
 
 from __future__ import annotations
@@ -310,6 +312,7 @@ class Grounding:
 
     run: RunState
     load_evidence: Callable[[], Awaitable[object]]
+    previous: frozenset[tuple[str, str, str]] = frozenset()  # `repeat_key` of each item the pre-check returned
 
     async def check(self, args: Mapping[str, Any]) -> FinishVerdict:
         proposed = [Item(i["stance"], i["body"], i["source_url"], i["quote"]) for i in args["evidence"]]
@@ -323,7 +326,12 @@ class Grounding:
             url = self.run.canon.get(norm_url(item.source_url), item.source_url)
             finals = {k for k, v in self.run.canon.items() if v == url}
             key = (url, norm_text(item.quote))
-            if reason is None and (key in seen or finals & self.run.existing_urls or url in self.run.existing_urls):
+            if reason is None and (
+                key in seen
+                or finals & self.run.existing_urls
+                or url in self.run.existing_urls
+                or repeat_key(item.stance, published_body(item), url) in self.previous
+            ):
                 reason = "duplicate"
             if reason is not None:
                 rejected.append(Rejected(no, reason, url))
@@ -331,6 +339,16 @@ class Grounding:
             seen.add(key)
             accepted.append(replace(item, source_url=url))
         return FinishVerdict(accepted[:MAX_ITEMS], rejected)
+
+
+def published_body(item: Item) -> str:
+    """The body as `ai.verify_completed` carries it: the model's body plus the quote."""
+    return item.body + QUOTE_LABEL.format(item.quote)
+
+
+def repeat_key(stance: str, body: str, source_url: str | None) -> tuple[str, str, str]:
+    """CI-D-015 (2): two items are the same when stance, body and source URL are equal after trimming."""
+    return (stance, body.strip(), (source_url or "").strip())
 
 
 class VerifyHandler:
@@ -381,7 +399,11 @@ class VerifyHandler:
 
         loop = AgentLoop(
             registry=ToolRegistry(tools(search, read_page, claim_evidence)),
-            finish_hook=Grounding(run, lambda: self._claim_evidence(ctx, inp, run)),
+            finish_hook=Grounding(
+                run,
+                lambda: self._claim_evidence(ctx, inp, run),
+                frozenset(repeat_key(i.stance, i.body, i.source_url) for i in inp.previous_items),
+            ),
             limits=RunLimits(s.verify_max_steps, s.verify_max_tokens, s.verify_max_wall_s),
             trace=trace,
             clock=clock,
@@ -427,10 +449,7 @@ class VerifyHandler:
                 "task_id": task.task_id,
                 "bounty_id": bounty_id,
                 "status": status,
-                "evidence": [
-                    {"stance": i.stance, "body": i.body + QUOTE_LABEL.format(i.quote), "source_url": i.source_url}
-                    for i in kept
-                ],
+                "evidence": [{"stance": i.stance, "body": published_body(i), "source_url": i.source_url} for i in kept],
                 "trace_id": trace.trace_id,
                 "model": ctx.model,
                 "tokens_in": ctx.tokens_in,

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type CSSProperties } from 'react';
 import {
   Alert,
   Button,
@@ -22,6 +22,13 @@ import type { components } from '../api/schema';
 import { useSession } from '../auth/useSession';
 import { QueryError } from '../components/QueryError';
 import { DOMAIN_LABEL } from '../lib/claimLabels';
+import {
+  ELIGIBILITY_KEY,
+  MSG_POSTPONED,
+  REVIEWER_POSTPONED,
+  conditionText,
+  type EligibilityDetail,
+} from '../lib/roleEligibility';
 import {
   MSG_SKIP_DUPLICATE,
   MSG_SKIP_FULL,
@@ -48,6 +55,16 @@ const TABS = [
 type TabKey = (typeof TABS)[number]['key'];
 
 const SETTINGS_KEY = ['settings'] as const;
+
+/** Read by a screen reader, not drawn: the words for ✓ and ✗. */
+const VISUALLY_HIDDEN: CSSProperties = {
+  position: 'absolute',
+  width: 1,
+  height: 1,
+  overflow: 'hidden',
+  clip: 'rect(0 0 0 0)',
+  whiteSpace: 'nowrap',
+};
 
 /** The signed-in user now; a settings answer that arrives for another user is dropped (review finding 2). */
 function currentUserId(): string | null {
@@ -99,9 +116,11 @@ export default function SettingsPage() {
 // ---- 评审员与仲裁员 ----
 
 /**
- * The two switches. Whether the user qualifies is decided by the server: a refusal (403 `FORBIDDEN`) names every gap
- * with its numbers in `message` (CI-B-024 (1)), and the page shows that message as is. The conditions above the
- * button are the rules of PRD 3.7 with the user's best domain score; the page never decides eligibility itself.
+ * The two switches. Whether the user qualifies is decided by the server. `getRoleEligibility` (CI-O-005) lists every
+ * condition of each role with `met`, `required` and `current`: each gets ✓ or ✗ and its numbers, and a role with
+ * `eligible=false` has its 「申请开通」 disabled with the gaps listed. While that read is pending or failed, the
+ * conditions are the rules of PRD 3.7 with the user's best domain score and the button stays enabled. A refusal
+ * (403 `FORBIDDEN`) still shows the server's message as is (CI-B-024 (1)).
  */
 function RolesTab({ settings }: { settings: Settings }) {
   const qc = useQueryClient();
@@ -109,6 +128,12 @@ function RolesTab({ settings }: { settings: Settings }) {
   const user = state.status === 'user' ? state.user : null;
   const best = bestScore(user?.reputation);
   const [note, setNote] = useState<{ role: Role; text: string; error: boolean } | null>(null);
+  const elig = useQuery({
+    queryKey: [...ELIGIBILITY_KEY, user?.id ?? ''],
+    enabled: user !== null,
+    queryFn: () => unwrap(api.GET('/api/v1/settings/eligibility')),
+  });
+  const detail = (role: Role) => elig.data?.[role];
 
   const sw = useMutation({
     mutationFn: ({ role, enabled }: { role: Role; enabled: boolean }) =>
@@ -132,6 +157,8 @@ function RolesTab({ settings }: { settings: Settings }) {
       });
     },
     onError: (e, { role }) => setNote({ role, error: true, text: errorText(asUiError(e)) }),
+    // A switch changes the arbitrator's 「已开通评审员」, and a refusal may mean the conditions moved: read them again.
+    onSettled: () => void qc.invalidateQueries({ queryKey: ELIGIBILITY_KEY }),
   });
 
   // Set synchronously: two clicks before the disabled button is drawn must send one request.
@@ -145,13 +172,19 @@ function RolesTab({ settings }: { settings: Settings }) {
 
   return (
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}>
+      <div
+        data-testid="roles"
+        data-eligibility={elig.status}
+        style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}
+      >
         <RoleCard
           role="reviewer"
           title="评审员"
           on={settings.is_reviewer}
           intro="评审员对说法给出裁定：每个说法由 3 名评审员独立投票，理由公开署名。"
           conditions={[`至少一个领域信誉 ≥ 60${best ? `（你目前最高：${best}）` : '（你目前还没有信誉分）'}`]}
+          detail={detail('reviewer')}
+          postponed={REVIEWER_POSTPONED}
           offConfirm={settings.is_arbitrator ? '退出评审员时，仲裁员身份一并退出。确定退出吗？' : null}
           busy={current('reviewer') !== null}
           disabled={sw.isPending}
@@ -168,6 +201,8 @@ function RolesTab({ settings }: { settings: Settings }) {
             `至少一个领域信誉 ≥ 80${best ? `（你目前最高：${best}）` : ''}`,
             '已完成 5 次以上评审',
           ]}
+          detail={detail('arbitrator')}
+          postponed={[]}
           offConfirm={null}
           busy={current('arbitrator') !== null}
           disabled={sw.isPending}
@@ -197,7 +232,12 @@ function RoleCard(props: {
   title: string;
   on: boolean;
   intro: string;
+  /** The PRD's conditions, shown while `detail` is absent (pending or failed read). */
   conditions: string[];
+  /** The server's conditions with ✓/✗ (CI-O-005). */
+  detail: EligibilityDetail | undefined;
+  /** Conditions of the PRD that are postponed: grey, no ✓/✗ (`docs/deferred.md` row 46). */
+  postponed: readonly string[];
   /** Asked before switching off, when switching off has a side effect. */
   offConfirm: string | null;
   busy: boolean;
@@ -205,7 +245,9 @@ function RoleCard(props: {
   note: { text: string; error: boolean } | null;
   onSwitch: (enabled: boolean) => void;
 }) {
-  const { role, title, on, note } = props;
+  const { role, title, on, note, detail } = props;
+  // Switching on is offered only when the server says every condition is met (it still decides on the request).
+  const gaps = !on && detail && !detail.eligible ? detail.conditions.filter((c) => !c.met) : [];
   const off = (
     <Button
       autoInsertSpace={false}
@@ -230,10 +272,34 @@ function RoleCard(props: {
       <Space direction="vertical" size="small" style={{ width: '100%' }}>
         <Typography.Text>{props.intro}</Typography.Text>
         <Typography.Text strong>申请条件</Typography.Text>
-        <ul style={{ margin: 0, paddingLeft: 20 }}>
-          {props.conditions.map((c) => (
-            <li key={c}>
-              <Typography.Text>{c}</Typography.Text>
+        <ul
+          style={{ margin: 0, paddingLeft: detail ? 0 : 20, listStyle: detail ? 'none' : undefined }}
+          data-testid={`role-${role}-conditions`}
+        >
+          {detail
+            ? detail.conditions.map((c, i) => (
+                <li
+                  key={`${c.requirement}-${i}`}
+                  data-testid="role-condition"
+                  data-met={c.met ? 'true' : 'false'}
+                >
+                  <Typography.Text type={c.met ? 'success' : 'danger'}>
+                    <span aria-hidden="true">{c.met ? '✓' : '✗'}</span>
+                    <span style={VISUALLY_HIDDEN}>{c.met ? '已满足：' : '未满足：'}</span>
+                  </Typography.Text>{' '}
+                  <Typography.Text>{conditionText(c)}</Typography.Text>
+                </li>
+              ))
+            : props.conditions.map((c) => (
+                <li key={c}>
+                  <Typography.Text>{c}</Typography.Text>
+                </li>
+              ))}
+          {props.postponed.map((p) => (
+            <li key={p} data-testid="role-condition-postponed">
+              <Typography.Text type="secondary">
+                {p}（{MSG_POSTPONED}）
+              </Typography.Text>
             </li>
           ))}
         </ul>
@@ -242,7 +308,8 @@ function RoleCard(props: {
             <Button
               type="primary"
               loading={props.busy}
-              disabled={props.disabled}
+              disabled={props.disabled || gaps.length > 0}
+              aria-describedby={gaps.length > 0 ? `role-${role}-gaps` : undefined}
               onClick={() => props.onSwitch(true)}
             >
               申请开通
@@ -261,6 +328,11 @@ function RoleCard(props: {
             off
           )}
         </Space>
+        {gaps.length > 0 && (
+          <Typography.Text type="secondary" id={`role-${role}-gaps`} data-testid={`role-${role}-gaps`}>
+            暂不满足：{gaps.map(conditionText).join('；')}
+          </Typography.Text>
+        )}
         {note &&
           (note.error ? (
             <Alert type="error" showIcon message={note.text} data-testid={`role-${role}-error`} />

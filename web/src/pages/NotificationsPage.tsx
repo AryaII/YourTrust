@@ -1,16 +1,20 @@
 import { useState } from 'react';
 import { Alert, Badge, Button, Card, Empty, List, Segmented, Space, Spin, Typography } from 'antd';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import { api } from '../api/client';
 import { errorText } from '../api/errors';
 import { asUiError, unwrap } from '../api/query';
 import type { components } from '../api/schema';
+import { useSession } from '../auth/useSession';
 import { QueryError } from '../components/QueryError';
+import { ME_KEY, useMe } from '../lib/me';
 import {
   NOTIFICATIONS_KEY,
   NOTIFICATIONS_PAGE_SIZE,
   isUnread,
-  notificationCategory,
+  notificationHref,
+  notificationTitle,
   type Notification,
 } from '../lib/notifications';
 import { formatTime } from '../lib/time';
@@ -24,7 +28,8 @@ export const MSG_EMPTY = '还没有通知';
 /**
  * Route `/notifications` (FR-AC-5, prototype `docs/prototype/Notice.dc.html`): 「通知中心」 with the unread count,
  * 「全部标为已读」, the filter 全部 / 未读 and the list newest first with 「加载更多」. An unread row has a red dot and
- * its own 「标为已读」. The filter works on the rows loaded so far: `listNotifications` has no unread filter.
+ * its own 「标为已读」. 未读 asks the server (`unread_only=true`); the count is `UserMe.unread_notifications`
+ * (CI-C-016 (5)).
  */
 export default function NotificationsPage() {
   return <NotificationCenter />;
@@ -33,13 +38,22 @@ export default function NotificationsPage() {
 /** The notification list; also the 「通知」 tab of the own profile page (FR-AC-7, CI-O-004 (5)). */
 export function NotificationCenter({ embedded = false }: { embedded?: boolean }) {
   const qc = useQueryClient();
+  const s = useSession();
+  const userId = s.status === 'user' ? s.user.id : '';
+  const me = useMe(userId, s.status === 'user', false, true);
   const [filter, setFilter] = useState<Filter>('all');
   const list = useInfiniteQuery({
-    queryKey: NOTIFICATIONS_KEY,
+    queryKey: [...NOTIFICATIONS_KEY, filter],
     queryFn: ({ pageParam }) =>
       unwrap(
         api.GET('/api/v1/notifications', {
-          params: { query: { page: pageParam, page_size: NOTIFICATIONS_PAGE_SIZE } },
+          params: {
+            query: {
+              page: pageParam,
+              page_size: NOTIFICATIONS_PAGE_SIZE,
+              ...(filter === 'unread' ? { unread_only: true } : {}),
+            },
+          },
         }),
       ),
     initialPageParam: 1,
@@ -47,16 +61,25 @@ export function NotificationCenter({ embedded = false }: { embedded?: boolean })
   });
   const mark = useMutation({
     mutationFn: (body: MarkRead) => unwrap(api.POST('/api/v1/notifications/read', { body })),
-    // Read again from the server: the header's dot and the count follow the stored state.
-    onSuccess: () => qc.invalidateQueries({ queryKey: NOTIFICATIONS_KEY }),
+    // Read again from the server: the lists, the count and the header's dot follow the stored state.
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: NOTIFICATIONS_KEY });
+      void qc.invalidateQueries({ queryKey: ME_KEY });
+    },
   });
 
   const items = list.data?.pages.flatMap((p) => p.items) ?? [];
-  const unread = items.filter(isUnread).length;
-  const shown = filter === 'unread' ? items.filter(isUnread) : items;
-  // The count is exact only when every page is loaded; otherwise there may be more unread further down.
+  // The server's count; a server without CI-C-016 (5) sends none, then the loaded unread rows are counted.
+  const serverCount = me.data?.unread_notifications;
+  const loadedUnread = items.filter(isUnread).length;
+  const unread = serverCount ?? loadedUnread;
   const unreadText =
-    unread === 0 ? MSG_NO_UNREAD : list.hasNextPage ? `至少 ${unread} 条未读` : `${unread} 条未读`;
+    unread === 0
+      ? MSG_NO_UNREAD
+      : serverCount === undefined && list.hasNextPage
+        ? `至少 ${unread} 条未读`
+        : `${unread} 条未读`;
+  const countReady = serverCount !== undefined || list.isSuccess;
 
   return (
     <Space direction="vertical" size="middle" style={{ width: '100%', maxWidth: 880 }}>
@@ -65,7 +88,7 @@ export function NotificationCenter({ embedded = false }: { embedded?: boolean })
           <Typography.Title level={embedded ? 4 : 2} style={{ margin: 0 }}>
             通知中心
           </Typography.Title>
-          {list.isSuccess && (
+          {countReady && (
             <Typography.Text type="secondary" role="status" data-testid="unread-count">
               {unreadText}
             </Typography.Text>
@@ -74,7 +97,7 @@ export function NotificationCenter({ embedded = false }: { embedded?: boolean })
         <Button
           onClick={() => mark.mutate({ all: true })}
           loading={mark.isPending && mark.variables?.all === true}
-          disabled={!list.isSuccess || unread === 0 || mark.isPending}
+          disabled={!list.isSuccess || (unread === 0 && loadedUnread === 0) || mark.isPending}
         >
           全部标为已读
         </Button>
@@ -95,7 +118,7 @@ export function NotificationCenter({ embedded = false }: { embedded?: boolean })
       ) : (
         <Card styles={{ body: { padding: 0 } }}>
           <List
-            dataSource={shown}
+            dataSource={items}
             locale={{
               emptyText: <Empty description={filter === 'unread' ? MSG_NO_UNREAD : MSG_EMPTY} />,
             }}
@@ -116,8 +139,14 @@ export function NotificationCenter({ embedded = false }: { embedded?: boolean })
   );
 }
 
+/**
+ * One row: the server's `title` (or the category label), its `body`, the time. The title and body are plain text.
+ * With a `link` the title leads to that page, and following it marks an unread row read.
+ */
 function NotificationRow({ n, busy, onRead }: { n: Notification; busy: boolean; onRead: () => void }) {
   const unread = isUnread(n);
+  const href = notificationHref(n.link);
+  const title = notificationTitle(n);
   return (
     <List.Item
       data-testid="notification"
@@ -136,7 +165,26 @@ function NotificationRow({ n, busy, onRead }: { n: Notification; busy: boolean; 
       <Space align="start">
         <Badge status={unread ? 'error' : 'default'} style={{ visibility: unread ? 'visible' : 'hidden' }} />
         <Space direction="vertical" size={0}>
-          <Typography.Text strong={unread}>{notificationCategory(n.type)}通知</Typography.Text>
+          {href ? (
+            <Link
+              to={href}
+              data-testid="notification-link"
+              onClick={() => {
+                if (unread && !busy) onRead();
+              }}
+            >
+              <Typography.Text strong={unread} style={{ color: 'inherit' }}>
+                {title}
+              </Typography.Text>
+            </Link>
+          ) : (
+            <Typography.Text strong={unread}>{title}</Typography.Text>
+          )}
+          {n.body && (
+            <Typography.Text style={{ whiteSpace: 'pre-wrap' }} data-testid="notification-body">
+              {n.body}
+            </Typography.Text>
+          )}
           <Typography.Text type="secondary">{formatTime(n.created_at)}</Typography.Text>
         </Space>
       </Space>
