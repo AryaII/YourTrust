@@ -49,12 +49,12 @@ import (
 
 // modules is the one list of everything mounted on the API.
 func modules(ad account.Deps, cd claim.Deps, vd vote.Deps, lkd lookup.Deps, ld ledger.Deps, bd bounty.Deps, rd review.Deps, rs *review.Service,
-	td telemetry.Deps) []httpx.Module {
+	td telemetry.Deps, nd notification.Deps) []httpx.Module {
 	bd, arbd := withArbitration(bd)
 	return []httpx.Module{
 		account.Module(ad), claim.Module(cd), vote.Module(vd), lookup.Module(lkd),
 		bounty.Module(bd), ledger.Module(ld), arbitration.Module(arbd),
-		review.Module(rd, rs), moderation.Module(), admin.Module(), notification.Module(), ai.Module(),
+		review.Module(rd, rs), moderation.Module(), admin.Module(), notification.Module(nd), ai.Module(),
 		telemetry.Module(td),
 	}
 }
@@ -79,7 +79,7 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 	reviews := review.NewService(rd) // also module claim's ReviewEntry: C1 after a createEvidence commit (FR-RV-1)
 	return modules(account.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Gates: gates, Log: log, JWTSecret: []byte(cfg.JWTSecret),
-		IPLimit: limiter, Reviews: accountReviews{}, Authors: accountAuthors{pool: pool},
+		IPLimit: limiter, Reviews: accountReviews{}, Authors: accountAuthors{pool: pool}, Unread: accountUnread{pool: pool},
 	}, claim.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Users: account.Directory{}, Votes: claimVotes{},
 		Materials: mats, Uploads: uploads, Search: claimSearcher(cfg.ESURL, pool, nsp, log), Tips: claimTips{},
@@ -98,7 +98,7 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 	}, bounty.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Directory: sqlDirectory{},
 		Materials: bountyMaterials{mats},
-	}, rd, reviews, telemetryDeps(cfg, pool, nsp, clk, gates, log))
+	}, rd, reviews, telemetryDeps(cfg, pool, nsp, clk, gates, log), notification.Deps{Pool: pool, Clock: clk, Gates: gates, Log: log})
 }
 
 func main() {

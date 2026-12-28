@@ -107,3 +107,11 @@ sql:
         <<: *gogen
         package: telemetrydb
         out: internal/telemetry/telemetrydb
+  - engine: postgresql
+    schema: ../db/migrations
+    queries: internal/notification/queries
+    gen:
+      go:
+        <<: *gogen
+        package: notificationdb
+        out: internal/notification/notificationdb

@@ -132,6 +132,8 @@ Then duplicates are removed (the first keeps its
   `getMe` and on the user of every token pair comes from module arbitration's read-only count through `cmd/api`, on
   the pool after the user's own reads. Until that function is on main `Deps.Pending` is nil and the field is absent
   (the contract reads absent as 0); a failing read is logged and leaves the field out rather than failing login.
+- **Notification red dot** (`api.go` `UnreadNotifications`, FR-AC-5, CI-C-016 (5)): `UserMe.unread_notifications`
+  the same way, from module notification's `UnreadCount` through `cmd/api`'s `accountUnread` (on the pool).
 
 ## Not here yet
 
