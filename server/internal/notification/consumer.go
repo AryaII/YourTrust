@@ -65,6 +65,13 @@ type arbitrationStatus struct {
 	ArbitratorIDs []string `json:"arbitrator_ids"`
 }
 
+type reviewArbitrationStatus struct {
+	ArbitrationID string   `json:"arbitration_id"`
+	ClaimID       string   `json:"claim_id"`
+	ToStatus      string   `json:"to_status"`
+	ArbitratorIDs []string `json:"arbitrator_ids"`
+}
+
 type requested struct {
 	UserID  string          `json:"user_id"`
 	Type    string          `json:"type"`
@@ -159,6 +166,28 @@ func (h *Handler) plan(env envelope) (builder, bool, error) {
 			}
 			return []note{n}, nil
 		}, true, nil
+	case h.Group == GroupClaims && env.EventType == "review.arbitration_status_changed":
+		var p reviewArbitrationStatus
+		if json.Unmarshal(env.Payload, &p) != nil || !ids.ValidULID(p.ArbitrationID) || !ids.ValidULID(p.ClaimID) {
+			return bad("bad payload")
+		}
+		if p.ToStatus != "awaiting_statements" {
+			return nil, false, nil
+		}
+		if len(p.ArbitratorIDs) == 0 || !allULIDs(p.ArbitratorIDs) {
+			return bad("awaiting_statements without arbitrator_ids")
+		}
+		return func(ctx context.Context, tx pgx.Tx) ([]note, error) {
+			head, err := h.claim(ctx, tx, p.ClaimID)
+			if err != nil {
+				return nil, err
+			}
+			dissenter, err := h.Facts.ReviewDissenter(ctx, tx, p.ClaimID, p.ArbitrationID)
+			if err != nil {
+				return nil, err
+			}
+			return reviewArbitrationNotes(p.ArbitrationID, p.ClaimID, head.Title, p.ArbitratorIDs, dissenter), nil
+		}, true, nil
 	case h.Group == GroupBounties && env.EventType == "bounty.status_changed":
 		var p bountyStatus
 		if json.Unmarshal(env.Payload, &p) != nil || !ids.ValidULID(p.BountyID) {
@@ -206,6 +235,18 @@ func (h *Handler) plan(env envelope) (builder, bool, error) {
 		var facts Requested
 		if len(p.Payload) > 0 && json.Unmarshal(p.Payload, &facts) != nil {
 			return bad("payload.payload is not an object")
+		}
+		if p.Type == TypeReviewAssigned { // a replacement reviewer (CI-B-028 (4)): the text names the claim
+			if !ids.ValidULID(facts.PanelID) || !ids.ValidULID(facts.ClaimID) {
+				return bad("review.assigned without panel_id and claim_id")
+			}
+			return func(ctx context.Context, tx pgx.Tx) ([]note, error) {
+				head, err := h.claim(ctx, tx, facts.ClaimID)
+				if err != nil {
+					return nil, err
+				}
+				return reviewNotes(facts.PanelID, facts.ClaimID, head.Title, []string{p.UserID}), nil
+			}, true, nil
 		}
 		n, ok := requestedNote(p.UserID, p.Type, facts)
 		if !ok {
