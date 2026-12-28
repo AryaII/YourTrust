@@ -82,9 +82,11 @@ Body for every non-2xx (spec §8 says `{code, message}`; `request_id` and `detai
 ## 8. Logging, metrics, tracing
 
 - JSON lines on stdout, one object per line: `ts` (RFC 3339 UTC), `level`, `service` (`api-server|worker|ai-service`), `request_id`, `user_id` (nullable), `route` (template, not raw path), `method`, `status`, `latency_ms`, `error_code` (nullable), `msg`, and event-specific keys in snake_case.
+- The request line of the API server (`msg` `http request`) also carries `db_queries` (how many statements the request sent to PostgreSQL) and `db_ms` (the time it waited for them, summed), from a1's PR of CI-O-007 on. Never the SQL text or its arguments.
 - **Never log**: passwords, tokens, page `snippet`, full URLs when the user disabled full-URL lookup, evidence/comment bodies, vote values, certification material, model prompts containing user data (log token counts and cost instead).
 - Metrics (Prometheus): `http_requests_total`, `http_request_duration_seconds` (by route template), `state_transition_failures_total{machine,from,to}`, `kafka_consumer_lag`, `outbox_pending`, `ai_cost_points_total`/`ai_tokens_total{model,task}`, `ledger_reconcile_diff`.
 - Trace/context: propagate `X-Request-Id` + W3C `traceparent` over HTTP and Kafka headers.
+- Profiles (CI-O-007): `YT_DEBUG_ADDR` (empty by default = off) makes the API server and the worker serve Go's pprof on a listener of its own, never on the API port. With `YT_ENV` other than `dev` or `ci` and the variable set, the process refuses to start.
 
 ## 9. Naming and formats
 
@@ -167,7 +169,8 @@ An optimisation without a number is a claim. From 2026-12-29 the numbers are tak
 - Query and batch: the plan node and the index it uses, rows read and rows returned, the execution time in ms (median), buffers (hit + read), statements per request.
 - Route: offered and achieved QPS, the seconds measured, the requests sent, the error rate and the errors by status, P50, P95, P99 and max per route.
 - Resources during a route run: the server's CPU and memory; PostgreSQL connections that are active, idle in a transaction, or waiting on a lock (the maximum of 1 s samples); `seq_scan` and `idx_scan` of the tables involved (the difference over the run); Redis `keyspace_hits` and `keyspace_misses` (the difference); the outbox rows still pending at the end; the consumer lag where the tool can read it.
-- Not available in this version: the goroutine count, GC pauses, the time a request waits for a pool connection, statements per request counted by the server, statement statistics (`pg_stat_statements`). The metrics of §8 are specified, but the server does not export them yet.
+- Not available in this version: GC pauses and the time a request waits for a pool connection as numbers over a run, statement statistics (`pg_stat_statements`). The metrics of §8 are specified, but the server does not export them yet (row 49 of `docs/deferred.md`).
+- Being added by a1 (CI-O-007); "not collected" until that PR is on main: statements per request and database time per request (`db_queries`, `db_ms` of the request log, §8), and profiles and the goroutine count through pprof (`YT_DEBUG_ADDR`).
 
 **Where.** (1) The table in the PR description. (2) One file `docs/perf/entries/YYYYMMDD-<agent>-<topic>.md` from the template in `docs/perf/README.md`: one file per measurement, as in the journal, so that no two agents edit the same file. (3) The module README names the entry in one line and does not repeat the numbers (§14). The journal entry of type `perf` (AGENTS.md §7) may be the one line that names the perf entry.
 
