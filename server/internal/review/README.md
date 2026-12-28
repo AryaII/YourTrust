@@ -144,7 +144,11 @@ Contract: `docs/state-machines.md` §3 (C1–C9), §2.1 (R1, R2's facts) and §8
   reviewers nothing is written and it tries again). C5 does not run on the arbitration's transaction: its draw reads
   parameters from the pool and must not fail the arbitration's close. Items created while the arbitration was open
   still do not count; a panel without `closed_at` (before migration 0014, missed by the back-fill) keeps the plain
-  restart. `due_at` can therefore be in the past for up to one scan period.
+  restart. `due_at` therefore stays in the past until C5 meets C1's conditions (eligible reviewers, independent
+  evidence). Open edge (review of this PR, for the evidence-fold path of FR-MD, which does not exist yet: only tests
+  fold evidence today): if the only item of the hand-over window is folded while C5 waits, C4 sees no evidence and
+  makes the claim final at once, with no observation of the arbitrated verdict. The fold path must then give a
+  provisional claim whose `due_at` is in the past a fresh observation (`due_at` = now + hours, as C8).
 - **Read-only exports for module arbitration (CI-A-027 (1)).** `LatestClosedPanel(tx, claimID)` (the newest closed
   panel by round, "" without one, `claim.ErrNotFound` for an unknown claim) and `Panel(tx, panelID)` (`PanelFacts`: the
   claim, the dissenter's vote, the claim's verdict and creator, every reviewer of the panel; `ErrPanelNotFound` for an
