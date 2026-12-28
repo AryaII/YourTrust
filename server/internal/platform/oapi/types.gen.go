@@ -2147,6 +2147,36 @@ type ReviewVoteRequest struct {
 // ReviewVoteRequestDecision defines model for ReviewVoteRequest.Decision.
 type ReviewVoteRequestDecision string
 
+// RoleCondition defines model for RoleCondition.
+type RoleCondition struct {
+	// Current The caller's value now (for `reputation` the highest domain's), for `reputation` and `reviews`.
+	Current *int `json:"current,omitempty"`
+
+	// Domain 领域：livelihood=民生, health=健康, technology=科技, finance=财经, education=教育, culture_sports=文体, politics=政治, rule_of_law=法治, other=其他
+	Domain *Domain `json:"domain,omitempty"`
+	Met    bool    `json:"met"`
+
+	// Required The threshold, for `reputation` and `reviews`.
+	Required *int `json:"required,omitempty"`
+
+	// Requirement `reviewer` (the reviewer switch is on), `reputation` (the best domain reaches the threshold) or `reviews` (votes cast on closed review panels): the values of `details.gaps[].requirement`. No enum here on purpose (see `PublicProfile.certification_details`).
+	Requirement string `json:"requirement"`
+}
+
+// RoleEligibility defines model for RoleEligibility.
+type RoleEligibility struct {
+	Arbitrator RoleEligibilityDetail `json:"arbitrator"`
+	Reviewer   RoleEligibilityDetail `json:"reviewer"`
+}
+
+// RoleEligibilityDetail defines model for RoleEligibilityDetail.
+type RoleEligibilityDetail struct {
+	Conditions []RoleCondition `json:"conditions"`
+
+	// Eligible true when every condition is met.
+	Eligible bool `json:"eligible"`
+}
+
 // RoleSwitchRequest defines model for RoleSwitchRequest.
 type RoleSwitchRequest struct {
 	Enabled bool `json:"enabled"`

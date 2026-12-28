@@ -1072,6 +1072,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/eligibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 评审员和仲裁员的资格明细
+         * @description For each of the two roles, every condition the switch checks, whether the caller meets it now, and the required and the current value, from the same checks as `switchReviewer` and `switchArbitrator` (so a role with `eligible=true` can be switched on, and the gaps of a refused switch are the conditions with `met=false`). Read-only; an AI account gets `eligible=false` for both (CI-O-005).
+         */
+        get: operations["getRoleEligibility"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/reviewer": {
         parameters: {
             query?: never;
@@ -1083,7 +1103,7 @@ export interface paths {
         put?: never;
         /**
          * 评审员开关
-         * @description Eligible: reputation ≥ `review.min_reputation` in at least one domain. Switching the reviewer switch off also switches the arbitrator switch off. Switching on checks the part that does not depend on a claim; the draws still check the claim's domain. Not eligible is 403 `FORBIDDEN` with a message naming every gap and `details.gaps` (see `ErrorResponse.details`); nothing is written. An AI account is 403. Switching off is always allowed and changes nothing for a panel or a case the user already sits on; a switch already in the requested state answers 200 and writes nothing; a `restricted` or `muted` user may switch on (the draws exclude them) (CI-B-024).
+         * @description Eligible: reputation ≥ `review.min_reputation` in at least one domain. Switching the reviewer switch off also switches the arbitrator switch off. Switching on checks the part that does not depend on a claim; the draws still check the claim's domain. Not eligible is 403 `FORBIDDEN` with a message naming every gap and `details.gaps` (see `ErrorResponse.details`); nothing is written. An AI account is 403. Switching off is always allowed and changes nothing for a panel or a case the user already sits on; a switch already in the requested state answers 200 and writes nothing; a `restricted` or `muted` user may switch on (the draws exclude them) (CI-B-024). The PRD's two further conditions for a reviewer, real-name certification and no removed content or restriction in the last 30 days, are not checked in this version (CI-O-005, `docs/deferred.md` row 46).
          */
         post: operations["switchReviewer"];
         delete?: never;
@@ -2536,6 +2556,25 @@ export interface components {
             full_url_lookup?: boolean;
             auto_hint?: boolean;
             skip_domains?: string[];
+        };
+        RoleEligibility: {
+            reviewer: components["schemas"]["RoleEligibilityDetail"];
+            arbitrator: components["schemas"]["RoleEligibilityDetail"];
+        };
+        RoleEligibilityDetail: {
+            /** @description true when every condition is met. */
+            eligible: boolean;
+            conditions: components["schemas"]["RoleCondition"][];
+        };
+        RoleCondition: {
+            /** @description `reviewer` (the reviewer switch is on), `reputation` (the best domain reaches the threshold) or `reviews` (votes cast on closed review panels): the values of `details.gaps[].requirement`. No enum here on purpose (see `PublicProfile.certification_details`). */
+            requirement: string;
+            met: boolean;
+            /** @description The threshold, for `reputation` and `reviews`. */
+            required?: number;
+            /** @description The caller's value now (for `reputation` the highest domain's), for `reputation` and `reviews`. */
+            current?: number;
+            domain?: components["schemas"]["Domain"];
         };
         RoleSwitchRequest: {
             enabled: boolean;
@@ -4871,6 +4910,27 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+        };
+    };
+    getRoleEligibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleEligibility"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
         };
     };
     switchReviewer: {
