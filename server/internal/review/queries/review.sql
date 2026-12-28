@@ -191,3 +191,13 @@ FROM review_panels
 WHERE claim_id = @claim_id AND status = 'closed' AND verdict_seq = @verdict_seq::integer
 ORDER BY round DESC
 LIMIT 1;
+
+-- name: ClaimDissentPanels :many
+-- review.Dissenters (FR-AC-5, CI-B-028 (2)): the claim's closed panels with a dissenter and who it is, for the
+-- notifier of review.arbitration_status_changed (the dissenter is the party asked for a statement). Read-only, no
+-- lock. Like LatestClosedPanel it has no index of its own (review_panels has only the partial one on open panels); it
+-- runs once per arbitration that reaches awaiting_statements, never on a request path.
+SELECT id, dissent_reviewer_id::text AS dissent_reviewer_id
+FROM review_panels
+WHERE claim_id = @claim_id AND status = 'closed' AND dissent_reviewer_id IS NOT NULL
+ORDER BY round DESC;

@@ -287,6 +287,10 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   by `RegisterInternal` on the group that `cmd/api/internal_api.go` puts behind `X-Internal-Token`
   (`AI_SERVICE_TOKEN`; SHA-256 digests compared with `subtle.ConstantTimeCompare`; an empty variable refuses
   everything). The module knows nothing about the token, so A's `getPrecheckInput` joins the same group.
+- **`VerifyFacts(ctx, q, claimID)`** (`api.go`, CI-A-030 (2)): the claim's title and its current `evidence_hash`
+  (the same `EvidenceHash` over the same `ListEvidenceSnapshot` rows, so the route above accepts it) for module
+  bounty's `getVerifyInput`. Read-only, no lock, on the pool or the caller's transaction; any claim state is served;
+  unknown id → `ErrNotFound`. Tests: `TestFR_BT_11_VerifyFacts*` (the pool-of-2 test included).
 - **AI summary** (`summary.go`, FR-PL-3 server side, CI-D-001 (5), CI-B-013). Store: `ai_summary_tasks`
   (migration 0007, owned by this module), one row per task: `pending` → `done` (summary, model, `evidence_count`,
   `tokens_in`, `tokens_out`; `finished_at` is `generated_at`) or `failed` (`error_code`). The unique index

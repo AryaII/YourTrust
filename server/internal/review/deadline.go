@@ -9,8 +9,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AryaII/yourtrust/server/internal/account"
+	"github.com/AryaII/yourtrust/server/internal/notification"
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
+	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
 	"github.com/AryaII/yourtrust/server/internal/review/reviewdb"
 )
 
@@ -46,7 +48,8 @@ type LateResult struct {
 // deadline per task, which the schema does not have (one due_at per panel): the new deadline would either give the
 // late reviewer who was kept another vote_hours, or give the new reviewer none.
 //
-// No event is written for a replacement (CI-B-017 (4): review.panel_opened is not reused; notifications come later).
+// No domain event is written for a replacement (CI-B-017 (4): review.panel_opened is not reused); each replacement
+// gets a notification.requested (type review.assigned) on the same transaction (CI-B-028 (4)).
 // A vote and the scan on the same panel are serialised by the panel lock: either the vote lands first (the reviewer is
 // no longer late) or the recusal does (the vote then answers 409). Two scanners: the second finds the new deadline and
 // skips.
@@ -133,6 +136,15 @@ func (s *Service) ReplaceLate(ctx context.Context, panelID string) (LateResult, 
 		for _, r := range picked {
 			if err := q.InsertAssignment(ctx, reviewdb.InsertAssignmentParams{ID: ids.NewULID(), PanelID: panelID, ReviewerID: r, Now: now}); err != nil {
 				return fmt.Errorf("insert assignment: %w", err)
+			}
+			// 「你被抽选为评审员」 for the replacement (CI-B-028 (4)): a request on the same transaction; the writer makes
+			// the text from its template.
+			if _, err := s.Out.Write(ctx, tx, outbox.Event{
+				Topic: notification.TopicNotify, EventType: notification.EventRequested, Version: 1, AggregateType: "user",
+				AggregateID: r, PartitionKey: r, Payload: notification.Request{UserID: r, Type: notification.TypeReviewAssigned,
+					Payload: notification.ReviewAssignedFacts{PanelID: panelID, ClaimID: p.ClaimID}},
+			}); err != nil {
+				return fmt.Errorf("outbox notification.requested: %w", err)
 			}
 		}
 		next := now.Add(cfg.VoteWindow)

@@ -6,13 +6,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AryaII/yourtrust/server/internal/arbitration"
 	"github.com/AryaII/yourtrust/server/internal/bounty"
 	"github.com/AryaII/yourtrust/server/internal/claim"
 	"github.com/AryaII/yourtrust/server/internal/notification"
+	"github.com/AryaII/yourtrust/server/internal/review"
 )
 
-// NotificationFacts is notification.Facts over module bounty's bounty.ArbitrationPartiesOf and module claim's
-// claim.Directory.Heads, both read-only and without a lock on the notifier's transaction (AGENTS.md §8). Agent B.
+// NotificationFacts is notification.Facts over module bounty's bounty.ArbitrationPartiesOf, module claim's
+// claim.Directory.Heads, module review's review.Dissenters and module arbitration's arbitration.PanelArbitrations, all
+// read-only and without a lock on the notifier's transaction (AGENTS.md §8). Agent B.
 type NotificationFacts struct{}
 
 var _ notification.Facts = NotificationFacts{}
@@ -30,6 +33,30 @@ func (NotificationFacts) Bounty(ctx context.Context, tx pgx.Tx, bountyID string)
 		return notification.BountyFacts{}, err
 	}
 	return notification.BountyFacts{ClaimID: p.ClaimID, PosterID: p.PosterID, TakerID: p.TakerID}, nil
+}
+
+// ReviewDissenter finds the dissenter of a review-dissent arbitration: module review's closed panels of the claim
+// with a dissenter, then module arbitration's PanelArbitrations to find the panel of arbitrationID (CI-B-028 (2)).
+// Both read-only, no lock, on the notifier's transaction. "" when no such panel has that case.
+func (NotificationFacts) ReviewDissenter(ctx context.Context, tx pgx.Tx, claimID, arbitrationID string) (string, error) {
+	dissenters, err := review.Dissenters(ctx, tx, claimID)
+	if err != nil || len(dissenters) == 0 {
+		return "", err
+	}
+	panels := make([]string, 0, len(dissenters))
+	for id := range dissenters {
+		panels = append(panels, id)
+	}
+	arbs, err := arbitration.PanelArbitrations(ctx, tx, panels)
+	if err != nil {
+		return "", err
+	}
+	for panelID, arbID := range arbs {
+		if arbID == arbitrationID {
+			return dissenters[panelID], nil
+		}
+	}
+	return "", nil
 }
 
 // Claims gives the title and the creator of each claim.

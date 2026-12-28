@@ -60,7 +60,7 @@ Contract: `docs/state-machines.md` §3 (C1–C9), §2.1 (R1, R2's facts) and §8
   the claim, the panel's members), insert their tasks, `due_at = now + review.vote_hours`, `version + 1`. Lock order
   panel → claim, as in `Vote`. **All or nothing**: with fewer eligible replacements than late reviewers nothing is
   written, the late reviewers keep their tasks (and may still vote), and the next scan tries again (open question CI-B-019); a partial
-  replacement would need a deadline per task, and there is one `due_at` per panel. No event (CI-B-017 (4)); no cache to
+  replacement would need a deadline per task, and there is one `due_at` per panel. No domain event (CI-B-017 (4)), but one `notification.requested` (`type=review.assigned`, `{panel_id, claim_id}`) per replacement on the same transaction (CI-B-028 (4)); no cache to
   drop (the claim page does not show the panel). A vote and the scan on one panel are serialised by the panel lock:
   one wins, the other sees the result (closed panel, or 409 for a recused task). A recused reviewer is never drawn
   again for that claim (`RecusedOnClaim`). The worker job `review-deadline-scan` (`cmd/worker/review_deadline_job.go`,
@@ -164,7 +164,7 @@ Contract: `docs/state-machines.md` §3 (C1–C9), §2.1 (R1, R2's facts) and §8
 
 ## Not built (CI-B-017, CI-B-021)
 
-A recusal operation by the reviewer, a notification to a replacement reviewer (notifications are not built),
+A recusal operation by the reviewer,
 `arbitration_id` and the full R2 check (a1's interface), the C6 recompute a superadmin requests (FR-AD-7).
 
 ## Tests
