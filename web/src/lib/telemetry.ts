@@ -15,6 +15,7 @@ export type LoginTrigger =
   | 'vote'
   | 'comment'
   | 'evidence'
+  | 'ai_judge'
   | 'bounty_detail'
   | 'bounty'
   | 'bounty_take'
@@ -40,23 +41,28 @@ export function track(eventName: string, props: Record<string, unknown>): void {
   // A stored refresh token while `loading` (or after a failed restore) would make `api` attach a token, so
   // anything that is not a confirmed user is sent tokenless with `anon_id` (review finding 2).
   const guest = session.getState().status !== 'user';
-  void (guest ? tokenless : api)
-    .POST('/api/v1/events', {
-      body: {
-        events: [
-          {
-            event_id: newUuidV4(),
-            event_name: eventName,
-            event_time: new Date().toISOString(),
-            session_id: sessionId(),
-            client: 'web',
-            ...(guest ? { anon_id: getAnonId() } : {}),
-            // `props: {type: object}` in the contract generates `Record<string, never>`; the per-event shape is
-            // checked by events/schemas/telemetry.v1.json on the server.
-            props: props as Record<string, never>,
-          },
-        ],
+  const body = {
+    events: [
+      {
+        event_id: newUuidV4(),
+        event_name: eventName,
+        event_time: new Date().toISOString(),
+        session_id: sessionId(),
+        client: 'web' as const,
+        ...(guest ? { anon_id: getAnonId() } : {}),
+        // `props: {type: object}` in the contract generates `Record<string, never>`; the per-event shape is
+        // checked by events/schemas/telemetry.v1.json on the server.
+        props: props as Record<string, never>,
       },
+    ],
+  };
+  void (guest ? tokenless : api)
+    .POST('/api/v1/events', { body })
+    .then(async (r) => {
+      // A token the server refuses even after the session's refresh: the batch is sent once more without it
+      // (CI-D-013 (7)). Same body: `event_id` and `event_time` stay (the server dedupes by them) and no `anon_id`
+      // is added to an event that was signed in (12.4).
+      if (!guest && r.response.status === 401) await tokenless.POST('/api/v1/events', { body });
     })
     .catch(() => undefined);
 }

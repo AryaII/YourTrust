@@ -1,6 +1,145 @@
-import { Placeholder } from '../components/Placeholder';
+import { useState } from 'react';
+import { Alert, Badge, Button, Card, Empty, List, Segmented, Space, Spin, Typography } from 'antd';
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { api } from '../api/client';
+import { errorText } from '../api/errors';
+import { asUiError, unwrap } from '../api/query';
+import type { components } from '../api/schema';
+import { QueryError } from '../components/QueryError';
+import {
+  NOTIFICATIONS_KEY,
+  NOTIFICATIONS_PAGE_SIZE,
+  isUnread,
+  notificationCategory,
+  type Notification,
+} from '../lib/notifications';
+import { formatTime } from '../lib/time';
 
-/** Route `/notifications` — empty in Phase 0 (agent C fills it). */
+type MarkRead = components['schemas']['MarkReadRequest'];
+type Filter = 'all' | 'unread';
+
+export const MSG_NO_UNREAD = '没有未读消息';
+export const MSG_EMPTY = '还没有通知';
+
+/**
+ * Route `/notifications` (FR-AC-5, prototype `docs/prototype/Notice.dc.html`): 「通知中心」 with the unread count,
+ * 「全部标为已读」, the filter 全部 / 未读 and the list newest first with 「加载更多」. An unread row has a red dot and
+ * its own 「标为已读」. The filter works on the rows loaded so far: `listNotifications` has no unread filter.
+ */
 export default function NotificationsPage() {
-  return <Placeholder title="通知" route="/notifications" />;
+  return <NotificationCenter />;
+}
+
+/** The notification list; also the 「通知」 tab of the own profile page (FR-AC-7, CI-O-004 (5)). */
+export function NotificationCenter({ embedded = false }: { embedded?: boolean }) {
+  const qc = useQueryClient();
+  const [filter, setFilter] = useState<Filter>('all');
+  const list = useInfiniteQuery({
+    queryKey: NOTIFICATIONS_KEY,
+    queryFn: ({ pageParam }) =>
+      unwrap(
+        api.GET('/api/v1/notifications', {
+          params: { query: { page: pageParam, page_size: NOTIFICATIONS_PAGE_SIZE } },
+        }),
+      ),
+    initialPageParam: 1,
+    getNextPageParam: (last) => (last.has_more ? last.page + 1 : undefined),
+  });
+  const mark = useMutation({
+    mutationFn: (body: MarkRead) => unwrap(api.POST('/api/v1/notifications/read', { body })),
+    // Read again from the server: the header's dot and the count follow the stored state.
+    onSuccess: () => qc.invalidateQueries({ queryKey: NOTIFICATIONS_KEY }),
+  });
+
+  const items = list.data?.pages.flatMap((p) => p.items) ?? [];
+  const unread = items.filter(isUnread).length;
+  const shown = filter === 'unread' ? items.filter(isUnread) : items;
+  // The count is exact only when every page is loaded; otherwise there may be more unread further down.
+  const unreadText =
+    unread === 0 ? MSG_NO_UNREAD : list.hasNextPage ? `至少 ${unread} 条未读` : `${unread} 条未读`;
+
+  return (
+    <Space direction="vertical" size="middle" style={{ width: '100%', maxWidth: 880 }}>
+      <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
+        <Space align="baseline" size="middle">
+          <Typography.Title level={embedded ? 4 : 2} style={{ margin: 0 }}>
+            通知中心
+          </Typography.Title>
+          {list.isSuccess && (
+            <Typography.Text type="secondary" role="status" data-testid="unread-count">
+              {unreadText}
+            </Typography.Text>
+          )}
+        </Space>
+        <Button
+          onClick={() => mark.mutate({ all: true })}
+          loading={mark.isPending && mark.variables?.all === true}
+          disabled={!list.isSuccess || unread === 0 || mark.isPending}
+        >
+          全部标为已读
+        </Button>
+      </Space>
+      <Segmented<Filter>
+        value={filter}
+        onChange={setFilter}
+        options={[
+          { value: 'all', label: '全部' },
+          { value: 'unread', label: '未读' },
+        ]}
+      />
+      {mark.isError && <Alert type="error" showIcon message={errorText(asUiError(mark.error))} />}
+      {list.isPending ? (
+        <Spin />
+      ) : list.isError ? (
+        <QueryError error={list.error} onRetry={() => void list.refetch()} />
+      ) : (
+        <Card styles={{ body: { padding: 0 } }}>
+          <List
+            dataSource={shown}
+            locale={{
+              emptyText: <Empty description={filter === 'unread' ? MSG_NO_UNREAD : MSG_EMPTY} />,
+            }}
+            renderItem={(n) => (
+              <NotificationRow n={n} busy={mark.isPending} onRead={() => mark.mutate({ ids: [n.id] })} />
+            )}
+          />
+          {list.hasNextPage && (
+            <div style={{ textAlign: 'center', padding: 12 }}>
+              <Button onClick={() => void list.fetchNextPage()} loading={list.isFetchingNextPage}>
+                加载更多
+              </Button>
+            </div>
+          )}
+        </Card>
+      )}
+    </Space>
+  );
+}
+
+function NotificationRow({ n, busy, onRead }: { n: Notification; busy: boolean; onRead: () => void }) {
+  const unread = isUnread(n);
+  return (
+    <List.Item
+      data-testid="notification"
+      data-unread={unread ? 'true' : 'false'}
+      style={{ padding: '12px 16px', alignItems: 'flex-start' }}
+      actions={
+        unread
+          ? [
+              <Button key="read" type="link" size="small" disabled={busy} onClick={onRead}>
+                标为已读
+              </Button>,
+            ]
+          : []
+      }
+    >
+      <Space align="start">
+        <Badge status={unread ? 'error' : 'default'} style={{ visibility: unread ? 'visible' : 'hidden' }} />
+        <Space direction="vertical" size={0}>
+          <Typography.Text strong={unread}>{notificationCategory(n.type)}通知</Typography.Text>
+          <Typography.Text type="secondary">{formatTime(n.created_at)}</Typography.Text>
+        </Space>
+      </Space>
+    </List.Item>
+  );
 }

@@ -206,6 +206,57 @@ describe('FR-AC-8 guest mode', () => {
   });
 });
 
+describe('NFR-EVT postEvents 401 (CI-D-013 (7))', () => {
+  const events = (c: Call) => (c.body as { events: Record<string, unknown>[] }).events;
+
+  it('a token the server refuses after the refresh: the batch is sent once more without it, unchanged', async () => {
+    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
+    const m = mockFetch({
+      'POST /api/v1/auth/refresh': [
+        () => json(200, tokenPair(2)),
+        () => apiError(401, 'UNAUTHENTICATED', '登录已过期'),
+      ],
+      'POST /api/v1/events': (c) =>
+        c.auth ? apiError(401, 'UNAUTHENTICATED', '登录已过期') : json(202, { accepted: 1, dropped: 0 }),
+    });
+    renderApp('/');
+    await screen.findByTestId('user-entry');
+    trackLoginPrompted('other');
+    await waitFor(() => expect(m.to('POST', '/api/v1/events').filter((c) => !c.auth)).toHaveLength(1));
+    const sent = m.to('POST', '/api/v1/events');
+    expect(sent[0]!.auth).toBe('Bearer access-2');
+    const resent = sent.filter((c) => !c.auth);
+    expect(resent).toHaveLength(1);
+    // same event_id and event_time (the server dedupes by them), and no anon_id joins a signed-in event
+    expect(events(resent[0]!)).toEqual(events(sent[0]!));
+    expect(events(resent[0]!)[0]).not.toHaveProperty('anon_id');
+  });
+
+  it('a guest batch answered 401 is not sent again', async () => {
+    const m = mockFetch({ 'POST /api/v1/events': () => apiError(401, 'UNAUTHENTICATED', '登录已过期') });
+    renderApp('/');
+    await screen.findByTestId('guest-entry');
+    trackLoginPrompted('other');
+    await waitFor(() => expect(m.to('POST', '/api/v1/events')).toHaveLength(1));
+    await act(async () => new Promise((r) => setTimeout(r, 20)));
+    expect(m.to('POST', '/api/v1/events')).toHaveLength(1);
+  });
+
+  it('a signed-in batch answered 429 is not sent again', async () => {
+    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
+    const m = mockFetch({
+      'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
+      'POST /api/v1/events': () => apiError(429, 'RATE_LIMITED', '请求过于频繁'),
+    });
+    renderApp('/');
+    await screen.findByTestId('user-entry');
+    trackLoginPrompted('other');
+    await waitFor(() => expect(m.to('POST', '/api/v1/events')).toHaveLength(1));
+    await act(async () => new Promise((r) => setTimeout(r, 20)));
+    expect(m.to('POST', '/api/v1/events')).toHaveLength(1);
+  });
+});
+
 describe('FR-AC-8 anon_id', () => {
   it('falls back to memory when storage is blocked (private mode, spec 13.3)', () => {
     const mem = memoryStore();

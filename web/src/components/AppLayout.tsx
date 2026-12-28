@@ -1,10 +1,13 @@
 import { Suspense } from 'react';
-import { Button, Dropdown, Layout, Menu, Space, Spin, Typography } from 'antd';
+import { Badge, Button, Dropdown, Layout, Menu, Space, Spin, Typography } from 'antd';
+import { useQuery } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { session } from '../api/client';
+import { api, session } from '../api/client';
+import { unwrap } from '../api/query';
 import { authHref } from '../auth/redirect';
 import { useLoginPrompt, useSession } from '../auth/useSession';
 import { guestShortId } from '../lib/anonId';
+import { NOTIFICATIONS_KEY, NOTIFICATIONS_PAGE_SIZE, isUnread } from '../lib/notifications';
 import { routes } from '../routes';
 
 /**
@@ -13,12 +16,33 @@ import { routes } from '../routes';
  */
 const NAV = ['/', '/claims/new', '/bounties', '/bounties/new'] as const;
 
+/**
+ * FR-AC-5 red dot: an unread notification among the newest page. `listNotifications` has no unread count
+ * (CI-C-016 (5)), so an unread one further down shows no dot. Reading or marking on the notification page refreshes
+ * it (same key prefix). Signed-in users only: a guest never sees a dot (FR-AC-8).
+ */
+function useUnreadDot(enabled: boolean): boolean {
+  const q = useQuery({
+    queryKey: [...NOTIFICATIONS_KEY, 'dot'],
+    queryFn: () =>
+      unwrap(
+        api.GET('/api/v1/notifications', {
+          params: { query: { page: 1, page_size: NOTIFICATIONS_PAGE_SIZE } },
+        }),
+      ),
+    enabled,
+    refetchInterval: 60_000,
+  });
+  return enabled && (q.data?.items.some(isUnread) ?? false);
+}
+
 function UserEntry() {
   const state = useSession();
   const prompt = useLoginPrompt();
   const navigate = useNavigate();
   const loc = useLocation();
   const back = `${loc.pathname}${loc.search}`;
+  const dot = useUnreadDot(state.status === 'user');
 
   if (state.status === 'loading') return <Spin size="small" />;
 
@@ -45,9 +69,17 @@ function UserEntry() {
       menu={{
         items: [
           { key: '/wallet', label: '钱包' },
-          { key: '/notifications', label: '通知' },
+          {
+            key: '/notifications',
+            label: (
+              <Badge dot={dot} offset={[6, 0]} data-testid="menu-notifications">
+                通知
+              </Badge>
+            ),
+          },
           { key: '/reviews', label: '我的评审' },
           { key: '/settings', label: '设置' },
+          { key: '/certifications/new', label: '认证申请' },
           { type: 'divider' },
           { key: 'logout', label: '退出登录' },
         ],
@@ -59,7 +91,9 @@ function UserEntry() {
       }}
     >
       <Button type="text" data-testid="user-entry">
-        {state.user.nickname}
+        <Badge dot={dot} offset={[4, 0]} data-testid={dot ? 'unread-dot' : undefined}>
+          {state.user.nickname}
+        </Badge>
       </Button>
     </Dropdown>
   );

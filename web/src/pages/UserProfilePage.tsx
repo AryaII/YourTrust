@@ -22,6 +22,7 @@ import {
   type ProfileTab,
 } from '../lib/profileLabels';
 import NotFoundPage from './NotFoundPage';
+import { NotificationCenter } from './NotificationsPage';
 
 type PublicProfile = components['schemas']['PublicProfile'];
 type BountySummary = components['schemas']['BountySummary'];
@@ -380,6 +381,7 @@ export default function UserProfilePage() {
       </Row>
     );
   else if (tab === 'mine') content = <AccountTab />;
+  else if (tab === 'notice') content = <NotificationCenter embedded />;
   else content = <Soon testId={`soon-tab-${tab}`} />;
 
   return (
