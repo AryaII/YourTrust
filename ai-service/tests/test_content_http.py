@@ -106,7 +106,9 @@ def test_fr_pl_3_runtime_evidence_schema_equals_the_contract() -> None:
 
 
 def test_fr_bt_5_client_settings_follow_the_contract() -> None:
-    assert set(CONTRACT["paths"]) == {PRECHECK_PATH, EVIDENCE_PATH}
+    # The verify-input route is in the contract since CI-D-015 (owner, contract 29); the client gets it with part 2 of
+    # FR-BT-11. Agent D: when `HttpContentSource.verify_input` calls it, replace the literal by the client's constant.
+    assert set(CONTRACT["paths"]) == {PRECHECK_PATH, EVIDENCE_PATH, "/internal/ai/verify-input/{bounty_id}"}
     assert all(set(op) == {"get"} for op in CONTRACT["paths"].values())  # read-only
     scheme = CONTRACT["components"]["securitySchemes"]["internalToken"]
     assert (scheme["type"], scheme["in"], scheme["name"]) == ("apiKey", "header", TOKEN_HEADER)

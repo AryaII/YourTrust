@@ -25,7 +25,7 @@ Generated from `db/migrations/0001_init.up.sql` + `0002_seed_config.up.sql` afte
 | `arbitration_statements` | P1 | A 账本与悬赏 | 6 | 仲裁陈述，每方一份 |
 | `arbitrations` | P1 | A 账本与悬赏 | 19 | 仲裁：悬赏仲裁每单一次，评审异议仲裁每个评审团一次（`kind`）；状态机见 §2 |
 | `audit_logs` | P2 | B 内容与社区 | 8 | 审计日志，只追加，仅超管可读 |
-| `bounties` | P0 | A 账本与悬赏 | 23 | 悬赏；状态机见 state-machines.md §1；`compensation_hold` / `hold_state` 记录发布时冻结的 20% 仲裁补偿金，终态必须已退回或划转 |
+| `bounties` | P0 | A 账本与悬赏 | 24 | 悬赏；状态机见 state-machines.md §1；`compensation_hold` / `hold_state` 记录发布时冻结的 20% 仲裁补偿金，终态必须已退回或划转 |
 | `bounty_events` | P0 | A 账本与悬赏 | 9 | 悬赏状态转换日志，只追加 |
 | `bounty_submissions` | P0 | A 账本与悬赏 | 12 | 接单人每次提交（每个接单人最多 3 次）、AI 初审结果和初审任务号 |
 | `certifications` | P2 | B 内容与社区 | 11 | 认证申请（实名、领域、媒体），材料加密，仅审核员可读 |
@@ -47,7 +47,7 @@ Generated from `db/migrations/0001_init.up.sql` + `0002_seed_config.up.sql` afte
 | `processed_events` | P0 | A 账本与悬赏 | 3 | 消费者幂等表 |
 | `reports` | P1 | B 内容与社区 | 10 | 举报明细（对被举报方匿名），同对象合并到同一工单 |
 | `reputation_events` | P1 | B 内容与社区 | 9 | 信誉流水，只追加；重算写新事件 |
-| `review_panels` | P1 | B 内容与社区 | 13 | 评审团（3 人），同一说法同时只有一个进行中；2:1（属实对不实）时记录落单评审员及其投票作为异议资格 |
+| `review_panels` | P1 | B 内容与社区 | 14 | 评审团（3 人），同一说法同时只有一个进行中；2:1（属实对不实）时记录落单评审员及其投票作为异议资格 |
 | `review_votes` | P1 | B 内容与社区 | 9 | 评审员投票和署名理由 |
 | `service_ratings` | P1 | A 账本与悬赏 | 8 | 悬赏验收后互评的服务评分，不影响信誉 |
 | `shop_items` | P2 | A 账本与悬赏 | 7 | 积分商城虚拟商品（不限量） |

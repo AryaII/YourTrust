@@ -922,7 +922,7 @@ paths:
       tags:
       - claims
       summary: 获取证据材料上传地址（MinIO 预签名）
-      description: Client PUTs the file to upload_url, then sends object_key in material_keys. Server verifies the object (size, mime) when the
+      description: Also used for the materials of a certification request (CI-C-016 (6)); those are visible to moderators only. Client PUTs the file to upload_url, then sends object_key in material_keys. Server verifies the object (size, mime) when the
         evidence is created.
       security:
       - bearerAuth: []
@@ -2588,9 +2588,16 @@ paths:
       tags:
       - notifications
       summary: 通知列表
+      description: The caller's notifications, newest first. `unread_only=true` returns the unread ones only (CI-C-016 (5)).
       security:
       - bearerAuth: []
       parameters:
+      - name: unread_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
       - $ref: '#/components/parameters/Page'
       - $ref: '#/components/parameters/PageSize'
       responses:
@@ -2702,13 +2709,37 @@ paths:
       x-idempotent: false
       x-errors:
       - ACCOUNT_BANNED
+  /api/v1/settings/eligibility:
+    get:
+      operationId: getRoleEligibility
+      tags:
+      - settings
+      summary: 评审员和仲裁员的资格明细
+      description: For each of the two roles, every condition the switch checks, whether the caller meets it now, and the required and the current value, from the same checks as `switchReviewer` and `switchArbitrator` (so a role with `eligible=true` can be switched on, and the gaps of a refused switch are the conditions with `met=false`). Read-only; an AI account gets `eligible=false` for both (CI-O-005).
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleEligibility'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-fr:
+      - FR-AC-6
+      x-priority: P2
+      x-owner: B
+      x-idempotent: false
+      x-added-by-contract: true
   /api/v1/settings/reviewer:
     post:
       operationId: switchReviewer
       tags:
       - settings
       summary: 评审员开关
-      description: 'Eligible: reputation ≥ `review.min_reputation` in at least one domain. Switching the reviewer switch off also switches the arbitrator switch off. Switching on checks the part that does not depend on a claim; the draws still check the claim''s domain. Not eligible is 403 `FORBIDDEN` with a message naming every gap and `details.gaps` (see `ErrorResponse.details`); nothing is written. An AI account is 403. Switching off is always allowed and changes nothing for a panel or a case the user already sits on; a switch already in the requested state answers 200 and writes nothing; a `restricted` or `muted` user may switch on (the draws exclude them) (CI-B-024).'
+      description: 'Eligible: reputation ≥ `review.min_reputation` in at least one domain. Switching the reviewer switch off also switches the arbitrator switch off. Switching on checks the part that does not depend on a claim; the draws still check the claim''s domain. Not eligible is 403 `FORBIDDEN` with a message naming every gap and `details.gaps` (see `ErrorResponse.details`); nothing is written. An AI account is 403. Switching off is always allowed and changes nothing for a panel or a case the user already sits on; a switch already in the requested state answers 200 and writes nothing; a `restricted` or `muted` user may switch on (the draws exclude them) (CI-B-024). The PRD''s two further conditions for a reviewer, real-name certification and no removed content or restriction in the last 30 days, are not checked in this version (CI-O-005, `docs/deferred.md` row 46).'
       security:
       - bearerAuth: []
       requestBody:
@@ -2777,6 +2808,34 @@ paths:
       - ACCOUNT_BANNED
       - FORBIDDEN
   /api/v1/certifications:
+    get:
+      operationId: listMyCertifications
+      tags:
+      - settings
+      summary: 我的认证申请
+      description: The caller's certification requests in every status, newest first (CI-C-016 (6)).
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CertificationPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-fr:
+      - FR-AC-2
+      x-priority: P2
+      x-owner: B
+      x-idempotent: false
+      x-added-by-contract: true
     post:
       operationId: createCertification
       tags:
@@ -4571,6 +4630,10 @@ components:
             required:
             - type
             - domain
+        unread_notifications:
+          type: integer
+          minimum: 0
+          description: 'Unread notifications of the caller, for the red dot. Absent = 0 (CI-C-016 (5)).'
         pending_arbitrations:
           type: integer
           minimum: 0
@@ -5603,7 +5666,7 @@ components:
       - created_at
     AiProcess:
       type: object
-      description: What the AI verifier did for this submission, as `ai.verify_completed.payload.process` reported it. Counts and reasons only, never page text. Visible to whoever may see the submission.
+      description: What the AI verifier did for this submission, as `ai.verify_completed.payload.process` reported it. Counts and reasons only, never page text. Every URL in it is untrusted text, so a client shows it as plain text, never as a link (CI-D-015 (6)). Visible to whoever may see the submission.
       properties:
         steps:
           type: integer
@@ -6644,6 +6707,24 @@ components:
           $ref: '#/components/schemas/Ulid'
         type:
           type: string
+          description: '`<category>.<event>`: `bounty.status_changed`, `claim.status_changed`, `review.assigned`, `arbitration.assigned`, `moderation.result`, `certification.result` (CI-C-016 (4)). A client shows an unknown type by its `title`.'
+        title:
+          type: string
+          description: Chinese plain text written by the server when the notification is made; absent on rows written before CI-C-016.
+        body:
+          type: string
+          description: Chinese plain text, at most 200 characters.
+        link:
+          type: object
+          description: Where the row leads. `kind` is `claim`, `bounty`, `arbitration`, `review` or `certification`.
+          properties:
+            kind:
+              type: string
+            id:
+              $ref: '#/components/schemas/Ulid'
+          required:
+          - kind
+          - id
         payload:
           type: object
         read_at:
@@ -6734,6 +6815,48 @@ components:
             type: string
             maxLength: 255
           maxItems: 200
+    RoleEligibility:
+      type: object
+      properties:
+        reviewer:
+          $ref: '#/components/schemas/RoleEligibilityDetail'
+        arbitrator:
+          $ref: '#/components/schemas/RoleEligibilityDetail'
+      required:
+      - reviewer
+      - arbitrator
+    RoleEligibilityDetail:
+      type: object
+      properties:
+        eligible:
+          type: boolean
+          description: true when every condition is met.
+        conditions:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoleCondition'
+      required:
+      - eligible
+      - conditions
+    RoleCondition:
+      type: object
+      properties:
+        requirement:
+          type: string
+          description: '`reviewer` (the reviewer switch is on), `reputation` (the best domain reaches the threshold) or `reviews` (votes cast on closed review panels): the values of `details.gaps[].requirement`. No enum here on purpose (see `PublicProfile.certification_details`).'
+        met:
+          type: boolean
+        required:
+          type: integer
+          description: The threshold, for `reputation` and `reviews`.
+        current:
+          type: integer
+          description: The caller's value now (for `reputation` the highest domain's), for `reputation` and `reviews`.
+        domain:
+          $ref: '#/components/schemas/Domain'
+      required:
+      - requirement
+      - met
     RoleSwitchRequest:
       type: object
       properties:
@@ -6790,6 +6913,24 @@ components:
       - domain
       - status
       - created_at
+    CertificationPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Certification'
+        page:
+          type: integer
+        page_size:
+          type: integer
+        total:
+          type: integer
+      required:
+      - items
+      - page
+      - page_size
+      - total
     FavouritePage:
       type: object
       properties:
