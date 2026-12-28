@@ -34,7 +34,8 @@ var endOfTime = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
 //     moved on, the reputation-settler answers superseded for round n.
 //
 // Both open a new panel by C1's rules ("C5 reuses the independent-evidence rule"): not folded, at least
-// review.min_evidence distinct authors and sources among the active items, and 3 eligible reviewers; otherwise
+// review.min_evidence distinct authors and sources among the active items, and 3 eligible reviewers other than the
+// members of the panel whose verdict is reopened (CI-B-021 (8), reexaminedPanel); otherwise
 // nothing is written and the reopen scan tries again. claim.status_changed and review.panel_opened are written in the
 // same transaction. Concurrent calls are serialised by the claim lock: one opens the panel, the others find in_review.
 //
@@ -117,7 +118,11 @@ func (s *Service) reopen(ctx context.Context, claimID string, scan bool) (OpenRe
 		if err != nil {
 			return fmt.Errorf("last panel: %w", err)
 		}
-		picked, cands, err := s.drawPanel(ctx, tx, q, cfg, c)
+		reexamined, err := s.reexaminedPanel(ctx, tx, q, c)
+		if err != nil {
+			return err
+		}
+		picked, cands, err := s.drawPanel(ctx, tx, q, cfg, c, reexamined)
 		if err != nil {
 			return err
 		}
@@ -142,7 +147,7 @@ func (s *Service) reopen(ctx context.Context, claimID string, scan bool) (OpenRe
 		} else if err != nil {
 			return err
 		}
-		panelID, err := s.insertPanel(ctx, tx, q, cfg, claimID, last.Round+1, picked, now)
+		panelID, err := s.insertPanel(ctx, tx, q, cfg, claimID, last.Round+1, ch.VerdictSeq, picked, now)
 		if err != nil {
 			return err
 		}

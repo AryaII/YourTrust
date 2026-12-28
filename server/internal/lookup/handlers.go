@@ -76,7 +76,7 @@ func (h *handlers) judgeSameClaim(c *gin.Context) {
 		return
 	}
 	start := time.Now()
-	ans, callErr := h.judge.Judge(c.Request.Context(), JudgeInput{Title: p.Title, Snippet: p.Snippet, Candidates: sent})
+	ans, callErr := h.judge.Judge(c.Request.Context(), JudgeInput{URLHash: p.URLHash, Title: p.Title, Snippet: p.Snippet, Candidates: sent})
 	res, refused := JudgeResult(ans, callErr, sent)
 	if h.svc.Log != nil {
 		attrs := []any{"result", string(res.Result), "candidates", len(sent), "latency_ms", time.Since(start).Milliseconds(),
