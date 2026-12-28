@@ -222,18 +222,34 @@ export function ArbitrationEntry({
   const navigate = useNavigate();
   const to = `/users/${userId}?tab=${ARB_VIEW}`;
   const href = useHref(to);
+  // Not `disabled`: a disabled button takes no focus and no hover, so keyboard, touch and screen-reader users would
+  // never get the reason (review finding 2). It stays focusable, says aria-disabled, does nothing on a press and
+  // carries the reason as its description.
   if (!assigned)
     return (
-      <Button
-        size="large"
-        disabled
-        title={ARB_ENTRY_OFF}
-        autoInsertSpace={false}
-        data-testid="profile-arbitration-entry"
-        style={{ fontWeight: token.fontWeightStrong }}
-      >
-        仲裁
-      </Button>
+      <>
+        <Button
+          size="large"
+          aria-disabled="true"
+          aria-describedby="arb-entry-off"
+          title={ARB_ENTRY_OFF}
+          onClick={(e) => e.preventDefault()}
+          autoInsertSpace={false}
+          data-testid="profile-arbitration-entry"
+          style={{
+            fontWeight: token.fontWeightStrong,
+            color: token.colorTextDisabled,
+            background: token.colorBgContainerDisabled,
+            borderColor: token.colorBorder,
+            cursor: 'not-allowed',
+          }}
+        >
+          仲裁
+        </Button>
+        <span id="arb-entry-off" style={{ position: 'absolute', left: -9999 }}>
+          {ARB_ENTRY_OFF}
+        </span>
+      </>
     );
   const onClick = (e: MouseEvent<HTMLElement>) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;

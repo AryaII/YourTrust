@@ -193,7 +193,7 @@ export default function BountyDetailPage() {
           <Typography.Title level={1} style={{ margin: 0, fontSize: token.fontSizeHeading2 }}>
             {b.claim.title}
           </Typography.Title>
-          <FavouriteButton target="bounty" targetId={b.id} />
+          <FavouriteButton key={b.id} target="bounty" targetId={b.id} />
         </div>
         <Typography.Text type="secondary">
           悬赏{' '}

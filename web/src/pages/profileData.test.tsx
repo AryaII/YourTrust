@@ -190,7 +190,10 @@ describe('FR-AC-7', () => {
       expect(await within(section).findByText('仲裁的说法 21')).toBeInTheDocument();
       expect(within(section).getByRole('button', { name: '下一页' })).toBeDisabled();
       expect(screen.getByTestId('location')).toHaveTextContent('?tab=records&apage=2');
-      const party = m.to('GET', '/api/v1/arbitrations').filter((c) => c.query.get('role') === 'party');
+      // the list's own requests (the header's one-row probes have page_size=1)
+      const party = m
+        .to('GET', '/api/v1/arbitrations')
+        .filter((c) => c.query.get('role') === 'party' && c.query.get('page_size') === '20');
       expect(party.map((c) => c.query.get('page'))).toEqual(['1', '2']);
     });
   });
@@ -222,8 +225,11 @@ describe('FR-AC-7', () => {
       ).toHaveLength(0);
     });
 
-    it('the red dot when pending_arbitrations > 0, none when it is absent', async () => {
-      signedIn({ [ARBS]: arbHandler({ arbitrator: [arb(5)] }) }, { pending_arbitrations: 2 });
+    it('the red dot on 仲裁 when pending_arbitrations > 0 and the first arbitrator row is pending', async () => {
+      signedIn(
+        { [ARBS]: arbHandler({ arbitrator: [arb(5, { pending: true })] }) },
+        { pending_arbitrations: 2 },
+      );
       renderApp(OWN_PATH);
       await screen.findByRole('link', { name: /仲裁/ });
       expect(await screen.findByTestId('arbitration-dot')).toHaveTextContent('有待处理的仲裁');
@@ -242,9 +248,27 @@ describe('FR-AC-7', () => {
       signedIn();
       renderApp(OWN_PATH);
       const e = await entry();
-      await waitFor(() => expect(e).toBeDisabled());
+      await waitFor(() => expect(e).toHaveAttribute('aria-disabled', 'true'));
       expect(e).toHaveAttribute('title', ARB_ENTRY_OFF);
       expect(screen.queryByRole('link', { name: '仲裁' })).toBeNull();
+      // focusable, with the reason as its description (a disabled button would hide it from keyboard users)
+      expect(e).not.toBeDisabled();
+      expect(e).toHaveAccessibleDescription(ARB_ENTRY_OFF);
+      fireEvent.click(e);
+      expect(screen.getByTestId('location')).toHaveTextContent(OWN_PATH);
+      expect(screen.getByTestId('location')).not.toHaveTextContent('tab=arb');
+    });
+
+    it('an arbitrator with nothing to vote who owes a statement as a party: the dot is on 我的记录, not on 仲裁', async () => {
+      signedIn(
+        { [ARBS]: arbHandler({ arbitrator: [arb(5)], party: [arb(1, { pending: true })] }) },
+        { pending_arbitrations: 1 },
+      );
+      renderApp(OWN_PATH);
+      await screen.findByRole('link', { name: '仲裁' });
+      const tab = screen.getByRole('button', { name: /我的记录/ });
+      await waitFor(() => expect(within(tab).getByTestId('records-dot')).toBeInTheDocument());
+      expect(screen.queryByTestId('arbitration-dot')).toBeNull();
     });
 
     it('a party with something to do (not an arbitrator): the dot goes on 我的记录, where the party cases are', async () => {

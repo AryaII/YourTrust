@@ -64,6 +64,8 @@ export function FavouriteButton({
   };
 
   const toggle = async () => {
+    // While the session is being restored the reader may be signed in: a press then does nothing (review nit 4).
+    if (state.status === 'loading') return;
     if (state.status !== 'user') {
       prompt('other');
       return;
@@ -116,7 +118,7 @@ export function FavouriteButton({
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
       {shownNote && (
         <Typography.Text
-          role="status"
+          role={shownNote.error ? 'alert' : 'status'}
           type={shownNote.error ? 'danger' : 'success'}
           data-testid="favourite-note"
         >

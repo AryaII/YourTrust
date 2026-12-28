@@ -327,9 +327,11 @@ middle-click is left to the browser).
   when a server does not send the details (CI-B-025 (2)).
 - 「仲裁」 (FR-AC-7): clickable only when `listMyArbitrations?role=arbitrator&page_size=1` has a row; it opens the view
   `?tab=arb`, 我担任仲裁员的案件 (not in the tab row: the prototype's target screen is not in the repository,
-  CI-C-017 (4)). Otherwise greyed, titled 「没有被指派给你的仲裁案件」. Red dot: `getMe`'s `pending_arbitrations` > 0
-  (absent = 0); it also counts party cases, so for a user who is not an assigned arbitrator the dot sits on
-  「我的记录」 (CI-C-017 (5)). Another user's page and a guest ask nothing for it.
+  CI-C-017 (4)). Otherwise greyed but focusable (`aria-disabled`, the reason 「没有被指派给你的仲裁案件」 as its title
+  and description; a press does nothing). Red dot: `getMe`'s `pending_arbitrations` > 0 (absent = 0); the number
+  counts both roles, so the dot goes where the to-do is: on 「仲裁」 when the first `role=arbitrator` row is
+  `pending`, on 「我的记录」 when the first `role=party` row is (the server lists to-dos first; one row of each is
+  asked for; CI-C-017 (5)). Another user's page and a guest ask nothing for it.
 - 公开主页 (`getUserProfile`): 分领域核实信誉, one bar per domain with a score above 0, highest first; the counts
   `claims_count`, `evidences_count`. A 404 is the 404 page.
 - 我发起的 → 「我发起的说法」 (`listMyClaims`: title link, the verdict chip or 「已折叠」, 「证据 N 条 · 观点 N 条」) and

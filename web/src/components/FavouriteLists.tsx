@@ -1,6 +1,6 @@
 import { Button, Col, Row, Space, Spin, Typography, theme } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { api, session } from '../api/client';
 import { errorText, networkError, toUiError } from '../api/errors';
@@ -74,7 +74,14 @@ function Row1({ r }: { r: FavouriteRow }) {
         {r.title ?? FAV_UNTITLED[r.target_type]}
       </Link>
       <Typography.Text type="secondary">{`收藏于 ${formatTime(r.created_at)}`}</Typography.Text>
-      <Button size="large" loading={busy} onClick={() => void remove()} style={{ alignSelf: 'flex-start' }}>
+      <Button
+        size="large"
+        loading={busy}
+        onClick={() => void remove()}
+        // Every row has this button: the name says which one it removes (review finding 3).
+        aria-label={`取消收藏：${r.title ?? FAV_UNTITLED[r.target_type]}`}
+        style={{ alignSelf: 'flex-start' }}
+      >
         取消收藏
       </Button>
       {error && (
@@ -127,6 +134,12 @@ export function FavouriteLists({
     queryFn: () =>
       unwrap(api.GET('/api/v1/favourites', { params: { query: { page, page_size: FAV_PAGE_SIZE } } })),
   });
+  // A later page that became empty (its last row removed) goes back one page, so the lists do not read as if
+  // nothing were saved (review nit 6).
+  const emptyLater = q.isSuccess && q.data.items.length === 0 && page > 1;
+  useEffect(() => {
+    if (emptyLater) onPage(page - 1);
+  }, [emptyLater, onPage, page]);
   let body: ReactNode;
   if (q.isPending) body = <Spin />;
   else if (q.isError) body = <QueryError error={q.error} onRetry={() => void q.refetch()} />;

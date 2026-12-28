@@ -365,6 +365,7 @@ export default function ClaimDetailPage() {
           <span style={{ flex: 1 }} />
           {/* FR-CL-7: right of the verdict, as the prototype draws it. */}
           <FavouriteButton
+            key={claimId}
             target="claim"
             targetId={claimId}
             savedId={d.my_favourite_id}

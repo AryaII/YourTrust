@@ -158,6 +158,28 @@ describe('FR-CL-7', () => {
       expect(keys[0]).toBe(keys[1]);
     });
 
+    it('a network error keeps the key too, and the note is an alert', async () => {
+      const m = signedIn(
+        claimPage(detail(), {
+          [ADD]: [
+            () => {
+              throw new TypeError('Failed to fetch');
+            },
+            () => json(201, saved()),
+          ],
+        }),
+      );
+      renderApp(`/claims/${CLAIM_ID}`);
+      const b = await button();
+      fireEvent.click(b);
+      expect(await screen.findByRole('alert')).toHaveTextContent(FAV_UNKNOWN);
+      fireEvent.click(b);
+      await waitFor(() => expect(b).toHaveTextContent('已收藏'));
+      const keys = m.to('POST', '/api/v1/favourites').map((c) => c.headers.get('Idempotency-Key'));
+      expect(keys).toHaveLength(2);
+      expect(keys[0]).toBe(keys[1]);
+    });
+
     it('a 400 (a folded claim, target_id exists) shows the server message and a new press gets a new key', async () => {
       const m = signedIn(
         claimPage(detail(), {
@@ -255,7 +277,7 @@ describe('FR-CL-7', () => {
         'href',
         `/bounties/${BOUNTY_ID}`,
       );
-      expect(within(claims).getAllByRole('button', { name: '取消收藏' })).toHaveLength(2);
+      expect(within(claims).getAllByRole('button', { name: /^取消收藏/ })).toHaveLength(2);
       expect(m.to('GET', '/api/v1/favourites')[0]!.query.get('page_size')).toBe('20');
       expect(m.calls.some((c) => c.path.startsWith('/api/v1/claims/'))).toBe(false);
       expect(m.calls.some((c) => c.path.startsWith('/api/v1/bounties/'))).toBe(false);
@@ -275,7 +297,7 @@ describe('FR-CL-7', () => {
         [`DELETE /api/v1/favourites/${rows[0]!.id}`]: () => json(200, { ok: true }),
       });
       renderApp('/favourites');
-      fireEvent.click(await screen.findByRole('button', { name: '取消收藏' }));
+      fireEvent.click(await screen.findByRole('button', { name: '取消收藏：收藏的标题 1' }));
       expect(await screen.findByTestId('favourites-claim-empty')).toBeInTheDocument();
       expect(m.to('DELETE', `/api/v1/favourites/${rows[0]!.id}`)).toHaveLength(1);
       expect(m.to('GET', '/api/v1/favourites')).toHaveLength(2);
@@ -287,7 +309,7 @@ describe('FR-CL-7', () => {
         [`DELETE /api/v1/favourites/${rows[0]!.id}`]: () => apiError(403, 'ACCOUNT_BANNED', '账号已被封禁'),
       });
       renderApp('/favourites');
-      fireEvent.click(await screen.findByRole('button', { name: '取消收藏' }));
+      fireEvent.click(await screen.findByRole('button', { name: '取消收藏：收藏的标题 1' }));
       expect(await screen.findByRole('alert')).toHaveTextContent('账号已被封禁');
       expect(screen.getByRole('link', { name: '收藏的标题 1' })).toBeInTheDocument();
     });
@@ -309,6 +331,16 @@ describe('FR-CL-7', () => {
       expect(await screen.findByRole('link', { name: '收藏的标题 2' })).toBeInTheDocument();
       expect(screen.getByTestId('location')).toHaveTextContent('/favourites?page=2');
       expect(m.to('GET', '/api/v1/favourites').map((c) => c.query.get('page'))).toEqual(['1', '2']);
+    });
+
+    it('a later page that became empty (its last row removed) goes back one page', async () => {
+      signedIn({
+        [LIST]: (c) =>
+          c.query.get('page') === '2' ? json(200, page([], 2, false)) : json(200, page([fav(1)], 1, true)),
+      });
+      renderApp('/favourites?page=2');
+      expect(await screen.findByRole('link', { name: '收藏的标题 1' })).toBeInTheDocument();
+      expect(screen.getByTestId('location')).toHaveTextContent(/^\/favourites$/);
     });
 
     it('a guest gets the login prompt instead of the page', async () => {
