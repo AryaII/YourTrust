@@ -1422,14 +1422,35 @@ const web: ScreenCase[] = [
       ready,
     }),
   ),
-  // 设置 (FR-AC-6, Settings.dc.html): both tabs, and a refused switch with the server's gap message.
+  // 设置 (FR-AC-6, Settings.dc.html): both tabs; the conditions with ✓/✗ (CI-O-005); and, without that read, a
+  // refused switch with the server's gap message.
   {
     file: 'web-settings-roles',
     app: 'web',
     path: '/settings',
     signedIn: true,
-    routes: { 'GET /api/v1/settings': { body: { ...WEB_SETTINGS, is_reviewer: true } } },
-    ready: '共同规则',
+    routes: {
+      'GET /api/v1/settings': { body: { ...WEB_SETTINGS, is_reviewer: true } },
+      'GET /api/v1/settings/eligibility': {
+        body: {
+          reviewer: {
+            eligible: true,
+            conditions: [
+              { requirement: 'reputation', met: true, required: 60, current: 70, domain: 'health' },
+            ],
+          },
+          arbitrator: {
+            eligible: false,
+            conditions: [
+              { requirement: 'reviewer', met: true },
+              { requirement: 'reputation', met: false, required: 80, current: 70, domain: 'health' },
+              { requirement: 'reviews', met: false, required: 5, current: 2 },
+            ],
+          },
+        },
+      },
+    },
+    ready: '暂不满足',
   },
   {
     file: 'web-settings-roles-refused',
