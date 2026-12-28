@@ -392,13 +392,23 @@ const WEB_SETTINGS: Settings = {
   is_arbitrator: false,
 };
 
-/** A notification (FR-AC-5); the contract gives no payload shape, so the payload is empty. */
-const notice = (n: number, type: string, readAt: string | null, at: string) => ({
+/**
+ * A notification (FR-AC-5); `title`, `body` and `link` as the server writes them (CI-C-016 (4)); the payload is
+ * never read.
+ */
+const notice = (
+  n: number,
+  type: string,
+  readAt: string | null,
+  at: string,
+  over: { title?: string; body?: string; link?: { kind: string; id: string } } = {},
+) => ({
   id: `01HZ8K3M5Q7R9T1V3X5Z7B9N${String(n).padStart(2, '0')}`,
   type,
   payload: {},
   read_at: readAt,
   created_at: at,
+  ...over,
 });
 
 const web: ScreenCase[] = [
@@ -1457,11 +1467,24 @@ const web: ScreenCase[] = [
     path: '/notifications',
     signedIn: true,
     routes: {
+      'GET /api/v1/me': { body: { ...USER, unread_notifications: 2 } },
       'GET /api/v1/notifications': {
         body: page([
-          notice(1, 'arbitration.assigned', null, '2026-12-24T01:30:00Z'),
-          notice(2, 'bounty.pending_acceptance', null, '2026-12-24T00:40:00Z'),
-          notice(3, 'certification.more_material', '2026-12-23T08:00:00Z', '2026-12-23T07:30:00Z'),
+          notice(1, 'arbitration.assigned', null, '2026-12-24T01:30:00Z', {
+            title: '你被选为仲裁员',
+            body: '案件「喝咖啡会导致骨质疏松」请在 72 小时内投票。',
+            link: { kind: 'arbitration', id: '01HZ8K3M5Q7R9T1V3X5Z7B9A01' },
+          }),
+          notice(2, 'bounty.status_changed', null, '2026-12-24T00:40:00Z', {
+            title: '悬赏待验收',
+            body: '你的悬赏有新的提交，请在 48 小时内验收。',
+            link: { kind: 'bounty', id: BOUNTY_ID },
+          }),
+          notice(3, 'certification.result', '2026-12-23T08:00:00Z', '2026-12-23T07:30:00Z', {
+            title: '认证申请需要补充材料',
+            link: { kind: 'certification', id: '01HZ8K3M5Q7R9T1V3X5Z7B9R01' },
+          }),
+          // a row written before CI-C-016: no title, the category label
           notice(4, 'claim.verdict', '2026-12-23T08:00:00Z', '2026-12-10T02:00:00Z'),
         ]),
       },
@@ -1476,14 +1499,38 @@ const web: ScreenCase[] = [
     routes: {},
     ready: '还没有通知',
   },
-  // 认证申请 (FR-AC-2, Certify.dc.html): the empty form.
+  // 认证申请 (FR-AC-2, Certify.dc.html): the empty form, and 我的申请 (listMyCertifications, CI-C-016 (6)).
   {
     file: 'web-certification',
     app: 'web',
     path: '/certifications/new',
     signedIn: true,
-    routes: {},
-    ready: '认证的作用',
+    routes: {
+      'GET /api/v1/certifications': {
+        body: {
+          items: [
+            {
+              id: '01HZ8K3M5Q7R9T1V3X5Z7B9R02',
+              type: 'domain',
+              domain: 'health',
+              status: 'pending',
+              created_at: '2026-12-24T02:00:00Z',
+            },
+            {
+              id: '01HZ8K3M5Q7R9T1V3X5Z7B9R01',
+              type: 'real_name',
+              domain: null,
+              status: 'approved',
+              created_at: '2026-12-20T02:00:00Z',
+            },
+          ],
+          page: 1,
+          page_size: 20,
+          total: 2,
+        },
+      },
+    },
+    ready: '领域专业认证（健康）',
   },
   { file: 'web-login-prompt', app: 'web', path: '/wallet', routes: {}, ready: '完整功能请登录' },
   { file: 'web-not-found', app: 'web', path: '/no-such-page', routes: {}, ready: '页面不存在' },
