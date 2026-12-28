@@ -186,6 +186,10 @@ func (h *Handler) plan(env envelope) (builder, bool, error) {
 			if err != nil {
 				return nil, err
 			}
+			if dissenter == "" && h.Log != nil { // a review case always has a panel and a dissenter: inconsistent data
+				h.Log.WarnContext(ctx, "review arbitration without a dissenter; only the arbitrators are told",
+					"arbitration_id", p.ArbitrationID, "claim_id", p.ClaimID)
+			}
 			return reviewArbitrationNotes(p.ArbitrationID, p.ClaimID, head.Title, p.ArbitratorIDs, dissenter), nil
 		}, true, nil
 	case h.Group == GroupBounties && env.EventType == "bounty.status_changed":

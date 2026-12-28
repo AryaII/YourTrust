@@ -134,7 +134,7 @@ func reviewArbitrationNotes(arbitrationID, claimID, claimTitle string, arbitrato
 	out := make([]note, 0, len(arbitrators)+1)
 	for _, a := range arbitrators {
 		out = append(out, note{UserID: a, Type: TypeArbitrationAssigned, Title: "你被指派为仲裁员",
-			Body: clip(fmt.Sprintf("说法「%s」的评审异议仲裁需要你参与裁决，请先阅读异议评审员的陈述，再在裁决期内投票。", q)),
+			Body: clip(fmt.Sprintf("说法「%s」的评审异议仲裁需要你参与裁决，异议评审员提交陈述后，请在裁决期内阅读并投票。", q)),
 			Link: &link{linkArbitration, arbitrationID}, Facts: facts})
 	}
 	if dissenter != "" {
