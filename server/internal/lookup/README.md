@@ -55,7 +55,7 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
   `candidate_ids` in the order sent (PRD: 前 3 条) minus those that do not exist or are folded; no later id moves up.
   None left → 400 on `candidate_ids`. Their titles go with the page title (`""` when absent, ai-service requires it)
   and snippet to ai-service `/v1/judge-same-claim` (`api/ai-service.openapi.yaml`) with `X-Internal-Token`, 3 s
-  limit (CI-D-004 (1)), no retry, no redirect followed (the token and page text never go to another address), `url_hash: null` (the public request has no URL, CI-B-022 (1)), no
+  limit (CI-D-004 (1)), no retry, no redirect followed (the token and page text never go to another address), `url_hash` as the client sent it (optional, `^[0-9a-f]{64}$`, anything else is 400 on `url_hash`; `null` when absent, and ai-service then does not cache; CI-B-022), no
   `evidence_digest` (architecture §9 step 6 sends titles only). The answer is advice: nothing is bound, written or
   cached here (the cache is ai-service's, CI-D-004 (2)).
   **Answer.** `verdict` is passed through (CI-D-011 (1)); the server trusts only that `same_claim_id` is one of the
