@@ -63,7 +63,7 @@ func toAPI(id, typ string, raw []byte, readAt *time.Time, createdAt time.Time) o
 			var l link
 			if json.Unmarshal(v, &l) == nil && l.Kind != "" && ids.ValidULID(l.ID) {
 				n.Link = &struct {
-					Id   string `json:"id"`
+					Id   string `json:"id"` //nolint:revive // the generated type's field name, so the types are identical
 					Kind string `json:"kind"`
 				}{Id: l.ID, Kind: l.Kind}
 			}

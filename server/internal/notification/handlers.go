@@ -45,7 +45,7 @@ func (s *Service) List(ctx context.Context, userID string, unreadOnly bool, page
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := notificationdb.New(tx)
-	off, lim := int32((page-1)*size), int32(size+1) // one more row tells has_more
+	off, lim := int32((page-1)*size), int32(size+1) //nolint:gosec // ≤ maxDepth, checked by the handler; one more row tells has_more
 	var rows []notificationdb.ListNotificationsRow
 	var total int64
 	if unreadOnly {
