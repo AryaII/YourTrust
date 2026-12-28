@@ -158,7 +158,47 @@ const PROFILE_OWN: components['schemas']['PublicProfile'] = {
   ],
   claims_count: 3,
   evidences_count: 7,
-  certifications: ['实名已认证'],
+  certifications: ['real_name', 'domain'],
+  certification_details: [
+    { type: 'real_name', domain: null },
+    { type: 'domain', domain: 'livelihood' },
+  ],
+};
+
+type ArbRow = components['schemas']['ArbitrationPage']['items'][number];
+const arbRow = (n: number, over: Partial<ArbRow>): ArbRow => ({
+  id: `01HZ8K3M5Q7R9T1V3X5Z7B9A${String(n).padStart(2, '0')}`,
+  kind: 'bounty',
+  bounty_id: BOUNTY_ID,
+  claim_id: null,
+  title: '某品牌奶粉批次是否在召回名单内',
+  status: 'awaiting_statements',
+  my_role: 'poster',
+  pending: false,
+  due_at: '2026-12-30T04:00:00Z',
+  created_at: '2026-12-27T08:00:00Z',
+  ...over,
+});
+const ARB_PARTY = [
+  arbRow(1, { pending: true }),
+  arbRow(2, { title: '景区滞留人数有多少？', status: 'closed', my_role: 'taker', due_at: null }),
+];
+const ARB_ASSIGNED = [
+  arbRow(3, { title: '喝咖啡会导致骨质疏松', status: 'deciding', my_role: 'arbitrator', pending: true }),
+];
+
+/**
+ * What every own profile page reads besides its tab (FR-AC-7): getMe for the 仲裁 dot and listMyArbitrations (the
+ * one-row probe of the 仲裁 entry, and the lists). The user is an assigned arbitrator with something to do.
+ */
+const PROFILE_OWN_ROUTES: Routes = {
+  [`GET /api/v1/users/${USER.id}`]: { body: PROFILE_OWN },
+  'GET /api/v1/me': { body: { ...USER, pending_arbitrations: 2 } },
+  'GET /api/v1/arbitrations': (req) => {
+    const rows = req.query.get('role') === 'arbitrator' ? ARB_ASSIGNED : ARB_PARTY;
+    const size = Number(req.query.get('page_size') ?? 20);
+    return { body: { items: rows.slice(0, size), page: 1, page_size: size, total: rows.length } };
+  },
 };
 
 type BountyStep = components['schemas']['BountyTimelineItem'];
@@ -1074,7 +1114,7 @@ const web: ScreenCase[] = [
     path: `/users/${USER.id}?tab=created`,
     signedIn: true,
     routes: {
-      [`GET /api/v1/users/${USER.id}`]: { body: PROFILE_OWN },
+      ...PROFILE_OWN_ROUTES,
       'GET /api/v1/bounties': {
         body: page([
           bounty(1, { status: 'pending_acceptance', reward: 200, deadline: DEADLINE }),
@@ -1082,9 +1122,27 @@ const web: ScreenCase[] = [
           bounty(3, { status: 'completed', reward: 100, deadline: DEADLINE }),
         ]),
       },
+      // 我发起的说法 (FR-AC-7, listMyClaims): one under review, one final, one folded.
+      'GET /api/v1/me/claims': {
+        body: page([
+          claim(1, { title: '小区电梯更换', evidence_count: 1, comment_count: 0 }),
+          claim(2, { title: '某路段将封闭一周', verdict_state: 'final', verdict: 'refuted' }),
+          claim(3, { title: '某超市将全部关门', status: 'folded' }),
+        ]),
+      },
     },
     ready: '我发起的悬赏',
-    afterReady: '当前：',
+    afterReady: '证据 1 条',
+  },
+  // The 仲裁 entry (FR-AC-7) opens 我担任仲裁员的案件.
+  {
+    file: 'web-profile-arbitrator',
+    app: 'web',
+    path: `/users/${USER.id}?tab=arb`,
+    signedIn: true,
+    routes: PROFILE_OWN_ROUTES,
+    ready: '我担任仲裁员的案件',
+    afterReady: '待你处理',
   },
   {
     file: 'web-profile-records',
@@ -1092,7 +1150,7 @@ const web: ScreenCase[] = [
     path: `/users/${USER.id}?tab=records`,
     signedIn: true,
     routes: {
-      [`GET /api/v1/users/${USER.id}`]: { body: PROFILE_OWN },
+      ...PROFILE_OWN_ROUTES,
       'GET /api/v1/bounties': {
         body: page([
           bounty(4, { status: 'completed', reward: 80, poster: { id: OTHER_USER_ID, nickname: '林同学' } }),
@@ -1101,7 +1159,7 @@ const web: ScreenCase[] = [
       },
     },
     ready: '我的悬赏接单',
-    afterReady: '当前：',
+    afterReady: '待你处理',
   },
   // 我的收藏 (FR-CL-7): two saved claims (one row without a title) and one saved bounty.
   {
@@ -1110,7 +1168,7 @@ const web: ScreenCase[] = [
     path: `/users/${USER.id}?tab=favs`,
     signedIn: true,
     routes: {
-      [`GET /api/v1/users/${USER.id}`]: { body: PROFILE_OWN },
+      ...PROFILE_OWN_ROUTES,
       'GET /api/v1/favourites': {
         body: page([
           {
@@ -1163,7 +1221,7 @@ const web: ScreenCase[] = [
     path: `/users/${USER.id}?tab=mine`,
     signedIn: true,
     routes: {
-      [`GET /api/v1/users/${USER.id}`]: { body: PROFILE_OWN },
+      ...PROFILE_OWN_ROUTES,
       'GET /api/v1/wallet': { body: WALLET },
     },
     ready: '去充值',
