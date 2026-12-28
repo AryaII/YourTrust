@@ -3,6 +3,7 @@
 Built from that file only:
 - `precheck_input` -> `GET /internal/ai/precheck-input/{submission_id}`;
 - `evidence` -> `GET /internal/ai/evidence/{claim_id}?evidence_hash=...` (the hash is echoed, never computed here);
+- `verify_input` -> `GET /internal/ai/verify-input/{bounty_id}` (FR-BT-11, CI-D-015 (1)(2));
 - header `X-Internal-Token` from `AI_SERVICE_TOKEN`; one request (send plus body) has a 5 s total timeout, and
   the connect phase has its own shorter limit (`CONNECT_TIMEOUT_S`), so the two are different errors (CI-D-006 (3)).
 
@@ -36,7 +37,15 @@ from typing import Any
 import httpx
 from jsonschema import Draft202012Validator
 
-from .content import ContentChanged, ContentUnavailable, EvidenceItem, PrecheckInput, PrecheckItem, VerifyInput
+from .content import (
+    ContentChanged,
+    ContentUnavailable,
+    EvidenceItem,
+    PrecheckInput,
+    PrecheckItem,
+    PreviousItem,
+    VerifyInput,
+)
 from .retry import infrastructure_cause
 
 log = logging.getLogger(__name__)
@@ -108,8 +117,48 @@ EVIDENCE_SNAPSHOT_SCHEMA: dict[str, Any] = {
     },
 }
 
+# components.schemas.VerifyInput with `$ref`s inlined and descriptions left out.
+VERIFY_INPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": [
+        "bounty_id",
+        "claim_id",
+        "claim_title",
+        "claim_text",
+        "requirements",
+        "evidence_hash",
+        "previous_items",
+    ],
+    "properties": {
+        "bounty_id": _ULID,
+        "claim_id": _ULID,
+        "claim_title": {"type": "string", "minLength": 1, "maxLength": 200},
+        "claim_text": {"type": ["string", "null"], "maxLength": 5000},
+        "requirements": {"type": "string", "minLength": 10, "maxLength": 500},
+        "evidence_hash": _HASH,
+        "previous_items": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["stance", "body", "source_url"],
+                "properties": {
+                    "stance": {"type": "string", "enum": ["support", "refute"]},
+                    "body": {"type": "string", "minLength": 1, "maxLength": 1000},
+                    "source_url": {"type": ["string", "null"], "maxLength": 2048},
+                },
+            },
+        },
+    },
+}
+
+VERIFY_PATH = "/internal/ai/verify-input/{bounty_id}"
+
 _PRECHECK_V = Draft202012Validator(PRECHECK_INPUT_SCHEMA)
 _EVIDENCE_V = Draft202012Validator(EVIDENCE_SNAPSHOT_SCHEMA)
+_VERIFY_V = Draft202012Validator(VERIFY_INPUT_SCHEMA)
 
 
 def _ints(*values: Any) -> bool:
@@ -183,11 +232,26 @@ class HttpContentSource:
         return [EvidenceItem(i["evidence_id"], i["stance"], i["body"], i.get("source_url")) for i in body["items"]]
 
     async def verify_input(self, bounty_id: str) -> VerifyInput:
-        """FR-BT-11. `api/internal.openapi.yaml` has no route for the verifier's input yet (CI-D-015), so there is
-        nothing to call: an error that counts (3 retries, then `INPUT_UNAVAILABLE` + DLQ), replayable with
-        `make dlq-replay` once the route exists. Never guess a path that is not in the contract."""
-        log.warning("content route missing", extra={"route": "verify-input", "issue": "CI-D-015"})
-        raise ContentUnavailable("verify-input: no route in api/internal.openapi.yaml (CI-D-015)")
+        """FR-BT-11: the verifier's input. Answered for a bounty in any state; 404 (unknown id) is ContentChanged."""
+        if not ULID_RE.match(bounty_id):
+            raise ContentChanged("bounty id is not a ULID")  # nothing could ever serve it
+        body = await self._get("verify-input", VERIFY_PATH.format(bounty_id=bounty_id), {})
+        if list(_VERIFY_V.iter_errors(body)):
+            raise self._bad("verify-input", "schema")
+        if body["bounty_id"] != bounty_id:
+            raise self._bad("verify-input", "ids")
+        return VerifyInput(
+            bounty_id=body["bounty_id"],
+            claim_id=body["claim_id"],
+            claim_title=body["claim_title"],
+            requirements=body["requirements"],
+            evidence_hash=body["evidence_hash"],
+            claim_text=body["claim_text"],
+            previous_items=tuple(
+                PreviousItem(stance=i["stance"], body=i["body"], source_url=i["source_url"])
+                for i in body["previous_items"]
+            ),
+        )
 
     async def _get(self, route: str, path: str, params: dict[str, str]) -> Any:
         req = self._client.build_request(

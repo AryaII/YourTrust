@@ -12,8 +12,7 @@ from typing import Any
 import pytest
 
 from yt_ai.config import Settings
-from yt_ai.content import ContentUnavailable, EvidenceItem, FakeContentSource, VerifyInput
-from yt_ai.content_http import HttpContentSource
+from yt_ai.content import EvidenceItem, FakeContentSource, PreviousItem, VerifyInput
 from yt_ai.engine import Result, Task, TaskContext
 from yt_ai.errors import ErrorCode, TaskFailed
 from yt_ai.events import EventValidator
@@ -21,7 +20,6 @@ from yt_ai.harness import fit_history
 from yt_ai.pages import FakePageReader, Page
 from yt_ai.providers import CompletionRequest, CompletionResult, FakeProvider, fake_verify
 from yt_ai.providers.fake import Reply
-from yt_ai.retry import infrastructure_cause
 from yt_ai.search import FakeSearchProvider, SearchHit, SearchRouter
 from yt_ai.tasks import precheck, verify
 from yt_ai.tasks.verify import Item, VerifyHandler, ground, norm_url
@@ -445,27 +443,60 @@ def test_fr_bt_11_unknown_bounty_is_input_changed() -> None:
     assert (e.value.code, e.value.retryable, kit.requests()) == (ErrorCode.INPUT_UNAVAILABLE, False, [])
 
 
-def test_fr_bt_11_http_content_source_has_no_verify_route_yet() -> None:
-    """CI-D-015: the internal API has no verify-input route; the real client must not guess one. The error counts
-    (3 retries, then INPUT_UNAVAILABLE + DLQ, replayable), it is not an outage."""
-    import httpx
+def test_fr_bt_11_previous_item_repeated_unchanged_is_dropped_as_duplicate() -> None:
+    """CI-D-015 (2): an item that would publish exactly as one the pre-check returned (stance, body and source URL
+    after trimming) is sent back as `duplicate` while steps remain; the run then submits the other item."""
+    quote_b = "近期网上流传的自来水致癌说法不实"
+    body_b = "网上流传的自来水致癌说法不实。"
+    returned = PreviousItem("refute", f"  {BODY_A}\n原文摘录：「{QUOTE_A}」 ", f" {URL_A} ")
+    content = FakeContentSource(verifies={BOUNTY: inp(previous_items=(returned,))}, evidence={HASH: []})
+    kit = Kit(
+        [
+            act(action="read_page", url=URL_A),
+            act(action="read_page", url=URL_B),
+            finish(item(), item(url=URL_B, quote=quote_b, body=body_b)),
+            finish(item(url=URL_B, quote=quote_b, body=body_b)),
+        ],
+        content=content,
+    )
+    p = kit.run(task(attempt=2, feedback=["来源不够权威"])).payload
+    assert p["status"] == "ok" and [e["source_url"] for e in p["evidence"]] == [URL_B]
+    assert kit.requests()[3].data["history"][2]["result"] == {
+        "error": "finish_rejected",
+        "accepted": 1,
+        "rejected": [{"no": 1, "reason": "duplicate"}],
+    }
+    assert p["process"]["sources_dropped"] == [{"url": URL_A, "reason": "duplicate"}]
+    # the model never sees the returned items (harness part 6: a retry receives attempt and feedback only)
+    assert all("原文摘录" not in json.dumps(r.data, ensure_ascii=False) for r in kit.requests())
 
-    calls: list[httpx.Request] = []
 
-    def answer(r: httpx.Request) -> httpx.Response:
-        calls.append(r)
-        return httpx.Response(500)
+def test_fr_bt_11_previous_item_changed_is_kept() -> None:
+    """Only an unchanged repeat is a duplicate: another stance, another body or another URL is a new item."""
+    returned = (
+        PreviousItem("support", f"{BODY_A}\n原文摘录：「{QUOTE_A}」", URL_A),  # other stance
+        PreviousItem("refute", BODY_A, URL_A),  # body without the quote: not what would be published
+        PreviousItem("refute", f"{BODY_A}\n原文摘录：「{QUOTE_A}」", None),  # no URL
+    )
+    content = FakeContentSource(verifies={BOUNTY: inp(previous_items=returned)}, evidence={HASH: []})
+    kit = Kit([act(action="read_page", url=URL_A), finish(item())], content=content)
+    p = kit.run(task(attempt=3)).payload
+    assert p["status"] == "ok" and [e["source_url"] for e in p["evidence"]] == [URL_A]
+    assert p["process"]["sources_dropped"] == []
 
-    http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
-    src = HttpContentSource("http://server:8080", "t", http)
-    with pytest.raises(ContentUnavailable) as e:
-        asyncio.run(src.verify_input(BOUNTY))
-    assert infrastructure_cause(e.value) is None
-    assert calls == []
+
+def test_fr_bt_11_previous_item_repeated_on_the_last_step_fails_the_run() -> None:
+    """With no step left the repeat is dropped; nothing else grounded → status=failed (B3b refunds)."""
+    returned = PreviousItem("refute", f"{BODY_A}\n原文摘录：「{QUOTE_A}」", URL_A)
+    content = FakeContentSource(verifies={BOUNTY: inp(previous_items=(returned,))}, evidence={HASH: []})
+    kit = Kit([act(action="read_page", url=URL_A), finish(item())], content=content, verify_max_steps=2)
+    p = kit.run(task(attempt=2)).payload
+    assert p["status"] == "failed" and p["evidence"] == []
+    assert p["process"]["sources_dropped"] == [{"url": URL_A, "reason": "duplicate"}]
 
 
-def test_fr_bt_11_engine_dead_letters_verify_without_a_content_route(domain_examples: dict[str, Any]) -> None:
-    src = FakeContentSource(outages=10)  # every read is an error that counts, like the missing route
+def test_fr_bt_11_engine_dead_letters_verify_when_the_input_is_unreadable(domain_examples: dict[str, Any]) -> None:
+    src = FakeContentSource(outages=10)  # every read is an error that counts (a 500, a bad answer)
     rig = make_rig(handlers={"ai.verify_requested": Kit().handler}, content=src)
     rig.kafka.feed(Msg(raw(domain_examples["ai.verify_requested"]), 0))
     run(run_until(rig, lambda: len(rig.pub.sent) == 2))

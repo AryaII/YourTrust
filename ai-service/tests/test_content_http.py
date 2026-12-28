@@ -30,12 +30,22 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from yt_ai.config import Settings
-from yt_ai.content import ContentChanged, ContentUnavailable, EvidenceItem, PrecheckInput, PrecheckItem
+from yt_ai.content import (
+    ContentChanged,
+    ContentUnavailable,
+    EvidenceItem,
+    PrecheckInput,
+    PrecheckItem,
+    PreviousItem,
+    VerifyInput,
+)
 from yt_ai.content_http import (
     EVIDENCE_SNAPSHOT_SCHEMA,
     PRECHECK_INPUT_SCHEMA,
     TIMEOUT_S,
     TOKEN_HEADER,
+    VERIFY_INPUT_SCHEMA,
+    VERIFY_PATH,
     HttpContentSource,
 )
 from yt_ai.events import EventValidator
@@ -105,10 +115,12 @@ def test_fr_pl_3_runtime_evidence_schema_equals_the_contract() -> None:
     assert EVIDENCE_SNAPSHOT_SCHEMA == contract_schema("EvidenceSnapshot")
 
 
+def test_fr_bt_11_runtime_verify_input_schema_equals_the_contract() -> None:
+    assert VERIFY_INPUT_SCHEMA == contract_schema("VerifyInput")
+
+
 def test_fr_bt_5_client_settings_follow_the_contract() -> None:
-    # The verify-input route is in the contract since CI-D-015 (owner, contract 29); the client gets it with part 2 of
-    # FR-BT-11. Agent D: when `HttpContentSource.verify_input` calls it, replace the literal by the client's constant.
-    assert set(CONTRACT["paths"]) == {PRECHECK_PATH, EVIDENCE_PATH, "/internal/ai/verify-input/{bounty_id}"}
+    assert set(CONTRACT["paths"]) == {PRECHECK_PATH, EVIDENCE_PATH, VERIFY_PATH}
     assert all(set(op) == {"get"} for op in CONTRACT["paths"].values())  # read-only
     scheme = CONTRACT["components"]["securitySchemes"]["internalToken"]
     assert (scheme["type"], scheme["in"], scheme["name"]) == ("apiKey", "header", TOKEN_HEADER)
@@ -146,6 +158,7 @@ class Stub:
     token: str = TOKEN
     prechecks: dict[str, dict[str, Any]] = field(default_factory=dict)  # submission_id -> PrecheckInput
     evidence: dict[str, dict[str, Any]] = field(default_factory=dict)  # claim_id -> EvidenceSnapshot
+    verifies: dict[str, dict[str, Any]] = field(default_factory=dict)  # bounty_id -> VerifyInput
     forced: list[Answer] = field(default_factory=list)  # answered first, in order, for any valid request
     requests: list[dict[str, Any]] = field(default_factory=list)
     checked: list[tuple[str, int]] = field(default_factory=list)  # (contract path, status) of validated answers
@@ -167,6 +180,11 @@ class Stub:
             body = self.prechecks.get(params["submission_id"])
             if body is None:
                 return tmpl, Answer(404, {"code": "NOT_FOUND", "message": "unknown submission"})
+            return tmpl, Answer(200, body)
+        if tmpl == VERIFY_PATH:
+            body = self.verifies.get(params["bounty_id"])
+            if body is None:
+                return tmpl, Answer(404, {"code": "NOT_FOUND", "message": "unknown bounty"})
             return tmpl, Answer(200, body)
         snap = self.evidence.get(params["claim_id"])
         if snap is None:
@@ -273,6 +291,20 @@ def snapshot(items: list[dict[str, Any]] | None = None, h: str = HASH) -> dict[s
     return {"claim_id": CLAIM, "evidence_hash": h, "items": items}
 
 
+def verify_body(**over: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "bounty_id": BOUNTY,
+        "claim_id": CLAIM,
+        "claim_title": f"某市自来水含有致癌物 {SECRET_TEXT}",
+        "claim_text": None,
+        "requirements": "提供 2 个可靠来源，说明发布时间和原始出处。",
+        "evidence_hash": HASH,
+        "previous_items": [],
+    }
+    body.update(over)
+    return body
+
+
 async def _with_source[T](stub: Stub, fn: Any, timeout_s: float = TIMEOUT_S, token: str = TOKEN) -> T:
     async with httpx.AsyncClient(trust_env=False) as client:
         src = HttpContentSource(stub.base_url, token, client, timeout_s=timeout_s)
@@ -286,6 +318,10 @@ def read_precheck(stub: Stub, **kw: Any) -> PrecheckInput:
 
 def read_evidence(stub: Stub, h: str = HASH, **kw: Any) -> list[EvidenceItem]:
     return asyncio.run(_with_source(stub, lambda s: s.evidence(CLAIM, h), **kw))
+
+
+def read_verify(stub: Stub, bounty_id: str = BOUNTY, **kw: Any) -> VerifyInput:
+    return asyncio.run(_with_source(stub, lambda s: s.verify_input(bounty_id), **kw))
 
 
 # ── 200 ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -501,6 +537,87 @@ def test_fr_bt_5_oversized_answer_is_content_unavailable(stub: Stub) -> None:
 
     with pytest.raises(ContentUnavailable, match="too_large"):
         asyncio.run(small(stub))
+
+
+# ── FR-BT-11: GET /internal/ai/verify-input/{bounty_id} (CI-D-015 (1)(2)) ─────────────────────────────────────────────
+def test_fr_bt_11_verify_input_first_attempt_read_from_the_internal_api(stub: Stub) -> None:
+    stub.verifies[BOUNTY] = verify_body()
+    assert read_verify(stub) == VerifyInput(
+        bounty_id=BOUNTY,
+        claim_id=CLAIM,
+        claim_title=f"某市自来水含有致癌物 {SECRET_TEXT}",
+        requirements="提供 2 个可靠来源，说明发布时间和原始出处。",
+        evidence_hash=HASH,
+        claim_text=None,
+        previous_items=(),
+    )
+    [req] = stub.requests
+    assert req["path"] == f"/internal/ai/verify-input/{BOUNTY}" and req["query"] == {}
+    assert req["headers"][TOKEN_HEADER.lower()] == TOKEN
+    assert stub.checked == [(VERIFY_PATH, 200)]
+
+
+def test_fr_bt_11_verify_input_with_previous_items(stub: Stub) -> None:
+    stub.verifies[BOUNTY] = verify_body(
+        claim_text="正文",
+        previous_items=[
+            {"stance": "refute", "body": "退回的证据", "source_url": "https://a.example/x"},
+            {"stance": "support", "body": "没有来源", "source_url": None},
+        ],
+    )
+    inp = read_verify(stub)
+    assert inp.claim_text == "正文"
+    assert inp.previous_items == (
+        PreviousItem("refute", "退回的证据", "https://a.example/x"),
+        PreviousItem("support", "没有来源", None),
+    )
+
+
+def test_fr_bt_11_verify_input_unknown_bounty_404_is_content_changed(stub: Stub) -> None:
+    with pytest.raises(ContentChanged):
+        read_verify(stub)
+    assert stub.checked == [(VERIFY_PATH, 404)]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {**verify_body(), "bounty_id": ulid(1999)},
+        {k: v for k, v in verify_body().items() if k != "previous_items"},
+        {k: v for k, v in verify_body().items() if k != "claim_text"},
+        verify_body(requirements="短"),
+        verify_body(evidence_hash="ZZ"),
+        verify_body(previous_items=[{"stance": "neutral", "body": SECRET_TEXT, "source_url": None}]),
+        verify_body(previous_items=[{"stance": "support", "body": SECRET_TEXT}]),
+        verify_body(extra=1),
+    ],
+    ids=["other-bounty", "no-previous", "no-claim-text", "short-req", "bad-hash", "bad-stance", "no-url-key", "extra"],
+)
+def test_fr_bt_11_verify_input_unusable_200_is_content_unavailable(
+    stub: Stub, body: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    stub.forced.append(Answer(200, json.dumps(body).encode(), raw=True))
+    with pytest.raises(ContentUnavailable) as e:
+        read_verify(stub)
+    assert infrastructure_cause(e.value) is None  # counts: 3 retries, then INPUT_UNAVAILABLE + DLQ
+    assert SECRET_TEXT not in str(e.value) and SECRET_TEXT not in _logs(caplog)
+
+
+def test_fr_bt_11_verify_input_server_error_counts_and_gateway_error_is_an_outage(stub: Stub) -> None:
+    stub.forced += [Answer(500, b"{}", raw=True), Answer(503, b"", raw=True)]
+    with pytest.raises(ContentUnavailable) as e:
+        read_verify(stub)
+    assert infrastructure_cause(e.value) is None
+    with pytest.raises(ContentUnavailable) as e:
+        read_verify(stub)
+    assert infrastructure_cause(e.value) is not None
+
+
+def test_fr_bt_11_verify_input_bounty_id_of_the_wrong_shape_makes_no_request(stub: Stub) -> None:
+    with pytest.raises(ContentChanged):
+        read_verify(stub, bounty_id="not-a-ulid")
+    assert stub.requests == []
 
 
 def test_fr_bt_5_ids_of_the_wrong_shape_make_no_request(stub: Stub) -> None:
