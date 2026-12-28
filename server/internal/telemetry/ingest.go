@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
@@ -30,6 +31,7 @@ const (
 	DropUnknownEvent = "unknown_event"     // event_name is not in the schema
 	DropInvalid      = "invalid"           // the event does not match its schema branch
 	DropServerOnly   = "server_only"       // a valid event whose x-clients has neither plugin nor web
+	DropOutOfRange   = "out_of_range"      // event_time before the retention or more than 24 h ahead (CI-D-013 (1))
 	DropQueue        = "queue_unavailable" // Kafka did not acknowledge the message
 )
 
@@ -57,8 +59,44 @@ type Ingest struct {
 	NS       ns.NS
 	Clock    clock.Clock
 	Log      *slog.Logger
+	Params   ParamReader   // telemetry.retain_days; unreadable = only the 24 h ahead rule applies (see Accept)
 	Schema   *Schema       // nil = Contract()
 	Timeout  time.Duration // 0 = DefaultProduceTimeout
+
+	mu       sync.Mutex
+	failedAt time.Time // last failed retention read: no new read (and no new WARN) for RetainBackoff after it
+}
+
+const (
+	// RetainReadTimeout bounds the retention read on the postEvents path: a hanging database never holds a telemetry
+	// request longer than this (PRD 12.1: telemetry never breaks the main flow).
+	RetainReadTimeout = 200 * time.Millisecond
+	// RetainBackoff: after a failed read, postEvents applies only the 24 h rule for this long without asking again.
+	RetainBackoff = 30 * time.Second
+)
+
+// earliest returns the retention cut for now, or the zero time (no lower bound) when the retention cannot be read.
+// A failed read is remembered for RetainBackoff, so a database outage costs one bounded read and one WARN line per
+// 30 s, not one per request. A successful read is cached for 30 s by params.Reader.
+func (in *Ingest) earliest(ctx context.Context, now time.Time) time.Time {
+	in.mu.Lock()
+	backoff := !in.failedAt.IsZero() && now.Sub(in.failedAt) < RetainBackoff && !now.Before(in.failedAt)
+	in.mu.Unlock()
+	if backoff {
+		return time.Time{}
+	}
+	rctx, cancel := context.WithTimeout(ctx, RetainReadTimeout)
+	defer cancel()
+	days, err := retainDays(rctx, in.Params)
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if err != nil {
+		in.failedAt = now
+		in.Log.WarnContext(ctx, "telemetry retention unreadable; only the ahead rule applies", "err", err.Error())
+		return time.Time{}
+	}
+	in.failedAt = time.Time{}
+	return retentionCut(now, days)
 }
 
 // ParseBatch checks the TelemetryBatch shape (an object whose events is an array of 1 to 50 items) and returns the
@@ -87,12 +125,21 @@ func ParseBatch(body []byte) ([]json.RawMessage, error) {
 // Accept validates each item and produces the valid ones. userID is the caller from the token (nil for a guest): it
 // replaces any user_id in the body ("user_id comes from the token, never from the body"); received_at is set here
 // (PRD 12.1). Items that fail are dropped and counted. Accept never fails: a Kafka outage drops the events.
+//
+// CI-D-013 (1): a valid event whose event_time is before the retention cut (the start of the UTC day
+// today − telemetry.retain_days, the cut the partition job drops at) or more than MaxAhead after now is dropped as
+// out_of_range. If the retention cannot be read within RetainReadTimeout, only the MaxAhead rule applies (for
+// RetainBackoff) and the partition job removes what is too old: telemetry never fails or stalls over a parameter.
+// Server events reach telemetry.events through the outbox, never through Accept, so this check never sees them.
 func (in *Ingest) Accept(ctx context.Context, items []json.RawMessage, userID *string) Result {
 	s := in.Schema
 	if s == nil {
 		s = Contract()
 	}
-	now := in.Clock.Now().UTC().Format(time.RFC3339Nano)
+	clockNow := in.Clock.Now().UTC()
+	now := clockNow.Format(time.RFC3339Nano)
+	tr := timeRange{latest: clockNow.Add(MaxAhead)}
+	cutRead := false // the retention is read once, when the first valid event needs it
 	var res Result
 	msgs := make([]kafka.Message, 0, len(items))
 	for _, raw := range items {
@@ -120,6 +167,13 @@ func (in *Ingest) Accept(ctx context.Context, items []json.RawMessage, userID *s
 			res.drop(DropServerOnly)
 			continue
 		}
+		if !cutRead {
+			tr.earliest, cutRead = in.earliest(ctx, clockNow), true
+		}
+		if !tr.contains(ev["event_time"]) {
+			res.drop(DropOutOfRange)
+			continue
+		}
 		value, err := json.Marshal(ev)
 		if err != nil {
 			res.drop(DropInvalid)
@@ -137,6 +191,19 @@ func (in *Ingest) Accept(ctx context.Context, items []json.RawMessage, userID *s
 			"reasons", res.Reasons)
 	}
 	return res
+}
+
+// timeRange is the event_time window postEvents stores: [earliest, latest]; a zero earliest has no lower bound.
+type timeRange struct{ earliest, latest time.Time }
+
+// contains reports whether v, an event_time the schema already accepted as RFC 3339, lies in the window.
+func (r timeRange) contains(v any) bool {
+	str, _ := v.(string)
+	t, err := time.Parse(time.RFC3339Nano, str)
+	if err != nil {
+		return false
+	}
+	return !t.After(r.latest) && (r.earliest.IsZero() || !t.Before(r.earliest))
 }
 
 // produce writes msgs; a message Kafka did not acknowledge moves from accepted to dropped (best effort, PRD 12.1:
