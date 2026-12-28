@@ -116,8 +116,14 @@ Then duplicates are removed (the first keeps its
 - **Public profile** (`profile.go`, FR-AC-7 server half, CI-B-025): `getUserProfile` (`GET /api/v1/users/{user_id}`,
   `Gates.Optional()`: guests read it, a bad token is 401) → 200 `PublicProfile`: nickname, all 9 domain scores,
   `claims_count` and `evidences_count` of what a visitor can open (module claim's `AuthorCounts` through `cmd/api`'s
-  `accountAuthors`, on the pool), the distinct approved certification types. Unknown or malformed id → 404. A banned
-  user's profile is shown without the ban. No contact data, roles, status or points.
+  `accountAuthors`, on the pool), the approved certifications. Unknown or malformed id → 404. A banned user's profile
+  is shown without the ban. No contact data, roles, status or points. `certification_details` (CI-B-025 (2)): each
+  distinct approved `(type, domain)` once, in the order applied for, `domain` null for `real_name` and `media`; the
+  deprecated `certifications` (each type once) is still filled until the owner deletes it (`docs/deferred.md` row 42).
+- **Arbitration red dot** (`api.go` `PendingArbitrations`, FR-AC-7, CI-B-025 (1)): `UserMe.pending_arbitrations` on
+  `getMe` and on the user of every token pair comes from module arbitration's read-only count through `cmd/api`, on
+  the pool after the user's own reads. Until that function is on main `Deps.Pending` is nil and the field is absent
+  (the contract reads absent as 0); a failing read is logged and leaves the field out rather than failing login.
 
 ## Not here yet
 

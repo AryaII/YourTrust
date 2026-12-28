@@ -56,6 +56,7 @@ func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.GET("/favourites", g.Required(), h.listFavourites)               // FR-CL-7; guests 401 LOGIN_REQUIRED
 	r.API.POST("/favourites", g.Active(), h.addFavourite)
 	r.API.DELETE("/favourites/:favourite_id", g.Active(), h.removeFavourite)
+	r.API.GET("/me/claims", g.Required(), h.listMyClaims) // FR-AC-7; a banned author may still list their claims
 }
 
 // viewer builds the caller of a guest-callable read. A logged-in caller's ban state is read from PostgreSQL (never

@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AryaII/yourtrust/server/internal/account/accountdb"
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
@@ -58,18 +59,43 @@ func (s *Service) Profile(ctx context.Context, userID string) (oapi.PublicProfil
 	if err != nil {
 		return oapi.PublicProfile{}, err
 	}
-	types := []string{} // distinct approved types, in the order applied for (CI-B-025 (2))
-	seen := map[string]bool{}
-	for _, c := range certs {
-		if !seen[c.Type] {
-			seen[c.Type] = true
-			types = append(types, c.Type)
-		}
-	}
+	types, details := profileCertifications(certs)
 	return oapi.PublicProfile{
 		Id: u.ID, Nickname: u.Nickname, Reputation: allDomains(reps),
-		ClaimsCount: int(claims), EvidencesCount: int(evidences), Certifications: types,
+		ClaimsCount: int(claims), EvidencesCount: int(evidences), Certifications: types, CertificationDetails: &details,
 	}, nil
+}
+
+// profileCertification is one item of PublicProfile.certification_details (the generated type is anonymous).
+type profileCertification = struct {
+	Domain *oapi.Domain `json:"domain"`
+	Type   string       `json:"type"`
+}
+
+// profileCertifications maps the approved certifications (in the order applied for) to the two fields of
+// PublicProfile (CI-B-025 (2)): certification_details, each distinct (type, domain) once, a domain certification
+// with its domain and the others with domain null (the shape of UserMe.certifications); and the deprecated
+// certifications, each distinct type once, filled until the owner deletes it (docs/deferred.md row 42). Both are []
+// (never null) when nothing is approved.
+func profileCertifications(certs []accountdb.ListApprovedCertificationsRow) ([]string, []profileCertification) {
+	types, details := []string{}, []profileCertification{}
+	seenType, seenDetail := map[string]bool{}, map[string]bool{}
+	for _, c := range certs {
+		if !seenType[c.Type] {
+			seenType[c.Type] = true
+			types = append(types, c.Type)
+		}
+		if k := c.Type + "|" + c.Domain; !seenDetail[k] {
+			seenDetail[k] = true
+			var d *oapi.Domain
+			if c.Domain != "" {
+				v := oapi.Domain(c.Domain)
+				d = &v
+			}
+			details = append(details, profileCertification{Domain: d, Type: c.Type})
+		}
+	}
+	return types, details
 }
 
 // getUserProfile: GET /users/{user_id} → 200 PublicProfile. Optional: guests allowed, a sent token is checked.

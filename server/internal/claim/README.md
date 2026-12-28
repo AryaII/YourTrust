@@ -20,6 +20,7 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
 | `listFavourites` | `GET /api/v1/favourites` | FR-CL-7 (`favourite.go`). `gates.Required()` (guest → 401). The caller's rows only, newest first (`created_at DESC, id DESC`); `page`, `page_size` (≤ 50); `total` counted; an empty list is `[]`. A target folded or cancelled after it was saved stays listed. 200 `FavouritePage` |
 | `addFavourite` | `POST /api/v1/favourites` | FR-CL-7. `gates.Active()`, `Idempotency-Key`. `target_type` `claim`/`bounty`, `target_id` a ULID (400 otherwise). A claim must be visible to the caller (`getClaim`'s rule; locked `FOR SHARE` until the commit); a bounty must exist, in any state (`BountyChecker`; `cmd/api` passes `claimBounties` over `bounty.TakerOf`); otherwise 400 on `target_id`, rule `exists` (no 404 is declared, CI-B-023 (1)). An already saved target answers 201 with the first row: one row per `(user, target)` (`uq_favourites`, `ON CONFLICT DO NOTHING`, then read). 201 `Favourite` |
 | `removeFavourite` | `DELETE /api/v1/favourites/{favourite_id}` | FR-CL-7. `gates.Active()`. Deletes only the caller's row; unknown, already removed, another user's or malformed → 404, one answer (CI-B-023 (3)). 200 `Ok` |
+| `listMyClaims` | `GET /api/v1/me/claims` | FR-AC-7 (`mine.go`, CI-B-025 (1)). `gates.Required()` (guest → 401; a banned author may read). The caller's own claims, folded ones included (`status: folded`), newest first (`created_at DESC, id DESC`); `page`, `page_size` (≤ 50); page and `total` from one read-only snapshot; like and credibility counts filled after it, as `searchClaims`. `idx_claims_creator` (migration 0016) finds them: `testdata/explain_my_claims.sql` has the plans (0.05 ms with the index, a parallel seq scan of ~10 ms at 160 000 claims without it). 200 `ClaimPage` |
 
 ## How it works
 
@@ -521,3 +522,6 @@ one row, every answer 201 with its id; unknown, folded-by-others and bounty targ
 first; guest 401, banned 403. `cmd/api`: `TestFR_CL_7_BountyFavouriteProductionWiring_Integration` (the real
 `bounty.TakerOf` adapter, the contract body, 12 users on a pool of 2). Exported for a1: `FavouriteID` (`api.go`) for
 `BountyDetail.my_favourite_id`.
+
+`make test-fr FR=FR-AC-7` (this module's half): `TestFR_AC_7_MyClaims*` — own claims only, the folded one included,
+newest first, paging, an empty page; guest 401, banned 200, bad `page_size` 400.
