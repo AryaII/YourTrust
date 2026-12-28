@@ -119,7 +119,7 @@ func verifyTaskColumn(t *testing.T, pool *pgxpool.Pool, id string) string {
 
 // B7 on the first and on the second return: the hook is called once, with attempt 2 and 3 and the reasons of the
 // event, on the same transaction (its task is on the bounty after commit); a redelivery calls it no more.
-func TestFR_BT_11_NextVerifyAfterB7_Integration(t *testing.T) {
+func TestFR_BT_11_HandlerNextVerifyAfterB7_Integration(t *testing.T) {
 	pool := testenv.PG(t)
 	ctx := context.Background()
 	for returns, attempt := range []int{2, 3} {
@@ -147,7 +147,7 @@ func TestFR_BT_11_NextVerifyAfterB7_Integration(t *testing.T) {
 }
 
 // Not called: B8b (the third return), B9 (pass) on an AI bounty, and B7 on a human bounty.
-func TestFR_BT_11_NextVerifyNotCalled_Integration(t *testing.T) {
+func TestFR_BT_11_HandlerNextVerifyNotCalled_Integration(t *testing.T) {
 	pool := testenv.PG(t)
 	ctx := context.Background()
 	f := &fakeNextVerify{}
@@ -177,7 +177,7 @@ func TestFR_BT_11_NextVerifyNotCalled_Integration(t *testing.T) {
 
 // A hook error fails the transaction: B7, its event and outbox rows, the processed_events row and the hook's own
 // write all roll back, and the error goes back to the consumer to retry. A nil hook lets B7 commit alone.
-func TestFR_BT_11_NextVerifyErrorRollsBack_Integration(t *testing.T) {
+func TestFR_BT_11_HandlerNextVerifyErrorRollsBack_Integration(t *testing.T) {
 	pool := testenv.PG(t)
 	ctx := context.Background()
 	f := &fakeNextVerify{fail: errors.New("outbox down")}
@@ -210,7 +210,7 @@ func TestFR_BT_11_NextVerifyErrorRollsBack_Integration(t *testing.T) {
 // AGENTS.md §8: with a pool of 2 connections, 12 concurrent pre-check failures of AI bounties (two event ids of one
 // result per bounty, six bounties) apply B7 once per bounty and call the hook once per bounty, without a deadlock:
 // neither the handler nor the hook's bounty.RecordVerifyTask takes a second connection while the transaction is open.
-func TestFR_BT_11_NextVerifyPoolOfTwoTwelveConcurrent_Integration(t *testing.T) {
+func TestFR_BT_11_HandlerNextVerifyPoolOfTwoTwelveConcurrent_Integration(t *testing.T) {
 	pool := testenv.PG(t)
 	cfg, err := pgxpool.ParseConfig(os.Getenv("YT_TEST_PG_DSN"))
 	require.NoError(t, err)

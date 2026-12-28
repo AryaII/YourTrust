@@ -3,11 +3,13 @@ package main
 // Agent A: the ai-result-handler consumer group of events/topics.yaml, pre-check part (FR-BT-5). It applies
 // ai.precheck_completed (B7, B8, B8b, B9) and the ai.task_failed of a pre-check task (B9b, E54) to the bounty state
 // machine. After B7 on a mode=ai bounty it calls the NextVerify hook on the same transaction, so the verifier's next
-// attempt is requested with B7 or not at all (CI-D-016 (1); the hook is agent D's). Agent B (a2) added the summary results (FR-PL-3) as a second handler of this one job (aiSummaryHandler,
-// ai_result_summary.go): a consumer group has one reader, so every result type of the topic is routed from here by
-// its event type (and ai.task_failed by its task). Verify and screen results have no handler yet: they are logged
-// and skipped, with no processed_events row, so the handler that adds them later still sees a replay. Registered from
-// init.
+// attempt is requested with B7 or not at all (CI-D-016 (1); the hook, verifyTasks.NextVerify, is agent D's and is not
+// wired in runAIResultHandler yet). Agent B (a2) added the summary results (FR-PL-3) as a second handler of this one
+// job (aiSummaryHandler, ai_result_summary.go): a consumer group has one reader, so every result type of the topic is
+// routed from here by its event type (and ai.task_failed by its task). Agent D (a3) added the verify results
+// (FR-BT-11) as a third handler (aiVerifyHandler, ai_result_verify.go). Screen results have no handler yet: they are
+// logged and skipped, with no processed_events row, so the handler that adds them later still sees a replay.
+// Registered from init.
 
 import (
 	"bytes"
@@ -22,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AryaII/yourtrust/server/cmd/internal/adapters"
 	"github.com/AryaII/yourtrust/server/internal/bounty"
 	"github.com/AryaII/yourtrust/server/internal/claim"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
@@ -59,8 +62,10 @@ func runAIResultHandler(ctx context.Context, d Deps) error {
 	defer func() { _ = f.Close() }()
 	log := d.Log.With("job", groupAIResultHandler)
 	clk := clock.Real{}
-	h := &aiResultHandler{Pool: d.Pool, Svc: bounty.NewService(bounty.Deps{Pool: d.Pool, Clock: clk}), Clock: clk, Log: log,
-		Summaries: &aiSummaryHandler{Log: log, Summaries: &claim.SummaryResults{Clock: clk}, Tx: processedTx{Pool: d.Pool}}}
+	svc := bounty.NewService(bounty.Deps{Pool: d.Pool, Clock: clk})
+	h := &aiResultHandler{Pool: d.Pool, Svc: svc, Clock: clk, Log: log,
+		Summaries: &aiSummaryHandler{Log: log, Summaries: &claim.SummaryResults{Clock: clk}, Tx: processedTx{Pool: d.Pool}},
+		Verify:    &aiVerifyHandler{Svc: svc, Tx: processedTx{Pool: d.Pool}, Clock: clk, AIUserID: adapters.AIUserID, Log: log}}
 	c := &kafka.Consumer{Group: groupAIResultHandler, Fetcher: f, Handle: h.Handle, Log: log, DLQ: d.DLQ}
 	return c.Run(ctx)
 }
@@ -79,11 +84,15 @@ type aiResultHandler struct {
 	// Summaries handles ai.summary_completed and the ai.task_failed of a summary task, and logs and skips the result
 	// types nobody handles yet (verify, screen). nil: those events are skipped without a log line.
 	Summaries *aiSummaryHandler
+	// Verify handles ai.verify_completed and the ai.task_failed of a verify task (FR-BT-11). nil: they go to
+	// Summaries, which logs and skips them.
+	Verify *aiVerifyHandler
 	// NextVerify requests the verifier's next attempt after a pre-check returned an AI bounty's submission (B7,
 	// CI-D-016 (1)): it writes ai.verify_requested (attempt, feedback = the pre-check's reasons) to the outbox and
 	// records the task on the bounty (bounty.RecordVerifyTask), on tx, the transaction that applies B7. An error rolls
-	// back B7 with it, so B7 and the next request commit together or not at all. Agent D (a3) implements and wires it
-	// in a file of its own. nil: B7 commits alone and the skip is logged.
+	// back B7 with it, so B7 and the next request commit together or not at all. Agent D (a3) implements it
+	// (verifyTasks.NextVerify, ai_verify_task.go) and wires it in runAIResultHandler. nil: B7 commits alone and the
+	// skip is logged.
 	NextVerify NextVerifyFunc
 }
 
@@ -282,9 +291,14 @@ func (h *aiResultHandler) Handle(ctx context.Context, r kafka.Record) error {
 	return nil
 }
 
-// others passes a result that is not a pre-check's to the summary handler, which logs and skips what it has no
-// handler for either.
+// others passes a result that is not a pre-check's to the verify handler, then to the summary handler, which logs and
+// skips what it has no handler for either.
 func (h *aiResultHandler) others(ctx context.Context, env resultEnvelope) error {
+	if h.Verify != nil {
+		if handled, err := h.Verify.Handle(ctx, env); handled {
+			return err
+		}
+	}
 	if h.Summaries == nil {
 		return nil
 	}

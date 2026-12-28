@@ -51,6 +51,18 @@ func (h *harness) claimEvents(claimID string) int {
 	return h.count(`SELECT count(*) FROM outbox_events WHERE aggregate_id = $1`, claimID)
 }
 
+// requested returns the users of the notification.requested rows for panelID (CI-B-028 (4)), sorted.
+func (h *harness) requested(panelID string) []string {
+	h.t.Helper()
+	rows, err := h.pool.Query(context.Background(), `SELECT aggregate_id FROM outbox_events
+		WHERE event_type = 'notification.requested' AND topic = 'notify.events'
+		  AND payload->'payload'->'payload'->>'panel_id' = $1 ORDER BY aggregate_id`, panelID)
+	require.NoError(h.t, err)
+	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(h.t, err)
+	return out
+}
+
 func (h *harness) replaceLate(panelID string) LateResult {
 	h.t.Helper()
 	res, err := h.svc.ReplaceLate(context.Background(), panelID)
@@ -134,7 +146,16 @@ func TestFR_RV_1_VoteDeadline_BeforeAndAfter_TwoLate_Integration(t *testing.T) {
 		assert.Equal(t, "assigned", st[r])
 		assert.NotContains(t, append(append([]string{creator, voter}, late...), authors...), r)
 	}
-	assert.Equal(t, events, h.claimEvents(c), "a replacement writes no event")
+	assert.Equal(t, events, h.claimEvents(c), "a replacement writes no claim event")
+	wantReq := append([]string(nil), res.Replacements...)
+	sortStrings(wantReq)
+	assert.Equal(t, wantReq, h.requested(panelID), "one notification request per replacement, nobody else (CI-B-028 (4))")
+	for _, r := range res.Replacements {
+		reqs := h.events(r, "notification.requested")
+		require.Len(t, reqs, 1)
+		assert.Equal(t, map[string]any{"user_id": r, "type": "review.assigned",
+			"payload": map[string]any{"panel_id": panelID, "claim_id": c}}, reqs[0], "facts only, the writer makes the text")
+	}
 	vs, _, _ := h.state(c)
 	assert.Equal(t, "in_review", vs)
 
@@ -183,6 +204,7 @@ func TestFR_RV_1_VoteDeadline_NoCandidate_Integration(t *testing.T) {
 	assert.True(t, sameDue.Equal(*due))
 	assert.Equal(t, version, sameVersion)
 	assert.Equal(t, events, h.claimEvents(c))
+	assert.Empty(t, h.requested(panelID), "nothing written: no notification request either")
 
 	require.Equal(t, http.StatusOK, h.vote(reviewers[0], tasks[reviewers[0]], "refuted", "").Code, "late but not replaced: may vote")
 	res = h.replaceLate(panelID)
@@ -359,6 +381,7 @@ func TestFR_RV_1_VoteDeadline_TwelveScannersPoolOfTwo_Integration(t *testing.T) 
 	assert.Equal(t, map[string]int{"recused": 3, "assigned": 3}, n)
 	_, _, v := h.panelOf(c)
 	assert.Equal(t, version+1, v)
+	assert.Len(t, h.requested(panelID), 3, "one notification request per replacement, written once by the winner")
 }
 
 // TestFR_RV_1_VoteDeadline_Scan_Integration: the worker's scan finds a due panel (and one opened before migration

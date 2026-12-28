@@ -352,7 +352,7 @@ in_progress); deadline guards; E51 not applied to the AI (4 takes); 8 deliveries
 state, 404; unit tests of the rules, guards, validators and the `VerifyInput` struct), in `cmd/api`
 (`TestFR_BT_11_VerifyInputToken`, `TestFR_BT_11_ServeMountsVerifyInput_Integration`: production adapter, the hash is
 accepted by the evidence route) and `TestFR_BT_11_ReconcileAIFailed_Integration` in `cmd/worker` (B3b ×2 and B8b
-reconcile to zero; a second refund and a refund-less `refunded` are reported), and `TestFR_BT_11_NextVerify*` in
+reconcile to zero; a second refund and a refund-less `refunded` are reported), and `TestFR_BT_11_HandlerNextVerify*` in
 `cmd/worker` (a fake hook: called once after B7 with attempt 2 then 3 and the event's reasons, its write committed
 with B7, not again on a redelivery; not called on B8b, B9 or a human B7; a hook error rolls back B7 and the
 `processed_events` row; 12 results on a 2-connection pool).
