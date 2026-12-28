@@ -67,6 +67,18 @@ func TestStatsIntegration_Rules(t *testing.T) {
 		require.Equal(t, int64(4), n)
 	})
 
+	t.Run("a failing batch counts every queued statement", func(t *testing.T) {
+		n := testenv.Statements(t, func(ctx context.Context) {
+			b := &pgx.Batch{}
+			b.Queue("SELECT 1")
+			b.Queue("SELECT * FROM no_such_table_ci_o_007")
+			b.Queue("SELECT 1")
+			b.Queue("SELECT 1")
+			require.Error(t, pool.SendBatch(ctx, b).Close())
+		})
+		require.Equal(t, int64(4), n)
+	})
+
 	t.Run("a failed statement counts", func(t *testing.T) {
 		n := testenv.Statements(t, func(ctx context.Context) {
 			_, err := pool.Exec(ctx, "SELECT * FROM no_such_table_ci_o_007")

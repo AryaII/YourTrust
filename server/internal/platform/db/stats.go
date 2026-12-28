@@ -62,52 +62,56 @@ type startKey struct{}
 type started struct {
 	stats *Stats
 	at    time.Time
+	n     int64       // statements this call counts, fixed at its start
+	done  atomic.Bool // pgx may call the end hook twice (a batch that fails while being prepared): count once
 }
 
-func begin(ctx context.Context) context.Context {
+func begin(ctx context.Context, n int64) context.Context {
 	s := StatsFrom(ctx)
 	if s == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, startKey{}, started{stats: s, at: time.Now()})
+	return context.WithValue(ctx, startKey{}, &started{stats: s, at: time.Now(), n: n})
 }
 
-func end(ctx context.Context, n int64) {
-	if st, ok := ctx.Value(startKey{}).(started); ok {
-		st.stats.add(n, time.Since(st.at))
+func end(ctx context.Context) {
+	if st, ok := ctx.Value(startKey{}).(*started); ok && st.done.CompareAndSwap(false, true) {
+		st.stats.add(st.n, time.Since(st.at))
 	}
 }
 
 // TraceQueryStart is called by Exec, Query and QueryRow (and by pgx for BEGIN, COMMIT and ROLLBACK, which it sends
 // with Exec).
 func (Tracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	return begin(ctx)
+	return begin(ctx, 1)
 }
 
 // TraceQueryEnd counts one statement. For Query it runs when the rows are closed.
-func (Tracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) { end(ctx, 1) }
+func (Tracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) { end(ctx) }
 
-// TraceBatchStart opens the batch's time.
-func (Tracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return begin(ctx)
-}
-
-// TraceBatchQuery counts each statement of the batch, with no time of its own.
-func (Tracer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchQueryData) {
-	if st, ok := ctx.Value(startKey{}).(started); ok {
-		st.stats.add(1, 0)
+// TraceBatchStart opens the batch: it counts every statement queued in it, whether or not each one runs (a batch
+// stops at its first failing statement, and pgx may fail it before any runs), so the count does not depend on where
+// a batch fails.
+func (Tracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	var n int64
+	if data.Batch != nil {
+		n = int64(data.Batch.Len())
 	}
+	return begin(ctx, n)
 }
 
-// TraceBatchEnd adds the batch's time once.
-func (Tracer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) { end(ctx, 0) }
+// TraceBatchQuery adds nothing: the batch was counted at its start.
+func (Tracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+// TraceBatchEnd adds the batch's statements and its time once.
+func (Tracer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) { end(ctx) }
 
 // TraceCopyFromStart opens a COPY.
 func (Tracer) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromStartData) context.Context {
-	return begin(ctx)
+	return begin(ctx, 1)
 }
 
 // TraceCopyFromEnd counts the COPY as one statement.
 func (Tracer) TraceCopyFromEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromEndData) {
-	end(ctx, 1)
+	end(ctx)
 }

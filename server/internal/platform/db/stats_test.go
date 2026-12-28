@@ -33,16 +33,31 @@ func TestTracer_NoStatsIsNoop(t *testing.T) {
 func TestTracer_BatchAndCopy(t *testing.T) {
 	ctx, st := WithStats(context.Background())
 	tr := Tracer{}
-	bctx := tr.TraceBatchStart(ctx, nil, pgx.TraceBatchStartData{})
+	b := &pgx.Batch{}
 	for i := 0; i < 3; i++ {
-		tr.TraceBatchQuery(bctx, nil, pgx.TraceBatchQueryData{})
+		b.Queue("SELECT 1")
 	}
+	bctx := tr.TraceBatchStart(ctx, nil, pgx.TraceBatchStartData{Batch: b})
+	tr.TraceBatchQuery(bctx, nil, pgx.TraceBatchQueryData{}) // only the first ran: the count stays 3
 	time.Sleep(2 * time.Millisecond)
 	tr.TraceBatchEnd(bctx, nil, pgx.TraceBatchEndData{})
 	require.Equal(t, int64(3), st.Queries())
 	require.GreaterOrEqual(t, st.Duration(), 2*time.Millisecond)
 	tr.TraceCopyFromEnd(tr.TraceCopyFromStart(ctx, nil, pgx.TraceCopyFromStartData{}), nil, pgx.TraceCopyFromEndData{})
 	require.Equal(t, int64(4), st.Queries())
+}
+
+// pgx may call an end hook twice for one start (a batch that fails while being prepared): it counts once.
+func TestTracer_DoubleEndCountsOnce(t *testing.T) {
+	ctx, st := WithStats(context.Background())
+	tr := Tracer{}
+	b := &pgx.Batch{}
+	b.Queue("SELECT 1")
+	b.Queue("SELECT 2")
+	bctx := tr.TraceBatchStart(ctx, nil, pgx.TraceBatchStartData{Batch: b})
+	tr.TraceBatchEnd(bctx, nil, pgx.TraceBatchEndData{})
+	tr.TraceBatchEnd(bctx, nil, pgx.TraceBatchEndData{})
+	require.Equal(t, int64(2), st.Queries())
 }
 
 // Concurrent statements of one request are all counted (atomic counter).

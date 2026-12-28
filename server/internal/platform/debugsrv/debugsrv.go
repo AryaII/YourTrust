@@ -4,7 +4,6 @@
 package debugsrv
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"net"
@@ -68,10 +67,11 @@ func Start(addr string, log *slog.Logger) (*Server, error) {
 // Addr is the address the listener is bound to (with the real port when addr asked for :0).
 func (s *Server) Addr() string { return s.ln.Addr().String() }
 
-// Close stops the listener; a profile still being written is cut off. Safe on a nil *Server.
-func (s *Server) Close(ctx context.Context) error {
+// Close stops the listener and closes every open connection at once, so a profile or trace still running (for up to
+// WriteTimeout) is cut off and never holds up the process's shutdown. Safe on a nil *Server.
+func (s *Server) Close() error {
 	if s == nil {
 		return nil
 	}
-	return s.srv.Shutdown(ctx)
+	return s.srv.Close()
 }

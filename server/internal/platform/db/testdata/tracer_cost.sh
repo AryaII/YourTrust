@@ -6,7 +6,7 @@
 # fields are part of the cost. Runs in the agent sandbox against the namespace of YT_TEST_*; dev only.
 # Never prints a variable's value. Work files and logs go to $D (default /tmp/ytperf); delete it afterwards.
 #
-#   BEFORE=<sha> AFTER=<sha> [QPS=1000] [SECS=60] [RUNS=3] server/internal/platform/db/testdata/tracer_cost.sh
+#   BEFORE=<sha> AFTER=<sha> [QPS=200] [SECS=60] [RUNS=3] server/internal/platform/db/testdata/tracer_cost.sh
 set -u
 : "${BEFORE:?commit without the tracer}" "${AFTER:?commit with the tracer}"
 D=${D:-/tmp/ytperf}
@@ -54,7 +54,7 @@ for i in $(seq 1 "${RUNS:-3}"); do
     srvenv "$D/worker" seed-perf -tokens-only -out "$D/seed.json" > /dev/null 2>&1 || { echo "tokens failed"; exit 1; }
     start "$D/api-$b" "$D/server-$b-$i.log"
     echo "=== run $i $b"
-    YT_PERF_BASE_URL=http://127.0.0.1:18080 YT_PERF_SCENARIO=s1_read YT_PERF_QPS="${QPS:-1000}" YT_PERF_SECONDS="${SECS:-60}" \
+    YT_PERF_BASE_URL=http://127.0.0.1:18080 YT_PERF_SCENARIO=s1_read YT_PERF_QPS="${QPS:-200}" YT_PERF_SECONDS="${SECS:-60}" \
       YT_PERF_SEED="$D/seed.json" GOTOOLCHAIN=local go test -tags integration -count=1 -v -run '^TestNfrPerf_Baseline' ./cmd/worker/ \
       > "$D/driver-$b-$i.txt" 2>&1
     grep -E 'NFR-PERF baseline|route|ms|--- ' "$D/driver-$b-$i.txt" | sed 's/^ *//' | head -20

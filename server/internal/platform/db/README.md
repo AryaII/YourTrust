@@ -17,7 +17,7 @@ The rules are fixed: other modules' tests compare these numbers. `stats_integrat
 |---|---|
 | `Exec`, `Query`, `QueryRow` on the pool, a connection or a `pgx.Tx` | 1 each, also when it fails |
 | `BEGIN`, `COMMIT`, `ROLLBACK` (pgx sends them with `Exec`) | 1 each, so `db.InTx` with one statement inside counts 3 |
-| `SendBatch` | 1 per statement queued in the batch (its time is counted once, for the whole batch) |
+| `SendBatch` | 1 per statement queued in the batch, counted when the batch starts, so also the statements a failing batch never ran (a batch stops at its first error, and pgx may fail it while preparing, before any runs); its time is counted once, for the whole batch |
 | `CopyFrom` | 1 |
 | the prepare pgx does by itself for its statement cache | 0: it depends on whether that connection has prepared the statement before, so counting it would change the number from run to run |
 | connecting, the pool's health check, `pool.Ping` | 0 |
@@ -34,7 +34,8 @@ rows is included. A batch counts from `SendBatch` to `Close`. It includes the ne
 ### What it costs
 
 Outside a request (worker jobs, consumers) the tracer looks up one context value and returns. In a request it adds
-one context value and two atomic additions per statement (about 110 ns and 2 allocations; outside a request about 4 ns, `BenchmarkTracer`). The measured cost on a loaded route is in
+one context value, one compare-and-swap and two atomic additions per statement (about 113 ns and 2 allocations;
+outside a request about 4 ns; `BenchmarkTracer`). The measured cost on a loaded route is in
 `docs/perf/entries/20261229-a-ledger-db-tracer-cost.md`.
 
 The tracer never reads or keeps the SQL text or the arguments.

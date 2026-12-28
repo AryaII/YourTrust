@@ -109,7 +109,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("YT_DEBUG_ADDR: %w", err)
 	}
-	defer func() { _ = dbg.Close(context.Background()) }()
+	defer func() { _ = dbg.Close() }()
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: e, ReadHeaderTimeout: cfg.ReadyTimeout * 5}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
