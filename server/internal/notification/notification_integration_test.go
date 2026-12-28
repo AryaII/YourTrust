@@ -38,6 +38,16 @@ type fakeFacts struct {
 	mu       sync.Mutex
 	bounties map[string]BountyFacts
 	claims   map[string]ClaimHead
+	dissent  map[string]string // claim id + "/" + arbitration id → the dissenter
+}
+
+func (f *fakeFacts) ReviewDissenter(ctx context.Context, tx pgx.Tx, claimID, arbitrationID string) (string, error) {
+	if _, err := tx.Exec(ctx, `SELECT 1`); err != nil {
+		return "", err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.dissent[claimID+"/"+arbitrationID], nil
 }
 
 func (f *fakeFacts) Bounty(ctx context.Context, tx pgx.Tx, bountyID string) (BountyFacts, error) {
@@ -95,7 +105,7 @@ func newHarness(t *testing.T, maxConns int32) *harness {
 	e := httpx.NewEngine(log)
 	httpx.Mount(e, []httpx.Module{Module(Deps{Pool: pool, Clock: clk, Gates: authtest.Gates(accts), Log: log})})
 	return &harness{t: t, pool: pool, clk: clk, accts: accts, e: e,
-		facts: &fakeFacts{bounties: map[string]BountyFacts{}, claims: map[string]ClaimHead{}}}
+		facts: &fakeFacts{bounties: map[string]BountyFacts{}, claims: map[string]ClaimHead{}, dissent: map[string]string{}}}
 }
 
 func (h *harness) handler(group string) *Handler {
@@ -276,6 +286,111 @@ func TestFR_AC_5_Requested_Integration(t *testing.T) {
 	err := h.handler(GroupWriter).Handle(context.Background(), event(uuid.Nil, "notification.requested", map[string]any{
 		"user_id": u, "type": "system.hello", "payload": map[string]any{"title": "客户端写的标题"}}))
 	assert.True(t, kafka.IsPermanent(err), "%v", err)
+	assert.Len(t, h.rows(u), 1)
+}
+
+// TestFR_AC_5_ReviewArbitrationAssigned_Integration (CI-B-028 (2)): review.arbitration_status_changed to
+// awaiting_statements, read by notifier-claims, writes 「你被指派为仲裁员」 for each arbitrator and 「你的案件请你陈述」 for
+// the dissenter only (the claim's creator is not a party), all linking to the case, once however often it arrives;
+// another to_status is skipped without a processed row; a dissenter that cannot be found leaves the arbitrators' notes;
+// no arbitrator_ids, a bad id or an unknown claim is Permanent and writes nothing; notifier-bounties does not read it.
+func TestFR_AC_5_ReviewArbitrationAssigned_Integration(t *testing.T) {
+	h := newHarness(t, 4)
+	ctx := context.Background()
+	claimID, arbID := ids.NewULID(), ids.NewULID()
+	creator, dissenter := h.user(), h.user()
+	arbs := []string{h.user(), h.user(), h.user()}
+	h.facts.mu.Lock()
+	h.facts.claims[claimID] = ClaimHead{Title: "某小区自来水检测不合格", CreatorID: creator}
+	h.facts.dissent[claimID+"/"+arbID] = dissenter
+	h.facts.mu.Unlock()
+	payload := map[string]any{"arbitration_id": arbID, "claim_id": claimID, "from_status": "accepted",
+		"to_status": "awaiting_statements", "arbitrator_ids": arbs}
+	id := uuid.New()
+	hd := h.handler(GroupClaims)
+	require.NoError(t, hd.Handle(ctx, event(id, "review.arbitration_status_changed", payload)))
+	for _, a := range arbs {
+		rs := h.rows(a)
+		require.Len(t, rs, 1)
+		assert.Equal(t, TypeArbitrationAssigned, rs[0].Type)
+		assert.Equal(t, "你被指派为仲裁员", rs[0].Payload["title"])
+		assert.Contains(t, rs[0].Payload["body"], "「某小区自来水检测不合格」的评审异议仲裁")
+		assert.Equal(t, map[string]any{"kind": "arbitration", "id": arbID}, rs[0].Payload["link"])
+		assert.Equal(t, claimID, rs[0].Payload["claim_id"])
+	}
+	rs := h.rows(dissenter)
+	require.Len(t, rs, 1)
+	assert.Equal(t, TypeArbitrationStatement, rs[0].Type)
+	assert.Equal(t, "你的案件请你陈述", rs[0].Payload["title"])
+	assert.Equal(t, map[string]any{"kind": "arbitration", "id": arbID}, rs[0].Payload["link"])
+	assert.Empty(t, h.rows(creator), "the claim's creator is not a party of a review arbitration")
+	assert.True(t, h.processed(GroupClaims, id))
+
+	require.NoError(t, hd.Handle(ctx, event(id, "review.arbitration_status_changed", payload)), "redelivery")
+	assert.Len(t, h.rows(arbs[0]), 1, "replay writes nothing")
+	assert.Len(t, h.rows(dissenter), 1)
+
+	other := uuid.New()
+	require.NoError(t, hd.Handle(ctx, event(other, "review.arbitration_status_changed", map[string]any{
+		"arbitration_id": arbID, "claim_id": claimID, "from_status": "awaiting_statements", "to_status": "deciding"})))
+	assert.False(t, h.processed(GroupClaims, other), "a change nobody is told about is skipped")
+
+	// a case whose dissenter cannot be found: the arbitrators are still told
+	lone := []string{h.user(), h.user(), h.user()}
+	require.NoError(t, hd.Handle(ctx, event(uuid.Nil, "review.arbitration_status_changed", map[string]any{
+		"arbitration_id": ids.NewULID(), "claim_id": claimID, "from_status": "accepted", "to_status": "awaiting_statements",
+		"arbitrator_ids": lone})))
+	assert.Len(t, h.rows(lone[0]), 1)
+	assert.Len(t, h.rows(dissenter), 1)
+
+	for name, p := range map[string]map[string]any{
+		"no arbitrators": {"arbitration_id": arbID, "claim_id": claimID, "to_status": "awaiting_statements"},
+		"bad claim id":   {"arbitration_id": arbID, "claim_id": "x", "to_status": "awaiting_statements", "arbitrator_ids": arbs},
+		"unknown claim":  {"arbitration_id": arbID, "claim_id": ids.NewULID(), "to_status": "awaiting_statements", "arbitrator_ids": arbs},
+	} {
+		err := hd.Handle(ctx, event(uuid.Nil, "review.arbitration_status_changed", p))
+		assert.True(t, kafka.IsPermanent(err), "%s: %v", name, err)
+	}
+	assert.Len(t, h.rows(arbs[0]), 1, "a failed message writes nothing")
+
+	again := uuid.New()
+	require.NoError(t, h.handler(GroupBounties).Handle(ctx, event(again, "review.arbitration_status_changed", payload)))
+	assert.False(t, h.processed(GroupBounties, again), "the bounties group does not read claim events")
+}
+
+// TestFR_AC_5_ReplacementReviewer_Integration (CI-B-028 (4)): notification.requested with type review.assigned (module
+// review's request for a replacement reviewer) writes 「你被抽选为评审员」 from this module's template, naming the claim
+// and linking to the panel, once per event; without panel_id and claim_id, or for an unknown claim, it is Permanent.
+func TestFR_AC_5_ReplacementReviewer_Integration(t *testing.T) {
+	h := newHarness(t, 4)
+	ctx := context.Background()
+	claimID, panelID, u := ids.NewULID(), ids.NewULID(), h.user()
+	h.facts.mu.Lock()
+	h.facts.claims[claimID] = ClaimHead{Title: "某地明日起限行", CreatorID: h.user()}
+	h.facts.mu.Unlock()
+	id := uuid.New()
+	rec := event(id, "notification.requested", map[string]any{"user_id": u, "type": "review.assigned",
+		"payload": map[string]any{"panel_id": panelID, "claim_id": claimID}})
+	require.NoError(t, h.handler(GroupWriter).Handle(ctx, rec))
+	require.NoError(t, h.handler(GroupWriter).Handle(ctx, rec), "redelivery")
+	rs := h.rows(u)
+	require.Len(t, rs, 1)
+	assert.Equal(t, TypeReviewAssigned, rs[0].Type)
+	assert.Equal(t, "你被抽选为评审员", rs[0].Payload["title"])
+	assert.Equal(t, "说法「某地明日起限行」需要你评审，请在投票期内给出你的判断。", rs[0].Payload["body"])
+	assert.Equal(t, map[string]any{"kind": "review", "id": panelID}, rs[0].Payload["link"])
+	assert.True(t, h.processed(GroupWriter, id))
+
+	for name, p := range map[string]map[string]any{
+		"no facts":      {},
+		"no claim":      {"panel_id": panelID},
+		"bad panel":     {"panel_id": "x", "claim_id": claimID},
+		"unknown claim": {"panel_id": panelID, "claim_id": ids.NewULID()},
+	} {
+		err := h.handler(GroupWriter).Handle(ctx, event(uuid.Nil, "notification.requested",
+			map[string]any{"user_id": u, "type": "review.assigned", "payload": p}))
+		assert.True(t, kafka.IsPermanent(err), "%s: %v", name, err)
+	}
 	assert.Len(t, h.rows(u), 1)
 }
 

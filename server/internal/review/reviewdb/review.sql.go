@@ -83,6 +83,42 @@ func (q *Queries) ClaimCastVotes(ctx context.Context, claimID string) ([]ClaimCa
 	return items, nil
 }
 
+const claimDissentPanels = `-- name: ClaimDissentPanels :many
+SELECT id, dissent_reviewer_id::text AS dissent_reviewer_id
+FROM review_panels
+WHERE claim_id = $1 AND status = 'closed' AND dissent_reviewer_id IS NOT NULL
+ORDER BY round DESC
+`
+
+type ClaimDissentPanelsRow struct {
+	ID                string
+	DissentReviewerID string
+}
+
+// review.Dissenters (FR-AC-5, CI-B-028 (2)): the claim's closed panels with a dissenter and who it is, for the
+// notifier of review.arbitration_status_changed (the dissenter is the party asked for a statement). Read-only, no
+// lock. Like LatestClosedPanel it has no index of its own (review_panels has only the partial one on open panels); it
+// runs once per arbitration that reaches awaiting_statements, never on a request path.
+func (q *Queries) ClaimDissentPanels(ctx context.Context, claimID string) ([]ClaimDissentPanelsRow, error) {
+	rows, err := q.db.Query(ctx, claimDissentPanels, claimID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ClaimDissentPanelsRow
+	for rows.Next() {
+		var i ClaimDissentPanelsRow
+		if err := rows.Scan(&i.ID, &i.DissentReviewerID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const closePanel = `-- name: ClosePanel :execrows
 UPDATE review_panels
 SET status = 'closed', closed_at = $1::timestamptz, dissent_reviewer_id = $2,

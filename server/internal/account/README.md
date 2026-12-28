@@ -128,12 +128,13 @@ Then duplicates are removed (the first keeps its
   is shown without the ban. No contact data, roles, status or points. `certification_details` (CI-B-025 (2)): each
   distinct approved `(type, domain)` once, in the order applied for, `domain` null for `real_name` and `media`; the
   deprecated `certifications` (each type once) is still filled until the owner deletes it (`docs/deferred.md` row 42).
-- **Arbitration red dot** (`api.go` `PendingArbitrations`, FR-AC-7, CI-B-025 (1)): `UserMe.pending_arbitrations` on
-  `getMe` and on the user of every token pair comes from module arbitration's read-only count through `cmd/api`, on
-  the pool after the user's own reads (`cmd/api`'s `accountPending` over `arbitration.PendingCount`, with the API
-  clock). With `Deps.Pending` nil (module tests) the field is absent (the contract reads absent as 0); a failing read is
-  logged and leaves the field out rather than failing login. `pending_as_arbitrator` and `pending_as_party`
-  (CI-C-017 (5)) wait for a1's split of `PendingCount`.
+- **Arbitration red dots** (`api.go` `PendingArbitrations`, FR-AC-7, CI-B-025 (1), CI-C-017 (5)):
+  `UserMe.pending_as_arbitrator` (the 仲裁 entry), `pending_as_party` (我的记录) and their sum `pending_arbitrations`
+  on `getMe` and on the user of every token pair come from module arbitration's read-only split through `cmd/api`, on
+  the pool after the user's own reads (`cmd/api`'s `accountPending` over `arbitration.PendingCounts`, with the API
+  clock). With `Deps.Pending` nil (module tests) the three fields are absent (the contract reads absent as 0); a
+  failing read is logged and leaves all three out rather than failing login. `arbitration.PendingCount` (the old
+  total) is no longer used by module account: the owner may remove it.
 - **Notification red dot** (`api.go` `UnreadNotifications`, FR-AC-5, CI-C-016 (5)): `UserMe.unread_notifications`
   the same way, from module notification's `UnreadCount` through `cmd/api`'s `accountUnread` (on the pool).
 

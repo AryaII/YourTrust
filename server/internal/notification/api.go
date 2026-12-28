@@ -33,17 +33,38 @@ const (
 
 // Consumer groups (events/topics.yaml).
 const (
-	GroupClaims   = "notifier-claims"     // claim.events: review.panel_opened, claim.status_changed
+	GroupClaims   = "notifier-claims"     // claim.events: review.panel_opened, claim.status_changed, review.arbitration_status_changed
 	GroupBounties = "notifier-bounties"   // bounty.events: bounty.status_changed, arbitration.status_changed
 	GroupWriter   = "notification-writer" // notify.events: notification.requested
 )
+
+// Topic and event of a notification request (events/topics.yaml notify.events): module review writes one for a
+// replacement reviewer (CI-B-028 (4)); the writer group makes the text from its template.
+const (
+	TopicNotify    = "notify.events"
+	EventRequested = "notification.requested"
+)
+
+// Request is the payload of notification.requested (events/schemas/domain-events.v1.json): the recipient, the type
+// and the facts the template needs (never the text).
+type Request struct {
+	UserID  string `json:"user_id"`
+	Type    string `json:"type"`
+	Payload any    `json:"payload"`
+}
+
+// ReviewAssignedFacts is Request.Payload for TypeReviewAssigned: the panel the reviewer was drawn for and its claim.
+type ReviewAssignedFacts struct {
+	PanelID string `json:"panel_id"`
+	ClaimID string `json:"claim_id"`
+}
 
 // EventsOf lists the event types each group makes notifications from; each must be among the group's events in
 // events/topics.yaml (cmd/worker checks it). The group's other events are skipped.
 func EventsOf(group string) []string {
 	switch group {
 	case GroupClaims:
-		return []string{"review.panel_opened", "claim.status_changed"}
+		return []string{"review.panel_opened", "claim.status_changed", "review.arbitration_status_changed"}
 	case GroupBounties:
 		return []string{"bounty.status_changed", "arbitration.status_changed"}
 	case GroupWriter:
@@ -78,6 +99,9 @@ type Facts interface {
 	Bounty(ctx context.Context, tx pgx.Tx, bountyID string) (BountyFacts, error)
 	// Claims returns the head of each id that names a claim; other ids are absent.
 	Claims(ctx context.Context, tx pgx.Tx, claimIDs []string) (map[string]ClaimHead, error)
+	// ReviewDissenter returns the dissenter of the review-dissent arbitration arbitrationID on claimID (the reviewer
+	// of the panel the case was requested for), "" when no closed panel of the claim has that arbitration.
+	ReviewDissenter(ctx context.Context, tx pgx.Tx, claimID, arbitrationID string) (string, error)
 }
 
 // ErrNoParties: the bounty exists, but who it concerns cannot be read through the exports (it has no taker; CI-B-028).

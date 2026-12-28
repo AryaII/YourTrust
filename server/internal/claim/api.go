@@ -349,6 +349,33 @@ func Peek(ctx context.Context, q claimdb.DBTX, claimID string) (Peeked, error) {
 	return Peeked{ID: r.ID, CreatorID: r.CreatorID, VerdictState: r.VerdictState, Verdict: r.Verdict}, nil
 }
 
+// VerifyFacts returns claimID's title and its current evidence_hash (the hash getClaimEvidenceSnapshot computes,
+// components.schemas.EvidenceHash over the active evidence) for module bounty's getVerifyInput (CI-A-030 (2)). A claim
+// in any state is served (the caller decides what a folded claim means); unknown id → ErrNotFound. Read-only, no lock,
+// on q: the pool or the caller's transaction (never a second pool connection while one is open, AGENTS.md §8). Two
+// statements: on a REPEATABLE READ transaction they see one snapshot; on READ COMMITTED a title edit (titles do not
+// change today) or an evidence write between them is possible, which the hash check of the evidence route catches.
+// claims has no body column; if it gets one, it is returned here too.
+func VerifyFacts(ctx context.Context, q claimdb.DBTX, claimID string) (title string, evidenceHash string, err error) {
+	db := claimdb.New(q)
+	c, err := db.GetClaim(ctx, claimID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("verify facts: claim %s: %w", claimID, err)
+	}
+	rows, err := db.ListEvidenceSnapshot(ctx, claimID)
+	if err != nil {
+		return "", "", fmt.Errorf("verify facts: evidences of %s: %w", claimID, err)
+	}
+	items := make([]SnapshotItem, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, SnapshotItem{EvidenceID: r.ID, Stance: r.Stance, Body: r.Body, SourceURL: r.SourceUrl})
+	}
+	return c.Title, EvidenceHash(items), nil
+}
+
 // SetDue changes only claims.due_at of a claim locked by Lock (C7: nil pauses the observation; C8: the restarted
 // deadline), with the state and the version read under the lock in WHERE, and version + 1. No event: neither the
 // verdict state nor the verdict changes. 0 rows → ErrVerdictConflict, nothing written.
