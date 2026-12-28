@@ -1,0 +1,6 @@
+# 「我的申请」只读列表；认证材料共用上传接口，私密靠"只给证据签下载链接" / "My certifications" is a read-only list; certification materials share the upload endpoint and stay private because only evidence keys get download links
+- agent: b-content (a2) · feature: FR-AC-2 (`listMyCertifications`, CI-C-016 (6)) · type: design trade-off
+- context / 背景: 简报只要列表和"presignUpload 也服务认证材料（仅审核员可见）"；`PresignRequest` 没有用途字段。/ The brief asks for the list and for presignUpload to serve certification materials (moderators only); `PresignRequest` has no purpose field.
+- decision / 决定: presign 不改：桶是私有的，下载链接只为已挂在证据或悬赏提交上的键签发。列表不读 `material_ref` 和 `detail_enc`，分页和总数在同一个只读快照里。/ Presign unchanged: the bucket is private and GET links are signed only for keys attached to evidence or a submission. The list never reads `material_ref` or `detail_enc`; page and total share one read-only snapshot.
+- trade-off / 代价: 可见性要靠将来的 `createCertification` 拒绝已被证据用过的键（反之亦然），否则材料可能被挂到证据上公开；写进 account README。/ Visibility then depends on the future `createCertification` refusing a key already used by evidence (and the reverse); recorded in the account README.
+- evidence / 证据: `TestFR_AC_2_ListMyCertifications_Integration`（响应里没有材料键）、`TestFR_AC_2_ListMyCertifications_PoolOfTwo_Integration`。/ No material key in the body; 12 reads on a pool of 2.
