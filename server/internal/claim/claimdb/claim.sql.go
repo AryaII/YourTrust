@@ -378,6 +378,41 @@ func (q *Queries) CountVisibleComments(ctx context.Context, claimID string) (int
 	return count, err
 }
 
+const firstActiveEvidenceAfter = `-- name: FirstActiveEvidenceAfter :many
+SELECT created_at FROM evidences
+WHERE claim_id = $1 AND status = 'active' AND created_at > $2 AND created_at <= $3
+ORDER BY created_at, id
+LIMIT 1
+`
+
+type FirstActiveEvidenceAfterParams struct {
+	ClaimID string
+	After   time.Time
+	Until   time.Time
+}
+
+// C8 and C9 with the acceptance time (CI-B-020 (6)): the oldest active item created after @after (the deciding
+// panel's close) and at or before @until (the arbitration's acceptance). Empty when there is none.
+func (q *Queries) FirstActiveEvidenceAfter(ctx context.Context, arg FirstActiveEvidenceAfterParams) ([]time.Time, error) {
+	rows, err := q.db.Query(ctx, firstActiveEvidenceAfter, arg.ClaimID, arg.After, arg.Until)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []time.Time
+	for rows.Next() {
+		var created_at time.Time
+		if err := rows.Scan(&created_at); err != nil {
+			return nil, err
+		}
+		items = append(items, created_at)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getClaim = `-- name: GetClaim :one
 SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count, comment_count,
        hot_score, last_activity_at, created_at, creator_id
@@ -1267,6 +1302,31 @@ func (q *Queries) ObservationDue(ctx context.Context, arg ObservationDueParams) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const peekClaimForReview = `-- name: PeekClaimForReview :one
+SELECT id, creator_id, verdict_state, verdict FROM claims WHERE id = $1
+`
+
+type PeekClaimForReviewRow struct {
+	ID           string
+	CreatorID    string
+	VerdictState string
+	Verdict      *string
+}
+
+// claim.Peek (api.go): the creator and the verdict without a lock, for module review's read-only exports to module
+// arbitration (CI-A-027 (1)).
+func (q *Queries) PeekClaimForReview(ctx context.Context, id string) (PeekClaimForReviewRow, error) {
+	row := q.db.QueryRow(ctx, peekClaimForReview, id)
+	var i PeekClaimForReviewRow
+	err := row.Scan(
+		&i.ID,
+		&i.CreatorID,
+		&i.VerdictState,
+		&i.Verdict,
+	)
+	return i, err
 }
 
 const recentClaimParticipants = `-- name: RecentClaimParticipants :many

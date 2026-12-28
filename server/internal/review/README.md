@@ -131,11 +131,25 @@ Contract: `docs/state-machines.md` §3 (C1–C9), §2.1 (R1, R2's facts) and §8
 - **The claim side of review arbitration (C7, C8, C9; for a1's `arbitration.Reviews`, CI-A-022 (2)).**
   `ArbitrationSide` (`api.go`, `arbitration.go`), all on the caller's transaction, lock order panel → claim:
   `DissentFacts(panelID)` (R2's facts; `ErrPanelNotFound` for an unknown or open panel), `PauseObservation(claimID)`
-  (C7: `due_at` NULL), `ResumeObservation(claimID, now)` (C8: `due_at` = now + observation, the parameter read on the
-  caller's transaction), `FlipVerdict(panelID, now)` (C9: verdict := the panel's `dissent_decision`, new `due_at`,
-  `claim.status_changed`; the panel must be the newest closed one), `Forget(claimID)` after the caller's commit. C7
-  and C8 write no event. A claim in the wrong state → `claim.ErrVerdictConflict` (409), nothing written. cmd/ adapts
-  it to `arbitration.Reviews` when a1 declares the interface (FR-RV-8).
+  (C7: `due_at` NULL), `ResumeObservation(claimID, acceptedAt, now)` (C8: `due_at` = now + observation, the parameter
+  read on the caller's transaction), `FlipVerdict(panelID, acceptedAt, now)` (C9: verdict := the panel's
+  `dissent_decision`, new `due_at`, `claim.status_changed`; the panel must be the newest closed one), `Forget(claimID)`
+  after the caller's commit. C7 and C8 write no event. A claim in the wrong state → `claim.ErrVerdictConflict` (409),
+  nothing written. cmd/internal/adapters adapts it to `arbitration.Reviews` (FR-RV-8).
+- **C8 and C9 hand over to C5 (CI-B-020 (6), CI-A-027 (3)).** `acceptedAt` is when the arbitration was accepted. An
+  active item created after the deciding panel's `closed_at` and at or before `acceptedAt` arrived during the
+  observation the arbitration paused: instead of a new 48 h, `due_at` := the creation time of the oldest such item
+  (`restartDue`). The item then lies in the window `(due_at − hours, due_at]` that C4 and the reopen scan both read, so
+  C4 skips the claim and `review-reopen-scan` (every minute) applies C5 under C1's conditions (with too few eligible
+  reviewers nothing is written and it tries again). C5 does not run on the arbitration's transaction: its draw reads
+  parameters from the pool and must not fail the arbitration's close. Items created while the arbitration was open
+  still do not count; a panel without `closed_at` (before migration 0014, missed by the back-fill) keeps the plain
+  restart. `due_at` can therefore be in the past for up to one scan period.
+- **Read-only exports for module arbitration (CI-A-027 (1)).** `LatestClosedPanel(tx, claimID)` (the newest closed
+  panel by round, "" without one, `claim.ErrNotFound` for an unknown claim) and `Panel(tx, panelID)` (`PanelFacts`: the
+  claim, the dissenter's vote, the claim's verdict and creator, every reviewer of the panel; `ErrPanelNotFound` for an
+  unknown or open panel or one without a dissenter), both without a lock, valid on a read-only transaction. a1 then
+  replaces the SQL in `cmd/internal/adapters/reviews.go` with them.
 - **Caches.** After a commit that changed `verdict_state`, the claim page cache is dropped (`claim.PageCache.Forget`);
   ES follows `claim.status_changed` and the `version` bump. Hot list and search read `verdict_state` from PostgreSQL.
 - Parameters are read before any transaction (AGENTS.md §8); `review.panel_size` must be 3 (event contract).
