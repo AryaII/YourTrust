@@ -33,6 +33,7 @@ type Deps struct {
 	Bounties Bounties // module bounty's ArbitrationSide, adapted in cmd/api
 	Reviews  Reviews  // kind review (FR-RV-8): module B's review.ArbitrationSide, adapted in cmd/internal/adapters
 	Users    Users    // nicknames of the arbitrators (module account)
+	Claims   Claims   // claim titles for listMyArbitrations (module claim); cmd/api fills it, the worker does not need it
 	Tickets  Tickets  // the arbitration_request ticket (module B, CI-A-022); nil means NoTickets
 	// Arbitrators gives A2 the eligible arbitrators (module B's tables; cmd/internal/adapters.Arbitrators).
 	Arbitrators Arbitrators
@@ -43,7 +44,7 @@ type Deps struct {
 // the server as a producer of bounty.events; the worker's A2 scan writes through the same outbox).
 func NewService(d Deps) *Service {
 	return &Service{
-		Bounties: d.Bounties, Reviews: d.Reviews, Users: d.Users, Tickets: d.Tickets, Arbitrators: d.Arbitrators,
+		Bounties: d.Bounties, Reviews: d.Reviews, Users: d.Users, Claims: d.Claims, Tickets: d.Tickets, Arbitrators: d.Arbitrators,
 		Params: params.New(d.Pool, d.Clock), Clock: d.Clock, Log: d.Log, Rand: d.Rand,
 		Out: outbox.Writer{Producer: outbox.ProducerServer, Clock: d.Clock},
 	}
@@ -74,6 +75,7 @@ type handlers struct {
 func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.POST("/bounties/:bounty_id/arbitration", g.Active(), h.requestArbitration)
 	r.API.POST("/claims/:claim_id/review-arbitration", g.Active(), h.requestReviewArbitration)
+	r.API.GET("/arbitrations", g.Required(), h.listMyArbitrations)
 	r.API.GET("/arbitrations/:arbitration_id", g.Required(), h.getArbitration)
 	r.API.POST("/arbitrations/:arbitration_id/vote", g.Active(), h.voteArbitration)
 	r.API.POST("/arbitrations/:arbitration_id/mediation", g.Active(), h.respondMediation)
@@ -253,6 +255,34 @@ func (h *handlers) requestArbitration(c *gin.Context) {
 		}
 		return http.StatusCreated, v, nil
 	})
+}
+
+// listMyArbitrations: GET /arbitrations?role=arbitrator|party (FR-AC-7, CI-B-025 (1)). The query is checked before
+// any database work (400 VALIDATION_FAILED); then one read-only REPEATABLE READ transaction, so total and the page are
+// one snapshot.
+func (h *handlers) listMyArbitrations(c *gin.Context) {
+	ctx := c.Request.Context()
+	p, _ := auth.FromContext(ctx)
+	f, err := ParseListFilter(c)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	now := h.svc.now()
+	var v any
+	err = db.InTx(ctx, h.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"); err != nil {
+			return err
+		}
+		out, err := h.svc.List(ctx, tx, p.UserID, f, now)
+		v = out
+		return err
+	})
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, v)
 }
 
 // getArbitration: GET /arbitrations/{arbitration_id}, the parties' and the arbitrators' view. One read-only

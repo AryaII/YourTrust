@@ -416,6 +416,10 @@ the poster's balance is never read (CI-022). The row stays locked until the call
 written in the same transaction and a concurrent request waits, then sees `arbitrating`.
 `ArbitrationPartiesOf(ctx, tx, bountyID)` reads poster, taker, claim and hold without a lock (`ErrBountyNotFound`,
 `ErrNoTaker`) for `getArbitration` and A2 (the claim's domain counts for eligibility).
+For `listMyArbitrations` and `UserMe.pending_arbitrations` (module arbitration calls them directly), read-only and
+lock-free on a `bountydb.DBTX` (the pool or the caller's transaction): `ArbitratedPostedBy(ctx, q, posterID)` lists the
+bounties a user published that reached `arbitrating` (a `bounty_events` row to it; `idx_bounties_poster`), and
+`ClaimIDsOf(ctx, q, bountyIDs)` maps bounties to their claims.
 `CloseArbitration(ctx, tx, bountyID, ArbitrationClose, now) (compensation, error)` is the bounty side of a closed
 case, on the caller's transaction (the one that closes it; the caller holds the arbitration row first, then this locks
 the bounty row): outcome `poster` → B15 (`arbitrating` → `refunded`, `P-REFUND` + `P-RELEASE`; returns 0); outcome

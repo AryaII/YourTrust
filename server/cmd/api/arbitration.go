@@ -28,6 +28,7 @@ func withArbitration(bd bounty.Deps) (bounty.Deps, arbitration.Deps) {
 	return bd, arbitration.Deps{
 		Pool: bd.Pool, Redis: bd.Redis, NS: bd.NS, Clock: bd.Clock, Gates: bd.Gates, Log: bd.Log,
 		Bounties: adapters.ArbitrationBounties{Side: bounty.NewArbitrationSide(bd)}, Users: account.Directory{},
+		Claims:  arbitrationClaims{},
 		Reviews: arbitrationReviews(bd.Pool, bd.Redis, bd.NS, bd.Clock, bd.Log),
 		Tickets: arbitration.NoTickets{}, Arbitrators: adapters.Arbitrators{},
 	}
@@ -39,6 +40,24 @@ func arbitrationReviews(pool *pgxpool.Pool, rdb *goredis.Client, n ns.NS, clk cl
 	return adapters.Reviews{Side: review.NewArbitrationSide(review.Deps{
 		Pool: pool, Clock: clk, Log: log, Pages: claim.PageCache{Redis: rdb, NS: n, Log: log},
 	})}
+}
+
+// arbitrationClaims gives module arbitration the claim titles of listMyArbitrations through the same read-only claim
+// reader as the bounty hall (sqlDirectory.ClaimRefs, CI-040), on the caller's transaction.
+type arbitrationClaims struct{}
+
+var _ arbitration.Claims = arbitrationClaims{}
+
+func (arbitrationClaims) Titles(ctx context.Context, tx pgx.Tx, claimIDs []string) (map[string]string, error) {
+	refs, err := sqlDirectory{}.ClaimRefs(ctx, tx, claimIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(refs))
+	for id, c := range refs {
+		out[id] = c.Title
+	}
+	return out, nil
 }
 
 // bountyArbitrations gives module bounty the arbitration id of a bounty (BountyDetail.arbitration_id).

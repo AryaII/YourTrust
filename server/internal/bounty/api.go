@@ -418,3 +418,42 @@ type Arbitrations interface {
 	// tx: it must not take a second pool connection (AGENTS.md §8).
 	ForBounty(ctx context.Context, tx pgx.Tx, bountyID string) (string, error)
 }
+
+// ArbitratedPostedBy returns the ids of the bounties posterID published that went to arbitration (B13), in ascending
+// order; an empty, non-nil slice when there are none or posterID is malformed. For module arbitration, which has no
+// poster column (the poster is the respondent of a kind=bounty case): listMyArbitrations role=party and
+// UserMe.pending_arbitrations. Read-only, no lock, on q: the caller's transaction or the pool (AGENTS.md §8).
+func ArbitratedPostedBy(ctx context.Context, q bountydb.DBTX, posterID string) ([]string, error) {
+	out := []string{}
+	if !ids.ValidULID(posterID) {
+		return out, nil
+	}
+	rows, err := bountydb.New(q).ArbitratedPostedBy(ctx, posterID)
+	if err != nil {
+		return nil, fmt.Errorf("arbitrated bounties of poster: %w", err)
+	}
+	return append(out, rows...), nil
+}
+
+// ClaimIDsOf returns the claim id of each id of bountyIDs that names a bounty; other ids are absent. For module
+// arbitration (the title of a kind=bounty case). Read-only, no lock, on q (the caller's transaction or the pool).
+func ClaimIDsOf(ctx context.Context, q bountydb.DBTX, bountyIDs []string) (map[string]string, error) {
+	out := make(map[string]string, len(bountyIDs))
+	valid := make([]string, 0, len(bountyIDs))
+	for _, id := range bountyIDs {
+		if ids.ValidULID(id) {
+			valid = append(valid, id)
+		}
+	}
+	if len(valid) == 0 {
+		return out, nil
+	}
+	rows, err := bountydb.New(q).BountyClaimIDs(ctx, valid)
+	if err != nil {
+		return nil, fmt.Errorf("claims of bounties: %w", err)
+	}
+	for _, r := range rows {
+		out[r.ID] = r.ClaimID
+	}
+	return out, nil
+}

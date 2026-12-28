@@ -210,6 +210,67 @@ func (q *Queries) CompensationSplits(ctx context.Context, bountyIds []string) ([
 	return items, nil
 }
 
+const countArbitratorCases = `-- name: CountArbitratorCases :one
+SELECT count(*) FROM arbitration_members m WHERE m.arbitrator_id = $1::char(26)
+`
+
+// listMyArbitrations role=arbitrator: the cases user_id is or was a member of (recused included).
+// idx_arbitration_members_arbitrator.
+func (q *Queries) CountArbitratorCases(ctx context.Context, userID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countArbitratorCases, userID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countPartyCases = `-- name: CountPartyCases :one
+SELECT count(*) FROM arbitrations a
+WHERE a.requested_by = $1::char(26) OR a.bounty_id = ANY($2::bpchar[])
+`
+
+type CountPartyCasesParams struct {
+	UserID string
+	Posted []string
+}
+
+// listMyArbitrations role=party: the cases user_id requested (the taker of kind bounty, the dissenter of kind
+// review) or answers as the poster (posted: module bounty's ArbitratedPostedBy).
+func (q *Queries) CountPartyCases(ctx context.Context, arg CountPartyCasesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countPartyCases, arg.UserID, arg.Posted)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countPendingCases = `-- name: CountPendingCases :one
+SELECT ((SELECT count(*) FROM arbitration_members m JOIN arbitrations a ON a.id = m.arbitration_id
+        WHERE m.arbitrator_id = $1::char(26) AND m.status = 'active' AND m.vote IS NULL AND a.status = 'deciding')
+     + (SELECT count(*) FROM arbitrations a
+        WHERE (a.requested_by = $1::char(26) OR a.bounty_id = ANY($2::bpchar[]))
+          AND ((a.status = 'awaiting_statements' AND a.due_at > $3::timestamptz
+                AND NOT EXISTS (SELECT 1 FROM arbitration_statements s
+                                WHERE s.arbitration_id = a.id AND s.user_id = $1::char(26)))
+               OR (a.status = 'mediating'
+                AND EXISTS (SELECT 1 FROM arbitration_rounds r WHERE r.arbitration_id = a.id AND r.n = a.round
+                            AND (CASE WHEN a.requested_by = $1::char(26) THEN r.taker_resp ELSE r.poster_resp END) IS NULL)))))::bigint
+     AS pending
+`
+
+type CountPendingCasesParams struct {
+	UserID string
+	Posted []string
+	Now    time.Time
+}
+
+// UserMe.pending_arbitrations (module account): the rows of ListArbitratorCases and ListPartyCases with pending true
+// (the same conditions; TestFR_AC_7_ListMyArbitrations_PendingCount_Integration checks that the two agree).
+func (q *Queries) CountPendingCases(ctx context.Context, arg CountPendingCasesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countPendingCases, arg.UserID, arg.Posted, arg.Now)
+	var pending int64
+	err := row.Scan(&pending)
+	return pending, err
+}
+
 const getArbitration = `-- name: GetArbitration :one
 SELECT id, kind, bounty_id, claim_id, panel_id, requested_by, status, round, outcome, closed_by, compensation_hold, compensation, applicant_defaulted, respondent_defaulted, due_at, version, created_at, updated_at, compensation_taker FROM arbitrations WHERE id = $1
 `
@@ -566,6 +627,63 @@ func (q *Queries) ListArbitrationStatements(ctx context.Context, arbitrationID s
 	return items, nil
 }
 
+const listArbitratorCases = `-- name: ListArbitratorCases :many
+SELECT a.id, a.kind, a.bounty_id, a.claim_id, a.status, a.due_at, a.created_at,
+       (m.status = 'active' AND m.vote IS NULL AND a.status = 'deciding')::boolean AS pending
+FROM arbitration_members m JOIN arbitrations a ON a.id = m.arbitration_id
+WHERE m.arbitrator_id = $1::char(26)
+ORDER BY pending DESC, a.created_at DESC, a.id DESC
+LIMIT $3 OFFSET $2
+`
+
+type ListArbitratorCasesParams struct {
+	UserID string
+	Off    int32
+	Lim    int32
+}
+
+type ListArbitratorCasesRow struct {
+	ID        string
+	Kind      string
+	BountyID  *string
+	ClaimID   *string
+	Status    string
+	DueAt     *time.Time
+	CreatedAt time.Time
+	Pending   bool
+}
+
+// listMyArbitrations role=arbitrator, one page: pending (an active member who has not voted while the case is
+// deciding: the vote allowed_action) first, then newest first.
+func (q *Queries) ListArbitratorCases(ctx context.Context, arg ListArbitratorCasesParams) ([]ListArbitratorCasesRow, error) {
+	rows, err := q.db.Query(ctx, listArbitratorCases, arg.UserID, arg.Off, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListArbitratorCasesRow
+	for rows.Next() {
+		var i ListArbitratorCasesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.BountyID,
+			&i.ClaimID,
+			&i.Status,
+			&i.DueAt,
+			&i.CreatedAt,
+			&i.Pending,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAssignable = `-- name: ListAssignable :many
 SELECT id, created_at FROM arbitrations
 WHERE status = 'accepted' AND due_at IS NULL
@@ -647,6 +765,80 @@ func (q *Queries) ListDue(ctx context.Context, arg ListDueParams) ([]ListDueRow,
 	for rows.Next() {
 		var i ListDueRow
 		if err := rows.Scan(&i.ID, &i.DueAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPartyCases = `-- name: ListPartyCases :many
+SELECT a.id, a.kind, a.bounty_id, a.claim_id, a.requested_by, a.status, a.due_at, a.created_at,
+       ((a.status = 'awaiting_statements' AND a.due_at > $1::timestamptz
+         AND NOT EXISTS (SELECT 1 FROM arbitration_statements s WHERE s.arbitration_id = a.id AND s.user_id = $2::char(26)))
+        OR (a.status = 'mediating'
+         AND EXISTS (SELECT 1 FROM arbitration_rounds r WHERE r.arbitration_id = a.id AND r.n = a.round
+                     AND (CASE WHEN a.requested_by = $2::char(26) THEN r.taker_resp ELSE r.poster_resp END) IS NULL))
+       )::boolean AS pending
+FROM arbitrations a
+WHERE a.requested_by = $2::char(26) OR a.bounty_id = ANY($3::bpchar[])
+ORDER BY pending DESC, a.created_at DESC, a.id DESC
+LIMIT $5 OFFSET $4
+`
+
+type ListPartyCasesParams struct {
+	Now    time.Time
+	UserID string
+	Posted []string
+	Off    int32
+	Lim    int32
+}
+
+type ListPartyCasesRow struct {
+	ID          string
+	Kind        string
+	BountyID    *string
+	ClaimID     *string
+	RequestedBy *string
+	Status      string
+	DueAt       *time.Time
+	CreatedAt   time.Time
+	Pending     bool
+}
+
+// listMyArbitrations role=party, one page: pending first, then newest first. Pending is what the party's
+// allowed_actions would offer: a statement while the case awaits statements, before due_at, when the party has none
+// (statementAction); an answer to the current round of a mediating case the party has not answered (mediationActions;
+// the applicant of kind bounty is the taker, every other party the poster).
+func (q *Queries) ListPartyCases(ctx context.Context, arg ListPartyCasesParams) ([]ListPartyCasesRow, error) {
+	rows, err := q.db.Query(ctx, listPartyCases,
+		arg.Now,
+		arg.UserID,
+		arg.Posted,
+		arg.Off,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPartyCasesRow
+	for rows.Next() {
+		var i ListPartyCasesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.BountyID,
+			&i.ClaimID,
+			&i.RequestedBy,
+			&i.Status,
+			&i.DueAt,
+			&i.CreatedAt,
+			&i.Pending,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

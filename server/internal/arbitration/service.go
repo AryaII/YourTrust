@@ -65,6 +65,7 @@ type Service struct {
 	Bounties    Bounties
 	Reviews     Reviews // kind review: the claim side (module B), adapted in cmd/
 	Users       Users
+	Claims      Claims // claim titles for listMyArbitrations (module B's claims, adapted in cmd/)
 	Tickets     Tickets
 	Arbitrators Arbitrators // A2 eligibility (module B's tables, adapted in cmd/)
 	Params      intParams   // config_params, read before a transaction opens

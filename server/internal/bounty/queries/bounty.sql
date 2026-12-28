@@ -328,3 +328,16 @@ WHERE (sqlc.narg('user_ids')::bpchar[] IS NULL
   AND b.status = 'completed'
   AND EXISTS (SELECT 1 FROM bounty_events e WHERE e.bounty_id = b.id AND e.to_status = 'completed' AND e.reason = 'mediated')
 ORDER BY b.id;
+
+-- name: ArbitratedPostedBy :many
+-- The bounties poster_id published that went to arbitration (B13 wrote a bounty_events row to arbitrating), for module
+-- arbitration (listMyArbitrations role=party, UserMe.pending_arbitrations). idx_bounties_poster, then
+-- idx_bounty_events_bounty per bounty.
+SELECT b.id FROM bounties b
+WHERE b.poster_id = @poster_id::char(26)
+  AND EXISTS (SELECT 1 FROM bounty_events e WHERE e.bounty_id = b.id AND e.to_status = 'arbitrating')
+ORDER BY b.id;
+
+-- name: BountyClaimIDs :many
+-- The claim of each bounty among ids (module arbitration: the title of a kind=bounty case). Primary key.
+SELECT id, claim_id FROM bounties WHERE id = ANY(@ids::bpchar[]) ORDER BY id;

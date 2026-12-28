@@ -203,3 +203,56 @@ SELECT id FROM arbitrations WHERE panel_id = @panel_id::char(26);
 SELECT panel_id::text AS panel_id, id FROM arbitrations
 WHERE panel_id = ANY(@panel_ids::bpchar[])
 ORDER BY panel_id;
+
+-- name: CountArbitratorCases :one
+-- listMyArbitrations role=arbitrator: the cases user_id is or was a member of (recused included).
+-- idx_arbitration_members_arbitrator.
+SELECT count(*) FROM arbitration_members m WHERE m.arbitrator_id = @user_id::char(26);
+
+-- name: ListArbitratorCases :many
+-- listMyArbitrations role=arbitrator, one page: pending (an active member who has not voted while the case is
+-- deciding: the vote allowed_action) first, then newest first.
+SELECT a.id, a.kind, a.bounty_id, a.claim_id, a.status, a.due_at, a.created_at,
+       (m.status = 'active' AND m.vote IS NULL AND a.status = 'deciding')::boolean AS pending
+FROM arbitration_members m JOIN arbitrations a ON a.id = m.arbitration_id
+WHERE m.arbitrator_id = @user_id::char(26)
+ORDER BY pending DESC, a.created_at DESC, a.id DESC
+LIMIT @lim OFFSET @off;
+
+-- name: CountPartyCases :one
+-- listMyArbitrations role=party: the cases user_id requested (the taker of kind bounty, the dissenter of kind
+-- review) or answers as the poster (posted: module bounty's ArbitratedPostedBy).
+SELECT count(*) FROM arbitrations a
+WHERE a.requested_by = @user_id::char(26) OR a.bounty_id = ANY(@posted::bpchar[]);
+
+-- name: ListPartyCases :many
+-- listMyArbitrations role=party, one page: pending first, then newest first. Pending is what the party's
+-- allowed_actions would offer: a statement while the case awaits statements, before due_at, when the party has none
+-- (statementAction); an answer to the current round of a mediating case the party has not answered (mediationActions;
+-- the applicant of kind bounty is the taker, every other party the poster).
+SELECT a.id, a.kind, a.bounty_id, a.claim_id, a.requested_by, a.status, a.due_at, a.created_at,
+       ((a.status = 'awaiting_statements' AND a.due_at > @now::timestamptz
+         AND NOT EXISTS (SELECT 1 FROM arbitration_statements s WHERE s.arbitration_id = a.id AND s.user_id = @user_id::char(26)))
+        OR (a.status = 'mediating'
+         AND EXISTS (SELECT 1 FROM arbitration_rounds r WHERE r.arbitration_id = a.id AND r.n = a.round
+                     AND (CASE WHEN a.requested_by = @user_id::char(26) THEN r.taker_resp ELSE r.poster_resp END) IS NULL))
+       )::boolean AS pending
+FROM arbitrations a
+WHERE a.requested_by = @user_id::char(26) OR a.bounty_id = ANY(@posted::bpchar[])
+ORDER BY pending DESC, a.created_at DESC, a.id DESC
+LIMIT @lim OFFSET @off;
+
+-- name: CountPendingCases :one
+-- UserMe.pending_arbitrations (module account): the rows of ListArbitratorCases and ListPartyCases with pending true
+-- (the same conditions; TestFR_AC_7_ListMyArbitrations_PendingCount_Integration checks that the two agree).
+SELECT ((SELECT count(*) FROM arbitration_members m JOIN arbitrations a ON a.id = m.arbitration_id
+        WHERE m.arbitrator_id = @user_id::char(26) AND m.status = 'active' AND m.vote IS NULL AND a.status = 'deciding')
+     + (SELECT count(*) FROM arbitrations a
+        WHERE (a.requested_by = @user_id::char(26) OR a.bounty_id = ANY(@posted::bpchar[]))
+          AND ((a.status = 'awaiting_statements' AND a.due_at > @now::timestamptz
+                AND NOT EXISTS (SELECT 1 FROM arbitration_statements s
+                                WHERE s.arbitration_id = a.id AND s.user_id = @user_id::char(26)))
+               OR (a.status = 'mediating'
+                AND EXISTS (SELECT 1 FROM arbitration_rounds r WHERE r.arbitration_id = a.id AND r.n = a.round
+                            AND (CASE WHEN a.requested_by = @user_id::char(26) THEN r.taker_resp ELSE r.poster_resp END) IS NULL)))))::bigint
+     AS pending;

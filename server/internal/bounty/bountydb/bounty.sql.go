@@ -10,6 +10,66 @@ import (
 	"time"
 )
 
+const arbitratedPostedBy = `-- name: ArbitratedPostedBy :many
+SELECT b.id FROM bounties b
+WHERE b.poster_id = $1::char(26)
+  AND EXISTS (SELECT 1 FROM bounty_events e WHERE e.bounty_id = b.id AND e.to_status = 'arbitrating')
+ORDER BY b.id
+`
+
+// The bounties poster_id published that went to arbitration (B13 wrote a bounty_events row to arbitrating), for module
+// arbitration (listMyArbitrations role=party, UserMe.pending_arbitrations). idx_bounties_poster, then
+// idx_bounty_events_bounty per bounty.
+func (q *Queries) ArbitratedPostedBy(ctx context.Context, posterID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, arbitratedPostedBy, posterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const bountyClaimIDs = `-- name: BountyClaimIDs :many
+SELECT id, claim_id FROM bounties WHERE id = ANY($1::bpchar[]) ORDER BY id
+`
+
+type BountyClaimIDsRow struct {
+	ID      string
+	ClaimID string
+}
+
+// The claim of each bounty among ids (module arbitration: the title of a kind=bounty case). Primary key.
+func (q *Queries) BountyClaimIDs(ctx context.Context, ids []string) ([]BountyClaimIDsRow, error) {
+	rows, err := q.db.Query(ctx, bountyClaimIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BountyClaimIDsRow
+	for rows.Next() {
+		var i BountyClaimIDsRow
+		if err := rows.Scan(&i.ID, &i.ClaimID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countBounties = `-- name: CountBounties :one
 SELECT count(*) FROM bounties
 WHERE ($1::text IS NULL OR status = $1::text)
