@@ -29,11 +29,12 @@ var perfDir = filepath.Join("..", "..", "..", "perf")
 // perfConfig is perf/config.json, as far as the tests and the baseline driver read it.
 type perfConfig struct {
 	Targets struct {
-		ReadP99Ms    float64 `json:"read_p99_ms"`
-		WriteP99Ms   float64 `json:"write_p99_ms"`
-		ReadPeakQPS  float64 `json:"read_peak_qps"`
-		WritePeakQPS float64 `json:"write_peak_qps"`
-		MaxErrorRate float64 `json:"max_error_rate"`
+		ReadP99Ms        float64 `json:"read_p99_ms"`
+		WriteP99Ms       float64 `json:"write_p99_ms"`
+		WriteP99ReportMs float64 `json:"write_p99_report_ms"` // report only (CI-D-014 (2)), never asserted on a run
+		ReadPeakQPS      float64 `json:"read_peak_qps"`
+		WritePeakQPS     float64 `json:"write_peak_qps"`
+		MaxErrorRate     float64 `json:"max_error_rate"`
 	} `json:"targets"`
 	Routes map[string]struct {
 		Method string `json:"method"`
@@ -98,6 +99,7 @@ func TestNfrPerf_TargetsAreThePRD(t *testing.T) {
 	c := loadPerfConfig(t)
 	assert.Equal(t, 200.0, c.Targets.ReadP99Ms)
 	assert.Equal(t, 500.0, c.Targets.WriteP99Ms)
+	assert.Equal(t, 300.0, c.Targets.WriteP99ReportMs, "CI-D-014 (2): the 300 ms write line, report only")
 	assert.Equal(t, 2000.0, c.Targets.ReadPeakQPS)
 	assert.Equal(t, 200.0, c.Targets.WritePeakQPS)
 	assert.Equal(t, 0.001, c.Targets.MaxErrorRate)

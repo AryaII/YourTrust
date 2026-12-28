@@ -1,5 +1,7 @@
 """CLI: `python -m yt_ai.evals precheck <samples.jsonl> [--min-agreement 0.8]`, `... summary <samples.jsonl>` or
-`... judge <samples.jsonl> [--min-agreement 0.8] [--max-false-same 0]`.
+`... judge <samples.jsonl> [--min-agreement 0.8] [--max-false-same 0]` or `... verify <samples.jsonl>
+[--min-agreement 0.8]` (FR-BT-11: exit 1 when a published item is not grounded, or the stance accuracy is below
+`--min-agreement`).
 
 Prints one JSON line per sample and a summary line to stdout; logs go to stderr. Exit codes: 0 done (pre-check:
 agreement at or above `--min-agreement` when given; summary: every published marker points to the snapshot),
@@ -21,16 +23,18 @@ from pathlib import Path
 
 from .. import config
 from ..jsonlog import JSONFormatter
-from ..providers import FakeProvider, Provider, fake_judge, fake_summary, from_settings
+from ..providers import FakeProvider, Provider, fake_judge, fake_summary, fake_verify, from_settings
 from ..providers.fake import Canned
 from .judge_eval import load_judge_file, run_judge
 from .runner import load_file, run_precheck
 from .summary_eval import load_summary_file, run_summary
+from .verify_eval import load_verify_file, run_verify
 
 BASELINE: dict[str, Canned] = {
     "precheck": {"result": "pass", "reasons": []},
     "summary": fake_summary,
     "judge_same_claim": fake_judge,
+    "verify": fake_verify,
 }
 
 
@@ -47,13 +51,13 @@ def setup_logging() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m yt_ai.evals", description="Offline evaluation of an AI task.")
-    ap.add_argument("task", choices=["precheck", "summary", "judge"])
+    ap.add_argument("task", choices=["precheck", "summary", "judge", "verify"])
     ap.add_argument("samples", type=Path, help="JSONL file of labelled samples")
     ap.add_argument(
         "--min-agreement",
         type=float,
         default=None,
-        help="pre-check, judge: exit 1 when agreement is below this (0..1)",
+        help="pre-check, judge, verify: exit 1 when agreement (verify: stance accuracy) is below this (0..1)",
     )
     ap.add_argument(
         "--max-false-same",
@@ -66,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--min-agreement must be between 0 and 1")
 
     if args.task == "summary" and args.min_agreement is not None:
-        ap.error("--min-agreement applies to precheck and judge only")
+        ap.error("--min-agreement applies to precheck, judge and verify only")
     if args.max_false_same is not None and (args.task != "judge" or args.max_false_same < 0):
         ap.error("--max-false-same applies to judge only and must be 0 or more")
 
@@ -76,6 +80,8 @@ def main(argv: list[str] | None = None) -> int:
             summary_samples = load_summary_file(args.samples)
         elif args.task == "judge":
             judge_samples = load_judge_file(args.samples)
+        elif args.task == "verify":
+            verify_samples = load_verify_file(args.samples)
         else:
             samples = load_file(args.samples)
     except (OSError, ValueError) as e:  # SampleError and pydantic's ValidationError are ValueErrors
@@ -94,6 +100,13 @@ def main(argv: list[str] | None = None) -> int:
         too_low = args.min_agreement is not None and jreport.agreement < args.min_agreement
         too_many = args.max_false_same is not None and jreport.false_same > args.max_false_same
         return 1 if too_low or too_many else 0
+    if args.task == "verify":
+        vreport = asyncio.run(run_verify(verify_samples, settings, provider_for(settings)))
+        for line in vreport.lines():
+            print(line)
+        too_low = args.min_agreement is not None and vreport.stance_accuracy < args.min_agreement
+        # Gate (owner decision 2026-12-28 (3)): after the code check every published item is grounded.
+        return 1 if vreport.grounded_rate not in (None, 1.0) or too_low else 0
     report = asyncio.run(run_precheck(samples, settings, provider_for(settings)))
     for line in report.lines():
         print(line)

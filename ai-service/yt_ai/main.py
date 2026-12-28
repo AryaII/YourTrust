@@ -21,10 +21,15 @@ from .engine import Handler, TaskEngine
 from .events import EventValidator
 from .judge import Candidate as JudgeCandidate
 from .judge import JudgeInput, SameClaimJudge
-from .providers import Provider, from_settings
+from .pages import HttpPageReader, PageReader
+from .pages import client as page_client
+from .providers import FAKE_ANSWER_ENVS, Provider, from_settings
 from .publisher import KafkaPublisher, Publisher
+from .search import SearchRouter
+from .search import from_settings as search_from_settings
 from .tasks.precheck import handle_precheck
 from .tasks.summary import handle_summary
+from .tasks.verify import VerifyHandler
 
 log = logging.getLogger(__name__)
 ULID = r"^[0-9A-HJKMNP-TV-Z]{26}$"
@@ -44,11 +49,30 @@ class JudgeRequest(BaseModel):
 
 
 # Task handlers by event type. A type without a handler gets `ai.task_failed` UNSUPPORTED_TASK, never a silent drop.
-# verify and screen stay unsupported (P1/P2). There is no HTTP route for summaries: they travel only over Kafka (E58).
+# screen stays unsupported (P2). There is no HTTP route for summaries: they travel only over Kafka (E58). The verify
+# handler (FR-BT-11) holds the search router and the page reader, so it is built per app in `verify_tools`.
 HANDLERS: dict[str, Handler] = {
     "ai.precheck_requested": handle_precheck,
     "ai.summary_requested": handle_summary,
 }
+
+
+def verify_tools(s: config.Settings) -> tuple[SearchRouter, PageReader, httpx.AsyncClient | None]:
+    """The verifier's search and page reader. A fake search can only find fake pages: with `YT_AI_SEARCH_PRIMARY=fake`
+    the reader is the fake too (the dev corpus in dev/ci, nothing otherwise), and no page is ever fetched. With a real
+    search the reader is `HttpPageReader` (public addresses only); the returned client is closed on shutdown."""
+    if s.search_primary == "fake":
+        from .devcorpus import dev_pages, dev_search  # dev/ci only
+        from .pages import FakePageReader
+
+        if s.deploy_env in FAKE_ANSWER_ENVS:
+            router = SearchRouter(
+                dev_search(), None, max_results=s.search_max_results, max_per_task=s.search_max_per_task
+            )
+            return router, dev_pages(), None
+        return search_from_settings(s), FakePageReader(), None
+    http = page_client()
+    return search_from_settings(s), HttpPageReader(http, timeout_s=s.page_timeout_s, max_bytes=s.page_max_bytes), http
 
 
 def create_app(
@@ -75,6 +99,8 @@ def create_app(
         finally:
             if http is not None:
                 await http.aclose()  # after the engine (in-flight tasks may still read), and even when cancelled
+            if page_http is not None:
+                await page_http.aclose()
 
     app = FastAPI(title="YourTrust ai-service", version="0.1.0", lifespan=lifespan)
     app.state.settings = s
@@ -90,13 +116,14 @@ def create_app(
             content = UnconfiguredContentSource()
     app.state.content = content
     app.state.judge = SameClaimJudge(s, app.state.provider)
+    router, reader, page_http = verify_tools(s)
     app.state.engine = TaskEngine(
         s,
         validator,
         provider=app.state.provider,
         content=content,
         publisher=publisher or KafkaPublisher(s),
-        handlers=HANDLERS,
+        handlers={**HANDLERS, "ai.verify_requested": VerifyHandler(router, reader)},
     )
 
     @app.get("/healthz")

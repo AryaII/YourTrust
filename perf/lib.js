@@ -4,6 +4,7 @@
 import http from 'k6/http';
 import { SharedArray } from 'k6/data';
 import exec from 'k6/execution';
+import { Rate } from 'k6/metrics';
 
 export const CFG = JSON.parse(open('./config.json'));
 const SEED_FILE = __ENV.SEED_FILE || './.data/seed.json';
@@ -67,6 +68,13 @@ export function path(route, params) {
   return p;
 }
 
+// Report only (CI-D-014 (2)): the share of successful writes, all write routes of the scenario together, answered
+// within targets.write_p99_report_ms. Their combined P99 is at most that number exactly when this rate is at least
+// 99 %; per route numbers come from the Go driver. No threshold, so k6 prints it in the summary and it never fails a
+// run; the pass target stays targets.write_p99_ms.
+export const REPORT_MS = CFG.targets.write_p99_report_ms;
+const writeWithinReport = new Rate(`report_write_within_${REPORT_MS}ms`);
+
 // send makes one request of route with the given variant tag, as a guest when token is empty.
 export function send(route, variant, { params, query, body, token, key }) {
   const r = CFG.routes[route];
@@ -74,10 +82,15 @@ export function send(route, variant, { params, query, body, token, key }) {
   if (token) headers.Authorization = `Bearer ${token}`;
   if (key) headers['Idempotency-Key'] = key;
   const url = BASE + path(route, params) + (query ? `?${query}` : '');
-  return http.request(r.method, url, body === undefined ? null : JSON.stringify(body), {
+  const res = http.request(r.method, url, body === undefined ? null : JSON.stringify(body), {
     headers,
     tags: { name: route, route, variant },
   });
+  // answered writes only: a failed request (fast on a refused connection) says nothing about latency
+  if (r.kind === 'write' && res.status >= 200 && res.status < 300) {
+    writeWithinReport.add(res.timings.duration <= REPORT_MS, { route });
+  }
+  return res;
 }
 
 // One request of the mix entry {route, variant}. The request shapes follow api/openapi.yaml.

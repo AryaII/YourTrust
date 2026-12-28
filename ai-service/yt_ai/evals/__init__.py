@@ -1,4 +1,6 @@
-"""Offline evaluation of AI tasks (architecture §10.3). Run: `python -m yt_ai.evals precheck|summary|judge <file>`."""
+"""Offline evaluation of AI tasks (architecture §10.3).
+
+Run: `python -m yt_ai.evals precheck|summary|judge|verify <file>`."""
 
 from __future__ import annotations
 
@@ -12,6 +14,14 @@ from .summary_eval import (
     load_summary_samples,
     run_summary,
 )
+from .verify_eval import (
+    VerifyReport,
+    VerifySample,
+    VerifySampleResult,
+    load_verify_file,
+    load_verify_samples,
+    run_verify,
+)
 
 __all__ = [
     "EvalReport",
@@ -24,13 +34,19 @@ __all__ = [
     "SummaryReport",
     "SummarySample",
     "SummarySampleResult",
+    "VerifyReport",
+    "VerifySample",
+    "VerifySampleResult",
     "load_file",
     "load_judge_file",
     "load_judge_samples",
     "load_samples",
     "load_summary_file",
     "load_summary_samples",
+    "load_verify_file",
+    "load_verify_samples",
     "run_judge",
     "run_precheck",
     "run_summary",
+    "run_verify",
 ]
