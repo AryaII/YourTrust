@@ -55,12 +55,25 @@ func PG(t testing.TB) *pgxpool.Pool {
 		t.Fatalf("parse YT_TEST_PG_DSN: %v", err)
 	}
 	cfg.MaxConns = 40
+	cfg.ConnConfig.Tracer = db.Tracer{} // the same tracer as db.Open, for Statements and the request log (CI-O-007)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatalf("connect postgres: %v", err)
 	}
 	t.Cleanup(pool.Close)
 	return pool
+}
+
+// Statements runs fn and returns how many statements it sent to PostgreSQL through a pool of PG (or one opened by
+// db.Open), counted as the request log counts db_queries (CI-O-007; what counts: server/internal/platform/db/README.md).
+// Only statements run with fn's ctx, or a context derived from it, are counted: pass ctx down, or set it on the
+// request with req.WithContext(ctx) when fn drives an HTTP handler (the handler's own request count is not disturbed).
+// Use it against N+1: the same call over 1 row and over 50 rows must send the same number of statements.
+func Statements(t testing.TB, fn func(ctx context.Context)) int64 {
+	t.Helper()
+	ctx, st := db.WithStats(context.Background())
+	fn(ctx)
+	return st.Queries()
 }
 
 // Redis returns a client in the test namespace, or nil when YT_TEST_REDIS_ADDR is not set (Redis is optional).

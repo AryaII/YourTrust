@@ -15,6 +15,7 @@ func Open(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse YT_PG_DSN: %w", err)
 	}
+	cfg.ConnConfig.Tracer = Tracer{} // db_queries and db_ms of the request log (CI-O-007, stats.go)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, err

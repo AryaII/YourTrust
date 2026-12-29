@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/AryaII/yourtrust/server/internal/platform/db"
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
@@ -71,10 +72,15 @@ func RequestID() gin.HandlerFunc {
 	}
 }
 
-// AccessLog writes one JSON line per request with the route template (never the raw path or query).
+// AccessLog writes one JSON line per request with the route template (never the raw path or query), and the
+// statements the request sent to PostgreSQL and the time it waited for them (db_queries, db_ms; CI-O-007): it puts a
+// db.Stats into the request context, which db.Tracer fills for every statement run with that context or one derived
+// from it. db_ms is in milliseconds with microsecond precision (three decimals).
 func AccessLog(log *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
+		ctx, stats := db.WithStats(c.Request.Context())
+		c.Request = c.Request.WithContext(ctx)
 		c.Next()
 		route := c.FullPath()
 		if route == "" {
@@ -87,7 +93,8 @@ func AccessLog(log *slog.Logger) gin.HandlerFunc {
 		}
 		log.Log(c.Request.Context(), lvl, "http request",
 			"route", route, "method", c.Request.Method, "status", c.Writer.Status(),
-			"latency_ms", time.Since(start).Milliseconds(), "error_code", code)
+			"latency_ms", time.Since(start).Milliseconds(), "error_code", code,
+			"db_queries", stats.Queries(), "db_ms", float64(stats.Duration().Microseconds())/1000)
 	}
 }
 
