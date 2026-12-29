@@ -53,6 +53,10 @@ type Service struct {
 	Pending PendingArbitrations // UserMe.pending_arbitrations (FR-AC-7); nil: the field is absent
 	Unread  UnreadNotifications // UserMe.unread_notifications (FR-AC-5); nil: the field is absent
 	Ratings ServiceRatings      // PublicProfile.service_rating (FR-BT-8); nil: the field is absent
+	// createCertification (FR-AC-2, CI-B-030)
+	Detail        *DetailSealer // nil: no valid key (createCertification answers 503)
+	CertMaterials CertMaterials // NoCertMaterials when not wired
+	Tickets       CertTickets   // NoCertTickets until the back office exists
 }
 
 // authConfig is the config_params of this module (seed 0002: auth.*).

@@ -106,6 +106,21 @@ func (NoMaterials) DownloadURL(context.Context, string) (string, error) {
 	return "", ErrMaterialsUnavailable
 }
 
+// VerifyCertification always fails with ErrMaterialsUnavailable.
+func (NoMaterials) VerifyCertification(context.Context, string, []string) ([]Material, error) {
+	return nil, ErrMaterialsUnavailable
+}
+
+// CertificationVerifier checks the materials of a certification request (createCertification, CI-B-030 (5)). Module
+// claim owns the object-store check because it already verifies evidence and bounty materials; module account
+// uses it through cmd/api (account may not import claim). The checks are those of MaterialVerifier.Verify, for
+// keys of the form certification/<user_id>/<ulid> of userID only: an evidence key, another user's key or any other
+// shape is ErrMaterialInvalid. No download link is ever signed for these keys. *MinIOMaterials and NoMaterials
+// implement it.
+type CertificationVerifier interface {
+	VerifyCertification(ctx context.Context, userID string, keys []string) ([]Material, error)
+}
+
 // PageCacheKey is the Redis key of the cached claim page of claimID (yt:claim:<id>, conventions §9; NFR-CACHE).
 func PageCacheKey(n ns.NS, claimID string) string { return n.RedisKey("claim", claimID) }
 

@@ -20,7 +20,7 @@ import (
 
 // Uploader signs material uploads (presignUpload). *MinIOMaterials is the production one.
 type Uploader interface {
-	PresignUpload(ctx context.Context, userID, mime string, size int64) (Upload, error)
+	PresignUpload(ctx context.Context, userID string, purpose Purpose, mime string, size int64) (Upload, error)
 }
 
 // FilenameMax is PresignRequest.filename maxLength (characters).
@@ -37,11 +37,13 @@ var errUploadsUnavailable = yterr.New(http.StatusServiceUnavailable, oapi.SERVIC
 type PresignInput struct {
 	Filename, Mime string
 	Size           int64
+	Purpose        Purpose // evidence when absent (CI-B-030 (5))
 }
 
 // ParsePresign validates a presignUpload body (PresignRequest): filename 1–200 characters without control
 // characters (it only labels the upload; the stored key never contains it), mime one of the four accepted types,
-// size_bytes an integer 1 to 10 485 760. Every field error is listed.
+// size_bytes an integer 1 to 10 485 760, purpose absent (evidence), evidence or certification (CI-B-030 (5)). Every
+// field error is listed.
 func ParsePresign(body []byte) (PresignInput, error) {
 	obj, ok := jsonx.Object(body)
 	if !ok {
@@ -69,6 +71,15 @@ func ParsePresign(body []byte) (PresignInput, error) {
 	} else {
 		bad("size_bytes", "range", "文件大小须为 1 字节到 10 MB")
 	}
+	in.Purpose = PurposeEvidence
+	if raw, ok := obj["purpose"]; ok {
+		v, isStr := jsonx.String(raw)
+		if p, known := ParsePurpose(v); isStr && known {
+			in.Purpose = p
+		} else {
+			bad("purpose", "enum", "上传用途只能是 evidence 或 certification")
+		}
+	}
 	if len(fields) > 0 {
 		return PresignInput{}, yterr.Validation(fields[0].Message, fields...)
 	}
@@ -76,8 +87,9 @@ func ParsePresign(body []byte) (PresignInput, error) {
 }
 
 // presignUpload: POST /uploads/presign → 200 PresignResponse. Active: a banned account gets 403 ACCOUNT_BANNED. Not
-// x-idempotent: it stores nothing (each call signs a new key under the caller's prefix). The client PUTs the file
-// with the returned headers, then sends object_key in material_keys; createEvidence verifies the object.
+// x-idempotent: it stores nothing (each call signs a new key under the caller's prefix of the purpose). The client
+// PUTs the file with the returned headers, then sends object_key in material_keys; createEvidence (evidence keys) or
+// createCertification (certification keys) verifies the object.
 func (h *handlers) presignUpload(c *gin.Context) {
 	p, _ := auth.FromContext(c.Request.Context())
 	body, err := idempotency.ReadBody(c, maxPresignBody+1)
@@ -105,7 +117,7 @@ func (h *handlers) presignUpload(c *gin.Context) {
 		httpx.WriteError(c, yterr.ErrRateLimited.WithHeader("Retry-After", RetryAfter(wait)))
 		return
 	}
-	up, err := h.svc.Uploads.PresignUpload(c.Request.Context(), p.UserID, in.Mime, in.Size)
+	up, err := h.svc.Uploads.PresignUpload(c.Request.Context(), p.UserID, in.Purpose, in.Mime, in.Size)
 	if err != nil {
 		httpx.WriteError(c, err)
 		return

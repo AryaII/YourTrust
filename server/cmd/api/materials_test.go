@@ -90,9 +90,9 @@ func TestFR_CL_5_MaterialStorePublicURL(t *testing.T) {
 
 	link := func(nsp ns.NS, publicURL string) (*url.URL, string) {
 		var buf bytes.Buffer
-		_, up := materialStore(nsp, publicURL, slog.New(slog.NewJSONHandler(&buf, nil)))
+		_, up, _ := materialStore(nsp, publicURL, slog.New(slog.NewJSONHandler(&buf, nil)))
 		require.NotNil(t, up)
-		u, err := up.PresignUpload(context.Background(), ids.NewULID(), "image/png", 10)
+		u, err := up.PresignUpload(context.Background(), ids.NewULID(), claim.PurposeEvidence, "image/png", 10)
 		require.NoError(t, err)
 		l, err := url.Parse(u.URL)
 		require.NoError(t, err)

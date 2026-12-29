@@ -70,7 +70,10 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 	limiter := &claim.Limiter{Redis: rdb, NS: nsp, Clock: clk, Log: log}
 	gates := newGates(cfg, pool, rdb, nsp, clk, log, limiter)
 	verifier := gates.User
-	mats, uploads := materialStore(nsp, cfg.MinIOPublicURL, log)
+	mats, uploads, certMats := materialStore(nsp, cfg.MinIOPublicURL, log)
+	// serve has refused to start on a bad key (checkCertDetailKey); here an error leaves the key nil, and
+	// createCertification answers 503
+	certKey, _, _ := cfg.CertDetailKeyBytes()
 	rd := review.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log,
 		Pages: claim.PageCache{Redis: rdb, NS: nsp, Log: log},
@@ -82,6 +85,7 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Gates: gates, Log: log, JWTSecret: []byte(cfg.JWTSecret),
 		IPLimit: limiter, Reviews: accountReviews{}, Authors: accountAuthors{pool: pool}, Unread: accountUnread{pool: pool},
 		Pending: accountPending{pool: pool, clk: clk}, Ratings: newAccountRatings(pool, clk),
+		CertDetailKey: certKey, CertMaterials: accountCertMaterials{certMats},
 	}, claim.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Users: account.Directory{}, Votes: claimVotes{},
 		Materials: mats, Uploads: uploads, Search: claimSearcher(cfg.ESURL, pool, nsp, log), Tips: claimTips{},
@@ -200,11 +204,28 @@ func checkMinIOPublicURL(cfg config.Config, log *slog.Logger) error {
 	return nil
 }
 
+// checkCertDetailKey refuses to start on a bad YT_CERT_DETAIL_KEY, or an empty one outside dev and ci, and logs one
+// WARN when dev or ci falls back to the development key (config.CertDetailKeyBytes, CI-B-030 (2)). Neither the
+// error nor the WARN carries the value.
+func checkCertDetailKey(cfg config.Config, log *slog.Logger) error {
+	_, warn, err := cfg.CertDetailKeyBytes()
+	if err != nil {
+		return err
+	}
+	if warn != "" {
+		log.Warn(warn)
+	}
+	return nil
+}
+
 func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err := checkSecrets(cfg); err != nil {
 		return err
 	}
 	if err := checkMinIOPublicURL(cfg, log); err != nil {
+		return err
+	}
+	if err := checkCertDetailKey(cfg, log); err != nil {
 		return err
 	}
 	pool, err := db.Open(ctx, cfg.PGDSN)
