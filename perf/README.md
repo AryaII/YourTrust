@@ -49,8 +49,10 @@ The edge limit is scenario S8 (later). CI-D-014.
 inserted **directly** (the exception of CI-D-014 (5)), not through the API:
 
 - each claim with its bound source `https://perf.yourtrust.test/large/NNNNNN` (normalised and hashed by
-  `lookup.NormalizeURL`, so the lookup hit finds it), 3 likes and 2 comments of seeded voters, `vote_count` and
-  `comment_count` set, creation times one hour apart over the last 90 days, the newest an hour old (no like or comment in the future);
+  `lookup.NormalizeURL`, so the lookup hit finds it), 3 likes and 2 comments of seeded voters, **3 evidence items**
+  (CI-B-029 (1)) by three other authors of the set (never the claim's creator; support and refute alternate; body
+  `压测证据 L000123-j：…`, source `…/large/000123/evidence/j`, no material), `vote_count`, `comment_count` and
+  `evidence_count` set, so the claim detail reads `evidences` at a real size (300 000 rows); creation times one hour apart over the last 90 days, the newest an hour old (no like or comment in the future);
 - titles `[压测] L000123 号：网传<城市><词><后缀>`: 400 distinct topics (10 cities × the 8 search terms × 5 suffixes),
   so the lookup miss's pg_trgm search does not match a quarter of the table;
 - by 50 authors of their own (`perflarge_uNNNN`, no password), who create nothing else: that is how
@@ -67,17 +69,28 @@ nobody read before (a cold row, an uncached page): the hit sends the claim's bou
 the claim's topic as the page title. S3 takes user 0, an author of default claims only, as its checker for a large
 claim.
 
-Timing in the a3 sandbox (namespace a3, shared middleware on the owner's host, 2026-12-29): the large set 17 s, the
-index rebuild 8 s (105 232 documents), the whole command 27 s with the 500 default claims already there (replays).
-`make perf-clean` 16 s.
+Timing in the a3 sandbox (namespace a3, shared middleware on the owner's host, 2026-12-29, with the evidence of
+CI-B-029 (1)): the large set 23 s (17 s without evidence), the index rebuild 7 s (105 238 documents), the whole
+command 33 s with the 500 default claims already there (replays). `make perf-clean` 28 s (16 s without evidence).
 
 **The owner's stack is also for manual testing**: the large set shows in the hot list and in search while it
 exists. Remove it after the run with **`make perf-clean`**: per batch of claims, in one transaction, it deletes their
-likes, comments, sources and the claims, then rebuilds the search index and drops the large claims from
+seeded evidence, likes, comments, sources and the claims, then rebuilds the search index and drops the large claims from
 `perf/.data/seed.json` (the default size stays usable). It **refuses**, naming the table and deleting nothing at all
 (the whole set is checked in one statement first; a reference added during the clean stops it at that batch, and
-the claims deleted until then still leave the seed file and the index), while anything else refers to the set (evidence, review panels, bounties, arbitrations, AI tasks and
-traces, favourites, reports, tickets, approvals): those carry points or state. It deletes any vote or comment on a
+the claims deleted until then still leave the seed file and the index), while anything else refers to the set (evidence it did not seed, review panels, bounties, arbitrations, AI tasks and
+traces, favourites, reports, tickets, approvals; and materials, tips, reports or tickets of a seeded evidence item): those carry points or state.
+**How it tells its own evidence from other evidence**: an item counts as seeded only when all three hold: its author
+is one of the set's authors (the exact e-mails above, who create nothing outside the set), its body starts with
+`压测证据 L`, and it has no material. Anything else on a large claim, for example a tester's item, or one that copies
+the mark from another account, makes it refuse. The claims of a batch are locked `FOR UPDATE`, so no evidence can be
+added to them between the check and the delete; the delete repeats the three conditions, and a row it missed would
+make the claim's delete fail on the foreign key instead of disappearing. One gap remains, as for comments before:
+`reports` and `tickets` have no foreign key on `target_id`, so a report filed on a seeded item or a comment in the
+moment between a batch's check and its delete would point at a deleted row. Tips and materials cannot: their foreign
+keys fail the batch. Run `make perf-clean` while nobody is reporting load data.
+**A large set seeded before CI-B-029 (1)** has no evidence on its existing claims, and a resumed seed would add
+evidence only to the new ones: run `make perf-clean` once, then `make perf-seed SIZE=large`. It deletes any vote or comment on a
 large claim, also one a load run or a tester added. The authors stay (the next large seed reuses them). Cached
 copies disappear with their TTL: a claim page 60 s, a lookup hit of a large URL 10 min. Other options (a namespace
 of its own for load runs) are in CI-D-018.
@@ -230,7 +243,46 @@ API servers with this toolchain and module cache, then runs `RUNS` rounds of bef
 `127.0.0.1:18090` with this namespace's variables, `YT_LOG_LEVEL=info`, and a **signing key and gateway key made for
 this comparison** (the seed users' tokens are signed with it in memory: neither the seed file nor `YT_JWT_SECRET` is
 read or changed), waits for `/healthz`, sends 5 s of unmeasured warm-up, then `SECONDS` at `QPS` with the Go driver,
-and stops the server. `ROUTES` takes route ids or `route/variant` of `config.json`'s scenarios with their weights;
+and stops the server.
+
+**No order bias (CI-B-029 (2)).** Each build used to run after the other in the same order, so the second one found
+the 60 s page and count caches of the first still warm: in a2's same-commit control of 2026-12-29 the second side was
+21 % faster at P50 with identical code. Now, before **every** server start, the tool deletes this namespace's route
+caches in Redis by the key patterns of the modules that own them (`claim.PageCacheKey`, `lookup.CacheKey`; their
+READMEs name the keys): `yt:<ns>:claim:*` (the claim page, its generation, the counts), `yt:<ns>:lookup:*` (the bound
+ids and their generation), and `yt:<ns>:rl:*` (rate-limit windows, which a write mix of the first build would
+otherwise use up for the second). It uses `SCAN` and `UNLINK`, never `KEYS` or `FLUSHDB`, and refuses the comparison
+if it cannot clear them, and it runs only in a namespace (`YT_NS` set): without one the patterns would also match the
+keys of a namespace called `claim`, `lookup` or `rl`. It keeps `yt:<ns>:hot:claims` (the hot list itself: only the worker rebuilds it, and no
+worker runs during a comparison), token revocations and idempotency records. Every run then starts cold and fills
+its caches during its own warm-up. The order also alternates by round (before, after; then after, before; …), so
+what cannot be cleared from here (the PostgreSQL buffer cache, the operating system's page cache) does not always
+favour the same side: use an even `RUNS` for an exactly balanced order. The entry's "Runs" line names the patterns
+and the keys cleared before each run.
+
+**Run a same-commit control first** (`docs/conventions.md` §15): `make perf-compare BASE=HEAD` with a clean working
+tree in `server/` (or with changes outside the API server only) compares a build with itself; every difference it
+shows is noise, and a real comparison must beat it. Each run also prints its own `all` P50 and P99 on stderr, so
+that an effect of the position (first or second in a round) can be told from one of the build.
+
+Two controls after this change, in the a3 sandbox (namespace a3, shared middleware on the owner's host,
+2026-12-29, default seed of 500 claims, `s1_read` mix, 100 QPS, 30 s per run):
+
+| control | after − before, `all` P50 | P95 | P99 | keys cleared before a run |
+|---|---|---|---|---|
+| a2's, before this change (3 runs, same order every round) | −21 % | | | none |
+| `RUNS=3` | −13 % | −20 % | −10 % | 500 before the first run, then 2 610–2 672 |
+| `RUNS=4` | +9 % | +21 % | +37 % | 1 106 before the first run, then about 2 600 |
+
+Per run (`RUNS=4`, `all` P50 in ms, in the order they ran): round 1 before 9.36, after 12.12; round 2 after 9.16,
+before 7.24; round 3 before 8.54, after 8.27; round 4 after 8.19, before 7.53. The second build of a round was
+still faster in 3 of the 4 rounds, but by 0.3 to 1.9 ms, not by a fifth; and the sign of the median difference
+changes from one control to the next (−13 %, +9 %). So the large, steady advantage of the second build is gone; a
+small position effect from what cannot be cleared (the PostgreSQL buffer cache) may remain, and alternating the
+order spreads it over both builds. What is left is noise of the shared, remote middleware, about ±10 % at P50 and
+±40 % at P99 in this sandbox for runs of 30 s at 100 QPS, with a downward drift over a session (round 1 was the
+slowest for both builds). So in the sandbox a route comparison shows a change only when it is clearly larger than
+that; for smaller effects use longer runs (`SECONDS=120`), more rounds (`RUNS=6`), or the owner's host. `ROUTES` takes route ids or `route/variant` of `config.json`'s scenarios with their weights;
 without it, the mix of `s1_read`. The server under test runs **without a worker**: what the routes put in the outbox
 stays pending (the entry shows it at the start and the end).
 

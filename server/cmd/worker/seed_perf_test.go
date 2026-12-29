@@ -259,6 +259,36 @@ func TestNfrPerf_SeedLargeClaimsAreValid(t *testing.T) {
 	bad = c.Seed
 	bad.Large.LikesPerClaim = c.Seed.Users
 	assert.Error(t, bad.validateLarge(), "more likes per claim than voters")
+	bad = c.Seed
+	bad.Large.EvidencePerClaim = c.Seed.Large.Authors
+	assert.Error(t, bad.validateLarge(), "as many evidence items as authors: one would be the claim's creator")
+}
+
+// TestNfrPerf_SeedLargeEvidenceIsValid (CI-B-029 (1)): the large size seeds 3 evidence items per claim; each passes
+// the evidences table's checks (stance, body length, an http(s) source), carries the mark perf-clean looks for, and
+// the items of one claim have different authors, none of them the claim's creator; both stances occur.
+func TestNfrPerf_SeedLargeEvidenceIsValid(t *testing.T) {
+	c := loadPerfConfig(t)
+	assert.Equal(t, 3, c.Seed.Large.EvidencePerClaim, "CI-B-029 (1): 3 evidence items per large claim")
+	stances := map[string]int{}
+	for _, n := range []int{0, 1, 49, 50, 12345, c.Seed.Large.Claims - 1} {
+		_, _, claimURL, _, creator := perfLargeClaimSpec(c.Seed, n)
+		authors := map[int]bool{}
+		for j := range c.Seed.Large.EvidencePerClaim {
+			author, stance, body, url := perfLargeEvidenceSpec(c.Seed, n, j)
+			assert.Contains(t, []string{"support", "refute"}, stance)
+			stances[stance]++
+			assert.True(t, strings.HasPrefix(body, perfLargeEvidenceMark), body)
+			assert.LessOrEqual(t, utf8.RuneCountInString(body), 1000, body)
+			assert.True(t, strings.HasPrefix(url, claimURL+"/"), url)
+			assert.Less(t, author, c.Seed.Large.Authors)
+			assert.NotEqual(t, creator, author, "claim %d item %d is by the claim's creator", n, j)
+			assert.False(t, authors[author], "claim %d repeats author %d", n, author)
+			authors[author] = true
+		}
+	}
+	assert.Positive(t, stances["support"])
+	assert.Positive(t, stances["refute"])
 }
 
 // TestNfrPerf_CleanDropsLargeFromSeedFile: after make perf-clean the seed file lists only the default claims (the

@@ -4,7 +4,8 @@ package main
 // §15, CI-O-006). It builds the API server from BASE (exported with `git archive` into a temporary directory: no
 // worktree, nothing left in .git) and from the working tree, starts them one after the other on this namespace,
 // and drives each with the Go driver (perf_driver.go): the same seed, a fixed rate, an unmeasured warm-up, RUNS
-// runs each, alternating before and after so that drift of the shared middleware hits both. It prints the route
+// runs each, the order alternating by round and the route caches cleared before every start (perf_compare_caches.go,
+// CI-B-029 (2)) so that neither build profits from the other's warm caches or from drift. It prints the route
 // fields of §15 (before, after, the difference) and the resource fields it can collect, and writes an entry.
 //
 // Refused unless YT_ENV is dev or ci, and when BASE and the working tree are on different migration versions, or the
@@ -37,6 +38,7 @@ import (
 
 	"github.com/AryaII/yourtrust/server/internal/account"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 	ytredis "github.com/AryaII/yourtrust/server/internal/platform/redis"
 	"github.com/AryaII/yourtrust/server/tools/perfkit"
 )
@@ -229,6 +231,9 @@ func runPerfCompare(ctx context.Context, d Deps) error {
 			cmdPerfCompare, *warmup+*seconds, account.MaxAccessTTL)
 	}
 	// a server left over from an interrupted run would answer /healthz and be measured instead of the new one
+	if d.Cfg.NS == "" { // CI-B-029 (2): the caches are cleared by namespace prefix
+		return fmt.Errorf("%s: %w", cmdPerfCompare, errPerfNoNamespace)
+	}
 	probe, err := net.Listen("tcp", *addr)
 	if err != nil {
 		return fmt.Errorf("%s: %s is in use (a server of an interrupted run?): %w", cmdPerfCompare, *addr, err)
@@ -327,13 +332,20 @@ func runPerfCompare(ctx context.Context, d Deps) error {
 
 	sides := map[string]*perfSide{"before": {Name: "before"}, "after": {Name: "after"}}
 	dirs := map[string]string{"before": beforeDir, "after": afterDir}
+	cleared := map[string][]int{}
 	for run := 1; run <= *runs; run++ {
-		for _, side := range []string{"before", "after"} {
+		for _, side := range perfSideOrder(run) { // CI-B-029 (2): alternate which build goes first
 			// fresh 15-minute tokens for every run (account.MaxAccessTTL)
 			if err := signPerfTokens(tokens, userIDs, &seed); err != nil {
 				return fmt.Errorf("%s: %w", cmdPerfCompare, err)
 			}
-			fmt.Fprintf(os.Stderr, "%s: run %d/%d, %s: %d s warm-up, %d s at %.0f QPS\n", cmdPerfCompare, run, *runs, side, *warmup, *seconds, *qps)
+			// CI-B-029 (2): every run starts with cold caches, whichever build ran before it
+			k, err := perfClearCaches(ctx, rdb, ns.NS(d.Cfg.NS))
+			if err != nil {
+				return fmt.Errorf("%s: run %d %s: %w", cmdPerfCompare, run, side, err)
+			}
+			cleared[side] = append(cleared[side], k)
+			fmt.Fprintf(os.Stderr, "%s: run %d/%d, %s: %d cache keys cleared, %d s warm-up, %d s at %.0f QPS\n", cmdPerfCompare, run, *runs, side, k, *warmup, *seconds, *qps)
 			logPath := filepath.Join(tmp, fmt.Sprintf("%s-%d.log", side, run))
 			res, err := perfOneRun(ctx, perfRunSpec{
 				Bin: bins[side], Dir: dirs[side], Addr: *addr, LogLevel: *logLevel, LogPath: logPath, JWTSecret: jwtSecret, GatewaySecret: gatewaySecret,
@@ -354,7 +366,11 @@ func runPerfCompare(ctx context.Context, d Deps) error {
 				return fmt.Errorf("%s: server log: %w", cmdPerfCompare, err)
 			}
 			s := sides[side]
-			s.Routes = append(s.Routes, perfStats(res.Load.Samples, res.Load.Elapsed, func(x perfSample) string { return x.route }))
+			stats := perfStats(res.Load.Samples, res.Load.Elapsed, func(x perfSample) string { return x.route })
+			if all := stats[len(stats)-1]; all.Name == "all" { // per run, so position and build effects can be told apart
+				fmt.Fprintf(os.Stderr, "%s: run %d/%d, %s: all P50 %.2f ms, P99 %.2f ms\n", cmdPerfCompare, run, *runs, side, all.P50, all.P99)
+			}
+			s.Routes = append(s.Routes, stats)
 			s.Res = append(s.Res, res.Res)
 			s.Dropped = append(s.Dropped, res.Load.Dropped)
 			s.Logs = append(s.Logs, ls)
@@ -385,8 +401,10 @@ func runPerfCompare(ctx context.Context, d Deps) error {
 		Data: fmt.Sprintf("the perf seed (%d users, %d claims, make perf-seed) plus what earlier runs wrote; mix: %s",
 			len(seed.Users), len(seed.Claims), strings.Join(mixNames, ", ")),
 		Command: fmt.Sprintf("make perf-compare BASE=%s ROUTES=%q QPS=%g SECONDS=%d RUNS=%d", *base, *routesFlag, *qps, *seconds, *runs),
-		Runs:    fmt.Sprintf("%d per build, alternating before and after, each after %d s of unmeasured warm-up; medians of the runs shown", *runs, *warmup),
-		Body:    body, NotFound: notFound,
+		Runs: fmt.Sprintf("%d per build, the order alternating by round (before first in odd rounds, after first in even ones), "+
+			"each after clearing this namespace's route caches (%s; keys cleared before: %v, after: %v) and %d s of unmeasured warm-up; medians of the runs shown",
+			*runs, strings.Join(perfCachePatterns(ns.NS(d.Cfg.NS)), ", "), cleared["before"], cleared["after"], *warmup),
+		Body: body, NotFound: notFound,
 	}
 	path, err := entry.Write(*outDir)
 	if err != nil {
