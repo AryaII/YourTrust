@@ -1694,9 +1694,10 @@
           "TestFR_AC_2_MinIOCertificationMaterial_Integration",
           "TestFR_AC_2_CertDetailKey",
           "TestFR_AC_2_ServeChecksCertDetailKey",
-          "TestFR_AC_2_CertificationProductionWiring_Integration"
+          "TestFR_AC_2_CertificationProductionWiring_Integration",
+          "TestFR_AC_2_PrefixRuleThroughAdapters"
         ],
-        "output": "test-fr FR-AC-2: go TestFR_AC_2 passed=18 failed=0 skipped=0 ok (python: matched no test, FR-AC-2 has no AI part, as FR-AC-6; ts: agent C's certification page, its tests run in C's CI, the sandbox has no node_modules)",
+        "output": "test-fr FR-AC-2: go TestFR_AC_2 passed=19 failed=0 skipped=0 ok (python: matched no test, FR-AC-2 has no AI part, as FR-AC-6; ts: agent C's certification page, its tests run in C's CI, the sandbox has no node_modules)",
         "journal": "docs/journal/entries/20261229-2200-b-content-certification-request.md"
       }
     },
