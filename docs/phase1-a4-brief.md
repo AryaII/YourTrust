@@ -8,6 +8,14 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-30): the certification page follows CI-B-030 (FR-AC-2, with a2)
+a2 builds `createCertification` now. One small PR on your side, against the contract of this patch (fixtures; you do not wait for a2):
+1. The upload of a certification material asks `presignUpload` with `purpose: "certification"`; evidence uploads stay without it.
+2. The form sends `domain` only when the type is 领域认证 and requires it then; the other two types send none.
+3. 409 `CERTIFICATION_EXISTS` shows 「你已有相同的认证申请或认证」 beside the form and keeps what the user typed; a 400 marks the field the server names.
+4. Tests under `describe('FR-AC-2'`; screen cases for the 409 and for a field error.
+After that the owner's manual run through the pages gives you the next list.
+
 ## Update (owner, 2026-12-29, 4): CI-C-019 is decided; next, the public result on the bounty page (FR-BT-9)
 **CI-C-019.** (1) Not in this version: the four tags and the follow-up question; a rating stays stars and an optional comment (row 52 of `docs/deferred.md`; the prototype keeps both for now, do not build them). (2) Keep the card as built (1 plus at most 3 requests); a filter on `listBounties` comes later (row 53). (3) Confirmed: the card is on 我发起的 only. (4) Confirmed: every item is 「不限量」; the unused stock code is gone from `Profile.dc.html` (v1.11), the screen is unchanged.
 **Next, one small PR: the page half of FR-BT-9 that needs no contract change.** Since #237 a reader who is not a party gets the accepted submission in `BountyDetail.submissions` once the result is public (before that: an empty array, as today). Show it on the bounty page to such a reader, under a heading that says it is the public result, with the evidence items as a party sees them and without the pre-check reasons (they are always empty for a non-party). Tests under `describe('FR-BT-9'` with fixtures for: a non-party before the result is public (nothing new on the page), a non-party after it, and a party (unchanged). Add the screen cases.
