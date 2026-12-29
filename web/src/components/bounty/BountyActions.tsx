@@ -24,6 +24,7 @@ const DONE_TEXT: Record<ActionKind, string> = {
   reject: '已提交验收不通过，等待接单人回应',
   accept_result: '已接受结果，赏金退回发起人',
   request_arbitration: '已申请仲裁',
+  rate: '评价已提交',
 };
 
 /**

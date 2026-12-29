@@ -45,14 +45,26 @@ const page = <T,>(items: T[], n = 1, has_more = false) => ({
 
 function signedIn(handlers: Record<string, Handler | Handler[]> = {}) {
   localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  // 验收后评价回访 on 我发起的 (FR-BT-8) reads `status=completed`; these tests are about the lists, so it gets
+  // nothing to rate (rating.test.tsx covers the card).
+  const lists = handlers[BOUNTIES];
+  const bounties: Handler | undefined =
+    typeof lists === 'function'
+      ? (c) => (c.query.get('status') === 'completed' ? json(200, page([])) : lists(c))
+      : undefined;
   return mockFetch({
     'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
     'POST /api/v1/events': () => json(202, { accepted: 1 }),
     [PROFILE]: () => json(200, profile()),
     [OTHER]: () => json(200, profile({ id: OTHER_ID, nickname: '林同学', certifications: [] })),
     ...handlers,
+    ...(bounties ? { [BOUNTIES]: bounties } : {}),
   });
 }
+
+/** The calls of the two bounty lists (我发起的悬赏, 我的悬赏接单), without the rating card's `status=completed`. */
+const ownLists = (api: ReturnType<typeof signedIn>) =>
+  api.to('GET', '/api/v1/bounties').filter((c) => c.query.get('status') === null);
 
 const OWN_TABS = [
   '公开主页',
@@ -98,7 +110,7 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
     expect(pressed()).toEqual(['公开主页']);
   });
 
-  it('公开主页: one row per scored domain, highest first; 0 is not listed; the counts; the sections not built', async () => {
+  it('公开主页: one row per scored domain, highest first; 0 is not listed; the counts; 服务评价; the sections not built', async () => {
     signedIn();
     renderApp(OWN_PATH);
     await header();
@@ -106,7 +118,10 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
     expect(rows.map((r) => r.textContent)).toEqual(['民生82', '健康56']);
     expect(screen.queryByText('科技')).toBeNull();
     expect(screen.getByTestId('profile-counts')).toHaveTextContent('发起说法 3 条 · 提交证据 7 条');
-    expect(screen.getByTestId('soon-service-rating')).toHaveTextContent('服务评价即将开放');
+    // FR-BT-8: a server without `service_rating` (this fixture) shows that there is none yet.
+    expect(screen.getByTestId('profile-service-rating').textContent).toBe(
+      '服务评价\u3000还没有服务评价服务评价与核实信誉分开计算。',
+    );
     expect(screen.getByTestId('soon-history')).toHaveTextContent('历史贡献即将开放');
     // Nothing that looks like data where the server has none.
     expect(screen.queryByText(/4\.6 \/ 5/)).toBeNull();
@@ -241,7 +256,7 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
     fireEvent.click(screen.getByRole('button', { name: '我发起的（仅自己可见）' }));
     expect(location()).toBe(`${OWN_PATH}?tab=created`);
     const rows = await screen.findAllByTestId('profile-bounty');
-    const call = api.to('GET', '/api/v1/bounties')[0]!;
+    const call = ownLists(api)[0]!;
     expect(call.query.get('mine')).toBe('posted');
     expect(call.query.get('page')).toBe('1');
     expect(call.query.get('page_size')).toBe('20');
@@ -267,7 +282,9 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
     expect(screen.getByRole('heading', { level: 2, name: '我发起的悬赏' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 2, name: '我发起的说法' })).toBeInTheDocument();
 
-    expect(screen.getByTestId('soon-rating')).toHaveTextContent('验收后评价回访即将开放');
+    // FR-BT-8: 验收后评价回访 is built; nothing completed to rate here.
+    expect(await screen.findByTestId('ratings-empty')).toHaveTextContent('没有待评价的悬赏。');
+    expect(screen.getByRole('heading', { level: 2, name: '验收后评价回访' })).toBeInTheDocument();
   });
 
   it('我发起的 paging asks for page 2 and keeps the tab; another tab starts on page 1', async () => {
@@ -282,7 +299,7 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
     fireEvent.click(screen.getByRole('button', { name: '下一页' }));
     expect(await screen.findByText('悬赏说法第 21 条')).toBeInTheDocument();
     expect(location()).toBe(`${OWN_PATH}?tab=created&page=2`);
-    expect(api.to('GET', '/api/v1/bounties').map((c) => c.query.get('page'))).toEqual(['1', '2']);
+    expect(ownLists(api).map((c) => c.query.get('page'))).toEqual(['1', '2']);
     expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled();
     // Another tab starts on its first page.
     fireEvent.click(screen.getByRole('button', { name: '我的记录（仅自己可见）' }));
@@ -342,13 +359,20 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
   });
 
   it.each([['shop', '积分商城（仅自己可见）']])(
-    'the tab %s is shown with one line 即将开放 and asks for nothing',
+    'the tab %s is built now (FR-AC-4): the shop, and only its three reads',
     async (id, label) => {
-      const api = signedIn();
+      const api = signedIn({
+        'GET /api/v1/wallet': () =>
+          json(200, { available: 520, frozen: 0, updated_at: '2026-12-22T09:00:00Z' }),
+        'GET /api/v1/shop': () => json(200, []),
+        'GET /api/v1/shop/orders': () => json(200, page([])),
+      });
       renderApp(`${OWN_PATH}?tab=${id}`);
       await header();
       await waitFor(() => expect(pressed()).toEqual([label]));
-      expect(screen.getByTestId(`soon-tab-${id}`)).toHaveTextContent(/^即将开放$/);
+      expect(await screen.findByTestId('shop-orders-empty')).toBeInTheDocument();
+      expect(screen.queryByTestId(`soon-tab-${id}`)).toBeNull();
+      expect(screen.getByTestId(`profile-tab-${id}`)).toHaveAttribute('data-built', 'true');
       // the header's red dot (FR-AC-5) reads the notifications on every signed-in page; the own page's 仲裁 entry
       // reads getMe and one row of listMyArbitrations (FR-AC-7)
       const own = (p: string) =>
@@ -359,9 +383,12 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
           '/api/v1/me',
           '/api/v1/arbitrations',
         ].includes(p);
-      expect(api.calls.filter((c) => own(c.path))).toEqual([
-        expect.objectContaining({ path: `/api/v1/users/${USER.id}` }),
-      ]);
+      expect(
+        api.calls
+          .filter((c) => own(c.path))
+          .map((c) => c.path)
+          .sort(),
+      ).toEqual([`/api/v1/users/${USER.id}`, '/api/v1/wallet', '/api/v1/shop', '/api/v1/shop/orders'].sort());
     },
   );
 });
