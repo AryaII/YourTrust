@@ -37,6 +37,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 	"github.com/AryaII/yourtrust/server/internal/platform/config"
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
+	"github.com/AryaII/yourtrust/server/internal/platform/debugsrv"
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
 	"github.com/AryaII/yourtrust/server/internal/platform/kafka"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
@@ -221,6 +222,11 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		"kafka":    func(ctx context.Context) error { return kafka.Ping(ctx, cfg.KafkaBrokers) },
 	})
 	mountAll(e, cfg, pool, rdb, ns.NS(cfg.NS), clock.Real{}, log)
+	dbg, err := debugsrv.Start(cfg.DebugAddr, log) // pprof on its own listener; nil when YT_DEBUG_ADDR is empty (CI-O-007)
+	if err != nil {
+		return fmt.Errorf("YT_DEBUG_ADDR: %w", err)
+	}
+	defer func() { _ = dbg.Close() }()
 
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: e, ReadHeaderTimeout: cfg.ReadyTimeout * 5}
 	errc := make(chan error, 1)

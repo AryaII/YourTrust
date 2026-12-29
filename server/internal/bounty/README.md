@@ -382,16 +382,10 @@ same cards.
   status or with an ended one → **sequential scan** or a scan of the whole status (CI-A-021 (2)). The `$n IS NULL OR …`
   filters are planned per call: PostgreSQL keeps the custom plan, the generic one (seq scan) costs far more.
 - **Since migration 0012** (CI-A-021 decided): `status=open` + `reward_desc` → `idx_bounties_list_reward`, and
-  `mine=taken` without a status (or with an ended one) → `idx_bounties_taker`. Measured on 2026-12-26 on the namespace
-  database (43 457 bounties, 2 383 `open`, a taker with 19 ended bounties), `EXPLAIN (ANALYZE, BUFFERS)` of the
-  prepared sqlc query; "before" is the same transaction after `DROP INDEX` of the two new indexes, rolled back. The
-  script is `testdata/explain_list_indexes.sql` (its header has the command); run it **only on your own namespace with
-  no tests running**: the `DROP INDEX` holds an ACCESS EXCLUSIVE lock on `bounties` until the rollback.
-
-  | Query | Before 0012 | After 0012 |
-  |---|---|---|
-  | `status=open&sort=reward_desc`, page 1 | Bitmap Heap Scan via `idx_bounties_scan_deadline` (2 383 rows, filter removed 493) → top-N heapsort; cost 1 960, 4.1 ms, 780 buffers | Index Scan `idx_bounties_list_reward` (21 rows) → incremental sort on `id`; cost 48.6, 0.18 ms, 34 buffers |
-  | `mine=taken` (no status), page 1 | Seq Scan on `bounties` (43 438 rows removed by filter) → sort; cost 2 250, 3.3 ms, 1 707 buffers | Index Scan `idx_bounties_taker` (19 rows) → incremental sort on `id`; cost 40.4, 0.09 ms, 6 buffers |
+  `mine=taken` without a status (or with an ended one) → `idx_bounties_taker`. Before and after numbers:
+  `docs/perf/entries/20261226-a-ledger-bounty-list-indexes.md`. The script is `testdata/explain_list_indexes.sql`
+  (its header has the command); run it **only on your own namespace with no tests running**: the `DROP INDEX` holds an
+  ACCESS EXCLUSIVE lock on `bounties` until the rollback.
 - One read-only `REPEATABLE READ` transaction: `total` and `items` come from one snapshot, and the Directory reads
   (claim title and domain, poster nicknames, one query each per page) run on it, never on a second connection.
 - `domain` filter: the claim ids of that domain come from `Directory.DomainClaimIDs` (this module never reads the

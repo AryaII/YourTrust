@@ -54,8 +54,9 @@ type claimStatus struct {
 }
 
 type bountyStatus struct {
-	BountyID string `json:"bounty_id"`
-	Reason   string `json:"reason"`
+	BountyID string  `json:"bounty_id"`
+	Reason   string  `json:"reason"`
+	TakerID  *string `json:"taker_id"` // the taker when the event happened; null or absent when none (CI-B-028 (3))
 }
 
 type arbitrationStatus struct {
@@ -194,7 +195,7 @@ func (h *Handler) plan(env envelope) (builder, bool, error) {
 		}, true, nil
 	case h.Group == GroupBounties && env.EventType == "bounty.status_changed":
 		var p bountyStatus
-		if json.Unmarshal(env.Payload, &p) != nil || !ids.ValidULID(p.BountyID) {
+		if json.Unmarshal(env.Payload, &p) != nil || !ids.ValidULID(p.BountyID) || (p.TakerID != nil && !ids.ValidULID(*p.TakerID)) {
 			return bad("bad payload")
 		}
 		if len(bountyTexts[p.Reason]) == 0 {
@@ -202,12 +203,10 @@ func (h *Handler) plan(env envelope) (builder, bool, error) {
 		}
 		return func(ctx context.Context, tx pgx.Tx) ([]note, error) {
 			f, title, err := h.bounty(ctx, tx, p.BountyID)
-			if errors.Is(err, ErrNoParties) {
-				return nil, nil
-			}
 			if err != nil {
 				return nil, err
 			}
+			f.TakerID = eventTaker(p.Reason, p.TakerID, f.TakerID)
 			return bountyNotes(p.BountyID, p.Reason, title, f), nil
 		}, true, nil
 	case h.Group == GroupBounties && env.EventType == "arbitration.status_changed":
@@ -223,9 +222,6 @@ func (h *Handler) plan(env envelope) (builder, bool, error) {
 		}
 		return func(ctx context.Context, tx pgx.Tx) ([]note, error) {
 			f, title, err := h.bounty(ctx, tx, p.BountyID)
-			if errors.Is(err, ErrNoParties) { // a case always has a taker; keep the arbitrators' notes regardless
-				f, err = BountyFacts{}, nil
-			}
 			if err != nil {
 				return nil, err
 			}
@@ -287,6 +283,21 @@ func (h *Handler) bounty(ctx context.Context, tx pgx.Tx, bountyID string) (Bount
 		return BountyFacts{}, "", err
 	}
 	return f, head.Title, nil
+}
+
+// eventTaker picks the taker a bounty.status_changed note goes to (CI-B-028 (3)): the event's taker_id when it carries
+// one, since the bounty's taker at consume time may be a later one (B8 clears it, B2 sets the next). Without taker_id
+// (null, or an event written before the field existed): nobody for a reason in takerFromEventOnly, whose taker can
+// change before a late or replayed message is read; the current taker otherwise, as those reasons end in a state
+// where the taker is fixed.
+func eventTaker(reason string, fromEvent *string, current string) string {
+	if fromEvent != nil {
+		return *fromEvent
+	}
+	if takerFromEventOnly[reason] {
+		return ""
+	}
+	return current
 }
 
 func allULIDs(xs []string) bool {

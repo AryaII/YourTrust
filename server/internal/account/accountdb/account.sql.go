@@ -29,6 +29,17 @@ func (q *Queries) BestReputation(ctx context.Context, userID string) (BestReputa
 	return i, err
 }
 
+const countMyCertifications = `-- name: CountMyCertifications :one
+SELECT count(*) FROM certifications WHERE user_id = $1
+`
+
+func (q *Queries) CountMyCertifications(ctx context.Context, userID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countMyCertifications, userID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createUser = `-- name: CreateUser :one
 INSERT INTO users (id, nickname, email, phone, password_hash, kind)
 VALUES ($1, $2, $3, $4, $5, 'human')
@@ -182,6 +193,53 @@ func (q *Queries) ListApprovedCertifications(ctx context.Context, userID string)
 	for rows.Next() {
 		var i ListApprovedCertificationsRow
 		if err := rows.Scan(&i.Type, &i.Domain); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMyCertifications = `-- name: ListMyCertifications :many
+SELECT id, type, COALESCE(domain::text, '')::text AS domain, status, created_at FROM certifications
+WHERE user_id = $1 ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $2
+`
+
+type ListMyCertificationsParams struct {
+	UserID string
+	Off    int32
+	Lim    int32
+}
+
+type ListMyCertificationsRow struct {
+	ID        string
+	Type      string
+	Domain    string
+	Status    string
+	CreatedAt time.Time
+}
+
+// listMyCertifications (FR-AC-2, CI-C-016 (6)): the caller's requests in every status, newest first. The user_id
+// prefix of idx_certifications_user finds them; the sort covers one user's few rows.
+func (q *Queries) ListMyCertifications(ctx context.Context, arg ListMyCertificationsParams) ([]ListMyCertificationsRow, error) {
+	rows, err := q.db.Query(ctx, listMyCertifications, arg.UserID, arg.Off, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMyCertificationsRow
+	for rows.Next() {
+		var i ListMyCertificationsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Type,
+			&i.Domain,
+			&i.Status,
+			&i.CreatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

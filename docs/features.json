@@ -1754,8 +1754,33 @@
         "go": "TestFR_AC_5",
         "ts": "describe('FR-AC-5'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "6592889a6ec1c83f7f788028574a12a1635f6356",
+        "tests": [
+          "TestFR_AC_5_ProductionWiring_Integration",
+          "TestFR_AC_5_StatusChangesAndAssignment_Integration",
+          "TestFR_AC_5_ArbitrationAssigned_Integration",
+          "TestFR_AC_5_ReviewArbitrationAssigned_Integration",
+          "TestFR_AC_5_ReviewArbitrationWiring_Integration",
+          "TestFR_AC_5_ReplacementReviewer_Integration",
+          "TestFR_AC_5_BountyWithoutTaker_Integration",
+          "TestFR_AC_5_BountyWithoutTakerWiring_Integration",
+          "TestFR_AC_5_Requested_Integration",
+          "TestFR_AC_5_ConcurrentRedelivery_PoolOfTwo_Integration",
+          "TestFR_AC_5_ListAndMarkRead_Integration",
+          "TestFR_AC_5_MarkRead_PoolOfTwo_Integration",
+          "TestFR_AC_5_BountyTemplates",
+          "TestFR_AC_5_BountyWithoutTakerTemplates",
+          "TestFR_AC_5_EventTaker",
+          "TestFR_AC_5_ArbitrationAndReviewTemplates",
+          "TestFR_AC_5_ClaimTemplates",
+          "TestFR_AC_5_RequestedTemplates",
+          "TestFR_AC_5_NotifierGroupsMatchTopics"
+        ],
+        "output": "test-fr FR-AC-5: go TestFR_AC_5 passed=23 failed=0 skipped=0 ok (python: no test_pattern, CI-B-028 (5); ts: agent C's notification page is merged (#205, #217) and its tests run in C's CI; the sandbox has no node_modules). The producer of moderation.result comes with the moderation module (docs/deferred.md row 47); its template and the notification.requested consumer are built and tested (TestFR_AC_5_Requested_Integration).",
+        "journal": "docs/journal/entries/20261229-1100-b-content-bounty-no-taker-notify.md"
+      }
     },
     {
       "id": "FR-AC-6",
@@ -1807,8 +1832,32 @@
         "go": "TestFR_AC_7",
         "ts": "describe('FR-AC-7'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "8684a2679177d538fb11548c463285616126db38",
+        "tests": [
+          "TestFR_AC_7_PublicProfile_Integration",
+          "TestFR_AC_7_ProfileNotFoundAndTokens_Integration",
+          "TestFR_AC_7_ProfileCountsProductionWiring_Integration",
+          "TestFR_AC_7_MyClaimsNewestFirstFoldedIncluded_Integration",
+          "TestFR_AC_7_MyClaimsGuestBannedBadPage_Integration",
+          "TestFR_AC_7_PendingArbitrations_Integration",
+          "TestFR_AC_7_PendingArbitrationsWiring_Integration",
+          "TestFR_AC_7_ListMyArbitrations_ArbitratorOrder_Integration",
+          "TestFR_AC_7_ListMyArbitrations_PartyOrder_Integration",
+          "TestFR_AC_7_ListMyArbitrations_BountyParties_Integration",
+          "TestFR_AC_7_ListMyArbitrations_Review_Integration",
+          "TestFR_AC_7_ListMyArbitrations_Mediation_Integration",
+          "TestFR_AC_7_ListMyArbitrations_PastDeadline_Integration",
+          "TestFR_AC_7_ListMyArbitrations_PendingCount_Integration",
+          "TestFR_AC_7_ListMyArbitrations_SmallPool_Integration",
+          "TestFR_AC_7_ListMyArbitrations_Validation_Integration",
+          "TestFR_AC_7_ListMyArbitrations_ParseFilter",
+          "TestFR_AC_7_ListMyArbitrations_PartyRole"
+        ],
+        "output": "test-fr FR-AC-7: go TestFR_AC_7 passed=18 failed=0 skipped=0 ok (python: no test_pattern; ts: agent C's profile page is merged (#212) and its tests run in C's CI; the sandbox has no node_modules). a1's listMyArbitrations (#214) and the PendingCounts split (#219, wired in #222) are on main.",
+        "journal": "docs/journal/entries/20261228-1000-b-content-my-claims.md"
+      }
     },
     {
       "id": "FR-AC-8",

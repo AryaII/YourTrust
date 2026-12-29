@@ -1,0 +1,6 @@
+# 悬赏通知的接单人取事件里的 taker_id，不取消费时的接单人 / A bounty note goes to the event's taker_id, not the taker read at consume time
+- agent: b-content (a2) · feature: FR-AC-5 (CI-B-028 (3)) · type: design trade-off
+- context / 背景: B7 `precheck_failed` 之后可能紧接 B8（清空接单人）和新的 B2；延迟或回放的消息到达时，悬赏的接单人已是下一个人。/ After B7 the bounty may pass B8 and a new B2 before a late or replayed message is read; the bounty's taker is then the next person.
+- decision / 决定: 事件带 `taker_id` 时一律用它；不带时，`precheck_failed` 不通知任何人，其他原因退回到当前接单人（这些原因结束在接单人固定的状态，也兼容字段出现前写的旧事件）。参与方改用 a1 的 `bounty.PartiesOf`（任何状态），`ErrNoParties` 删除。/ Use `taker_id` whenever the event has it; without it `precheck_failed` tells nobody and other reasons fall back to the current taker (they end where the taker is fixed; old events before the field). Parties come from `bounty.PartiesOf`; `ErrNoParties` is gone.
+- trade-off / 代价: `reopened` 只通知发起人（负责人决定），被移出的接单人只能在悬赏页看到。/ `reopened` tells the poster only (owner decision); the removed taker learns it on the bounty page.
+- evidence / 证据: `TestFR_AC_5_BountyWithoutTaker_Integration`（旧接单人收到 1 条、新接单人 0 条、重投不重复）；`TestFR_AC_5_BountyWithoutTakerWiring_Integration`（真实悬赏行经适配器）。/ Old taker one row, new taker none, replay once; the same over real bounty rows through the adapter.

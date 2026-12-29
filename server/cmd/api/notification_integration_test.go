@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/cmd/internal/adapters"
@@ -25,7 +26,7 @@ import (
 )
 
 // TestFR_AC_5_ProductionWiring_Integration: on the production wiring (the worker's handler over
-// adapters.NotificationFacts, i.e. bounty.ArbitrationPartiesOf and claim.Directory.Heads; the API as cmd/api mounts
+// adapters.NotificationFacts, i.e. bounty.PartiesOf and claim.Directory.Heads; the API as cmd/api mounts
 // it), arbitration.status_changed to awaiting_statements on a real bounty tells the three arbitrators and both
 // parties, with the claim's title. An arbitrator's getMe shows unread_notifications 1 (the red dot); the list matches
 // the contract and links to the case; after markNotificationsRead all=true getMe shows 0 and the dot is gone.
@@ -116,4 +117,49 @@ func TestFR_AC_5_ProductionWiring_Integration(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, call(http.MethodPost, "/api/v1/notifications/read", a, `{"all":true}`).Code)
 	require.Equal(t, 0, *unread(a), "read: the red dot is gone")
+}
+
+// TestFR_AC_5_BountyWithoutTakerWiring_Integration (CI-B-028 (3)): on the production wiring (adapters.NotificationFacts
+// over bounty.PartiesOf), real bounty rows: an open bounty refunded with no_taker tells its poster; a bounty reopened
+// and taken again before a precheck_failed message is read tells the taker the event names, not the current one.
+func TestFR_AC_5_BountyWithoutTakerWiring_Integration(t *testing.T) {
+	pool := testenv.PG(t)
+	ctx := context.Background()
+	poster, oldTaker, nextTaker := testenv.NewUser(t, pool, "human"), testenv.NewUser(t, pool, "human"), testenv.NewUser(t, pool, "human")
+	cl := testenv.NewClaim(t, pool, poster, false)
+	insert := func(taker *string, status, holdState string) string {
+		id := ids.NewULID()
+		_, err := pool.Exec(ctx, `INSERT INTO bounties (id, claim_id, poster_id, taker_id, mode, reward, fee, compensation_hold,
+			hold_state, acceptance_criteria, status, deadline)
+			VALUES ($1, $2, $3, $4, 'human', 100, 1, 20, $5, '请提供原始报道的链接和发布时间', $6, now() + interval '2 days')`,
+			id, cl.ID, poster, taker, holdState, status)
+		require.NoError(t, err)
+		// The row has no ledger postings: delete it, so a reconcile over every user of the shared database does not
+		// see a fee or a reward without postings (review finding).
+		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM bounties WHERE id = $1`, id) })
+		return id
+	}
+	// Both rows are in a terminal state (PartiesOf reads any state): an in_progress row without frozen points would be
+	// picked up by the expiry scan of other tests on the shared database (TestNfrCons_MixedLoadReconciles_Integration).
+	untaken, retaken := insert(nil, "refunded", "released"), insert(&nextTaker, "completed", "released")
+	h := &notification.Handler{Group: notification.GroupBounties, DB: pool, Facts: adapters.NotificationFacts{}, Clock: clock.Real{}}
+	send := func(payload map[string]any) {
+		raw, err := json.Marshal(map[string]any{"event_id": uuid.NewString(), "event_type": "bounty.status_changed", "payload": payload})
+		require.NoError(t, err)
+		require.NoError(t, h.Handle(ctx, kafka.Record{Value: raw}))
+	}
+	send(map[string]any{"bounty_id": untaken, "from_status": "open", "to_status": "refunded", "reason": "no_taker", "actor_type": "system"})
+	send(map[string]any{"bounty_id": retaken, "from_status": "ai_precheck", "to_status": "in_progress", "reason": "precheck_failed",
+		"actor_type": "system", "taker_id": oldTaker})
+
+	titles := func(user string) []string {
+		rows, err := pool.Query(ctx, `SELECT payload->>'title' FROM notifications WHERE user_id = $1`, user)
+		require.NoError(t, err)
+		out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		require.NoError(t, err)
+		return out
+	}
+	require.Equal(t, []string{"悬赏无人接单"}, titles(poster))
+	require.Equal(t, []string{"核实结果未通过 AI 初审"}, titles(oldTaker))
+	require.Empty(t, titles(nextTaker), "never the taker read at consume time")
 }
