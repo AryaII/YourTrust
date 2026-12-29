@@ -49,8 +49,8 @@ func (h *harness) cert(userID, typ, domain, status string, ago time.Duration) st
 	if domain != "" {
 		dom = domain
 	}
-	_, err := h.pool.Exec(context.Background(), `INSERT INTO certifications (id, user_id, type, domain, status, material_ref, created_at)
-		VALUES ($1, $2, $3, $4, $5, 'certs/secret-object-key', now() - $6::interval)`, id, userID, typ, dom, status, ago.String())
+	_, err := h.pool.Exec(context.Background(), `INSERT INTO certifications (id, user_id, type, domain, status, material_keys, created_at)
+		VALUES ($1, $2, $3, $4, $5, ARRAY['certification/secret-object-key'], now() - $6::interval)`, id, userID, typ, dom, status, ago.String())
 	require.NoError(h.t, err)
 	return id
 }
@@ -125,8 +125,8 @@ func TestFR_AC_2_ListMyCertificationsAuthAndPaging_Integration(t *testing.T) {
 func TestFR_AC_2_ListMyCertifications_PoolOfTwo_Integration(t *testing.T) {
 	h := newHarness(t, opts{maxConns: 2})
 	id, tok := h.settingsUser()
-	for i := 0; i < 3; i++ {
-		h.cert(id, "domain", "health", "pending", time.Duration(i+1)*time.Minute)
+	for i, d := range []string{"health", "finance", "technology"} { // no two live rows of one (type, domain): CI-B-030 (5)
+		h.cert(id, "domain", d, "pending", time.Duration(i+1)*time.Minute)
 	}
 	var wg sync.WaitGroup
 	codes := make([]int, 12)

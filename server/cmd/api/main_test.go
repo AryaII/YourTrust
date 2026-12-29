@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -81,6 +82,34 @@ func TestEnvExamplePlaceholdersAreLongEnough(t *testing.T) {
 	cfg := config.Config{JWTSecret: vals["YT_JWT_SECRET"], GatewaySecret: vals["YT_GATEWAY_SECRET"],
 		AIServiceToken: vals["AI_SERVICE_TOKEN"]}
 	require.NoError(t, checkSecrets(cfg))
+}
+
+// TestFR_AC_2_ServeChecksCertDetailKey (CI-B-030 (2)): with an empty YT_CERT_DETAIL_KEY serve logs one WARN in dev
+// or ci and refuses to start in production; a bad value refuses everywhere; neither the log nor the error carries
+// the value; serve calls the check before it opens the database.
+func TestFR_AC_2_ServeChecksCertDetailKey(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&buf, nil))
+	require.NoError(t, checkCertDetailKey(config.Config{}, log))
+	require.Equal(t, 1, strings.Count(buf.String(), `"level":"WARN"`))
+	require.Contains(t, buf.String(), "YT_CERT_DETAIL_KEY")
+	require.NotContains(t, buf.String(), config.DevCertDetailKey)
+
+	buf.Reset()
+	require.Error(t, checkCertDetailKey(config.Config{Production: true}, log))
+	bad := "c2hvcnQta2V5" // gitleaks:allow
+	err := checkCertDetailKey(config.Config{CertDetailKey: bad}, log)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), bad)
+	good := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")) // gitleaks:allow
+	require.NoError(t, checkCertDetailKey(config.Config{Production: true, CertDetailKey: good}, log))
+	require.Empty(t, buf.String())
+
+	src, err := os.ReadFile("main.go")
+	require.NoError(t, err)
+	s := string(src)
+	serve := s[strings.Index(s, "func serve("):]
+	require.Less(t, strings.Index(serve, "checkCertDetailKey(cfg, log)"), strings.Index(serve, "db.Open("))
 }
 
 // TestNfrGw_ServeChecksMinIOPublicURL: serve logs a WARN for an empty YT_MINIO_PUBLIC_URL outside production and

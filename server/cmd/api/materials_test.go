@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/AryaII/yourtrust/server/internal/account"
 	"github.com/AryaII/yourtrust/server/internal/bounty"
 	"github.com/AryaII/yourtrust/server/internal/claim"
 	"github.com/AryaII/yourtrust/server/internal/platform/config"
@@ -74,6 +75,29 @@ func TestFR_BT_4_BountyMaterialsAdapter(t *testing.T) {
 // TestFR_CL_5_MaterialStorePublicURL (integration finding 1): YT_MINIO_PUBLIC_URL, as written in .env and normalised
 // by config.Load, reaches the presigner through materialStore: links go to that origin under /yt-materials/. With a
 // namespace and no public URL they stay on YT_MINIO_ENDPOINT, and a namespace with a public URL is logged as a WARN.
+// TestFR_AC_2_PrefixRuleThroughAdapters (CI-B-030 (5), review finding 1): with the real store, a certification key is
+// refused as a bounty submission material and gets no download link; an evidence key is refused as a certification
+// material. All refusals happen before any request (the endpoint accepts no connection).
+func TestFR_AC_2_PrefixRuleThroughAdapters(t *testing.T) {
+	m, err := claim.NewMinIOMaterials(claim.MinIOConfig{
+		Endpoint: "127.0.0.1:1", PublicURL: "https://files.example.com", AccessKey: "ak", SecretKey: "sk", // gitleaks:allow
+		Region: claim.DefaultRegion, Bucket: "yt-materials",
+	})
+	require.NoError(t, err)
+	ctx := context.Background()
+	u := ids.NewULID()
+	certKey := claim.PurposeCertification.Key(u)
+
+	_, err = bountyMaterials{m}.Verify(ctx, u, []string{certKey})
+	require.ErrorIs(t, err, bounty.ErrMaterialInvalid, "a certification key is not a submission material")
+	_, err = bountyMaterials{m}.DownloadURL(ctx, certKey)
+	require.ErrorIs(t, err, bounty.ErrMaterialInvalid, "no link for a certification key")
+	err = accountCertMaterials{m}.VerifyCertification(ctx, u, []string{claim.MaterialKey(u)})
+	require.ErrorIs(t, err, account.ErrMaterialInvalid, "an evidence key is not a certification material")
+	err = accountCertMaterials{claim.NoMaterials{}}.VerifyCertification(ctx, u, []string{certKey})
+	require.ErrorIs(t, err, account.ErrMaterialsUnavailable)
+}
+
 func TestFR_CL_5_MaterialStorePublicURL(t *testing.T) {
 	old, oldTimeout := getenv, bucketCheckTimeout
 	t.Cleanup(func() { getenv, bucketCheckTimeout = old, oldTimeout })
@@ -90,9 +114,9 @@ func TestFR_CL_5_MaterialStorePublicURL(t *testing.T) {
 
 	link := func(nsp ns.NS, publicURL string) (*url.URL, string) {
 		var buf bytes.Buffer
-		_, up := materialStore(nsp, publicURL, slog.New(slog.NewJSONHandler(&buf, nil)))
+		_, up, _ := materialStore(nsp, publicURL, slog.New(slog.NewJSONHandler(&buf, nil)))
 		require.NotNil(t, up)
-		u, err := up.PresignUpload(context.Background(), ids.NewULID(), "image/png", 10)
+		u, err := up.PresignUpload(context.Background(), ids.NewULID(), claim.PurposeEvidence, "image/png", 10)
 		require.NoError(t, err)
 		l, err := url.Parse(u.URL)
 		require.NoError(t, err)

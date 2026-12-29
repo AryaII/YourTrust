@@ -91,7 +91,7 @@ func TestFR_CL_5_SigningIsLocal(t *testing.T) {
 	m := offline(t)
 	u := ids.NewULID()
 	start := time.Now()
-	up, err := m.PresignUpload(context.Background(), u, "image/png", 1234)
+	up, err := m.PresignUpload(context.Background(), u, PurposeEvidence, "image/png", 1234)
 	require.NoError(t, err)
 	owner, ok := keyOwner(up.Key)
 	require.True(t, ok)
@@ -126,7 +126,7 @@ func signedLinks(t *testing.T, bucket, publicURL string) (up, down *url.URL) {
 	m, err := NewMinIOMaterials(MinIOConfigFromEnv(func(k string) string { return env[k] }, bucket, publicURL))
 	require.NoError(t, err)
 	u := ids.NewULID()
-	ul, err := m.PresignUpload(context.Background(), u, "image/png", 10)
+	ul, err := m.PresignUpload(context.Background(), u, PurposeEvidence, "image/png", 10)
 	require.NoError(t, err)
 	up, err = url.Parse(ul.URL)
 	require.NoError(t, err)
@@ -184,6 +184,48 @@ func TestFR_CL_5_VerifyOffline(t *testing.T) {
 	require.ErrorIs(t, err, ErrMaterialsUnavailable)
 	require.False(t, errors.Is(err, ErrMaterialInvalid))
 	require.Less(t, time.Since(start), 5*time.Second)
+}
+
+// TestFR_AC_2_CertificationKeys (CI-B-030 (5)): a certification upload gets certification/<user_id>/<ulid>; evidence
+// accepts evidence keys only and a certification certification keys only (refused before any request); no download
+// link is signed for a certification key, or for any key that is not an evidence key.
+func TestFR_AC_2_CertificationKeys(t *testing.T) {
+	m := offline(t)
+	u := ids.NewULID()
+	up, err := m.PresignUpload(context.Background(), u, PurposeCertification, "application/pdf", 100)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(up.Key, "certification/"+u+"/"), up.Key)
+	require.True(t, validMaterialKey(up.Key))
+	owner, ok := PurposeCertification.owner(up.Key)
+	require.True(t, ok)
+	require.Equal(t, u, owner)
+	_, ok = keyOwner(up.Key)
+	require.False(t, ok, "not an evidence key")
+	pu, err := url.Parse(up.URL)
+	require.NoError(t, err)
+	require.Equal(t, "/a2-yt-materials/"+up.Key, pu.Path)
+	_, err = m.PresignUpload(context.Background(), u, Purpose("avatar"), "image/png", 1)
+	require.Error(t, err)
+
+	_, err = m.Verify(context.Background(), u, []string{up.Key})
+	require.ErrorIs(t, err, ErrMaterialInvalid, "evidence refuses a certification key")
+	_, err = m.VerifyCertification(context.Background(), u, []string{MaterialKey(u)})
+	require.ErrorIs(t, err, ErrMaterialInvalid, "a certification refuses an evidence key")
+	_, err = m.VerifyCertification(context.Background(), u, []string{PurposeCertification.Key(ids.NewULID())})
+	require.ErrorIs(t, err, ErrMaterialInvalid, "another user's certification key")
+	m.timeout = 500 * time.Millisecond
+	_, err = m.VerifyCertification(context.Background(), u, []string{up.Key})
+	require.ErrorIs(t, err, ErrMaterialsUnavailable, "the caller's own key reaches the store")
+
+	for _, k := range []string{up.Key, "certification/x", "materials/" + u + "/" + ids.NewULID(), ""} {
+		_, err := m.DownloadURL(context.Background(), k)
+		require.ErrorIs(t, err, ErrMaterialInvalid, k)
+	}
+	_, err = m.DownloadURL(context.Background(), MaterialKey(u))
+	require.NoError(t, err)
+
+	_, err = NoMaterials{}.VerifyCertification(context.Background(), u, []string{up.Key})
+	require.ErrorIs(t, err, ErrMaterialsUnavailable)
 }
 
 // TestFR_CL_5_Sniff: the content must start with the bytes of its declared type.

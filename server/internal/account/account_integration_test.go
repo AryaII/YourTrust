@@ -60,6 +60,7 @@ type opts struct {
 	authors     AuthorCounts        // getUserProfile's counts; nil: NoAuthorCounts
 	pending     PendingArbitrations // UserMe.pending_arbitrations; nil: absent
 	ratings     ServiceRatings      // PublicProfile.service_rating; nil: absent
+	certMats    CertMaterials       // createCertification's materials; nil: fakeCertMaterials (claim's prefix rule)
 }
 
 // sharedServerConns caps the harness pool: the dev PostgreSQL is shared by every namespace and agent (97 slots) and
@@ -94,12 +95,13 @@ func newHarness(t *testing.T, o opts) *harness {
 	e := httpx.NewEngine(log)
 	httpx.Mount(e, []httpx.Module{Module(Deps{
 		Pool: pool, Redis: rdb, NS: n, Clock: clk, Verifier: v, Gates: auth.Gates{User: v, Accounts: poolStatus{pool}}, Log: log,
-		JWTSecret: testSecret,
-		Hasher:    NewHasher(TestHashParams, 4),
-		Reviews:   o.reviews,
-		Authors:   o.authors,
-		Pending:   o.pending,
-		Ratings:   o.ratings,
+		JWTSecret:     testSecret,
+		Hasher:        NewHasher(TestHashParams, 4),
+		Reviews:       o.reviews,
+		Authors:       o.authors,
+		Pending:       o.pending,
+		Ratings:       o.ratings,
+		CertDetailKey: testCertKey, CertMaterials: certMatsOr(o.certMats),
 	})})
 	return &harness{t: t, pool: pool, rdb: rdb, ns: n, clk: clk, verifier: v, logs: logs, e: e}
 }

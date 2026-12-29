@@ -27,7 +27,7 @@ import (
 // countingUploader signs nothing; it counts the links it was asked for.
 type countingUploader struct{ n atomic.Int64 }
 
-func (u *countingUploader) PresignUpload(_ context.Context, userID, _ string, _ int64) (Upload, error) {
+func (u *countingUploader) PresignUpload(_ context.Context, userID string, _ Purpose, _ string, _ int64) (Upload, error) {
 	u.n.Add(1)
 	key := "evidence/" + userID + "/" + ids.NewULID()
 	return Upload{Key: key, URL: "http://minio.invalid/" + key, Headers: map[string]string{}, Expires: 15 * time.Minute}, nil

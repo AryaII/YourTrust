@@ -154,8 +154,13 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   `ErrMaterialsUnavailable` (both 400 on `material_keys`; conventions §4 keeps 422 for key reuse); `DownloadURL(key)`
   for `MaterialRef.download_url`. Module bounty may use it through `cmd/api` (CI-A-004 (4)).
 - **Object store** (`objstore.go`, `upload.go`, CI-B-006 (4)): `MinIOMaterials` is the production `MaterialVerifier`
-  and `Uploader`, in bucket `<ns>-yt-materials`. Keys are `evidence/<user_id>/<ulid>`; the uploader is the key prefix
-  only. `presignUpload` (`Active`, stores nothing) validates `PresignRequest` and signs a PUT valid 15 minutes with
+  and `Uploader`, in bucket `<ns>-yt-materials`. Keys are `<purpose>/<user_id>/<ulid>`; the uploader is the key prefix
+  only. `PresignRequest.purpose` (CI-B-030 (5)) is `evidence` (the default) or `certification`, another value 400 on
+  `purpose`. The prefix decides who may use a key: `Verify` (createEvidence, bounty submissions through `cmd/api`)
+  takes `evidence/` keys only, `VerifyCertification` (`CertificationVerifier`, createCertification in module account
+  through `cmd/api`'s `accountCertMaterials`) takes the caller's `certification/` keys only, with the same checks;
+  `DownloadURL` signs `evidence/` keys only (any other key is `ErrMaterialInvalid`), so a certification material is
+  never readable through a link. This module holds the shared check; no module asks another which keys it used. `presignUpload` (`Active`, stores nothing) validates `PresignRequest` and signs a PUT valid 15 minutes with
   `Content-Type`, `Content-Length` and `If-None-Match: *` as signed headers, so MinIO itself refuses another type or
   size, and the link writes once (a second PUT is 412: the file cannot be swapped after `Verify`). `Verify` (3 s
   timeout for all keys) checks the prefix, then `StatObject` (1 byte to 10 MB, one of the four types) and the first
@@ -427,7 +432,9 @@ same link is 412 and the first file stays), refusals (disguised HTML, SVG, empty
 10 MB + 1 byte, another user's object, missing), and the end-to-end flow through the HTTP API. These tests delete the objects they store. `cmd/api`:
 `TestFR_CL_5_EvidenceProductionWiring_Integration` (no store: materials refused, presign 503),
 `TestFR_CL_5_MaterialsProductionWiring_Integration` (MinIO from the variables) and `createEvidence`,
-`presignUpload` in `TestCI_B_001_BannedWritesRefused_Integration`.
+`presignUpload` in `TestCI_B_001_BannedWritesRefused_Integration`. Purposes (CI-B-030 (5)): `TestFR_AC_2_PresignPurpose`,
+`TestFR_AC_2_CertificationKeys` (no MinIO: prefixes, each check refuses the other purpose, no download link for a
+certification key) and `TestFR_AC_2_MinIOCertificationMaterial_Integration` (real MinIO).
 
 `make test-fr FR=FR-PL-3` (server half; FR-PL-3 itself is agent D's): `TestFR_PL_3_*` (unit: `EvidenceHash` fixed
 vectors, one computed outside Go, the empty set, insertion order, `source_url` left out, body, stance and removal
