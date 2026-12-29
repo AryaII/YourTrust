@@ -48,17 +48,26 @@ const PRECHECK_COLOR: Record<Submission['precheck_status'], string> = {
   skipped: 'warning',
 };
 
-function SubmissionItem({ s }: { s: Submission }) {
+/**
+ * One submission with its evidence items. `publicResult` (FR-BT-9): the accepted submission as a reader who is not a
+ * party sees it once the result is public: the evidence, the note, the materials and the AI summary as a party sees
+ * them, without the pre-check tag and reasons (pre-check stays with the parties; the server sends no reasons).
+ */
+function SubmissionItem({ s, publicResult = false }: { s: Submission; publicResult?: boolean }) {
   return (
     <Card
       size="small"
       data-testid="submission"
-      title={`第 ${s.seq} 次提交`}
-      extra={<Tag color={PRECHECK_COLOR[s.precheck_status]}>{PRECHECK_LABEL[s.precheck_status]}</Tag>}
+      title={publicResult ? '被验收的提交' : `第 ${s.seq} 次提交`}
+      extra={
+        publicResult ? undefined : (
+          <Tag color={PRECHECK_COLOR[s.precheck_status]}>{PRECHECK_LABEL[s.precheck_status]}</Tag>
+        )
+      }
     >
       <Space direction="vertical" style={{ width: '100%' }}>
         <Typography.Text type="secondary">{formatTime(s.created_at)}</Typography.Text>
-        {s.precheck_reasons.length > 0 && (
+        {!publicResult && s.precheck_reasons.length > 0 && (
           <div data-testid="precheck-reasons">
             <Typography.Text strong>初审意见：</Typography.Text>
             <ul style={{ margin: 0 }}>
@@ -325,7 +334,21 @@ export default function BountyDetailPage() {
             {b.status === 'arbitrating' ? '去仲裁页陈述或查看调解方案' : '查看仲裁'}
           </Link>
         )}
-        {!party && b.status !== 'open' && (
+        {/* FR-BT-9 (CI-A-031): a non-party gets the accepted submission only from result_public_at on; before
+            that the array is empty and the page shows the card alone, with no preview of the result. */}
+        {!party && d.submissions.length > 0 && (
+          <div
+            data-testid="public-result"
+            style={{ display: 'flex', flexDirection: 'column', gap: token.marginXS }}
+          >
+            <Typography.Text strong>公开的核实结果</Typography.Text>
+            {d.submissions.map((s) => (
+              <SubmissionItem key={s.id} s={s} publicResult />
+            ))}
+          </div>
+        )}
+
+        {!party && b.status !== 'open' && d.submissions.length === 0 && (
           <Typography.Text type="secondary" data-testid="card-only">
             提交记录和验收结果只有发起人和接单人能看到。
           </Typography.Text>
