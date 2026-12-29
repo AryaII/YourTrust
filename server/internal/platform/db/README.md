@@ -7,6 +7,8 @@ Owner: A. `Open` builds the pgx pool, `InTx` runs one READ COMMITTED transaction
 `Open` installs `db.Tracer` on every connection of the pool (and `testenv.PG` installs it on the test pool).
 `httpx.AccessLog` puts a `db.Stats` into each request's context, and the request line of the log carries
 `db_queries` (statements counted) and `db_ms` (time waited for them, summed; milliseconds with three decimals).
+`latency_ms` on the same line has the same unit and precision since CI-D-017 (6) (whole milliseconds before), so
+`db_ms / latency_ms` is meaningful on a fast route.
 `testenv.Statements(t, fn)` counts the same way around a block of a test.
 
 ### What db_queries counts

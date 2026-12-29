@@ -71,3 +71,42 @@ func TestFR_BT_3_GetBountyViewerActions(t *testing.T) {
 		assert.Equal(t, c.want, viewerActions(c.b, c.role, caller, cfg, now), c.name)
 	}
 }
+
+// TestFR_BT_9_ResultPublicRule: public from result_public_at on (inclusive); without it, from the completion event +
+// result_public_days; never for a bounty that is not completed. The accepted submission is the taker's pass or
+// skipped one, never a returned one or another taker's.
+func TestFR_BT_9_ResultPublicRule(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	after := 30 * 24 * time.Hour
+	at := now
+	done := now.Add(-after)
+	justNow := now.Add(-after + time.Second)
+	completed := bountydb.Bounty{Status: string(StatusCompleted)}
+	withAt := completed
+	withAt.ResultPublicAt = &at
+	future := now.Add(time.Second)
+	withFuture := completed
+	withFuture.ResultPublicAt = &future
+	assert.True(t, resultPublic(withAt, nil, after, now), "at result_public_at")
+	assert.False(t, resultPublic(withFuture, &done, after, now), "the column wins over the event")
+	assert.True(t, resultPublic(completed, &done, after, now), "no column: completion + 30 d")
+	assert.False(t, resultPublic(completed, &justNow, after, now))
+	assert.False(t, resultPublic(completed, nil, after, now))
+	refunded := bountydb.Bounty{Status: string(StatusRefunded), ResultPublicAt: &at}
+	assert.False(t, resultPublic(refunded, &done, after, now))
+
+	taker, old := "01J00000000000000000000TAK", "01J00000000000000000000OLD"
+	subs := []bountydb.BountySubmission{
+		{ID: "a", TakerID: old, PrecheckStatus: "pass"},
+		{ID: "b", TakerID: taker, PrecheckStatus: "fail"},
+		{ID: "c", TakerID: taker, PrecheckStatus: "skipped"},
+	}
+	b := bountydb.Bounty{TakerID: &taker}
+	got, ok := acceptedSubmission(b, subs)
+	assert.True(t, ok)
+	assert.Equal(t, "c", got.ID)
+	_, ok = acceptedSubmission(b, subs[:2])
+	assert.False(t, ok, "only a returned submission: nothing accepted")
+	_, ok = acceptedSubmission(bountydb.Bounty{}, subs)
+	assert.False(t, ok, "no taker")
+}

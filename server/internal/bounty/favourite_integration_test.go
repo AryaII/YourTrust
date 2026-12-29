@@ -49,7 +49,7 @@ func TestFR_CL_7_GetBountyMyFavouriteID_Integration(t *testing.T) {
 	assert.Equal(t, mine, *d.MyFavouriteId, "the poster's own favourite")
 
 	// a guest (no caller id; the HTTP route answers 401 before this) gets null, never someone's favourite
-	cfg, err := h.svc.SubmitConfig(context.Background())
+	cfg, err := h.svc.DetailConfig(context.Background())
 	require.NoError(t, err)
 	require.NoError(t, db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
 		g, err := h.svc.Get(context.Background(), tx, cfg, "", id, h.clk.Now())

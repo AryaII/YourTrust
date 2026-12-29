@@ -187,8 +187,8 @@ due, a second later not, a due `pending_acceptance` bounty untouched, second run
 
 ## Bounty detail (FR-BT-3, FR-BT-6) — `GET /api/v1/bounties/{bounty_id}` (`get.go`)
 
-Login required (`Gates.Required()`: a guest gets 401 `LOGIN_REQUIRED`; guests see the hall cards only). The submission
-limit (`bounty.max_submissions`) is read before the transaction; then one read-only `REPEATABLE READ` transaction: the
+Login required (`Gates.Required()`: a guest gets 401 `LOGIN_REQUIRED`; guests see the hall cards only). The parameters
+(`DetailConfig`: `bounty.max_submissions`, `bounty.result_public_days`, `bounty.rating_window_days`) are read before the transaction; then one read-only `REPEATABLE READ` transaction: the
 row, the timeline (`bounty_events`, oldest first, id on ties) and the submissions come from one snapshot, and the
 Directory reads (claim reference, poster and taker nicknames) run on it, never on a second connection. Unknown or
 malformed id: 404. The body reuses `detail()`, the builder publish already uses.
@@ -201,14 +201,17 @@ malformed id: 404. The body reuses `detail()`, the builder publish already uses.
 - **Materials** (CI-C-005 (1)): for the poster and the taker, each evidence item with `material_keys` gets `materials`,
   one `MaterialRef` per key in the same order, with a `download_url` signed at read time and valid 15 minutes
   (`Materials.DownloadURL`, local signing, no network and no second connection inside the transaction). Nobody else
-  gets submissions at all. Items stored before `material_meta` existed show their keys without `materials`; an item
+  gets submissions, and the public result of FR-BT-9 (below) has no materials. Items stored before `material_meta` existed show their keys without `materials`; an item
   whose links cannot be signed (object store unconfigured) is shown without `materials` and logged at WARN, and the
   rest of the page loads (degrade, architecture 11.3).
 - **`allowed_actions`** (`viewerActions`): the state table's actions for the role, minus what the action endpoint would
   refuse now: `take` only before the deadline, not for an excluded taker and not on a `mode=ai` bounty; `submit` not
   after the deadline and below the limit; `reject` only before `due_at`; `request_arbitration` (FR-AR-1) only on a
-  `mode=human` bounty and only before `due_at` (`accept_result` stays after it). `rate` (FR-BT-8) is never offered until
-  its endpoint exists (CI-A-012 (2)). E50 and E51 stay with `takeBounty`.
+  `mode=human` bounty and only before `due_at` (`accept_result` stays after it). `rate` (FR-BT-8) is not in the state
+  table: `Get` adds it for a party of a completed bounty while the window is open and the caller has not rated (never
+  for UTrust AI). E50 and E51 stay with `takeBounty`.
+- **Ratings** (FR-BT-8): `my_rating`, `their_rating` and `rating_closes_at` for the parties of a completed bounty, null
+  for anybody else; see "Service ratings" below.
 - **`arbitration_id`** (FR-AR-1): for a bounty in `arbitrating`, `completed` or `refunded`, read through the
   `Arbitrations` interface (`Deps.Arbitrations`, filled in `cmd/api` with `arbitration.ForBounty`) on the read
   transaction; shown to every logged-in viewer (an id only: `getArbitration` lets in the parties and the arbitrators).
@@ -218,10 +221,49 @@ malformed id: 404. The body reuses `detail()`, the builder publish already uses.
   `TestFR_CL_7_BountyDetailMyFavouriteID_Integration` in `cmd/api` (addFavourite → id, other user null, removeFavourite
   → null, bodies against the contract).
 
+- **Public result** (FR-BT-9, CI-C-012 (3), CI-A-031): on a `completed` bounty a signed-in reader who is not a party
+  gets the accepted submission (body, note, `precheck_reasons: []`; no `materials` and no `material_keys` until the
+  owner decides CI-A-031 (3), since a download link cannot be taken back) from the
+  public time on: `result_public_at` (B10), or, when B14/B16 left it NULL, the time of the `bounty_events` row with
+  `to_status = completed` plus `bounty.result_public_days` (`DetailConfig`, read before the transaction). The accepted
+  submission is the completing taker's one with pre-check `pass` or `skipped`. Before that time, `submissions: []`:
+  the "stance and link only" preview cannot be written while `SubmissionEvidence.body` is required (CI-A-031 (1)).
+  The check is a comparison at read time, so there is no expiry job and nothing to repeat. Tests:
+  `TestFR_BT_9_*` (the boundary second, only the accepted submission, refunded never, B16 from the completion time,
+  no caller), unit `TestFR_BT_9_ResultPublicRule`.
+
 Tests: `TestFR_BT_3_GetBounty*` and `TestFR_BT_6_GetBountyRejectReason_Integration` (poster, taker, other and guest;
 every body checked against `BountyDetail` in `api/openapi.yaml`; reject reason by viewer; actions by clock and
 exclusion; a new taker after a reopen does not see the earlier taker's submission; 404; `mode=ai`; 12 reads on a
 2-connection pool), unit `TestFR_BT_3_GetBountyViewerActions`. The guest matrix in `cmd/api` checks the 401.
+
+## Service ratings (FR-BT-8, CI-O-008) — `POST /api/v1/bounties/{bounty_id}/ratings` (`rating.go`)
+
+The poster and the taker of a `completed` bounty rate each other once each (1–5 stars, optional comment of at most 500
+characters, trimmed, blank = none). A rating is never changed or deleted; it touches neither reputation nor points and
+is not a transition (no `bounty_events` row, no outbox event).
+
+- **Window**: from the time of the bounty's `bounty_events` row with `to_status = completed` (no column on `bounties`,
+  migration 0019) for `bounty.rating_window_days` (7); open while `now < completion + window`.
+- **rateBounty**: the window is read before the transaction (`RatingWindow`); then under `platform/idempotency`:
+  unknown id → 404; not the poster or the taker → 403 `FORBIDDEN` (UTrust AI, the taker of a `mode=ai` bounty, is rated
+  but rates nobody: 403); not completed, window closed, or already rated → 409 `ILLEGAL_STATE_TRANSITION`, nothing
+  written. Replay with the same key → the stored 201 `{ok:true}`. Two requests of one caller with different keys: the
+  unique `(bounty_id, from_user)` with `ON CONFLICT DO NOTHING` lets one row in; the other gets 409. The bounty row is
+  read without a lock: `completed` is terminal.
+- **Who sees a rating**: its author always (`my_rating`); the rated user once both have rated or the window is closed
+  (`their_rating`); nobody else. `rating_closes_at` for the parties of a completed bounty only.
+- **`ServiceRatingOf(ctx, q, userID, window, now) (oapi.ServiceRatingSummary, error)`** in `api.go`, for module
+  account's `PublicProfile.service_rating` (B builds the adapter; `window` from `RatingWindow(ctx, params)`, read
+  before any transaction). Count and mean (one decimal, half up, integer arithmetic) of the ratings the user may
+  already see, so a hidden rating moves neither. One statement: `service_ratings` by `to_user` joined to the
+  completion event; `service_ratings` has no index on `to_user` (CI-A-031 (4)).
+
+Tests: `TestFR_BT_8_*` (once each, replay, 409 on a second key with the first rating unchanged; 403 for a stranger and
+UTrust AI; 409 before completion and on a refunded bounty; 404; the window's last second and its end; 400 per field;
+visibility on both sides of "both rated" and of the window; the average while a rating is hidden; a third user and no
+caller get nulls; 12 concurrent ratings on a 2-connection pool → one 201, eleven 409), unit `TestFR_BT_8_ParseRating`,
+`TestFR_BT_8_MeanTenths`.
 
 ## Poster's view and taker's view (FR-BT-10)
 
@@ -383,8 +425,8 @@ same cards.
   filters are planned per call: PostgreSQL keeps the custom plan, the generic one (seq scan) costs far more.
 - **Since migration 0012** (CI-A-021 decided): `status=open` + `reward_desc` → `idx_bounties_list_reward`, and
   `mine=taken` without a status (or with an ended one) → `idx_bounties_taker`. Before and after numbers:
-  `docs/perf/entries/20261226-a-ledger-bounty-list-indexes.md`. The script is `testdata/explain_list_indexes.sql`
-  (its header has the command); run it **only on your own namespace with no tests running**: the `DROP INDEX` holds an
+  `docs/perf/entries/20261226-a-ledger-bounty-list-indexes.md`. The script is `testdata/explain_list_indexes.sql`,
+  in the shape `make perf-queries` reads (CI-D-017 (1); its header has the command; `psql -f` still runs it); run it **only on your own namespace with no tests running**: the `DROP INDEX` holds an
   ACCESS EXCLUSIVE lock on `bounties` until the rollback.
 - One read-only `REPEATABLE READ` transaction: `total` and `items` come from one snapshot, and the Directory reads
   (claim title and domain, poster nicknames, one query each per page) run on it, never on a second connection.
@@ -401,7 +443,7 @@ read-only transaction).
 
 ## Auth
 
-`Deps.Gates` (`auth.Gates`, built by `cmd/api/gates.go`). Every write (publish, cancel, take, submit, accept, reject, accept-result) is behind `Gates.Active()`: a banned account gets 403 `ACCOUNT_BANNED` before any idempotency, transaction or money work (CI-B-001, CI-A-002); `cmd/api/banned_integration_test.go` checks each route. Module tests use `authtest.Gates(&authtest.Accounts{})`.
+`Deps.Gates` (`auth.Gates`, built by `cmd/api/gates.go`). Every write (publish, cancel, take, submit, accept, reject, accept-result, rate) is behind `Gates.Active()`: a banned account gets 403 `ACCOUNT_BANNED` before any idempotency, transaction or money work (CI-B-001, CI-A-002); `cmd/api/banned_integration_test.go` checks each route. Module tests use `authtest.Gates(&authtest.Accounts{})`.
 
 ## Cross-module data
 

@@ -17,6 +17,8 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/ledger"
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
+	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
+	"github.com/AryaII/yourtrust/server/internal/platform/params"
 )
 
 // RecentBountyWindow is how long an ended bounty still counts as "recent" for ClaimBountyIDs
@@ -519,6 +521,41 @@ func ClaimIDsOf(ctx context.Context, q Querier, bountyIDs []string) (map[string]
 	}
 	for _, r := range rows {
 		out[r.ID] = r.ClaimID
+	}
+	return out, nil
+}
+
+// RatingWindow reads bounty.rating_window_days (FR-BT-8), for ServiceRatingOf. It may query the pool (params cache
+// miss): call it before any transaction is open (AGENTS.md §8).
+func RatingWindow(ctx context.Context, p *params.Reader) (time.Duration, error) {
+	d, err := p.Int(ctx, ParamRatingWindowDays)
+	if err != nil {
+		return 0, err
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("%s must be positive: %d", ParamRatingWindowDays, d)
+	}
+	return time.Duration(d) * 24 * time.Hour, nil
+}
+
+// ServiceRatingOf returns userID's service score for PublicProfile.service_rating (FR-BT-8, CI-O-008), for module
+// account's adapter in cmd/: the count and the mean (one decimal, half up) of the ratings userID received as poster or
+// taker that userID may already see, that is, the bounty's window is closed (completion + window ≤ now) or userID
+// has rated the other party on that bounty. A hidden rating is not counted, so the average does not move until it may
+// be seen. Average is nil when count is 0; an unknown or malformed id gives count 0. Read-only, no lock, on q (the
+// pool or the caller's transaction); window comes from RatingWindow, read before any transaction opens.
+func ServiceRatingOf(ctx context.Context, q Querier, userID string, window time.Duration, now time.Time) (oapi.ServiceRatingSummary, error) {
+	if !ids.ValidULID(userID) {
+		return oapi.ServiceRatingSummary{}, nil
+	}
+	r, err := bountydb.New(q).ServiceRatingTotals(ctx, bountydb.ServiceRatingTotalsParams{UserID: userID, ClosedBefore: now.Add(-window)})
+	if err != nil {
+		return oapi.ServiceRatingSummary{}, fmt.Errorf("service rating: %w", err)
+	}
+	out := oapi.ServiceRatingSummary{Count: int(r.N)}
+	if r.N > 0 {
+		avg := float32(meanTenths(r.Stars, r.N)) / 10
+		out.Average = &avg
 	}
 	return out, nil
 }

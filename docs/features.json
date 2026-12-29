@@ -1218,8 +1218,8 @@
         "python": "test_fr_bt_8",
         "ts": "describe('FR-BT-8'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {"commit": "ff90633985a0ff3f837e62d7b868c0c0c1a0701a", "tests": ["TestFR_BT_8_RateOnceEach_Integration", "TestFR_BT_8_RefusedCallers_Integration", "TestFR_BT_8_WindowCloses_Integration", "TestFR_BT_8_Validation_Integration", "TestFR_BT_8_VisibleWhenBothRated_Integration", "TestFR_BT_8_VisibleWhenWindowCloses_Integration", "TestFR_BT_8_AverageIgnoresHidden_Integration", "TestFR_BT_8_AIRatedNeverRates_Integration", "TestFR_BT_8_ConcurrentRatesOneWins_Integration", "TestFR_BT_8_ParseRating", "TestFR_BT_8_MeanTenths"], "output": "make test-fr FR=FR-BT-8: go TestFR_BT_8 passed=11 failed=0 skipped=0 ok (once each, replay 201 with Idempotent-Replayed, a second key 409 with the first rating unchanged, no bounty_events or outbox row; 403 stranger and UTrust AI; 409 pending_acceptance and refunded; 404; window: last second accepted, the end refused and rate leaves allowed_actions; 400 per field; their_rating hidden until both rated or the window closes, on both sides; the average does not move while a rating is hidden (5 then (5+1)/2 = 3.0); third user and no caller get nulls; 12 concurrent ratings on a 2-connection pool -> one 201, eleven 409, one row). python test_fr_bt_8 matched no test (FR-BT-8 has no AI part); ts describe('FR-BT-8') is agent C's (a4 builds the page now), not part of this flip. Also green: go test -tags integration over internal/bounty (TestFR_BT_10_WrongRoleGets403_Integration now allows rate for both parties of a completed bounty), cmd/worker, internal/account, internal/arbitration; cmd/api all ok except TestFR_BT_1_SQLDirectoryHallPoolBound_Integration, which times out on 73 604 leftover health bounties in this namespace's test database and is not touched by this batch. PublicProfile.service_rating is wired by B (a2) through bounty.ServiceRatingOf.", "journal": "docs/journal/entries/20261229-1500-a-ledger-service-ratings.md"}
     },
     {
       "id": "FR-BT-9",
