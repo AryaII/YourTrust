@@ -15,6 +15,8 @@ x-go-env: &go-env
   YT_MINIO_ENDPOINT: minio:9000
   # origin that material links are signed for (the edge proxies /yt-materials/ to MinIO); see .env.example
   YT_MINIO_PUBLIC_URL: ${YT_MINIO_PUBLIC_URL:-}
+  # encrypts certifications.detail_enc; empty = the development key (dev and ci only); see .env.example
+  YT_CERT_DETAIL_KEY: ${YT_CERT_DETAIL_KEY:-}
   YT_MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env}
   YT_MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
   YT_JWT_SECRET: ${YT_JWT_SECRET:?set YT_JWT_SECRET in .env}

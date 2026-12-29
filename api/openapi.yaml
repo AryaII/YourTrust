@@ -922,7 +922,7 @@ paths:
       tags:
       - claims
       summary: 获取证据材料上传地址（MinIO 预签名）
-      description: Also used for the materials of a certification request (CI-C-016 (6)); those are visible to moderators only. Client PUTs the file to upload_url, then sends object_key in material_keys. Server verifies the object (size, mime) when the
+      description: Also used for the materials of a certification request, with purpose certification (CI-C-016 (6), CI-B-030 (5)); those are visible to moderators only and no download link is ever signed for them. Client PUTs the file to upload_url, then sends object_key in material_keys. Server verifies the object (size, mime) when the
         evidence is created.
       security:
       - bearerAuth: []
@@ -2870,6 +2870,7 @@ paths:
       tags:
       - settings
       summary: 认证申请
+      description: 'Creates a certification request in status pending (CI-B-030). Rules: domain is required when type is domain and must be absent for real_name and media, otherwise 400 VALIDATION_FAILED; when the caller already has a pending or approved request of the same type and domain, 409 CERTIFICATION_EXISTS; every key of material_keys must be an object the caller uploaded with purpose certification (presignUpload), otherwise 400. detail is encrypted at rest and never returned. No ticket is written until the admin console exists. 422 is not used by this operation.'
       security:
       - bearerAuth: []
       parameters:
@@ -2904,6 +2905,7 @@ paths:
       x-idempotent: true
       x-errors:
       - ACCOUNT_BANNED
+      - CERTIFICATION_EXISTS
   /admin/api/v1/auth/login:
     post:
       operationId: adminLogin
@@ -4508,6 +4510,7 @@ components:
       - TAKER_LIMIT_REACHED
       - BOUNTY_DEADLINE_PASSED
       - ARBITRATION_ALREADY_REQUESTED
+      - CERTIFICATION_EXISTS
       - DISSENT_WINDOW_CLOSED
       - CLAIM_FOLDED
       - INSUFFICIENT_BALANCE
@@ -5246,6 +5249,9 @@ components:
           type: integer
           minimum: 1
           maximum: 10485760
+        purpose:
+          type: string
+          description: 'What the object is for: evidence (the default when absent) or certification (CI-B-030 (5)). It decides the prefix of object_key, evidence/<user_id>/<ulid> or certification/<user_id>/<ulid>; evidence accepts evidence keys only and a certification request certification keys only. Any other value is 400 VALIDATION_FAILED.'
       required:
       - filename
       - mime
@@ -6999,6 +7005,7 @@ components:
           $ref: '#/components/schemas/Domain'
         material_keys:
           type: array
+          description: 'Object keys from presignUpload with purpose certification, 1 to 5 (CI-B-030 (1), (5)). Visible to moderators only; never returned.'
           items:
             type: string
           minItems: 1
@@ -7006,6 +7013,7 @@ components:
         detail:
           type: string
           maxLength: 1000
+          description: 'Free text for the reviewer, for example the real name or the employer. Encrypted at rest (CI-B-030 (2)); never returned and never logged.'
       required:
       - type
       - material_keys
@@ -8308,6 +8316,10 @@ x-error-catalog:
   http: 409
   spec_e: E6
   meaning: one arbitration per bounty, or per review panel
+- code: CERTIFICATION_EXISTS
+  http: 409
+  spec_e: null
+  meaning: the caller already has a pending or approved certification of the same type and domain (CI-B-030 (4))
 - code: DISSENT_WINDOW_CLOSED
   http: 409
   spec_e: E63

@@ -9,3 +9,5 @@ github.com/getkin/kin-openapi
 go.opentelemetry.io/otel
 go.opentelemetry.io/otel/sdk
 go.opentelemetry.io/otel/trace
+# metrics export (CI-O-010): platform/metrics
+github.com/prometheus/client_golang

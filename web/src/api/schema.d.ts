@@ -340,7 +340,7 @@ export interface paths {
         put?: never;
         /**
          * 获取证据材料上传地址（MinIO 预签名）
-         * @description Also used for the materials of a certification request (CI-C-016 (6)); those are visible to moderators only. Client PUTs the file to upload_url, then sends object_key in material_keys. Server verifies the object (size, mime) when the evidence is created.
+         * @description Also used for the materials of a certification request, with purpose certification (CI-C-016 (6), CI-B-030 (5)); those are visible to moderators only and no download link is ever signed for them. Client PUTs the file to upload_url, then sends object_key in material_keys. Server verifies the object (size, mime) when the evidence is created.
          */
         post: operations["presignUpload"];
         delete?: never;
@@ -1152,7 +1152,10 @@ export interface paths {
          */
         get: operations["listMyCertifications"];
         put?: never;
-        /** 认证申请 */
+        /**
+         * 认证申请
+         * @description Creates a certification request in status pending (CI-B-030). Rules: domain is required when type is domain and must be absent for real_name and media, otherwise 400 VALIDATION_FAILED; when the caller already has a pending or approved request of the same type and domain, 409 CERTIFICATION_EXISTS; every key of material_keys must be an object the caller uploaded with purpose certification (presignUpload), otherwise 400. detail is encrypted at rest and never returned. No ticket is written until the admin console exists. 422 is not used by this operation.
+         */
         post: operations["createCertification"];
         delete?: never;
         options?: never;
@@ -1774,7 +1777,7 @@ export interface components {
         /** @description 积分，整数，无小数 */
         Points: number;
         /** @enum {string} */
-        ErrorCode: "VALIDATION_FAILED" | "IDEMPOTENCY_KEY_REQUIRED" | "UNAUTHENTICATED" | "LOGIN_REQUIRED" | "INVALID_CREDENTIALS" | "TWO_FACTOR_REQUIRED" | "FORBIDDEN" | "ACCOUNT_BANNED" | "UNTRUSTED_DEVICE" | "REPUTATION_TOO_LOW" | "CANNOT_TAKE_OWN_BOUNTY" | "AI_ONLY_BOUNTY" | "TAKER_EXCLUDED" | "VOTE_REQUIRED_FOR_SUMMARY" | "SELF_APPROVAL_FORBIDDEN" | "NOT_FOUND" | "ILLEGAL_STATE_TRANSITION" | "VERSION_CONFLICT" | "BOUNTY_ALREADY_TAKEN" | "TAKER_LIMIT_REACHED" | "BOUNTY_DEADLINE_PASSED" | "ARBITRATION_ALREADY_REQUESTED" | "DISSENT_WINDOW_CLOSED" | "CLAIM_FOLDED" | "INSUFFICIENT_BALANCE" | "EMAIL_TAKEN" | "PHONE_TAKEN" | "NICKNAME_TAKEN" | "APPEAL_NOT_ALLOWED" | "REQUEST_IN_PROGRESS" | "TARGET_STATE_CHANGED" | "IDEMPOTENCY_KEY_REUSED" | "RATE_LIMITED" | "LOGIN_LOCKED" | "BIND_RATE_LIMITED" | "DAILY_PUBLISH_LIMIT" | "INTERNAL" | "AI_UNAVAILABLE" | "SERVICE_UNAVAILABLE";
+        ErrorCode: "VALIDATION_FAILED" | "IDEMPOTENCY_KEY_REQUIRED" | "UNAUTHENTICATED" | "LOGIN_REQUIRED" | "INVALID_CREDENTIALS" | "TWO_FACTOR_REQUIRED" | "FORBIDDEN" | "ACCOUNT_BANNED" | "UNTRUSTED_DEVICE" | "REPUTATION_TOO_LOW" | "CANNOT_TAKE_OWN_BOUNTY" | "AI_ONLY_BOUNTY" | "TAKER_EXCLUDED" | "VOTE_REQUIRED_FOR_SUMMARY" | "SELF_APPROVAL_FORBIDDEN" | "NOT_FOUND" | "ILLEGAL_STATE_TRANSITION" | "VERSION_CONFLICT" | "BOUNTY_ALREADY_TAKEN" | "TAKER_LIMIT_REACHED" | "BOUNTY_DEADLINE_PASSED" | "ARBITRATION_ALREADY_REQUESTED" | "CERTIFICATION_EXISTS" | "DISSENT_WINDOW_CLOSED" | "CLAIM_FOLDED" | "INSUFFICIENT_BALANCE" | "EMAIL_TAKEN" | "PHONE_TAKEN" | "NICKNAME_TAKEN" | "APPEAL_NOT_ALLOWED" | "REQUEST_IN_PROGRESS" | "TARGET_STATE_CHANGED" | "IDEMPOTENCY_KEY_REUSED" | "RATE_LIMITED" | "LOGIN_LOCKED" | "BIND_RATE_LIMITED" | "DAILY_PUBLISH_LIMIT" | "INTERNAL" | "AI_UNAVAILABLE" | "SERVICE_UNAVAILABLE";
         Error: {
             code: components["schemas"]["ErrorCode"];
             /** @description 中文，可直接展示 */
@@ -2038,6 +2041,8 @@ export interface components {
             /** @enum {string} */
             mime: "image/jpeg" | "image/png" | "image/webp" | "application/pdf";
             size_bytes: number;
+            /** @description What the object is for: evidence (the default when absent) or certification (CI-B-030 (5)). It decides the prefix of object_key, evidence/<user_id>/<ulid> or certification/<user_id>/<ulid>; evidence accepts evidence keys only and a certification request certification keys only. Any other value is 400 VALIDATION_FAILED. */
+            purpose?: string;
         };
         PresignResponse: {
             object_key: string;
@@ -2628,7 +2633,9 @@ export interface components {
             /** @enum {string} */
             type: "real_name" | "domain" | "media";
             domain?: components["schemas"]["Domain"];
+            /** @description Object keys from presignUpload with purpose certification, 1 to 5 (CI-B-030 (1), (5)). Visible to moderators only; never returned. */
             material_keys: string[];
+            /** @description Free text for the reviewer, for example the real name or the employer. Encrypted at rest (CI-B-030 (2)); never returned and never logged. */
             detail?: string;
         };
         Certification: {

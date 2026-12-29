@@ -21,6 +21,11 @@ dev = [
   "mypy==1.14.1",
   "types-jsonschema==4.23.0.20241208",
 ]
+# Only for the comparison of docs/deferred.md row 43 (CI-D-019). Never imported at module import time and not in the
+# production image, which installs the base dependencies only.
+langgraph = [
+  "langgraph==1.2.24",
+]
 
 [build-system]
 requires = ["setuptools>=75"]

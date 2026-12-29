@@ -6,6 +6,13 @@ Why you start now: M3 needs only the frozen contracts in `events/` and `api/`, p
 
 Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-3, E4, E54, E57, E58, E61, the §9 AI row), `docs/spec/architecture.md` §10, `docs/spec/milestone-plan.md` (M3), `events/topics.yaml`, `events/schemas/envelope.v1.json`, `events/schemas/domain-events.v1.json`, `events/examples/domain.examples.json`, `api/ai-service.openapi.yaml`, and the existing code: `ai-service/README.md`, `ai-service/yt_ai/consumer.py`, `ai-service/yt_ai/events.py`, `ai-service/yt_ai/config.py`, `ai-service/yt_ai/providers/base.py`, `ai-service/yt_ai/providers/fake.py`, `ai-service/tests/test_consumer.py`.
 
+## Update (owner, 2026-12-30): CI-D-019 is decided — `langgraph==1.2.24`; start when the wheels are in `/opt/yt-deps/wheels`
+The dependency is approved for the comparison only. The version is **1.2.24**, not a 0.x: 1.x is the stable line (your knowledge of the versions was out of date; check the installed package, not your memory, for its API). The extra `langgraph` is in `ai-service/pyproject.toml`, CI installs `.[dev,langgraph]`, and the production image still installs the base only. The owner reruns warm on the host after this patch is merged; **do not start before `ls /opt/yt-deps/wheels | grep -i langgraph` shows the wheel.** Then:
+1. `pip install -e '.[dev,langgraph]'` in your container. If pip cannot resolve it against the pinned base versions, stop and log what conflicts (a `CI-D-*` entry); do not loosen a pin.
+2. In the PR: the list of wheels this added (from `/opt/yt-deps/wheels`) with their licences as their metadata states them; stop if one is copyleft.
+3. The engine is imported only when it is selected, never at module import: a test starts the service with `langgraph` made unimportable and it must work as today. LangSmith tracing is off at start whatever the environment says, with a test, as you proposed.
+4. Then the task of the update of 2026-12-28, 4, as written there: an ordinary feature, your next batch.
+
 ## Update (owner, 2026-12-29, 6): CI-B-029 is decided — two small items, then the LangGraph task
 **CI-D-018** is decided: (a) as you built it (#238); a namespace of its own for load runs is not needed now.
 One PR, in this order.

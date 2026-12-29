@@ -28,6 +28,7 @@ export const FALLBACK_MESSAGE: Record<ErrorCode, string> = {
   TAKER_LIMIT_REACHED: '同时进行的接单已达上限',
   BOUNTY_DEADLINE_PASSED: '悬赏已过截止时间',
   ARBITRATION_ALREADY_REQUESTED: '已经申请过仲裁',
+  CERTIFICATION_EXISTS: '你已有相同的认证申请或认证',
   DISSENT_WINDOW_CLOSED: '异议期已结束',
   CLAIM_FOLDED: '该说法已折叠',
   INSUFFICIENT_BALANCE: '积分不足',

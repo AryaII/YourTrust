@@ -193,7 +193,7 @@ jobs:
       - uses: actions/setup-python@v5
         if: steps.gate.outputs.run == 'true'
         with: { python-version: "3.12", cache: pip, cache-dependency-path: ai-service/pyproject.toml }
-      - run: pip install -e '.[dev]'
+      - run: pip install -e '.[dev,langgraph]'   # the langgraph extra is for the comparison of deferred row 43 (CI-D-019); the image installs the base only
         if: steps.gate.outputs.run == 'true'
       - run: ruff check . && ruff format --check .
         if: steps.gate.outputs.run == 'true'

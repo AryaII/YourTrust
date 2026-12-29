@@ -9,6 +9,8 @@ VOL=yt-deps
 GO_IMAGE=golang:1.23
 PY_IMAGE=python:3.12-slim
 UIDGID="$(id -u):$(id -g)"
+ONLY="${WARM_ONLY:-all}"   # all | python. python = only the wheels; the Go half and infra/deps/go-resolved.txt stay as they are
+case "$ONLY" in all|python) ;; *) echo "WARM_ONLY must be all or python"; exit 2 ;; esac
 
 docker volume create "$VOL" >/dev/null
 # a new volume is owned by root; give it to the current user so the steps below need no root
@@ -78,11 +80,13 @@ if [ "${#failed[@]}" -gt 0 ]; then echo "FAILED: ${failed[*]}"; exit 1; fi
 EOF
 )
 go_rc=0
+if [ "$ONLY" = python ]; then echo "skipped (WARM_ONLY=python)"; else
 docker run --rm --user "$UIDGID" --memory=6g \
   -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOTOOLCHAIN=local \
   -e GOMODCACHE=/deps/mod -e "GOFLAGS=-modcacherw -p=2" -e GOPROXY=https://proxy.golang.org \
   -v "$VOL":/deps -v "$REPO":/repo:ro -v "$REPO/infra/deps":/out \
   "$GO_IMAGE" bash -c "$GO_INNER" || go_rc=$?
+fi
 
 echo "== Python wheels =="
 PY_INNER=$(cat <<'EOF'
@@ -90,7 +94,7 @@ set -eu
 python - <<'PY'
 import tomllib
 p = tomllib.load(open("/repo/ai-service/pyproject.toml", "rb"))["project"]
-reqs = p["dependencies"] + p.get("optional-dependencies", {}).get("dev", [])
+reqs = p["dependencies"] + [r for group in p.get("optional-dependencies", {}).values() for r in group]  # every optional group: dev, langgraph
 open("/tmp/reqs.txt", "w").write("\n".join(reqs) + "\n")
 PY
 mkdir -p /deps/wheels
@@ -105,5 +109,7 @@ docker run --rm --user "$UIDGID" --memory=2g -e HOME=/tmp \
 echo "== summary =="
 docker run --rm -v "$VOL":/deps:ro "$GO_IMAGE" du -sh /deps/mod /deps/wheels || true
 echo "go step exit=$go_rc   python step exit=$py_rc"
-[ "$go_rc" -eq 0 ] && [ "$py_rc" -eq 0 ] && echo "OK - now commit infra/deps/go-resolved.txt"
+if [ "$go_rc" -eq 0 ] && [ "$py_rc" -eq 0 ]; then
+  if [ "$ONLY" = python ]; then echo "OK - Python wheels only; nothing to commit"; else echo "OK - now commit infra/deps/go-resolved.txt"; fi
+fi
 exit $(( go_rc != 0 || py_rc != 0 ))

@@ -108,6 +108,13 @@ def check_openapi(path, strict_fr):
 doc, ops = check_openapi("api/openapi.yaml", True)
 codes = set(doc["components"]["schemas"]["ErrorCode"]["enum"]); cat = {c["code"] for c in doc["x-error-catalog"]}
 if codes != cat: fail(f"openapi: ErrorCode enum vs x-error-catalog differ: {sorted(codes ^ cat)}")
+# Both clients keep an exhaustive `FALLBACK_MESSAGE: Record<ErrorCode, string>`; `tsc` fails when a code is missing there,
+# so a contract change that adds a code must add its line to both files in the same PR (contract 37 forgot this).
+for client in ("web/src/api/errors.ts", "extension/src/api/http.ts"):
+    m = re.search(r"FALLBACK_MESSAGE: Record<ErrorCode, string> = \{(.*?)\n\};", (ROOT / client).read_text(encoding="utf-8"), re.S)
+    listed = set(re.findall(r"^\s+([A-Z][A-Z0-9_]*):", m.group(1), re.M)) if m else set()
+    if not m: fail(f"{client}: FALLBACK_MESSAGE not found (tools/contract_check.py reads it)")
+    elif listed != codes: fail(f"{client}: FALLBACK_MESSAGE differs from ErrorCode: missing {sorted(codes - listed)} extra {sorted(listed - codes)}")
 guest, idem_missing = [], []
 for p, meth, o in ops:
     oid = o["operationId"]

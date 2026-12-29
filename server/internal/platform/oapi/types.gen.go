@@ -361,6 +361,7 @@ const (
 	BOUNTYALREADYTAKEN          ErrorCode = "BOUNTY_ALREADY_TAKEN"
 	BOUNTYDEADLINEPASSED        ErrorCode = "BOUNTY_DEADLINE_PASSED"
 	CANNOTTAKEOWNBOUNTY         ErrorCode = "CANNOT_TAKE_OWN_BOUNTY"
+	CERTIFICATIONEXISTS         ErrorCode = "CERTIFICATION_EXISTS"
 	CLAIMFOLDED                 ErrorCode = "CLAIM_FOLDED"
 	DAILYPUBLISHLIMIT           ErrorCode = "DAILY_PUBLISH_LIMIT"
 	DISSENTWINDOWCLOSED         ErrorCode = "DISSENT_WINDOW_CLOSED"
@@ -1391,10 +1392,13 @@ type CertificationPage struct {
 
 // CertificationRequest defines model for CertificationRequest.
 type CertificationRequest struct {
+	// Detail Free text for the reviewer, for example the real name or the employer. Encrypted at rest (CI-B-030 (2)); never returned and never logged.
 	Detail *string `json:"detail,omitempty"`
 
 	// Domain 领域：livelihood=民生, health=健康, technology=科技, finance=财经, education=教育, culture_sports=文体, politics=政治, rule_of_law=法治, other=其他
-	Domain       *Domain                  `json:"domain,omitempty"`
+	Domain *Domain `json:"domain,omitempty"`
+
+	// MaterialKeys Object keys from presignUpload with purpose certification, 1 to 5 (CI-B-030 (1), (5)). Visible to moderators only; never returned.
 	MaterialKeys []string                 `json:"material_keys"`
 	Type         CertificationRequestType `json:"type"`
 }
@@ -1965,9 +1969,12 @@ type Points = int
 
 // PresignRequest defines model for PresignRequest.
 type PresignRequest struct {
-	Filename  string             `json:"filename"`
-	Mime      PresignRequestMime `json:"mime"`
-	SizeBytes int                `json:"size_bytes"`
+	Filename string             `json:"filename"`
+	Mime     PresignRequestMime `json:"mime"`
+
+	// Purpose What the object is for: evidence (the default when absent) or certification (CI-B-030 (5)). It decides the prefix of object_key, evidence/<user_id>/<ulid> or certification/<user_id>/<ulid>; evidence accepts evidence keys only and a certification request certification keys only. Any other value is 400 VALIDATION_FAILED.
+	Purpose   *string `json:"purpose,omitempty"`
+	SizeBytes int     `json:"size_bytes"`
 }
 
 // PresignRequestMime defines model for PresignRequest.Mime.

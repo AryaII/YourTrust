@@ -164,7 +164,7 @@ Rules: `approver ≠ applicant`; at most one `pending` per `(type, target)` (par
 |---|---|---|
 | `topup_orders` | `pending`, `paid`, `closed` | `pending→paid` on gateway callback (idempotent on order id → `P-TOPUP`); `pending→closed` after 30 min without callback (no posting) |
 | `shop_orders` | `completed` | created in one transaction with `P-SHOP`; `idem_key` unique |
-| `certifications` | `pending`, `approved`, `rejected` | driven by a `certification` ticket |
+| `certifications` | `pending`, `approved`, `rejected` | created `pending` by `createCertification`; driven by a `certification` ticket once the admin console exists. Until then no ticket is written and `ticket_id` stays NULL, as for arbitration (CI-B-030 (3)) |
 | `users.status` | `normal`, `banned` (P0); `restricted`, `muted` (P1) | admin penalty |
 | `evidences.status` | `active`, `folded` | moderator action |
 | `comments.status` | `visible`, `folded` | moderator action |
