@@ -1,0 +1,9 @@
+# 查询未命中的相似步骤：先 0.5 再 0.3，答案不变 / The lookup miss's similar step: 0.5 first, then 0.3, same answer
+- agent: b-content
+- feature: NFR-PERF (FR-PL-1 lookupClaims miss at 100 000 claims)
+- type: perf / trade-off
+- context: 中文：10 万条时未命中 P99 374 ms，是唯一超 200 ms 的路由；时间花在约 2 万条匹配的 `similarity()` 和合并排序。English: at 100 000 claims the miss was P99 374 ms, the one route over 200 ms; the time goes to `similarity()` on about 20 000 matches and the sort for the merge.
+- how found: 中文：`EXPLAIN ANALYZE`：GIN 在 0.5 和 0.3 都读同样 20 100 个候选（它的检查只是上界），所以只能省掉第二次 `similarity()` 和排序，省不掉复检。English: `EXPLAIN ANALYZE`: GIN reads the same 20 100 candidates at 0.5 as at 0.3 (its check is only an upper bound), so what can be saved is the second `similarity()` and the sort, not the recheck.
+- fix / choice: 中文：结果先按相似度排序，所以 0.5 已找够 5 条时，它们就是 0.3 的前 5 条；不够再跑 0.3。每个分块先取前 lim 条再合并，答案也不变。没选 GiST 近邻（无匹配页 14 ms vs 0.7 ms，同分时打乱顺序，还要迁移），也没选提高阈值或缓存未命中（会改变用户看到的内容，要先开 CI）。English: results are ordered by similarity first, so when 0.5 finds 5 they are the first 5 at 0.3; otherwise 0.3 runs. Each chunk keeps its first lim rows before the merge, also the same answer. Not GiST nearest-neighbour (14 ms vs 0.7 ms on a page with no match, ties out of order, a migration), not a higher threshold or a miss cache (they change what a user sees: a CI entry first).
+- result: 中文：语句 166 → 72 ms；最坏情形（只有大量弱匹配）163 → 194 ms，慢 1.19 倍；路由 P99 457 → 169 ms（A/A 对照只有 −13 %）。`TestFR_PL_1_SimilarTwoPassSameAnswer` 逐行对比旧语句。English: the statement 166 → 72 ms; the worst case (many weak matches only) 163 → 194 ms, 1.19× slower; the route P99 457 → 169 ms (A/A control only −13 %). `TestFR_PL_1_SimilarTwoPassSameAnswer` compares row for row with the old statement.
+- follow-up: 中文：无；如果真实数据里弱匹配多，这一步值得用缓存再降一次（需 CI）。English: none; if real data has many weak matches, a cache is the next step (needs a CI entry).
