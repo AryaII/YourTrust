@@ -7,6 +7,7 @@ import { reputationShortfall } from '../../lib/bountyRules';
 import { useIntentKey } from '../../lib/intentKey';
 
 type SubmitRequest = components['schemas']['SubmitRequest'];
+type RatingRequest = components['schemas']['RatingRequest'];
 
 export type BountyAction =
   | { kind: 'take' }
@@ -15,7 +16,8 @@ export type BountyAction =
   | { kind: 'reject'; body: { reason: string } }
   | { kind: 'accept_result' }
   | { kind: 'request_arbitration' }
-  | { kind: 'submit'; body: SubmitRequest };
+  | { kind: 'submit'; body: SubmitRequest }
+  | { kind: 'rate'; body: RatingRequest };
 
 export type ActionKind = BountyAction['kind'];
 
@@ -31,7 +33,7 @@ export type ActionResult = { ok: true } | { ok: false; failure: ActionFailure };
 export const bountyKey = (id: string) => ['bounties', id, 'detail'] as const;
 
 /**
- * Runs one bounty action (take, cancel, submit, accept, reject, accept result, request arbitration) with an
+ * Runs one bounty action (take, cancel, submit, accept, reject, accept result, request arbitration, rate) with an
  * `Idempotency-Key` (docs/conventions.md §6) and one request at a time: a second click while one is in flight
  * sends nothing.
  *
@@ -80,6 +82,9 @@ export function useBountyAction(bountyId: string) {
             break;
           case 'submit':
             r = await api.POST('/api/v1/bounties/{bounty_id}/submit', { params, body: action.body });
+            break;
+          case 'rate':
+            r = await api.POST('/api/v1/bounties/{bounty_id}/ratings', { params, body: action.body });
             break;
         }
         if (r.data !== undefined) {

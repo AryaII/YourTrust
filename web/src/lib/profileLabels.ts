@@ -42,6 +42,7 @@ export const BUILT_TABS: readonly ProfileTab[] = [
   'favs',
   'notice',
   'mine',
+  'shop',
   ARB_VIEW,
 ];
 

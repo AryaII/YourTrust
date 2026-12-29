@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REFRESH_TOKEN_KEY, SESSION_USER_KEY } from '../src/auth/session';
 import { renderApp, resetAll } from '../src/test/renderApp';
 import { USER } from '../src/test/users';
-import { CASES, routesOf } from './cases';
+import { CASES, NOW, routesOf } from './cases';
 import { answer, DEFAULT_ROUTES } from './router';
 
 /**
@@ -13,8 +13,16 @@ import { answer, DEFAULT_ROUTES } from './router';
  * after the click are checked only by the screenshot run.
  * The side-panel cases are checked by the panel's own tests (extension/src/sidepanel/*.test.tsx) with the same texts.
  */
-beforeEach(resetAll);
-afterEach(() => vi.unstubAllGlobals());
+beforeEach(() => {
+  resetAll();
+  // The screenshot run fixes the clock at NOW (`page.clock.setFixedTime`); here only Date is faked, timers stay real.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(NOW);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe('screens: website cases draw from their fixtures', () => {
   for (const c of CASES.filter((x) => x.app === 'web')) {
