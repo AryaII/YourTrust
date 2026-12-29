@@ -78,20 +78,20 @@ func TestFR_PL_1_SimilarTwoPassSameAnswer_Integration(t *testing.T) {
 		return b.String()
 	}
 
-	run := func(texts []string, titleChunks int) (got, want []claimdb.SimilarClaimsRow, statements int64) {
+	runAt := func(texts []string, titleChunks int, threshold float64, wantLen int) (got, want []claimdb.SimilarClaimsRow, statements int64) {
 		t.Helper()
 		p := claimdb.SimilarClaimsParams{TitleChunks: int64(titleChunks), Texts: texts, Lim: 5}
 		statements = testenv.Statements(t, func(ctx context.Context) {
 			tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 			require.NoError(t, err)
 			defer func() { _ = tx.Rollback(ctx) }()
-			got, err = similarTwoPass(ctx, claimdb.New(tx), p, 0.3)
+			got, err = similarTwoPass(ctx, claimdb.New(tx), p, threshold)
 			require.NoError(t, err)
 		})
 		tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback(ctx) }()
-		_, err = tx.Exec(ctx, `SELECT set_config('pg_trgm.similarity_threshold', '0.3', true)`)
+		_, err = tx.Exec(ctx, `SELECT set_config('pg_trgm.similarity_threshold', $1, true)`, fmt.Sprint(threshold))
 		require.NoError(t, err)
 		rows, err := tx.Query(ctx, similarOnePass, p.TitleChunks, p.Texts, p.Lim)
 		require.NoError(t, err)
@@ -102,9 +102,12 @@ func TestFR_PL_1_SimilarTwoPassSameAnswer_Integration(t *testing.T) {
 			return s, err
 		})
 		require.NoError(t, err)
-		require.Len(t, want, 5, "the reference finds five")
+		require.Len(t, want, wantLen, "the reference finds this many")
 		require.Equal(t, want, got, "the same rows in the same order, by_title included")
 		return got, want, statements
+	}
+	run := func(texts []string, titleChunks int) (got, want []claimdb.SimilarClaimsRow, statements int64) {
+		return runAt(texts, titleChunks, 0.3, 5)
 	}
 
 	enough, few := nonce(), nonce()
@@ -131,4 +134,16 @@ func TestFR_PL_1_SimilarTwoPassSameAnswer_Integration(t *testing.T) {
 	for _, r := range want {
 		require.True(t, r.ByTitle, "on a tie the earlier chunk (the title) wins")
 	}
+
+	// A configured threshold at or above the first pass: one pass only, at that threshold (the two strong of few).
+	_, _, atFirst := runAt([]string{few + " 网传台风将在下个月全面停运"}, 1, similarFirstPass, 2)
+	require.Equal(t, oneSQL, atFirst, "no first pass when the configured threshold is not below it")
+	// Fewer matches than the limit: both passes run and the answer is everything the configured pass finds.
+	// Two random markers and no common phrase, so no row of another test can match.
+	scarce := nonce() + " " + nonce()
+	for i := 1; i <= 3; i++ {
+		insert(fmt.Sprintf("%s 第%d条", scarce, i), 0, time.Duration(i)*time.Minute)
+	}
+	_, _, both := runAt([]string{scarce}, 1, 0.3, 3)
+	require.Equal(t, twoSQL, both, "both passes run when neither fills the limit")
 }
