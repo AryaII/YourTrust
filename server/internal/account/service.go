@@ -52,6 +52,7 @@ type Service struct {
 	Authors AuthorCounts        // getUserProfile (FR-AC-7); NoAuthorCounts when not wired
 	Pending PendingArbitrations // UserMe.pending_arbitrations (FR-AC-7); nil: the field is absent
 	Unread  UnreadNotifications // UserMe.unread_notifications (FR-AC-5); nil: the field is absent
+	Ratings ServiceRatings      // PublicProfile.service_rating (FR-BT-8); nil: the field is absent
 }
 
 // authConfig is the config_params of this module (seed 0002: auth.*).

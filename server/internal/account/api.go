@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AryaII/yourtrust/server/internal/account/accountdb"
+	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
 
 // ErrUserNotFound is returned when the user id names no user.
@@ -39,6 +40,14 @@ type Pending struct {
 // PendingArbitrations.
 type UnreadNotifications interface {
 	UnreadNotifications(ctx context.Context, userID string) (int64, error)
+}
+
+// ServiceRatings gives PublicProfile.service_rating, the user's service score (服务评分, FR-BT-8, CI-O-008). Module
+// bounty owns the ratings; cmd/api adapts its read-only ServiceRatingOf. It runs on the pool with no transaction
+// open. nil in Deps: the field is absent. An error is logged and the field left out: the rest of a public profile is
+// still worth showing.
+type ServiceRatings interface {
+	ServiceRating(ctx context.Context, userID string) (oapi.ServiceRatingSummary, error)
 }
 
 // Directory reads public user data on the caller's transaction, so a request that already holds a transaction never

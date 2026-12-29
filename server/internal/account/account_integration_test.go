@@ -59,6 +59,7 @@ type opts struct {
 	reviews     ReviewCounts        // switchArbitrator's completed reviews; nil: NoReviewCounts
 	authors     AuthorCounts        // getUserProfile's counts; nil: NoAuthorCounts
 	pending     PendingArbitrations // UserMe.pending_arbitrations; nil: absent
+	ratings     ServiceRatings      // PublicProfile.service_rating; nil: absent
 }
 
 // sharedServerConns caps the harness pool: the dev PostgreSQL is shared by every namespace and agent (97 slots) and
@@ -98,6 +99,7 @@ func newHarness(t *testing.T, o opts) *harness {
 		Reviews:   o.reviews,
 		Authors:   o.authors,
 		Pending:   o.pending,
+		Ratings:   o.ratings,
 	})})
 	return &harness{t: t, pool: pool, rdb: rdb, ns: n, clk: clk, verifier: v, logs: logs, e: e}
 }
