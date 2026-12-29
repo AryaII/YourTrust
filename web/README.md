@@ -503,6 +503,10 @@ parties and its active arbitrators (`getArbitration`), laid out as `docs/prototy
   dot, and the page counts the loaded unread rows instead.
 - `/certifications/new` (`CertificationPage`): the form, 已有认证 (`UserMe.certifications`), and 我的申请 from
   `listMyCertifications` (every status, newest first, 「加载更多」 by `total`), read again after a submit.
+  CI-B-030: materials are uploaded with `purpose: "certification"` (evidence uploads send no `purpose`); `domain`
+  is sent for 领域专业认证 only; 409 `CERTIFICATION_EXISTS` shows the server's message beside the form, keeps what
+  was typed and reads 我的申请 again; a 400 marks the field it names (`domain` only while that field is shown,
+  else the alert).
 - `/settings` (`SettingsPage`): the role conditions come from `getRoleEligibility` (CI-O-005) with ✓ or ✗ and the
   numbers (`conditionText` in `src/lib/roleEligibility.ts`: 「领域信誉 ≥ 60，目前最高 70（健康）」, 「完成 5 次评审，
   目前 2 次」); `eligible=false` disables 「申请开通」 and lists the gaps under it. The reviewer card adds the two
@@ -510,7 +514,7 @@ parties and its active arbitrators (`getArbitration`), laid out as `docs/prototy
   wording stays and the button works; the server decides on the request either way (403 message shown). A switch
   reads the conditions again.
 - Tests: `notifications.test.tsx` (`describe('FR-AC-5'`), `certification.test.tsx` (`describe('FR-AC-2'`),
-  `settings.test.tsx` (`describe('FR-AC-6'`); screenshot cases `web-notifications*`, `web-certification`,
+  `settings.test.tsx` (`describe('FR-AC-6'`); screenshot cases `web-notifications*`, `web-certification*`,
   `web-settings-*`.
 
 ## Community rules (社区规则)
