@@ -102,7 +102,9 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   read this module's tables: the claim ids bound to a `url_hash` (`BoundClaimIDs`), the not-folded claims among them,
   hottest first (`ClaimSummariesByIDs`), and similar claims for the page chunks (`SimilarClaims`: one `%` per chunk
   through `idx_claims_title_trgm`, the best chunk per claim, threshold set transaction-locally in a read-only
-  transaction).
+  transaction). The matched rows carry their columns from the trigram scan; a join back to `claims` was planned as a
+  hash join over a sequential scan of every claim, once per lookup miss (CI-D-017 (4); `testdata/explain_similar_claims.sql`:
+  `docs/perf/entries/20261229-b-content-similar-claims-query.md`, route: `20261229-b-content-lookup-miss-route.md`).
 - **Claim page** (`detail.go`, FR-CL-3): the caller's ban state is read first (`auth.AccountStatus`, a short pool read,
   never inside a transaction); then the part every viewer sees alike (claim, vote stats, comment, evidence and source
   counts, creator's nickname) comes from the claim-page cache (below), which on a miss reads it in one read-only

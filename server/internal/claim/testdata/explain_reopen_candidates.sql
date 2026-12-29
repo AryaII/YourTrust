@@ -4,7 +4,11 @@
 -- one transaction that ends in ROLLBACK: the seeded claims and evidence and the dropped index all come back.
 -- Run ONLY on your own namespace database, with no tests or other traffic running: DROP INDEX holds an ACCESS
 -- EXCLUSIVE lock on claims until the ROLLBACK. Rolled-back rows stay as dead tuples until autovacuum.
---   psql "$YT_TEST_PG_DSN" -X -q -f server/internal/claim/testdata/explain_reopen_candidates.sql
+--   YT_ENV=dev make perf-queries SCRIPTS="server/internal/claim/testdata/explain_reopen_candidates.sql"
+--   psql "$YT_TEST_PG_DSN" -X -q -f server/internal/claim/testdata/explain_reopen_candidates.sql   (runs the statements, no plans)
+-- Markers for make perf-queries (perf/README.md, CI-D-017 (1)): "-- perf: after" and "-- perf: before" open the two
+-- states, "-- perf: query <name>" names the next measured statement; the tool adds its own EXPLAIN. "prov_first" and
+-- "fin_later" are measured with the index only (the before side shows "—").
 -- Seed: 50 000 final claims (due_at over the last ~35 days, two items each before the cut-off), 500 of them with one
 -- item after it (the candidates), 2 000 provisional claims in their observation (two items each, 100 with a third
 -- inside the window), 5 000 claims without a verdict.
@@ -66,21 +70,31 @@ WHERE c.verdict_state = 'final' AND c.status = 'normal' AND c.due_at IS NOT NULL
   AND ($2::timestamptz IS NULL OR (c.due_at, c.id) > ($2::timestamptz, $3::bpchar))
 ORDER BY c.due_at, c.id
 LIMIT $4;
+-- perf: after
 \echo ===== WITH idx_claims_final_due — single query, first page
-EXPLAIN (ANALYZE, BUFFERS, COSTS) EXECUTE single(48, now(), NULL, NULL, 100);
+-- perf: query single_first
+EXECUTE single(48, now(), NULL, NULL, 100);
 \echo ===== WITH idx_claims_final_due — single query, a later page (cursor 10 days back)
-EXPLAIN (ANALYZE, BUFFERS, COSTS) EXECUTE single(48, now(), now() - interval '10 days', 'ZZRC0000000000000000000000', 100);
+-- perf: query single_later
+EXECUTE single(48, now(), now() - interval '10 days', 'ZZRC0000000000000000000000', 100);
 \echo ===== WITH idx_claims_final_due — provisional half, first page
-EXPLAIN (ANALYZE, BUFFERS, COSTS) EXECUTE prov(48, now(), NULL, NULL, 100);
+-- perf: query prov_first
+EXECUTE prov(48, now(), NULL, NULL, 100);
 \echo ===== WITH idx_claims_final_due — final half, first page
-EXPLAIN (ANALYZE, BUFFERS, COSTS) EXECUTE fin(now(), NULL, NULL, 100);
+-- perf: query fin_first
+EXECUTE fin(now(), NULL, NULL, 100);
 \echo ===== WITH idx_claims_final_due — final half, a later page (cursor 10 days back)
-EXPLAIN (ANALYZE, BUFFERS, COSTS) EXECUTE fin(now(), now() - interval '10 days', 'ZZRC0000000000000000000000', 100);
+-- perf: query fin_later
+EXECUTE fin(now(), now() - interval '10 days', 'ZZRC0000000000000000000000', 100);
+-- perf: before
 DROP INDEX idx_claims_final_due;
 \echo ===== WITHOUT idx_claims_final_due (dropped in this transaction) — single query, first page
-EXPLAIN (ANALYZE, BUFFERS, COSTS) EXECUTE single(48, now(), NULL, NULL, 100);
+-- perf: query single_first
+EXECUTE single(48, now(), NULL, NULL, 100);
 \echo ===== WITHOUT idx_claims_final_due — single query, a later page (cursor 10 days back)
-EXPLAIN (ANALYZE, BUFFERS, COSTS) EXECUTE single(48, now(), now() - interval '10 days', 'ZZRC0000000000000000000000', 100);
+-- perf: query single_later
+EXECUTE single(48, now(), now() - interval '10 days', 'ZZRC0000000000000000000000', 100);
 \echo ===== WITHOUT idx_claims_final_due — final half, first page
-EXPLAIN (ANALYZE, BUFFERS, COSTS) EXECUTE fin(now(), NULL, NULL, 100);
+-- perf: query fin_first
+EXECUTE fin(now(), NULL, NULL, 100);
 ROLLBACK;
