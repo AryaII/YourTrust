@@ -10,7 +10,9 @@
 -- 40 topics), so a lookup of one topic matches rows/40 claims, as the load scenario's lookup miss does; and the page
 -- title of a miss that matches nothing.
 BEGIN;
-CREATE TEMP TABLE seed_user ON COMMIT DROP AS SELECT id FROM users ORDER BY id LIMIT 1;
+INSERT INTO users (id, nickname, email, created_at, updated_at)
+VALUES ('ZZSU0000000000000000000001', 'simplan1', 'simplan1@example.org', now(), now());
+CREATE TEMP TABLE seed_user ON COMMIT DROP AS SELECT 'ZZSU0000000000000000000001'::bpchar AS id;
 INSERT INTO claims (id, title, domain, creator_id, hot_score, created_at, updated_at)
 SELECT 'ZZSC' || lpad(g::text, 22, '0'),
        '[测] ' || g || ' 号：网传' || (ARRAY['自来水', '疫苗', '地铁', '高考', '退休金', '台风', '外卖', '芯片'])[g % 8 + 1]

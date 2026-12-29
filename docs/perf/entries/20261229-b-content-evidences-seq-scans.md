@@ -17,6 +17,8 @@ Which statements read `evidences` on a logged-in claim detail (traced with a pgx
 | 500 to 14 000 | Index Scan idx_evidences_claim | Index Scan idx_evidences_claim |
 | 100 000 (generated: 5 per claim over 20 000 claims) | Bitmap Index Scan idx_evidences_claim, 0.053 ms; generic plan 0.032 ms | Index Scan idx_evidences_claim, 0.023 ms; generic plan Bitmap Index Scan, 0.029 ms |
 
+The third statement, `RecentClaimParticipants` (its `evidences` half of the UNION), measured at the two ends only: 0 rows → Seq Scan on evidences (the whole statement 0.52 ms, mostly its `comments` half); 100 000 rows → Index Scan idx_evidences_claim, 0.051 ms; generic plan Bitmap Index Scan idx_evidences_claim, 0.044 ms. The sizes in between were not collected for it: it has the predicate of `RecentEvidenceCounts` (`claim_id = ANY`, `status`, `created_at`).
+
 On the namespace's real table (14 209 rows), 1 000 logged-in claim details at 50 QPS sent 0 sequential scans of `evidences` and 1 344 index scans (3 per page-cache miss), and the route comparison of `20261229-b-content-lookup-miss-route.md` sent 0 in both builds.
 
 - not collected: timings: a sequential scan of a table of one or two pages costs about what the index probe costs; the point is which plan is chosen

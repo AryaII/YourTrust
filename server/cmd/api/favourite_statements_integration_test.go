@@ -35,11 +35,12 @@ func TestFR_CL_7_ListFavouritesStatementsDoNotGrowWithRows_Integration(t *testin
 
 	// userWith returns the access token of a new user whose favourites are `rows` cancelled bounties (hold released:
 	// no scan of another test moves them, and they balance the ledger as they are), each on a claim of its own.
-	var bounties []string
+	var bounties, claims []string
 	t.Cleanup(func() {
-		for _, b := range bounties {
+		for i, b := range bounties {
 			_, _ = pool.Exec(context.Background(), `DELETE FROM favourites WHERE target_id = $1`, b)
 			_, _ = pool.Exec(context.Background(), `DELETE FROM bounties WHERE id = $1`, b)
+			_, _ = pool.Exec(context.Background(), `DELETE FROM claims WHERE id = $1`, claims[i]) // best effort, as above
 		}
 	})
 	userWith := func(rows int) (string, map[string]string) {
@@ -49,7 +50,7 @@ func TestFR_CL_7_ListFavouritesStatementsDoNotGrowWithRows_Integration(t *testin
 		for i := 0; i < rows; i++ {
 			c := testenv.NewClaim(t, pool, poster, false)
 			b := ids.NewULID()
-			bounties = append(bounties, b)
+			bounties, claims = append(bounties, b), append(claims, c.ID)
 			_, err := pool.Exec(ctx, `INSERT INTO bounties (id, claim_id, poster_id, mode, reward, fee, compensation_hold,
 				hold_state, acceptance_criteria, status, deadline)
 				VALUES ($1, $2, $3, 'human', 100, 1, 20, 'released', '请提供原始报道的链接和发布时间', 'cancelled', now() + interval '2 days')`,

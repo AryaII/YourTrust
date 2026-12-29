@@ -3,7 +3,7 @@
 - kind: query
 - commits: before 59a51e9312db (the old statement, kept verbatim in the script) → after bb95632 (the statement of `queries/claim.sql`); both in one transaction
 - machine: sandbox a2 (24 CPUs, 20 GiB); shared with: the shared dev middleware of the other agents (PostgreSQL on the owner's host); nothing else ran in namespace a2
-- data: claims 165 802 rows (100 000 seeded + 65 802 already in the namespace) , 76 260 rows (10 000 seeded) and 66 302 rows (500 seeded, the perf seed's size); titles in the perf seed's shape (40 topics), so one topic matches rows/40 claims; counted inside the transaction, all rolled back
+- data: table `claims`: 165 802 rows (100 000 seeded + 65 802 already in the namespace), 76 260 rows (10 000 seeded + 66 260 already there: measured after the merge of main, when other tests had added 458 claims) and 66 302 rows (500 seeded + 65 802, the perf seed's size); titles in the perf seed's shape (40 topics), so one topic matches rows/40 claims; counted inside the transaction, all rolled back
 - command: make perf-queries SCRIPTS="server/internal/claim/testdata/explain_similar_claims.sql" VARS="rows=100000" (and rows=10000, rows=500)
 - runs: 20 per statement after one unmeasured run; medians shown
 - measured: 2026-12-29T12:43:52Z (100 000), 12:44:02Z (500) and 12:59:21Z (10 000, after the merge of main; same statements)
