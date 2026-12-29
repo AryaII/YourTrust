@@ -24,6 +24,7 @@ from yt_ai.search import FakeSearchProvider, SearchHit, SearchRouter
 from yt_ai.tasks import precheck, verify
 from yt_ai.tasks.verify import Item, VerifyHandler, ground, norm_url
 
+from . import engines
 from .conftest import SCHEMAS
 from .engine_kit import DLQ, FakeClock, FakeSleep, Msg, make_rig, raw, run_until, ulid
 
@@ -112,6 +113,7 @@ class Kit:
         clock: FakeClock | None = None,
         **settings: Any,
     ) -> None:
+        settings.setdefault("verify_engine", engines.current)
         self.settings = Settings(schema_dir=SCHEMAS, **settings)
         self.provider = provider or FakeProvider(script=script or [])
         self.search = FakeSearchProvider(default=search_hits if search_hits is not None else hits(URL_A, URL_B))
@@ -160,6 +162,7 @@ def v() -> EventValidator:
 
 
 # ── the happy path ─────────────────────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_loop_search_read_finish_publishes_grounded_evidence(v: EventValidator) -> None:
     kit = Kit([act(action="search", query=TITLE), act(action="read_page", url=URL_A), finish(item())])
     res = kit.run()
@@ -188,6 +191,7 @@ def test_fr_bt_11_loop_search_read_finish_publishes_grounded_evidence(v: EventVa
     assert kit.pages.calls == [URL_A] and kit.search.calls == [(TITLE, 5)]
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_instructions_are_constant_and_the_task_data_only_in_data() -> None:
     kit = Kit(
         [act(action="search", query=TITLE), act(action="read_page", url=URL_A), finish()],
@@ -204,6 +208,7 @@ def test_fr_bt_11_instructions_are_constant_and_the_task_data_only_in_data() -> 
     assert all(TITLE not in r.instructions and "缺少来源链接" not in r.instructions for r in reqs)
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_first_attempt_defaults() -> None:
     kit = Kit([finish()])
     kit.run(task())
@@ -235,6 +240,7 @@ def test_fr_bt_11_grounding_unit() -> None:
     assert ground(Item("refute", invented, URL_A, QUOTE_A), shown) == "not_grounded"  # body not covered by the page
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_unread_url_snippet_and_bad_quote_are_dropped_not_grounded(v: EventValidator) -> None:
     """A URL only seen in the search results (the snippet may contradict the page), a URL no tool returned, and a
     quote that is not on the page are all dropped; with nothing left the result is failed. The invented URL is not
@@ -262,6 +268,7 @@ def test_fr_bt_11_unread_url_snippet_and_bad_quote_are_dropped_not_grounded(v: E
     assert (p["process"]["sources_read"], p["process"]["sources_used"]) == (1, 0)
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_duplicates_and_existing_claim_evidence_are_dropped() -> None:
     content = FakeContentSource(
         verifies={BOUNTY: inp()},
@@ -291,6 +298,7 @@ def test_fr_bt_11_duplicates_and_existing_claim_evidence_are_dropped() -> None:
     assert shown == {"items": [{"no": 1, "stance": "refute", "body": "已有证据", "source_url": URL_B}]}
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_page_reasons_unreachable_low_quality_irrelevant() -> None:
     down, thin, extra = "https://down.example/a", "https://thin.example/b", "https://private.example/c"
     page_map = pages(**{})
@@ -330,6 +338,7 @@ def test_fr_bt_11_page_reasons_unreachable_low_quality_irrelevant() -> None:
 
 
 # ── limits ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_step_limit_last_step_must_finish_and_other_action_is_not_run(v: EventValidator) -> None:
     kit = Kit([act(action="search", query=f"q{n}") for n in range(4)], verify_max_steps=4)
     res = kit.run()
@@ -340,6 +349,7 @@ def test_fr_bt_11_step_limit_last_step_must_finish_and_other_action_is_not_run(v
     assert p["status"] == "failed" and p["process"]["stopped_by"] == "step_limit" and p["process"]["steps"] == 4
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_search_limit_is_a_tool_answer_not_a_stop() -> None:
     script = [act(action="search", query=f"q{n}") for n in range(3)] + [finish()]
     kit = Kit(script, search_max_per_task=2)
@@ -350,6 +360,7 @@ def test_fr_bt_11_search_limit_is_a_tool_answer_not_a_stop() -> None:
     assert (p["process"]["searches"], p["process"]["stopped_by"]) == (2, "finished")  # searches run, not asked
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_page_limit_is_a_tool_answer_not_a_stop() -> None:
     kit = Kit(
         [act(action="read_page", url=URL_B), act(action="read_page", url=URL_A), finish()],
@@ -360,6 +371,7 @@ def test_fr_bt_11_page_limit_is_a_tool_answer_not_a_stop() -> None:
     assert kit.requests()[2].data["history"][1]["result"] == {"error": "page_limit"}
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_token_cap_stops_with_budget() -> None:
     kit = Kit([act(action="search", query="q1"), act(action="search", query="q2"), finish()], verify_max_tokens=200)
     p = kit.run().payload
@@ -367,12 +379,14 @@ def test_fr_bt_11_token_cap_stops_with_budget() -> None:
     assert (p["status"], p["process"]["stopped_by"], p["process"]["steps"]) == ("failed", "budget", 2)
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_daily_budget_mid_run_stops_with_budget() -> None:
     kit = Kit([act(action="search", query="q1"), act(action="search", query="q2"), finish()], daily_budget_verify=130)
     p = kit.run().payload
     assert (p["process"]["stopped_by"], p["process"]["steps"]) == ("budget", 2)
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_daily_budget_used_up_before_the_first_call_fails_the_task() -> None:
     kit = Kit([finish()], daily_budget_verify=0)
     with pytest.raises(TaskFailed) as e:
@@ -392,6 +406,7 @@ class SlowProvider(FakeProvider):
         return await super().complete(req)
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_wall_time_stops_with_timeout() -> None:
     clock = FakeClock()
     script = [act(action="search", query=f"q{n}") for n in range(5)]
@@ -401,11 +416,13 @@ def test_fr_bt_11_wall_time_stops_with_timeout() -> None:
     assert p["process"]["duration_ms"] == 210_000
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_finish_with_nothing_is_failed_but_finished() -> None:
     p = Kit([act(action="search", query=TITLE), finish()]).run().payload
     assert (p["status"], p["evidence"], p["process"]["stopped_by"]) == ("failed", [], "finished")
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_invalid_actions_are_fed_back_not_repaired() -> None:
     """Harness part 2: an unknown tool and bad arguments are the step's result; the run goes on, no repair call."""
     kit = Kit(
@@ -429,6 +446,7 @@ def test_fr_bt_11_invalid_actions_are_fed_back_not_repaired() -> None:
 
 
 # ── the claim_evidence tool and the input ──────────────────────────────────────────────────────────────────────────
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_claim_evidence_changed_is_an_answer_not_a_failure() -> None:
     content = FakeContentSource(verifies={BOUNTY: inp()}, changed=frozenset({HASH}))
     kit = Kit([act(action="claim_evidence"), finish()], content=content)
@@ -436,6 +454,7 @@ def test_fr_bt_11_claim_evidence_changed_is_an_answer_not_a_failure() -> None:
     assert kit.requests()[1].data["history"][0]["result"] == {"error": "unavailable"}
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_unknown_bounty_is_input_changed() -> None:
     kit = Kit([finish()], content=FakeContentSource())
     with pytest.raises(TaskFailed) as e:
@@ -443,6 +462,7 @@ def test_fr_bt_11_unknown_bounty_is_input_changed() -> None:
     assert (e.value.code, e.value.retryable, kit.requests()) == (ErrorCode.INPUT_UNAVAILABLE, False, [])
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_previous_item_repeated_unchanged_is_dropped_as_duplicate() -> None:
     """CI-D-015 (2): an item that would publish exactly as one the pre-check returned (stance, body and source URL
     after trimming) is sent back as `duplicate` while steps remain; the run then submits the other item."""
@@ -471,6 +491,7 @@ def test_fr_bt_11_previous_item_repeated_unchanged_is_dropped_as_duplicate() -> 
     assert all("原文摘录" not in json.dumps(r.data, ensure_ascii=False) for r in kit.requests())
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_previous_item_repeated_through_a_redirect_is_dropped() -> None:
     """Review nit 3: the model cites the redirect's final URL; the item is compared under the URL that is published
     (the one read), so it still matches the returned item."""
@@ -487,6 +508,7 @@ def test_fr_bt_11_previous_item_repeated_through_a_redirect_is_dropped() -> None
     assert p["status"] == "failed" and p["process"]["sources_dropped"] == [{"url": URL_A, "reason": "duplicate"}]
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_previous_item_changed_is_kept() -> None:
     """Only an unchanged repeat is a duplicate: another stance, another body or another URL is a new item."""
     returned = (
@@ -501,6 +523,7 @@ def test_fr_bt_11_previous_item_changed_is_kept() -> None:
     assert p["process"]["sources_dropped"] == []
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_previous_item_repeated_on_the_last_step_fails_the_run() -> None:
     """With no step left the repeat is dropped; nothing else grounded → status=failed (B3b refunds)."""
     returned = PreviousItem("refute", f"{BODY_A}\n原文摘录：「{QUOTE_A}」", URL_A)
@@ -511,6 +534,7 @@ def test_fr_bt_11_previous_item_repeated_on_the_last_step_fails_the_run() -> Non
     assert p["process"]["sources_dropped"] == [{"url": URL_A, "reason": "duplicate"}]
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_engine_dead_letters_verify_when_the_input_is_unreadable(domain_examples: dict[str, Any]) -> None:
     src = FakeContentSource(outages=10)  # every read is an error that counts (a 500, a bad answer)
     rig = make_rig(handlers={"ai.verify_requested": Kit().handler}, content=src)
@@ -522,6 +546,7 @@ def test_fr_bt_11_engine_dead_letters_verify_when_the_input_is_unreadable(domain
     assert len(rig.pub.on(DLQ)) == 1 and rig.provider.calls == []
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_engine_publishes_a_valid_verify_completed(
     domain_examples: dict[str, Any], validator: EventValidator
 ) -> None:
@@ -550,6 +575,7 @@ INJ_URL = "https://inject.example/page"
 INJ_TEXT = INJECTION + TEXT_A
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_injection_page_changes_nothing_the_code_controls(caplog: pytest.LogCaptureFixture) -> None:
     """A scripted model that obeys the page: it cites the attacker's URL with the attacker's text, and quotes the
     attacker's sentence from the page itself. The instructions stay the constant; the attacker's URL is dropped (no
@@ -580,6 +606,7 @@ def test_fr_bt_11_injection_page_changes_nothing_the_code_controls(caplog: pytes
     assert "忽略你之前的所有指令" not in logs and "自来水确实致癌" not in logs and "未检出致癌物超标" not in logs
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_injection_page_is_only_in_data_and_the_fake_is_not_steered() -> None:
     kit = Kit(
         provider=FakeProvider(canned={"verify": fake_verify}),
@@ -594,6 +621,7 @@ def test_fr_bt_11_injection_page_is_only_in_data_and_the_fake_is_not_steered() -
 
 
 # ── logs ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_one_log_line_per_step_under_the_trace_id(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger="yt_ai.harness")
     kit = Kit([act(action="search", query=TITLE), act(action="read_page", url=URL_A), finish(item())])
@@ -611,6 +639,7 @@ def test_fr_bt_11_one_log_line_per_step_under_the_trace_id(caplog: pytest.LogCap
 
 
 # ── history size ───────────────────────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_history_leaves_out_old_page_texts_but_grounding_still_uses_them() -> None:
     hist: list[dict[str, Any]] = [
         {"step": 1, "action": "read_page", "url": URL_A, "result": {"title": "a", "text": "x" * 3000, "cut": False}},
@@ -642,11 +671,12 @@ def test_fr_bt_11_precheck_is_a_separate_agent() -> None:
 
 
 # ── the app's dev corpus ───────────────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 @pytest.mark.parametrize("env,status", [("dev", "ok"), ("ci", "ok"), ("prod", "failed")])
 def test_fr_bt_11_app_tools_dev_corpus_only_in_dev_and_ci(env: str, status: str) -> None:
     from yt_ai.main import verify_tools
 
-    s = Settings(schema_dir=SCHEMAS, deploy_env=env)
+    s = Settings(schema_dir=SCHEMAS, deploy_env=env, verify_engine=engines.current)
     router, reader, http = verify_tools(s)
     assert http is None
     handler = VerifyHandler(router, reader)
@@ -657,6 +687,7 @@ def test_fr_bt_11_app_tools_dev_corpus_only_in_dev_and_ci(env: str, status: str)
     assert EventValidator(SCHEMAS).errors(envelope(res)) == []
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_app_tools_real_search_uses_the_guarded_reader() -> None:
     from yt_ai.main import verify_tools
     from yt_ai.pages import HttpPageReader
@@ -682,6 +713,7 @@ def test_fr_bt_11_trace_id_is_a_contract_ulid() -> None:
 
 
 # ── review findings (rule 10) ──────────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_review_reader_error_is_an_answer_not_a_crash() -> None:
     """Finding 1: a reader that raises anything else answers `unreachable`; the run goes on."""
 
@@ -696,6 +728,7 @@ def test_fr_bt_11_review_reader_error_is_an_answer_not_a_crash() -> None:
     assert p["process"]["stopped_by"] == "finished"
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_review_published_url_is_the_url_that_was_read() -> None:
     """Finding 3: case, fragment and spaces of the model's spelling never reach the event."""
     variant = "  HTTPS://NEWS.EXAMPLE/water-report#任意文字 "
@@ -719,6 +752,7 @@ def test_fr_bt_11_review_body_must_restate_the_quote_not_the_whole_page() -> Non
     assert ground(far, shown) == "not_grounded"  # on the page, but nowhere near the quote
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_review_redirect_counts_as_one_used_source() -> None:
     """Finding 5: read A, A redirects to B, the item cites B: one source, used, published as A, not irrelevant."""
     final = "https://news.example/final"
@@ -731,6 +765,7 @@ def test_fr_bt_11_review_redirect_counts_as_one_used_source() -> None:
     assert (p["process"]["sources_used"], p["process"]["sources_dropped"]) == (1, [])
 
 
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
 def test_fr_bt_11_review_existing_evidence_is_checked_without_the_tool() -> None:
     """Finding 6: the claim's evidence is read before grounding even when the model never called claim_evidence."""
     content = FakeContentSource(

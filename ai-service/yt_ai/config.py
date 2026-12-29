@@ -72,6 +72,9 @@ class Settings(BaseModel):
     verify_page_chars: int = Field(default=6000, ge=500, le=50_000)  # YT_AI_VERIFY_PAGE_CHARS: page text shown
     verify_input_max_chars: int = Field(default=40_000, ge=2000)  # YT_AI_VERIFY_INPUT_MAX_CHARS: all tool results
     daily_budget_verify: int = Field(default=2_000_000, ge=0)  # YT_AI_DAILY_BUDGET_VERIFY: tokens in+out per day
+    # YT_AI_VERIFY_ENGINE: the verifier's loop, `own` (default, production) or `langgraph` (the comparison of
+    # docs/deferred.md row 43; needs the optional extra `langgraph`, checked at start by yt_ai/harness/engines.py)
+    verify_engine: str = "own"
     # read_page (yt_ai/pages.py): public http(s) addresses only, checked again after every redirect.
     page_timeout_s: float = Field(default=8.0, gt=0, le=60)  # YT_AI_PAGE_TIMEOUT_S: one page, all redirects
     page_max_bytes: int = Field(default=2_000_000, ge=10_000, le=20_000_000)  # YT_AI_PAGE_MAX_BYTES: body cap
@@ -88,6 +91,13 @@ class Settings(BaseModel):
     def _content_url(cls, v: str) -> str:
         if v and not re.match(r"^https?://[^/?#@\s]+(/[^?#\s]*)?$", v):
             raise ValueError("YT_AI_CONTENT_BASE_URL must be an http(s) URL without query, fragment or credentials")
+        return v
+
+    @field_validator("verify_engine")
+    @classmethod
+    def _verify_engine(cls, v: str) -> str:
+        if v not in ("own", "langgraph"):
+            raise ValueError("YT_AI_VERIFY_ENGINE must be own or langgraph")
         return v
 
     @field_validator("provider")
@@ -203,6 +213,7 @@ def load(env: Mapping[str, str] | None = None) -> Settings:
         verify_page_chars=_int(e, "YT_AI_VERIFY_PAGE_CHARS", 6000),
         verify_input_max_chars=_int(e, "YT_AI_VERIFY_INPUT_MAX_CHARS", 40_000),
         daily_budget_verify=_int(e, "YT_AI_DAILY_BUDGET_VERIFY", 2_000_000),
+        verify_engine=e.get("YT_AI_VERIFY_ENGINE", "own").strip() or "own",
         page_timeout_s=_float(e, "YT_AI_PAGE_TIMEOUT_S", 8.0),
         page_max_bytes=_int(e, "YT_AI_PAGE_MAX_BYTES", 2_000_000),
     )

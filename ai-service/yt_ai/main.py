@@ -19,6 +19,7 @@ from .content import ContentSource, UnconfiguredContentSource
 from .content_http import HttpContentSource
 from .engine import Handler, TaskEngine
 from .events import EventValidator
+from .harness.engines import loop_class
 from .judge import Candidate as JudgeCandidate
 from .judge import JudgeInput, SameClaimJudge
 from .pages import HttpPageReader, PageReader
@@ -83,6 +84,7 @@ def create_app(
 ) -> FastAPI:
     s = settings or config.load()
     validator = EventValidator(s.schema_dir)  # fails at start if the contract schemas are missing
+    loop_class(s.verify_engine)  # fails at start when `langgraph` is selected without its optional extra
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:

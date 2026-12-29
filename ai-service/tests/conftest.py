@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,8 @@ from yt_ai.config import Settings
 from yt_ai.events import EventValidator
 from yt_ai.main import create_app
 from yt_ai.providers import FakeProvider
+
+from . import engines
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMAS = ROOT / "events" / "schemas"
@@ -25,6 +28,16 @@ def settings() -> Settings:
 @pytest.fixture
 def client(settings: Settings) -> TestClient:
     return TestClient(create_app(settings, provider=FakeProvider()))
+
+
+@pytest.fixture(params=engines.ENGINES)
+def engine(request: pytest.FixtureRequest) -> Iterator[str]:
+    """The verifier's loop for this test (tests/engines.py); `Kit` and `Toy` pick it up."""
+    engines.current = request.param
+    try:
+        yield request.param
+    finally:
+        engines.current = "own"
 
 
 @pytest.fixture(scope="session")
