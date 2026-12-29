@@ -10,6 +10,7 @@ import { FavouriteLists } from '../components/FavouriteLists';
 import { ArbitrationEntry, MyArbitrations, MyClaims } from '../components/profile/ProfileLists';
 import { ARB_PENDING, useArbitrationEntry } from '../lib/myLists';
 import { QueryError } from '../components/QueryError';
+import { ShopPanel } from '../components/shop/ShopPanel';
 import { BOUNTY_STATUS_LABEL, cardTitle } from '../lib/bountyLabels';
 import { DOMAIN_LABEL } from '../lib/claimLabels';
 import { pageParam } from '../lib/claimRules';
@@ -318,7 +319,8 @@ function SettingsLink() {
  * `docs/prototype/Profile.dc.html` (CI-O-004). The header (nickname, 「认证：……」 from `certification_details`) and
  * the tab row; the tab and the page of each list live in the address (`?tab=`, `?page=`, `?cpage=`, `?apage=`).
  * Another user's page, and every page for a guest, shows only 「公开主页」. Built: 公开主页 (reputation per domain,
- * counts), 我发起的说法, 我发起的悬赏, 我参与的仲裁（当事人）, 我的悬赏接单, 我的收藏, 通知, 我的账户, and the view
+ * counts), 我发起的说法, 我发起的悬赏, 我参与的仲裁（当事人）, 我的悬赏接单, 我的收藏, 通知, 我的账户, 积分商城 (FR-AC-4,
+ * `?page=` pages 兑换记录), and the view
  * `?tab=arb` (我担任仲裁员的案件) that 「仲裁」 opens. Every other tab or section shows 「即将开放」; what each needs
  * from the contract is in CI-D-010. A user who does not exist: the 404 page. Of the prototype's header links
  * 「设置」 and 「仲裁」 are built, on the own page; 认证申请 is in the user menu and 联系审核团队 comes with its feature.
@@ -399,6 +401,7 @@ export default function UserProfilePage() {
   else if (tab === 'favs') content = <FavouriteLists userId={p.id} page={page} onPage={onPage} />;
   else if (tab === 'mine') content = <AccountTab />;
   else if (tab === 'notice') content = <NotificationCenter embedded />;
+  else if (tab === 'shop') content = <ShopPanel userId={p.id} page={page} onPage={onPage} />;
   else if (tab === ARB_VIEW)
     content = <MyArbitrations userId={p.id} role="arbitrator" page={page} onPage={onPage} />;
   else content = <Soon testId={`soon-tab-${tab}`} />;

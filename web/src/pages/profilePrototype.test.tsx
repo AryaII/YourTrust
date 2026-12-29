@@ -342,13 +342,20 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
   });
 
   it.each([['shop', '积分商城（仅自己可见）']])(
-    'the tab %s is shown with one line 即将开放 and asks for nothing',
+    'the tab %s is built now (FR-AC-4): the shop, and only its three reads',
     async (id, label) => {
-      const api = signedIn();
+      const api = signedIn({
+        'GET /api/v1/wallet': () =>
+          json(200, { available: 520, frozen: 0, updated_at: '2026-12-22T09:00:00Z' }),
+        'GET /api/v1/shop': () => json(200, []),
+        'GET /api/v1/shop/orders': () => json(200, page([])),
+      });
       renderApp(`${OWN_PATH}?tab=${id}`);
       await header();
       await waitFor(() => expect(pressed()).toEqual([label]));
-      expect(screen.getByTestId(`soon-tab-${id}`)).toHaveTextContent(/^即将开放$/);
+      expect(await screen.findByTestId('shop-orders-empty')).toBeInTheDocument();
+      expect(screen.queryByTestId(`soon-tab-${id}`)).toBeNull();
+      expect(screen.getByTestId(`profile-tab-${id}`)).toHaveAttribute('data-built', 'true');
       // the header's red dot (FR-AC-5) reads the notifications on every signed-in page; the own page's 仲裁 entry
       // reads getMe and one row of listMyArbitrations (FR-AC-7)
       const own = (p: string) =>
@@ -359,9 +366,12 @@ describe('FR-AC-7 profile page as the prototype Profile.dc.html (CI-O-004)', () 
           '/api/v1/me',
           '/api/v1/arbitrations',
         ].includes(p);
-      expect(api.calls.filter((c) => own(c.path))).toEqual([
-        expect.objectContaining({ path: `/api/v1/users/${USER.id}` }),
-      ]);
+      expect(
+        api.calls
+          .filter((c) => own(c.path))
+          .map((c) => c.path)
+          .sort(),
+      ).toEqual([`/api/v1/users/${USER.id}`, '/api/v1/wallet', '/api/v1/shop', '/api/v1/shop/orders'].sort());
     },
   );
 });

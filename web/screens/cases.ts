@@ -209,6 +209,41 @@ const PROFILE_OWN_ROUTES: Routes = {
   },
 };
 
+/** 积分商城 (FR-AC-4): the four sample items of `Profile.dc.html`, two orders, and a press that succeeds. */
+const shopItem = (n: number, name: string, description: string, price: number) => ({
+  id: `01HZ8K3M5Q7R9T1V3X5Z7B9S0${n}`,
+  name,
+  description,
+  price,
+});
+const SHOP_ITEMS = [
+  shopItem(1, 'AI 分析次数 +10', '今日 AI 分析额度增加 10 次，当天有效', 50),
+  shopItem(2, '提前解锁完整报告', '解锁一份仍在 30 天保护期内的悬赏报告', 80),
+  shopItem(3, '悬赏置顶 24 小时', '你发布的悬赏在悬赏广场置顶 24 小时', 40),
+  shopItem(4, '领域徽章边框', '主页头像加上所在领域的徽章边框', 60),
+];
+const shopOrder = (n: number, item: (typeof SHOP_ITEMS)[number], at: string) => ({
+  id: `01HZ8K3M5Q7R9T1V3X5Z7B9R0${n}`,
+  item_id: item.id,
+  item_name: item.name,
+  price: item.price,
+  created_at: at,
+});
+const SHOP_ROUTES: Routes = {
+  'GET /api/v1/wallet': { body: { ...WALLET, available: 520 } },
+  'GET /api/v1/shop': { body: SHOP_ITEMS },
+  'GET /api/v1/shop/orders': {
+    body: page([
+      shopOrder(2, SHOP_ITEMS[2]!, '2026-12-23T06:30:00Z'),
+      shopOrder(1, SHOP_ITEMS[0]!, '2026-12-22T01:00:00Z'),
+    ]),
+  },
+  'POST /api/v1/shop/orders': {
+    status: 201,
+    body: shopOrder(3, SHOP_ITEMS[0]!, '2026-12-24T02:00:00Z'),
+  },
+};
+
 type BountyStep = components['schemas']['BountyTimelineItem'];
 const step = (
   reason: string,
@@ -1566,6 +1601,47 @@ const web: ScreenCase[] = [
       },
     },
     ready: '领域专业认证（健康）',
+  },
+  // 积分商城 (FR-AC-4), the profile tab as `Profile.dc.html` draws it: balance, four items, 兑换记录.
+  {
+    file: 'web-profile-shop',
+    app: 'web',
+    path: `/users/${USER.id}?tab=shop`,
+    signedIn: true,
+    routes: { ...PROFILE_OWN_ROUTES, ...SHOP_ROUTES },
+    ready: '兑换记录',
+    afterReady: '悬赏置顶 24 小时',
+  },
+  // After a press: the success line; after a press with too few points: the server's message and 去充值.
+  {
+    file: 'web-shop-ordered',
+    app: 'web',
+    path: '/shop',
+    signedIn: true,
+    routes: SHOP_ROUTES,
+    ready: '领域徽章边框',
+    act: async (p) => {
+      await p.getByRole('button', { name: '兑换「AI 分析次数 +10」' }).click();
+    },
+    afterReady: '已兑换「AI 分析次数 +10」，扣除 50 积分',
+  },
+  {
+    file: 'web-shop-insufficient',
+    app: 'web',
+    path: '/shop',
+    signedIn: true,
+    routes: {
+      ...SHOP_ROUTES,
+      'POST /api/v1/shop/orders': {
+        status: 409,
+        body: { code: 'INSUFFICIENT_BALANCE', message: '积分不足', request_id: 'req-screens' },
+      },
+    },
+    ready: '领域徽章边框',
+    act: async (p) => {
+      await p.getByRole('button', { name: '兑换「提前解锁完整报告」' }).click();
+    },
+    afterReady: '去充值',
   },
   { file: 'web-login-prompt', app: 'web', path: '/wallet', routes: {}, ready: '完整功能请登录' },
   { file: 'web-not-found', app: 'web', path: '/no-such-page', routes: {}, ready: '页面不存在' },
