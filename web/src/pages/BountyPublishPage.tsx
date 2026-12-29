@@ -166,7 +166,7 @@ function AfterPublish({ fees, mode }: { fees: BountyFees | null; mode: BountyMod
       <span>
         {`真人核实另冻结${fees ? `赏金的 ${fees.compensation_percent}% ` : '赏金的一部分'}作补偿金，悬赏结束时解冻；只有仲裁判你败诉且双方未接受调解时，用来补偿接单人和仲裁员。`}
       </span>
-      <span>结论和关键来源在悬赏完成后立即公开，完整报告 30 天后公开。</span>
+      <span>完整报告在悬赏完成 30 天后公开，在那之前只有你和接单人能看。</span>
     </aside>
   );
 }
