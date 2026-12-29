@@ -58,7 +58,7 @@ class _Run:
     started: datetime
 
 
-def _guard(state: _State, runtime: Runtime[_Run]) -> dict[str, Any]:
+async def _guard(state: _State, runtime: Runtime[_Run]) -> dict[str, Any]:  # async: a sync node runs on a thread
     return {"stopped_by": runtime.context.loop.check_limits(runtime.context.started)}
 
 

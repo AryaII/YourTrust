@@ -92,7 +92,6 @@ def test_fr_bt_11_engine_config() -> None:
     assert loop_class("own") is AgentLoop
     with pytest.raises(EngineUnavailable):
         loop_class("crewai")
-        loop_class("crewai")
 
 
 def _comparable(payload: dict[str, Any]) -> dict[str, Any]:

@@ -356,12 +356,12 @@ were identical except for the time):
 | share finished within the limits | 1.0 | 1.0 |
 | mean steps, mean searches | 3.12, 1.0 | 3.12, 1.0 |
 | tokens in, out (whole set) | 15 666, 920 | 15 666, 920 |
-| wall time, whole set (one process, first import included) | 110 to 120 ms | 684 to 704 ms |
-| import of the engine | 41 ms | 690 ms |
-| one 3-step run (mean of 300, everything fake) | 3.3 ms | 8.7 ms (about 1.8 ms more per turn) |
+| wall time, whole set (one process, first import included) | 110 to 120 ms | 683 to 704 ms |
+| import of the engine | 41 to 42 ms | 690 to 756 ms |
+| one 3-step run (mean of 300, everything fake; all nodes async) | 3.3 to 3.5 ms | 8.3 ms (about 1.6 ms more per turn) |
 | code lines of the loop (no comments, docstrings or blank lines) | 19 (`run`) | 66 (`langgraph_loop.py`) |
 | shared by both (`act`, `check_limits`, `mark`, `_record`, `Turn`) | 55 | 55 |
-| tests that needed an engine-specific branch | 0 of 70 parametrised (27 harness, 41 verifier, 2 eval) | 0 |
+| tests that needed an engine-specific branch | 0 of 59 parametrised cases that run the loop (22 harness, 35 verifier, 2 eval; the 11 tests that never run a loop, such as the grounding unit test, run once) | 0 |
 | packages added | none | 26 wheels (one MPL-2.0: `meteorjson`, accepted by the owner for dev and CI, 2026-12-30) |
 
 **What the framework gave.** Explicit state passing: the graph state with reducers (`history` and `rejected` are
@@ -382,7 +382,8 @@ the LangGraph engine itself has no `while` and no explicit outcome bookkeeping.
 - Per-run objects: the model step, the loop and the start time are not state (they are not data and would break a
   checkpointer); they travel in the run's `context` (`Runtime`), which lets the graph compile once per process.
 - The fake provider plugged in unchanged, because the model step is our function, not a LangChain chat model. The
-  tests stayed deterministic: one node runs per superstep and there are no parallel branches.
+  tests stayed deterministic: one node runs per superstep and there are no parallel branches. Every node is `async`:
+  LangGraph runs a sync node on the thread pool, which would move `clock()` and `tokens()` off the event loop.
 - LangSmith would send traces (with page text and model output) to an outside service as soon as an environment
   variable says so, so it has to be switched off explicitly. The import adds about 0.7 s at start.
 
