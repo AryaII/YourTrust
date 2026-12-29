@@ -15,6 +15,7 @@ Targets (PRD ch. 9, kept in `config.json` and checked by `TestNfrPerf_TargetsAre
 | `s2_write.js` | S2: like 60, credibility vote 30, comment 10; ramp 1 min to 200 QPS, hold 5 min |
 | `s3_hot_vote.js` | S3: 1 000 different users vote on one claim at the same moment, once each; all 200, P99 < 500 ms |
 | `summary.js` | the end-of-run text of every scenario (`handleSummary`, no k6 import): per route requests, achieved rate, errors by status, P50/P95/P99/max, every threshold with ✓/✗; `node perf/summary_check.mjs` checks it without k6 |
+| `cache_stats.sh` | the Redis hits, misses and hit rate of each `make perf` scenario (`INFO stats` before and after; report only, see Commands) |
 | `queries/` | measurement scripts for `make perf-queries` (below): `arbitrations_requested_by.sql` (migration 0018), `notifications_user_read.sql`, `claim_ids_of_batch.sql` (CI-B-027) |
 | `.data/` | (not committed) `seed.json` with live tokens, mode 0600; k6 summaries `<scenario>-<profile>.summary.json`; the entries the two measurement tools write |
 
@@ -60,6 +61,16 @@ healthy (server **and** worker running: the worker indexes claims and builds the
    `targets.write_p99_report_ms` (300 ms); their combined P99 is within 300 ms exactly when it is ≥ 99 %. It has
    no threshold and never fails a run (the pass target stays 500 ms). Per route: the Go driver prints a
    `report only:` line for each write route.
+   **Cache hit rate** (report only, CI-O-009 (1)): after each scenario `make perf` prints
+   `cache (<scenario>, whole Redis instance, report only): hits H, misses M, hit rate R %`: the difference of
+   `keyspace_hits` and `keyspace_misses` of `INFO stats` (`perf/cache_stats.sh`, `redis-cli` inside the compose
+   `redis` container) from before the scenario to after it. Architecture 13.3 asks S1 for a rate above 90 %; nothing
+   fails on it. **These are the counters of the whole Redis instance**: every key and every client counts (the
+   server's claim pages, lookup results, hot list and rate-limit counters, the worker's jobs, anybody else on that
+   Redis), so the number is valid only while nothing else uses that Redis during the run. A rate per cache (claim
+   pages, lookups) needs counters in the server itself (the §8 metrics, deferred row 49): not built. When Redis
+   cannot be read the line says `not collected` and why (the agent sandbox has no Docker, and a namespace user may
+   not run `INFO`, CI-D-017 (3)).
 4. Write the result into `docs/perf/` (architecture §13: environment, version, command, numbers, bottleneck).
 
 If it fails: `network yourtrust_default not found` → the stack is not up or the compose project has another name:

@@ -122,9 +122,12 @@ perf: ## (docker) k6: make perf [SCENARIOS="s1_read s2_write s3_hot_vote"] [PROF
 	@test -f perf/.data/seed.json || { echo "perf: no perf/.data/seed.json: run make perf-seed first (perf/README.md)"; exit 1; }
 	rc=0; for s in $(SCENARIOS); do \
 	  $(MAKE) --no-print-directory perf-tokens || exit 1; \
+	  before=$$(COMPOSE="$(COMPOSE)" perf/cache_stats.sh read); \
 	  docker run --rm --network $(PERF_NETWORK) -u "$$(id -u):$$(id -g)" -v "$(CURDIR)/perf:/perf" \
 	    -e PROFILE=$(PROFILE) -e BASE_URL=$(PERF_API) $(K6_IMAGE) run \
 	    --summary-export /perf/.data/$$s-$(PROFILE).summary.json /perf/$$s.js || rc=1; \
+	  after=$$(COMPOSE="$(COMPOSE)" perf/cache_stats.sh read); \
+	  perf/cache_stats.sh report "$$s" "$$before" "$$after"; \
 	done; exit $$rc
 
 # Before-and-after numbers (docs/conventions.md §15, CI-O-006; perf/README.md). Development tools on your own

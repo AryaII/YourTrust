@@ -6,6 +6,8 @@ package main
 
 import (
 	"net/http"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -220,4 +222,36 @@ func TestNfrPerf_CompareMix(t *testing.T) {
 	for _, e := range mix {
 		assert.Contains(t, perfVariants, e.name(), "the driver builds every variant of the mix")
 	}
+}
+
+// TestNfrPerf_CacheHitRateReport checks perf/cache_stats.sh, which `make perf` runs before and after each scenario
+// (CI-O-009 (1)): the counters read from an INFO stats answer, the difference over the run and the rate, and that
+// a missing or reset counter is "not collected", never a wrong rate.
+func TestNfrPerf_CacheHitRateReport(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+	script := filepath.Join("..", "..", "..", "perf", "cache_stats.sh")
+	run := func(stdin string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(bash, append([]string{script}, args...)...)
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		return strings.TrimSpace(string(out))
+	}
+	info := "# Stats\r\ntotal_connections_received:42\r\nkeyspace_hits:1200\r\nkeyspace_misses:34\r\nevicted_keys:0\r\n"
+	assert.Equal(t, "1200 34", run(info, "parse"), "redis-cli answers with CRLF line ends")
+	assert.Equal(t, "unavailable no keyspace_hits/keyspace_misses in the INFO stats answer",
+		run("NOPERM this user has no permissions to run the 'info' command\n", "parse"))
+
+	assert.Equal(t, "cache (s1_read, whole Redis instance, report only): hits 1900, misses 100, hit rate 95.00 % (architecture 13.3: S1 above 90 %)",
+		run("", "report", "s1_read", "10 5", "1910 105"), "the run's difference, not the totals")
+	assert.Contains(t, run("", "report", "s1_read", "0 0", "2 1"), "hit rate 66.67 %")
+	assert.Contains(t, run("", "report", "s3_hot_vote", "7 7", "7 7"), "hits 0, misses 0, hit rate -", "no lookup: no rate, no division by zero")
+	assert.Equal(t, "cache (s2_write, whole Redis instance, report only): not collected: redis-cli INFO stats failed: x",
+		run("", "report", "s2_write", "10 5", "unavailable redis-cli INFO stats failed: x"))
+	assert.Contains(t, run("", "report", "s2_write", "unavailable no counters", "10 5"), "not collected: no counters")
+	assert.Contains(t, run("", "report", "s1_read", "100 50", "3 1"), "not collected: the counters went down")
 }
