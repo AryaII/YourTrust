@@ -42,6 +42,49 @@ The edge limit is scenario S8 (later). CI-D-014.
    hot list and the page bindings (`https://perf.yourtrust.test/news/NNNN`) fill as in production. A repeated or
    interrupted run replays instead of duplicating.
 
+### The large size: `make perf-seed SIZE=large`, `make perf-clean` (CI-O-009 (3), CI-D-018)
+
+500 claims fit in memory, so a sequential scan does not show. `SIZE=large` first runs the default seed above
+(unchanged), then adds `seed.large` of `config.json`: **100 000 claims** with the rows the four read routes touch,
+inserted **directly** (the exception of CI-D-014 (5)), not through the API:
+
+- each claim with its bound source `https://perf.yourtrust.test/large/NNNNNN` (normalised and hashed by
+  `lookup.NormalizeURL`, so the lookup hit finds it), 3 likes and 2 comments of seeded voters, `vote_count` and
+  `comment_count` set, creation times spread one hour apart over the last 90 days;
+- titles `[压测] L000123 号：网传<城市><词><后缀>`: 400 distinct topics (10 cities × the 8 search terms × 5 suffixes),
+  so the lookup miss's pg_trgm search does not match a quarter of the table;
+- by 50 authors of their own (`perflarge_uNNNN`, no password), who create nothing else: that is how
+  `make perf-clean` recognises the set;
+- in batches of 5 000 claims, one transaction each, in order: an interrupted run continues where it stopped;
+- no event rows and no outbox, so no consumer indexes them: **the search index is rebuilt from PostgreSQL** at the
+  end, with the same `ESIndex.Rebuild` as `make es-reindex` (all claims, the alias moved to the new index). The hot
+  list is recomputed from PostgreSQL by the worker's job within a minute, as for any claim.
+
+The seed file then lists all 100 500 claims (about 28 MB; the large ones with `"author": -1`). The hit and miss
+variants pick a claim uniformly from that list, so at this size almost every lookup and detail read is of a claim
+nobody read before (a cold row, an uncached page): the hit sends the claim's bound URL, the miss an unbound URL with
+the claim's topic as the page title. S3 takes user 0, an author of default claims only, as its checker for a large
+claim.
+
+Timing in the a3 sandbox (namespace a3, shared middleware on the owner's host, 2026-12-29): the large set 17 s, the
+index rebuild 8 s (105 232 documents), the whole command 27 s with the 500 default claims already there (replays).
+`make perf-clean` 16 s.
+
+**The owner's stack is also for manual testing**: the large set shows in the hot list and in search while it
+exists. Remove it after the run with **`make perf-clean`**: per batch of claims, in one transaction, it deletes their
+likes, comments, sources and the claims, then rebuilds the search index and drops the large claims from
+`perf/.data/seed.json` (the default size stays usable). It **refuses**, naming the table and deleting nothing of
+that batch, while anything else refers to the set (evidence, review panels, bounties, arbitrations, AI tasks and
+traces, favourites, reports, tickets, approvals): those carry points or state. It deletes any vote or comment on a
+large claim, also one a load run or a tester added. The authors stay (the next large seed reuses them). Cached
+copies disappear with their TTL: a claim page 60 s, a lookup hit of a large URL 10 min. Other options (a namespace
+of its own for load runs) are in CI-D-018.
+
+**What 100 000 claims show** (the Go driver, s1_read at only 200 QPS for 30 s, same sandbox, 0 errors): lookup miss
+P50 281 ms, P99 575 ms; claim detail of a logged-in user P99 321 ms; lookup hit P99 270 ms; guest detail P99 198
+ms; hot list 128 ms; search 135 ms. With 500 claims the same mix passed at 1 000 QPS. These are the scans CI-D-017
+(4) gave a2; re-measure once that fix is on main.
+
 `make perf` signs fresh tokens (`seed-perf -tokens-only`) before each scenario, because each one must finish inside
 15 minutes (`TestNfrPerf_RunsFitTheTokenLife`).
 
@@ -51,7 +94,9 @@ Prerequisites: `.env` filled from `.env.example` with **`YT_ENV=dev`** (the seed
 healthy (server **and** worker running: the worker indexes claims and builds the hot list).
 
 1. `make perf-seed` → `seed-perf: 2050 users (50 authors), 500 claims, tokens valid until …`. Wait 60 s so the
-   hot list is recomputed and Elasticsearch has indexed the claims.
+   hot list is recomputed and Elasticsearch has indexed the claims. For the large size: `make perf-seed SIZE=large`
+   → also `large set: 100000 claims …`, `search index rebuilt …` and `100500 claims`; after the runs `make
+   perf-clean` (above).
 2. Smoke first, a few seconds per scenario: `make perf PROFILE=smoke` → three k6 summaries, every threshold ✓.
 3. Full run: `make perf` (about 13 + 6 + 3 minutes) or one scenario at a time: `make perf SCENARIOS=s1_read`.
    Results: the summary of `summary.js` in the terminal (the route fields of `docs/conventions.md` §15: requests,

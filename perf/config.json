@@ -62,6 +62,14 @@
     "claims": 500,
     "likes_per_claim": 3,
     "host": "perf.yourtrust.test",
-    "search_terms": ["自来水", "疫苗", "地铁", "高考", "退休金", "台风", "外卖", "芯片"]
+    "search_terms": ["自来水", "疫苗", "地铁", "高考", "退休金", "台风", "外卖", "芯片"],
+    "large": {
+      "_comment": "make perf-seed SIZE=large (CI-O-009 (3), CI-D-018): these claims are inserted directly, by their own authors, with a bound source, likes and comments each, in batches of one transaction; make perf-clean deletes them",
+      "claims": 100000,
+      "authors": 50,
+      "likes_per_claim": 3,
+      "comments_per_claim": 2,
+      "batch": 5000
+    }
   }
 }
