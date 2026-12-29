@@ -63,7 +63,24 @@ func (s *Service) Profile(ctx context.Context, userID string) (oapi.PublicProfil
 	return oapi.PublicProfile{
 		Id: u.ID, Nickname: u.Nickname, Reputation: allDomains(reps),
 		ClaimsCount: int(claims), EvidencesCount: int(evidences), Certifications: types, CertificationDetails: &details,
+		ServiceRating: s.serviceRating(ctx, userID),
 	}, nil
+}
+
+// serviceRating is PublicProfile.service_rating (FR-BT-8, CI-O-008): nil (absent) when module bounty is not wired or
+// its read failed (logged; the rest of the profile is still shown).
+func (s *Service) serviceRating(ctx context.Context, userID string) *oapi.ServiceRatingSummary {
+	if s.Ratings == nil {
+		return nil
+	}
+	r, err := s.Ratings.ServiceRating(ctx, userID)
+	if err != nil {
+		if s.Log != nil {
+			s.Log.WarnContext(ctx, "service rating unavailable", "user_id", userID, "err", err.Error())
+		}
+		return nil
+	}
+	return &r
 }
 
 // profileCertification is one item of PublicProfile.certification_details (the generated type is anonymous).

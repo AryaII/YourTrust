@@ -166,21 +166,26 @@ LIMIT @lim;
 -- several chunks keeps its best score; on a tie the earlier chunk wins, so the title basis beats the snippet.
 -- Order: similarity, then hot_score, then newest. The matched rows carry their columns from the trigram scan: a join
 -- back to claims for them was planned as a hash join over a sequential scan of every claim, once per lookup miss
--- (CI-D-017 (4); testdata/explain_similar_claims.sql).
+-- (CI-D-017 (4); testdata/explain_similar_claims.sql). Each chunk keeps only its own first @lim rows in the final
+-- order before the merge: a claim in the overall first @lim is in the first @lim of every chunk where it reaches its
+-- best score (each claim ranked above it there ranks above it overall too), so the answer is the same and the merge
+-- sorts at most @lim rows per chunk instead of every match (testdata/explain_similar_two_pass.sql).
 SELECT m.id, m.title, m.domain, m.status, m.verdict_state, m.verdict, m.vote_count, m.evidence_count,
        m.comment_count, m.hot_score, m.last_activity_at, m.created_at, m.sim::float8 AS similarity,
        (m.ord <= @title_chunks::bigint)::boolean AS by_title
 FROM (
   SELECT DISTINCT ON (t.id) t.id, t.title, t.domain, t.status, t.verdict_state, t.verdict, t.vote_count,
-         t.evidence_count, t.comment_count, t.hot_score, t.last_activity_at, t.created_at,
-         similarity(t.title, p.txt) AS sim, p.ord
+         t.evidence_count, t.comment_count, t.hot_score, t.last_activity_at, t.created_at, t.sim, p.ord
   FROM unnest(@texts::text[]) WITH ORDINALITY AS p(txt, ord)
   CROSS JOIN LATERAL (
     SELECT cl.id, cl.title, cl.domain::text AS domain, cl.status, cl.verdict_state, cl.verdict, cl.vote_count,
-           cl.evidence_count, cl.comment_count, cl.hot_score, cl.last_activity_at, cl.created_at
+           cl.evidence_count, cl.comment_count, cl.hot_score, cl.last_activity_at, cl.created_at,
+           similarity(cl.title, p.txt) AS sim
     FROM claims cl WHERE cl.status = 'normal' AND cl.title % p.txt
+    ORDER BY sim DESC, cl.hot_score DESC, cl.created_at DESC, cl.id DESC
+    LIMIT @lim
   ) t
-  ORDER BY t.id, similarity(t.title, p.txt) DESC, p.ord
+  ORDER BY t.id, t.sim DESC, p.ord
 ) m
 ORDER BY m.sim DESC, m.hot_score DESC, m.created_at DESC, m.id DESC
 LIMIT @lim;

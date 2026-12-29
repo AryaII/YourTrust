@@ -129,6 +129,12 @@ Then duplicates are removed (the first keeps its
   is shown without the ban. No contact data, roles, status or points. `certification_details` (CI-B-025 (2)): each
   distinct approved `(type, domain)` once, in the order applied for, `domain` null for `real_name` and `media`; the
   deprecated `certifications` (each type once) is still filled until the owner deletes it (`docs/deferred.md` row 42).
+  `service_rating` (FR-BT-8, CI-O-008): the count and mean of the service ratings the user may see, from module
+  bounty's read-only `ServiceRatingOf` through `cmd/api`'s `accountRatings` (`api.go` `ServiceRatings`; the window
+  `bounty.rating_window_days` is read first, then the totals, both on the pool). Absent when module bounty is not
+  wired, and absent when the read fails (logged as `service rating unavailable`; the profile is still served).
+  Tests: `TestFR_BT_8_ProfileServiceRating` (module, `profile_integration_test.go`) and
+  `TestFR_BT_8_ProfileServiceRatingProductionWiring` (`cmd/api`).
 - **Arbitration red dots** (`api.go` `PendingArbitrations`, FR-AC-7, CI-B-025 (1), CI-C-017 (5)):
   `UserMe.pending_as_arbitrator` (the 仲裁 entry), `pending_as_party` (我的记录) and their sum `pending_arbitrations`
   on `getMe` and on the user of every token pair come from module arbitration's read-only split through `cmd/api`, on

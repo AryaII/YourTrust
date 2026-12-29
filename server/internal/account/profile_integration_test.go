@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
+	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
 )
 
@@ -173,6 +174,49 @@ func TestFR_AC_7_PendingArbitrations_Integration(t *testing.T) {
 			w = h.register(email, phone, nick, "secret123")
 			require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 			check(t, w.Body.String(), c.want) // the user of a token pair carries them too
+		})
+	}
+}
+
+type fixedRatings struct {
+	s   oapi.ServiceRatingSummary
+	err error
+}
+
+func (f fixedRatings) ServiceRating(context.Context, string) (oapi.ServiceRatingSummary, error) {
+	return f.s, f.err
+}
+
+// TestFR_BT_8_ProfileServiceRating_Integration: PublicProfile.service_rating (CI-O-008) comes from module bounty's
+// ServiceRatingOf through cmd/api: present when wired (count 0 has no average), absent when not wired, and absent
+// when the read fails, which is logged and never fails the profile.
+func TestFR_BT_8_ProfileServiceRating_Integration(t *testing.T) {
+	avg := float32(4.5)
+	cases := []struct {
+		name    string
+		ratings ServiceRatings
+		want    string // a fragment of the body; "" = the field is absent
+	}{
+		{"wired", fixedRatings{s: oapi.ServiceRatingSummary{Count: 2, Average: &avg}}, `"service_rating":{"average":4.5,"count":2}`},
+		{"no ratings", fixedRatings{s: oapi.ServiceRatingSummary{}}, `"service_rating":{"count":0}`},
+		{"not wired", nil, ""},
+		{"read fails", fixedRatings{err: errors.New("boom")}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, opts{ratings: c.ratings})
+			id := testenv.NewUser(t, h.pool, "human")
+			w := h.do(http.MethodGet, "/api/v1/users/"+id, "", nil)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			checkProfileSchema(t, w.Body.Bytes())
+			if c.want == "" {
+				require.NotContains(t, w.Body.String(), "service_rating")
+			} else {
+				require.Contains(t, w.Body.String(), c.want)
+			}
+			if c.name == "read fails" {
+				require.Contains(t, h.logs.String(), "service rating unavailable")
+			}
 		})
 	}
 }

@@ -105,6 +105,14 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   transaction). The matched rows carry their columns from the trigram scan; a join back to `claims` was planned as a
   hash join over a sequential scan of every claim, once per lookup miss (CI-D-017 (4); `testdata/explain_similar_claims.sql`:
   `docs/perf/entries/20261229-b-content-similar-claims-query.md`, route: `20261229-b-content-lookup-miss-route.md`).
+  **Two passes** (NFR-PERF, the lookup miss at 100 000 claims): `similarTwoPass` runs `SimilarClaims` first at
+  `similarFirstPass` (0.5) and only when that finds fewer than the limit again at the configured threshold; the answer
+  is the same as one pass at the configured threshold, because it is ordered by similarity first. Inside each pass
+  every chunk keeps its own first `lim` rows before the merge, which is also the same answer. Proved row for row
+  against the old statement by `TestFR_PL_1_SimilarTwoPassSameAnswer` (enough at 0.5; not enough; ties at the cut;
+  snippet basis; the same text twice). Measured: `testdata/explain_similar_two_pass.sql`,
+  `docs/perf/entries/20261229-b-content-similar-two-pass.md` (strong matches 166 → 72 ms; the worst case, many weak
+  matches only, 163 → 194 ms) and the route `20261229-b-content-lookup-miss-two-pass-route.md` (P99 457 → 169 ms).
 - **Claim page** (`detail.go`, FR-CL-3): the caller's ban state is read first (`auth.AccountStatus`, a short pool read,
   never inside a transaction); then the part every viewer sees alike (claim, vote stats, comment, evidence and source
   counts, creator's nickname) comes from the claim-page cache (below), which on a miss reads it in one read-only
