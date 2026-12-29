@@ -34,11 +34,11 @@ func (h *harness) shopTxns(user string) int64 {
 		WHERE t.biz_type = 'shop' AND o.user_id = $1`, user)
 }
 
-func (h *harness) income() int64 {
-	var b int64
-	require.NoError(h.t, h.pool.QueryRow(context.Background(),
-		`SELECT balance FROM ledger_accounts WHERE kind = 'platform_income'`).Scan(&b))
-	return b
+// incomeOf is what the order's own txn credited to platform_income (not the global balance: the test database is
+// shared, and other tests post fees at the same time).
+func (h *harness) incomeOf(orderID string) int64 {
+	return h.count(`SELECT COALESCE(SUM(e.amount), 0) FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id
+		WHERE e.ref_type = 'shop_order' AND e.ref_id = $1 AND a.kind = 'platform_income' AND e.direction = 'credit'`, orderID)
 }
 
 // shopItem inserts an item of this test (active or not) and returns its id.
@@ -70,7 +70,6 @@ func TestFR_AC_4_OrderMovesPoints_Integration(t *testing.T) {
 	h := newHarness(t)
 	u := h.user()
 	h.fund(u, 10)
-	incomeBefore := h.income()
 
 	w := h.buy(u, newKey(), map[string]any{"item_id": shopItemFrame})
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
@@ -84,7 +83,7 @@ func TestFR_AC_4_OrderMovesPoints_Integration(t *testing.T) {
 
 	require.EqualValues(t, 50, h.balance(u, KindAvailable))
 	require.EqualValues(t, 0, h.balance(u, KindFrozen))
-	require.EqualValues(t, incomeBefore+50, h.income())
+	require.EqualValues(t, 50, h.incomeOf(orderID))
 	require.EqualValues(t, 1, h.count(`SELECT count(*) FROM shop_orders o JOIN ledger_txns t ON t.id = o.txn_id
 		WHERE o.id = $1 AND o.user_id = $2 AND o.item_id = $3 AND o.price = 50
 		  AND t.biz_key = 'shop:' || o.id || ':pay' AND t.biz_type = 'shop' AND t.ref_type = 'shop_order' AND t.ref_id = o.id`,
@@ -283,7 +282,8 @@ func TestFR_AC_4_ItemValidation_Integration(t *testing.T) {
 		body any
 		rule string
 	}{
-		"missing":   {map[string]any{}, "ulid"},
+		"missing":   {map[string]any{}, "required"},
+		"null":      {map[string]any{"item_id": nil}, "required"},
 		"number":    {map[string]any{"item_id": 1}, "ulid"},
 		"malformed": {map[string]any{"item_id": "not-a-ulid"}, "ulid"},
 		"unknown":   {map[string]any{"item_id": ids.NewULID()}, "exists"},

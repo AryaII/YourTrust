@@ -115,8 +115,9 @@ FROM shop_items WHERE is_active
 ORDER BY price, id;
 
 -- name: GetActiveShopItem :one
--- The item an order is for, read inside the order's transaction; an inactive item is not for sale.
-SELECT id, name, price FROM shop_items WHERE id = $1 AND is_active;
+-- The item an order is for, read inside the order's transaction; an inactive item is not for sale. FOR SHARE: a
+-- withdrawal or a price change (back office, later) cannot commit between this read and the posting.
+SELECT id, name, price FROM shop_items WHERE id = $1 AND is_active FOR SHARE;
 
 -- name: InsertShopOrder :one
 -- P-SHOP (FR-AC-4). idem_key is unique over all users (ShopIdem joins the user's id and the Idempotency-Key): a

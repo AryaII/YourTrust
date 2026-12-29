@@ -116,12 +116,13 @@ still answers 0 until it is wired through `cmd/api` (CI-A-016).
 `POST /shop/orders` (`createShopOrder`, `x-idempotent`, `g.Active()`), checks in this order, all on the
 Idempotency-Key flow's transaction (no `config_params` are read, so nothing is read before it opens):
 
-1. `item_id` missing or not a ULID → 400 `VALIDATION_FAILED`, field `item_id`, rule `ulid`;
+1. `item_id` missing or null → 400 `VALIDATION_FAILED`, field `item_id`, rule `required`; not a ULID → rule `ulid`;
 2. an order already made under this key (`shop_orders.idem_key` = `ShopIdem(user, key)` = `<user id>.<key>`, as for
    tips) replays: the same item → the first order (201, also after the item was withdrawn), another item → 422
    `IDEMPOTENCY_KEY_REUSED` (CI-A-032 (1));
 3. unknown or inactive item → 400 `VALIDATION_FAILED`, rule `exists` (CI-A-032 (2): a reference in the body, as
-   `createBounty`'s `claim_id`; the operation declares no 404);
+   `createBounty`'s `claim_id`; the operation declares no 404). The item row is read `FOR SHARE`, so a later
+   back-office withdrawal or price change cannot commit between this read and the posting;
 4. insert the order (`ON CONFLICT (idem_key) DO NOTHING`; a concurrent twin re-reads step 2), post `P-SHOP` at the
    item's price now, write `shop_orders.txn_id`; available < price → 409 `INSUFFICIENT_BALANCE` with
    `required`/`available`, and the order insert rolls back with the transaction;

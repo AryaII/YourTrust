@@ -23,7 +23,9 @@ import (
 // Errors of createShopOrder (FR-AC-4). An unknown or inactive item is a validation error of the body, as createBounty
 // does for claim_id (CI-A-032 (2)); the operation declares no 404.
 var (
-	errShopItemFormat = yterr.Validation("请选择要兑换的商品",
+	errShopItemRequired = yterr.Validation("请选择要兑换的商品",
+		yterr.FieldError{Field: "item_id", Rule: "required", Message: "请选择要兑换的商品"})
+	errShopItemFormat = yterr.Validation("商品编号不正确",
 		yterr.FieldError{Field: "item_id", Rule: "ulid", Message: "商品编号不正确"})
 	errShopItemMissing = yterr.Validation("商品不存在或已下架",
 		yterr.FieldError{Field: "item_id", Rule: "exists", Message: "商品不存在或已下架"})
@@ -51,7 +53,7 @@ func (s *Service) ShopItems(ctx context.Context) ([]oapi.ShopItem, error) {
 // P-SHOP (user.available → platform_income, the item's price now), in one transaction, so an order never exists
 // without its posting (docs/state-machines.md §5).
 //
-// Checks run in this order: item_id format (400 ulid), then the key (an order already made under it replays, the same
+// Checks run in this order: item_id missing (400 required) or not a ULID (400 ulid), then the key (an order already made under it replays, the same
 // key for another item is 422 IDEMPOTENCY_KEY_REUSED, CI-A-032 (1)), then the item (unknown or inactive → 400
 // exists), then the balance (409 INSUFFICIENT_BALANCE with required/available; nothing is written, the order insert
 // rolls back with the transaction).
@@ -60,6 +62,9 @@ func (s *Service) ShopItems(ctx context.Context) ([]oapi.ShopItem, error) {
 // unique shop_orders.idem_key still finds the first order, so one click never buys twice ("重复点击只生成一单"). That
 // late retry answers 201 with the first order, without Idempotent-Replayed, even if the item was withdrawn since.
 func (s *Service) ShopOrder(ctx context.Context, tx pgx.Tx, userID, idemKey string, rawItemID json.RawMessage) (oapi.ShopOrder, error) {
+	if len(rawItemID) == 0 || string(rawItemID) == "null" {
+		return oapi.ShopOrder{}, errShopItemRequired
+	}
 	itemID, ok := jsonx.String(rawItemID)
 	if !ok || !ids.ValidULID(itemID) {
 		return oapi.ShopOrder{}, errShopItemFormat

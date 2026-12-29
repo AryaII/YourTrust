@@ -84,7 +84,7 @@ func (q *Queries) EnsureUserAccount(ctx context.Context, arg EnsureUserAccountPa
 }
 
 const getActiveShopItem = `-- name: GetActiveShopItem :one
-SELECT id, name, price FROM shop_items WHERE id = $1 AND is_active
+SELECT id, name, price FROM shop_items WHERE id = $1 AND is_active FOR SHARE
 `
 
 type GetActiveShopItemRow struct {
@@ -93,7 +93,8 @@ type GetActiveShopItemRow struct {
 	Price int64
 }
 
-// The item an order is for, read inside the order's transaction; an inactive item is not for sale.
+// The item an order is for, read inside the order's transaction; an inactive item is not for sale. FOR SHARE: a
+// withdrawal or a price change (back office, later) cannot commit between this read and the posting.
 func (q *Queries) GetActiveShopItem(ctx context.Context, id string) (GetActiveShopItemRow, error) {
 	row := q.db.QueryRow(ctx, getActiveShopItem, id)
 	var i GetActiveShopItemRow
