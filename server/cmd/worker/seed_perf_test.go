@@ -141,7 +141,7 @@ func TestNfrPerf_RunsFitTheTokenLife(t *testing.T) {
 		for pname, p := range sc.Profiles {
 			secs := p.seconds()
 			if p.ConcurrentUsers > 0 {
-				secs = 240 // s3_hot_vote.js checkSeed(240, N)
+				secs = 460 // s3_hot_vote.js checkSeed: setupTimeout 180 + maxDuration 180 + teardownTimeout 100
 			}
 			assert.Less(t, time.Duration(secs+60)*time.Second, account.MaxAccessTTL, "%s/%s", name, pname)
 		}

@@ -13,7 +13,8 @@ Targets (PRD ch. 9, kept in `config.json` and checked by `TestNfrPerf_TargetsAre
 | `lib.js` | shared k6 code: reads `config.json` and the seed file (`SharedArray`), builds each request variant, thresholds per route |
 | `s1_read.js` | S1: lookup hit 20, lookup miss (pg_trgm "可能相关") 30, claim detail as guest 15 / as a user 10, hot list 15, search 10; ramp 2 min to 2 000 QPS, hold 10 min |
 | `s2_write.js` | S2: like 60, credibility vote 30, comment 10; ramp 1 min to 200 QPS, hold 5 min |
-| `s3_hot_vote.js` | S3: 1 000 different users vote on one claim at the same moment, once each; all 200, P99 < 500 ms |
+| `s3_hot_vote.js` | S3: 1 000 different users vote on one claim at the same moment, once each; all 200, P99 < 500 ms, and afterwards the claim's like and dislike counts are exactly what the votes imply (below) |
+| `s3_counts.js` | S3's plan and verdict (no k6 import): the value each voter sends, the expected counts, the comparison; `node perf/s3_counts_check.mjs` checks it without k6 |
 | `summary.js` | the end-of-run text of every scenario (`handleSummary`, no k6 import): per route requests, achieved rate, errors by status, P50/P95/P99/max, every threshold with ✓/✗; `node perf/summary_check.mjs` checks it without k6 |
 | `cache_stats.sh` | the Redis hits, misses and hit rate of each `make perf` scenario (`INFO stats` before and after; report only, see Commands) |
 | `queries/` | measurement scripts for `make perf-queries` (below): `arbitrations_requested_by.sql` (migration 0018), `notifications_user_read.sql`, `claim_ids_of_batch.sql` (CI-B-027) |
@@ -71,6 +72,19 @@ healthy (server **and** worker running: the worker indexes claims and builds the
    pages, lookups) needs counters in the server itself (the §8 metrics, deferred row 49): not built. When Redis
    cannot be read the line says `not collected` and why (the agent sandbox has no Docker, and a namespace user may
    not run `INFO`, CI-D-017 (3)).
+   **S3 checks the counts** (CI-O-009 (2)). k6 VUs share no memory, so `setup()` decides what each voter sends:
+   it reads every voter's own vote (`my_votes`, these are the `getClaim` requests of the S3 summary) and assigns the
+   opposite like value (dislike after a like, like after a dislike or none). The change to `like_count` and
+   `dislike_count` is therefore known before the first vote. The counts are `ClaimStats`, which `getClaim` returns
+   only to a user with a credibility vote on the claim, so a *checker* (another author's user, never a voter) casts
+   one in `setup()` (fixed key per claim: a repeat replays it; its requests are tagged `s3_check` and count in no
+   threshold). `teardown()` reads the counts every 2 s until they match or 70 s pass (one claim-page cache life
+   plus jitter), then prints `s3_hot_vote counts: before … ; expected … ; after …: ✓/✗ (settled after N s)`. A
+   mismatch fails the run (threshold `s3_count_mismatch count==0`, and `exec.test.fail`). It compares the API's
+   counts with the votes sent: the API counts the PostgreSQL rows and serves them through the claim page cached in
+   Redis, so a lost vote and a stale cache page that outlives the wait both fail it; it does not read PostgreSQL and
+   Redis separately (there is no Redis vote counter to compare, CI-B-010 (1)). It assumes nothing else votes on
+   that claim during the run; a failed vote also fails the count check (it was planned as a change).
 4. Write the result into `docs/perf/` (architecture §13: environment, version, command, numbers, bottleneck).
 
 If it fails: `network yourtrust_default not found` → the stack is not up or the compose project has another name:

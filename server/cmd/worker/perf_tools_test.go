@@ -224,6 +224,20 @@ func TestNfrPerf_CompareMix(t *testing.T) {
 	}
 }
 
+// TestNfrPerf_K6HelpersWithoutK6 runs the node checks of the k6 scripts' k6-free parts (the end-of-run summary,
+// S3's plan and count verdict, CI-O-009 (2)), so CI runs them; skipped where node is not installed.
+func TestNfrPerf_K6HelpersWithoutK6(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	for _, check := range []string{"summary_check.mjs", "s3_counts_check.mjs"} {
+		out, err := exec.Command(node, filepath.Join("..", "..", "..", "perf", check)).CombinedOutput()
+		require.NoError(t, err, "%s:\n%s", check, out)
+		assert.Contains(t, string(out), "all checks passed", check)
+	}
+}
+
 // TestNfrPerf_CacheHitRateReport checks perf/cache_stats.sh, which `make perf` runs before and after each scenario
 // (CI-O-009 (1)): the counters read from an INFO stats answer, the difference over the run and the rate, and that
 // a missing or reset counter is "not collected", never a wrong rate.
