@@ -70,8 +70,9 @@ const FIELDS = ['type', 'domain', 'detail', 'material_keys'] as const;
 
 /**
  * Route `/certifications/new` (FR-AC-2, prototype `docs/prototype/Certify.dc.html`): type (实名、领域、媒体从业),
- * the domain for a domain certification, a plain-text explanation and 1 to 5 materials (image or PDF), sent with an
- * `Idempotency-Key`. Materials are uploaded on submit like evidence materials, and are seen by reviewers only. The
+ * the domain for a domain certification (sent for that type only, CI-B-030 (4)), a plain-text explanation and 1 to 5
+ * materials (image or PDF), sent with an `Idempotency-Key`. Materials are uploaded on submit like evidence materials
+ * but with `purpose: "certification"` (CI-B-030 (5)), and are seen by reviewers only. The
  * side column lists the user's approved certifications (`UserMe.certifications`) and 「我的申请」, every
  * application in every status from `listMyCertifications` (CI-C-016 (6)), read again after a submit.
  */
@@ -81,7 +82,7 @@ export default function CertificationPage() {
   const [form] = Form.useForm<Values>();
   const type = Form.useWatch('type', form) ?? 'real_name';
   const keys = useIntentKey();
-  const uploads = useMaterialUploads(form);
+  const uploads = useMaterialUploads(form, 'certification');
   const [submitting, setSubmitting] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
   const [done, setDone] = useState(false);
@@ -119,7 +120,12 @@ export default function CertificationPage() {
           return;
         }
         const e = toUiError(error, response);
-        setAlert(applyFieldErrors(form, e, FIELDS));
+        // 409 CERTIFICATION_EXISTS (CI-B-030 (4)): the server's message beside the form, everything typed stays,
+        // and 我的申请 is read again so the existing application is in view
+        if (e.code === 'CERTIFICATION_EXISTS') void qc.invalidateQueries({ queryKey: MY_CERTS_KEY });
+        // the domain field exists for a domain certification only; otherwise its error goes to the alert
+        const fields = v.type === 'domain' ? FIELDS : FIELDS.filter((f) => f !== 'domain');
+        setAlert(applyFieldErrors(form, e, fields));
         const refused = e.fields.find((f) => f.field === 'material_keys');
         if (refused) uploads.refuse('material_keys', refused.message);
       } catch {

@@ -31,7 +31,7 @@ function signedIn(handlers: Record<string, Handler | Handler[]>) {
     [PRESIGN]: () => {
       n += 1;
       return json(200, {
-        object_key: `cert/${USER.id}/OBJ${n}`,
+        object_key: `certification/${USER.id}/OBJ${n}`,
         upload_url: `https://minio.test/b/OBJ${n}`,
         method: 'PUT',
         headers: { 'Content-Type': 'application/pdf' },
@@ -127,7 +127,7 @@ describe('FR-AC-2', () => {
     expect(call.body).toEqual({
       type: 'domain',
       domain: 'health',
-      material_keys: [`cert/${USER.id}/OBJ1`],
+      material_keys: [`certification/${USER.id}/OBJ1`],
       detail: '执业医师，证书编号见材料',
     });
     expect(call.headers.get('Idempotency-Key')).toMatch(/^[0-9a-f-]{36}$/);
@@ -182,6 +182,101 @@ describe('FR-AC-2', () => {
     submit();
     expect(await screen.findByTestId('certification-alert')).toHaveTextContent('已有审核中的同类认证申请');
     expect(screen.queryByText(MSG_SUBMITTED)).toBeNull();
+  });
+
+  describe('CI-B-030', () => {
+    it('materials are uploaded with purpose certification (evidence uploads still send none: claimWrites.test)', async () => {
+      const m = signedIn({ [CREATE]: created({ type: 'real_name', domain: null }) });
+      const form = await open();
+      attach(form);
+      await within(form).findByText('proof.pdf');
+      submit();
+      expect(await screen.findByText(MSG_SUBMITTED)).toBeInTheDocument();
+      expect(m.to('POST', '/api/v1/uploads/presign').map((c) => c.body)).toEqual([
+        { filename: 'proof.pdf', mime: 'application/pdf', size_bytes: 4, purpose: 'certification' },
+      ]);
+    });
+
+    it('domain is sent only for 领域专业认证: a domain chosen before switching to 实名 or 媒体 is not sent', async () => {
+      const m = signedIn({ [CREATE]: created({ type: 'media', domain: null }) });
+      const form = await open();
+      fireEvent.click(screen.getByText('领域专业认证'));
+      fireEvent.click(await screen.findByText('健康'));
+      fireEvent.click(screen.getByText('媒体从业认证'));
+      attach(form);
+      await within(form).findByText('proof.pdf');
+      submit();
+      expect(await screen.findByText(MSG_SUBMITTED)).toBeInTheDocument();
+      const body = m.to('POST', '/api/v1/certifications')[0]!.body as Record<string, unknown>;
+      expect(body.type).toBe('media');
+      expect(body).not.toHaveProperty('domain');
+    });
+
+    it('409 CERTIFICATION_EXISTS: the message beside the form, what was typed stays, 我的申请 is read again', async () => {
+      const m = signedIn({
+        [CREATE]: () => apiError(409, 'CERTIFICATION_EXISTS', '你已有相同的认证申请或认证'),
+      });
+      const form = await open();
+      fireEvent.click(screen.getByText('领域专业认证'));
+      fireEvent.click(await screen.findByText('健康'));
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: '执业医师' } });
+      attach(form);
+      await within(form).findByText('proof.pdf');
+      await waitFor(() => expect(m.to('GET', '/api/v1/certifications')).toHaveLength(1));
+      submit();
+      expect(await screen.findByTestId('certification-alert')).toHaveTextContent(
+        '你已有相同的认证申请或认证',
+      );
+      expect(screen.queryByText(MSG_SUBMITTED)).toBeNull();
+      expect(screen.getByRole('textbox')).toHaveValue('执业医师');
+      expect(within(form).getByText('proof.pdf')).toBeInTheDocument();
+      expect(screen.getByRole('radio', { name: '健康' })).toBeChecked();
+      await waitFor(() => expect(m.to('GET', '/api/v1/certifications')).toHaveLength(2));
+      // a second press sends the same intent again without uploading again
+      submit();
+      await waitFor(() => expect(m.to('POST', '/api/v1/certifications')).toHaveLength(2));
+      expect(m.to('POST', '/api/v1/uploads/presign')).toHaveLength(1);
+    });
+
+    it('a 400 marks the field the server names (domain), with no alert', async () => {
+      signedIn({
+        [CREATE]: () =>
+          json(400, {
+            code: 'VALIDATION_FAILED',
+            message: '填写的内容不符合要求',
+            request_id: 'r1',
+            details: { fields: [{ field: 'domain', message: '该领域暂不受理认证' }] },
+          }),
+      });
+      const form = await open();
+      fireEvent.click(screen.getByText('领域专业认证'));
+      fireEvent.click(await screen.findByText('健康'));
+      attach(form);
+      await within(form).findByText('proof.pdf');
+      submit();
+      expect(await within(form).findByText('该领域暂不受理认证')).toBeInTheDocument();
+      expect(screen.queryByTestId('certification-alert')).toBeNull();
+      expect(within(form).getByText('proof.pdf')).toBeInTheDocument();
+    });
+
+    it('a 400 naming domain for a type without that field goes to the alert instead of being lost', async () => {
+      signedIn({
+        [CREATE]: () =>
+          json(400, {
+            code: 'VALIDATION_FAILED',
+            message: '填写的内容不符合要求',
+            request_id: 'r1',
+            details: { fields: [{ field: 'domain', message: '只有领域专业认证需要填写领域' }] },
+          }),
+      });
+      const form = await open();
+      attach(form);
+      await within(form).findByText('proof.pdf');
+      submit();
+      expect(await screen.findByTestId('certification-alert')).toHaveTextContent(
+        '只有领域专业认证需要填写领域',
+      );
+    });
   });
 
   it('a 400 on material_keys marks the files failed with the server message', async () => {

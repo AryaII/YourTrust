@@ -255,6 +255,35 @@ const shopOrder = (n: number, item: (typeof SHOP_ITEMS)[number], at: string) => 
   price: item.price,
   created_at: at,
 });
+/**
+ * 认证申请 with a submit (CI-B-030): no application yet, one material uploaded with purpose certification. The
+ * signed URL has an `/api/` path so the screenshot's route answers the PUT too.
+ */
+const CERT_UPLOAD_ROUTES: Routes = {
+  'GET /api/v1/certifications': { body: { items: [], page: 1, page_size: 20, total: 0 } },
+  'POST /api/v1/uploads/presign': {
+    body: {
+      object_key: `certification/${USER.id}/OBJ1`,
+      upload_url: 'https://minio.test/api/screens-upload/OBJ1',
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/pdf' },
+      expires_in: 900,
+    },
+  },
+  'PUT /api/screens-upload/OBJ1': { status: 200 },
+};
+/** 领域专业认证, 健康, an optional explanation and one PDF, then 提交申请. */
+async function submitCertification(p: Page, detail?: string) {
+  await p.getByText('领域专业认证').click();
+  await p.getByText('健康', { exact: true }).click();
+  if (detail) await p.getByRole('textbox').fill(detail);
+  await p.locator('input[type="file"]').setInputFiles({
+    name: 'proof.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF'),
+  });
+  await p.getByRole('button', { name: '提交申请' }).click();
+}
 const SHOP_ROUTES: Routes = {
   'GET /api/v1/wallet': { body: { ...WALLET, available: 520 } },
   'GET /api/v1/shop': { body: SHOP_ITEMS },
@@ -1721,6 +1750,48 @@ const web: ScreenCase[] = [
       },
     },
     ready: '领域专业认证（健康）',
+  },
+  // CI-B-030 (4): 409 CERTIFICATION_EXISTS beside the form, what was typed stays; a 400 on the field it names.
+  {
+    file: 'web-certification-exists',
+    app: 'web',
+    path: '/certifications/new',
+    signedIn: true,
+    routes: {
+      ...CERT_UPLOAD_ROUTES,
+      'POST /api/v1/certifications': {
+        status: 409,
+        body: {
+          code: 'CERTIFICATION_EXISTS',
+          message: '你已有相同的认证申请或认证',
+          request_id: 'req-screens',
+        },
+      },
+    },
+    ready: '还没有提交过申请',
+    act: (p) => submitCertification(p, '执业医师，证书编号见材料'),
+    afterReady: '你已有相同的认证申请或认证',
+  },
+  {
+    file: 'web-certification-field-error',
+    app: 'web',
+    path: '/certifications/new',
+    signedIn: true,
+    routes: {
+      ...CERT_UPLOAD_ROUTES,
+      'POST /api/v1/certifications': {
+        status: 400,
+        body: {
+          code: 'VALIDATION_FAILED',
+          message: '填写的内容不符合要求',
+          request_id: 'req-screens',
+          details: { fields: [{ field: 'domain', message: '该领域暂不受理认证' }] },
+        },
+      },
+    },
+    ready: '还没有提交过申请',
+    act: (p) => submitCertification(p),
+    afterReady: '该领域暂不受理认证',
   },
   // 积分商城 (FR-AC-4), the profile tab as `Profile.dc.html` draws it: balance, four items, 兑换记录.
   {

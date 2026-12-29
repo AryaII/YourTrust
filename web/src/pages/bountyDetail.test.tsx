@@ -403,6 +403,10 @@ describe('FR-BT-4 cancel, submit before the deadline', { timeout: 20_000 }, () =
     sendSubmit();
     expect(await alertText()).toBe('证据已提交，等待 AI 初审');
     expect(m.calls.filter((c) => c.method === 'PUT').every((c) => c.auth === null)).toBe(true);
+    // a bounty submission's materials are evidence: no `purpose` (CI-B-030 (5), the server's default)
+    expect(m.to('POST', '/api/v1/uploads/presign').map((c) => c.body)).toEqual([
+      { filename: 'shot.png', mime: 'image/png', size_bytes: 1 },
+    ]);
     expect(m.to('POST', `/api/v1/bounties/${BOUNTY_ID}/submit`)[0]!.body).toEqual({
       evidence: [{ stance: 'support', body: '截图', material_keys: [`evidence/${USER.id}/OBJ1`] }],
     });
