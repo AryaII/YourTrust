@@ -11,7 +11,8 @@ package bounty
 //   - the taker, in addition: their own submissions (after a reopen, B8, a new taker does not see the earlier taker's)
 //     and the reject reason;
 //   - anyone else: reject_reason null and submissions [], except on a completed bounty whose result is public
-//     (FR-BT-9): from result_public_at on, the accepted submission in full, without its pre-check reasons.
+//     (FR-BT-9): from result_public_at on, the accepted submission in full (materials included, CI-A-031 (3)),
+//     without its pre-check reasons. Before that date nothing of the result, only the card (CI-A-031 (1)).
 
 import (
 	"context"
@@ -147,12 +148,8 @@ func (s *Service) Get(ctx context.Context, tx pgx.Tx, cfg DetailConfig, callerID
 				return oapi.BountyDetail{}, err
 			}
 			out.PrecheckReasons = []string{} // pre-check reasons stay with the parties
-			// Materials (download links) and their object keys stay with the parties until the owner decides
-			// CI-A-031 (3): SubmissionEvidence.materials says "only for the poster and the taker", and a link
-			// handed out cannot be taken back.
-			for i := range out.Evidence {
-				out.Evidence[i].Materials, out.Evidence[i].MaterialKeys = nil, nil
-			}
+			// Materials are part of the full report (CI-A-031 (3)): from result_public_at on, with the usual
+			// 15-minute links, as the parties get them; before that date this branch is never reached.
 			d.Submissions = []oapi.Submission{out}
 		}
 		return d, nil
@@ -187,8 +184,8 @@ func completedTime(events []bountydb.BountyEvent) *time.Time {
 }
 
 // resultPublic reports whether the full result of a completed bounty is public at now (FR-BT-9): from
-// result_public_at on, which B10 sets. B14 and B16 leave the column NULL (the state machine sets it in B10 only), so
-// then the public time is the completion time plus result_public_days (CI-A-031 (2)). The comparison is made at read
+// result_public_at on, which B10, B14 and B16 set (CI-A-031 (2)). A bounty completed by B14 or B16 before that rule
+// has the column NULL (no backfill), so then the public time is the completion time plus result_public_days. The comparison is made at read
 // time: there is no expiry scan to run or to repeat, so the expiry is idempotent by construction.
 func resultPublic(b bountydb.Bounty, completedAt *time.Time, after time.Duration, now time.Time) bool {
 	if Status(b.Status) != StatusCompleted {

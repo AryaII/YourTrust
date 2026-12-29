@@ -41,7 +41,7 @@ var errAcceptanceWindowClosed = yterr.New(http.StatusConflict, oapi.ILLEGALSTATE
 type Timing struct {
 	AcceptanceTimeout time.Duration // bounty.acceptance_timeout_hours: pending_acceptance → auto-accept (B9, B9b, B10)
 	ResponseTimeout   time.Duration // bounty.taker_response_hours: rejected → auto result-accepted (B11, B12)
-	ResultPublicAfter time.Duration // bounty.result_public_days: result public after completion (B10)
+	ResultPublicAfter time.Duration // bounty.result_public_days: result public after completion (B10, B14, B16)
 }
 
 func (tm Timing) valid() bool {
@@ -109,7 +109,8 @@ type columns struct {
 
 // ruleColumns: due_at is the 48 h timer of pending_acceptance and rejected (docs/state-machines.md B9, B9b, B11) and
 // NULL in every other state, so leaving those states (B10, B12, B13, B17) clears the timer and no scan can act on a
-// stale one. B9b sets ai_precheck_skipped, B10 (accept or auto-accept) sets result_public_at, B11 sets reject_reason.
+// stale one. B9b sets ai_precheck_skipped, B10 (accept or auto-accept), B14 and B16 set result_public_at (every way
+// into completed, CI-A-031 (2)), B11 sets reject_reason.
 func ruleColumns(b bountydb.Bounty, rule Rule, now time.Time, eff Effects) (columns, error) {
 	c := columns{rejectReason: b.RejectReason, resultPublicAt: b.ResultPublicAt, precheckSkipped: b.AiPrecheckSkipped}
 	needTiming := true
@@ -126,6 +127,15 @@ func ruleColumns(b bountydb.Bounty, rule Rule, now time.Time, eff Effects) (colu
 		r := eff.RejectReason
 		c.dueAt, c.rejectReason = &due, &r
 	case TrigAccept, TrigAutoAccept:
+		pub := now.Add(eff.Timing.ResultPublicAfter)
+		c.resultPublicAt = &pub
+	case TrigArbitratedTaker, TrigMediated:
+		// B14 and B16 reach completed too, so they set result_public_at as B10 does (CI-A-031 (2)). They need only
+		// this one timer, which CloseArbitration reads on the caller's transaction.
+		needTiming = false
+		if eff.Timing.ResultPublicAfter <= 0 {
+			return columns{}, fmt.Errorf("transition %s %s: result_public_days not given", rule.ID, b.ID)
+		}
 		pub := now.Add(eff.Timing.ResultPublicAfter)
 		c.resultPublicAt = &pub
 	default:
