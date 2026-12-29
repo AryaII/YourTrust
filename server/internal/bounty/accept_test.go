@@ -57,7 +57,7 @@ func TestFR_BT_6_ParseReject(t *testing.T) {
 }
 
 // ruleColumns: B9 and B9b start the 48 h acceptance timer, B11 the 48 h response timer and stores the reason, B10
-// stamps result_public_at; leaving pending_acceptance or rejected clears due_at; everything else passes through.
+// stamps result_public_at (B14 and B16 too: TestFR_BT_9_RuleColumnsArbitration); leaving pending_acceptance or rejected clears due_at; everything else passes through.
 func TestFR_BT_6_RuleColumns(t *testing.T) {
 	now := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
 	old := now.Add(-time.Hour)
@@ -102,6 +102,32 @@ func TestFR_BT_6_RuleColumns(t *testing.T) {
 		assert.Nil(t, c.resultPublicAt, tr)
 		assert.Equal(t, reason, *c.rejectReason, tr)
 	}
+}
+
+// CI-A-031 (2): B14 and B16 reach completed and set result_public_at = now + result_public_days, as B10 does; without
+// that timer they are an error (nothing is written). B15 ends refunded and passes the column through.
+func TestFR_BT_9_RuleColumnsArbitration(t *testing.T) {
+	now := time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC)
+	b := bountydb.Bounty{ID: ids.NewULID()}
+	rule := func(tr Trigger) Rule {
+		t.Helper()
+		r, ok := Lookup(StatusArbitrating, tr)
+		require.True(t, ok, tr)
+		return r
+	}
+	for _, tr := range []Trigger{TrigArbitratedTaker, TrigMediated} {
+		c, err := ruleColumns(b, rule(tr), now, Effects{Timing: Timing{ResultPublicAfter: 30 * 24 * time.Hour}})
+		require.NoError(t, err, tr)
+		require.NotNil(t, c.resultPublicAt, tr)
+		assert.Equal(t, now.Add(30*24*time.Hour), *c.resultPublicAt, tr)
+		assert.Nil(t, c.dueAt, tr)
+
+		_, err = ruleColumns(b, rule(tr), now, Effects{})
+		require.Error(t, err, "%s without result_public_days", tr)
+	}
+	c, err := ruleColumns(b, rule(TrigArbitratedPoster), now, Effects{})
+	require.NoError(t, err)
+	assert.Nil(t, c.resultPublicAt, "B15 ends refunded: no public time")
 }
 
 // A rule that needs timing (B9, B9b, B10, B11) or a reason (B11) refuses to run without it, before anything touches

@@ -4,8 +4,8 @@
 --   make perf-queries SCRIPTS=server/internal/bounty/testdata/service_rating_of.sql VARS="rows=100000"
 -- Seed: :'rows' completed bounties over 5 000 users, each with its completion event (spread over the last 60 days, so
 -- about one in eight is still inside the 7-day rating window) and the poster's rating of the taker; every second
--- bounty also has the taker's rating of the poster (the EXISTS branch). The user asked about (ZZRU…0001), like every
--- user, receives about 1.5 × rows / 5 000 ratings.
+-- bounty also has the taker's rating of the poster (the EXISTS branch). The user asked about (ZZRU…0001) receives
+-- 2 × rows / 5 000 ratings (users with an odd number 2 ×, even 1 ×; 1.5 × on average).
 -- Run ONLY on your own namespace's test database with nothing else running: DROP INDEX holds an ACCESS EXCLUSIVE
 -- lock on service_ratings until the rollback.
 BEGIN;
