@@ -1269,17 +1269,26 @@ type BountyDetail struct {
 	HoldState BountyDetailHoldState `json:"hold_state"`
 
 	// MyFavouriteId Id of the caller favourite of this bounty, the value removeFavourite takes; null for a guest and when the bounty is not saved (CI-A-029 (1)). Absent on a server that does not fill it yet; treat as null.
-	MyFavouriteId   *Ulid              `json:"my_favourite_id"`
-	MyRole          BountyDetailMyRole `json:"my_role"`
-	RejectReason    *string            `json:"reject_reason"`
-	SubmissionCount *int               `json:"submission_count,omitempty"`
-	Submissions     []Submission       `json:"submissions"`
+	MyFavouriteId *Ulid `json:"my_favourite_id"`
+
+	// MyRating The caller's own rating of the other party (rateBounty, FR-BT-8); null when there is none, for a guest and for a caller who is not a party. Absent on a server that does not build FR-BT-8 yet: treat as null.
+	MyRating *ServiceRating     `json:"my_rating"`
+	MyRole   BountyDetailMyRole `json:"my_role"`
+
+	// RatingClosesAt When rating closes for this bounty: the time it became `completed` plus `bounty.rating_window_days`. Null while the bounty is not completed and for a caller who is not a party. The page shows the rating form when this is in the future and `my_rating` is null. Absent on a server that does not build FR-BT-8 yet: treat as null.
+	RatingClosesAt  *time.Time   `json:"rating_closes_at"`
+	RejectReason    *string      `json:"reject_reason"`
+	SubmissionCount *int         `json:"submission_count,omitempty"`
+	Submissions     []Submission `json:"submissions"`
 	Taker           *struct {
 		// Id 26-char ULID (docs/conventions.md §1)
 		Id       Ulid   `json:"id"`
 		Nickname string `json:"nickname"`
 	} `json:"taker"`
-	Timeline []BountyTimelineItem `json:"timeline"`
+
+	// TheirRating The other party's rating of the caller, only once the caller may see it: both have rated, or the rating window is closed. Null before that, when there is none, and for anybody who is not a party. Absent on a server that does not build FR-BT-8 yet: treat as null.
+	TheirRating *ServiceRating       `json:"their_rating"`
+	Timeline    []BountyTimelineItem `json:"timeline"`
 }
 
 // BountyDetailAllowedActions defines model for BountyDetail.AllowedActions.
@@ -1996,6 +2005,9 @@ type PublicProfile struct {
 	Id         Ulid         `json:"id"`
 	Nickname   string       `json:"nickname"`
 	Reputation []Reputation `json:"reputation"`
+
+	// ServiceRating A user's service score (服务评分, FR-BT-8): the ratings received as poster or taker that the user may see. It is separate from reputation and never changes it.
+	ServiceRating *ServiceRatingSummary `json:"service_rating,omitempty"`
 }
 
 // RatingRequest defines model for RatingRequest.
@@ -2188,6 +2200,21 @@ type RoleSwitchRequest struct {
 	Enabled bool `json:"enabled"`
 }
 
+// ServiceRating One rating of a bounty's other party (FR-BT-8).
+type ServiceRating struct {
+	// Comment Absent when the rating has no comment.
+	Comment   *string   `json:"comment,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	Stars     int       `json:"stars"`
+}
+
+// ServiceRatingSummary A user's service score (服务评分, FR-BT-8): the ratings received as poster or taker that the user may see. It is separate from reputation and never changes it.
+type ServiceRatingSummary struct {
+	// Average The mean of the stars, rounded to one decimal. Absent when `count` is 0.
+	Average *float32 `json:"average,omitempty"`
+	Count   int      `json:"count"`
+}
+
 // Settings defines model for Settings.
 type Settings struct {
 	AutoHint      bool     `json:"auto_hint"`
@@ -2226,8 +2253,20 @@ type ShopOrder struct {
 	// ItemId 26-char ULID (docs/conventions.md §1)
 	ItemId Ulid `json:"item_id"`
 
+	// ItemName The item's name at the time of reading (CI-O-008 (4)). Absent on a server that does not send it yet.
+	ItemName *string `json:"item_name,omitempty"`
+
 	// Price 积分，整数，无小数
 	Price Points `json:"price"`
+}
+
+// ShopOrderPage defines model for ShopOrderPage.
+type ShopOrderPage struct {
+	HasMore  *bool       `json:"has_more,omitempty"`
+	Items    []ShopOrder `json:"items"`
+	Page     *int        `json:"page,omitempty"`
+	PageSize *int        `json:"page_size,omitempty"`
+	Total    *int        `json:"total"`
 }
 
 // ShopOrderRequest defines model for ShopOrderRequest.
@@ -2930,6 +2969,12 @@ type ListAssignedReviewsParamsStatus string
 type VoteReviewParams struct {
 	// IdempotencyKey Client-generated UUID per user action. Same key + same body -> original response replayed with header `Idempotent-Replayed: true`; same key + different body -> 422 IDEMPOTENCY_KEY_REUSED; same key while running -> 409 REQUEST_IN_PROGRESS.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// ListShopOrdersParams defines parameters for ListShopOrders.
+type ListShopOrdersParams struct {
+	Page     *Page     `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *PageSize `form:"page_size,omitempty" json:"page_size,omitempty"`
 }
 
 // CreateShopOrderParams defines parameters for CreateShopOrder.
