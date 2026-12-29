@@ -25,6 +25,7 @@ Postings built here (amounts are `int64`, `CompensationHold = reward × pct / 10
 | `RefundPosting` | `bounty:{id}:refund` | poster.frozen → poster.available (reward); fee never returned |
 | `ReleasePosting` | `bounty:{id}:hold_release` | poster.frozen → poster.available (hold); `ok=false` when hold is 0 |
 | `TipPosting` | `tip:{idem}:pay`, `idem` = `TipIdem(tipper, Idempotency-Key)` = `<tipper id>.<key>` | tipper.available → author.available (amount) |
+| `ShopPosting` | `shop:{order}:pay` | user.available → platform_income (price); consumption (§7) |
 
 ## Auth
 
@@ -105,6 +106,33 @@ the first `tip_id` but without `Idempotent-Replayed`, and `available_after` is t
 
 `TipTotals(ctx, q, evidenceIDs)` (in `api.go`) is the read-only Σ per evidence for `Evidence.tips_total`; module claim
 still answers 0 until it is wired through `cmd/api` (CI-A-016).
+
+## Points shop (FR-AC-4) — `shop.go`
+
+`GET /shop` (`listShop`): the active `shop_items`, cheapest first; unlimited, no stock (PRD, CI-O-010 (5)).
+`GET /shop/orders` (`listShopOrders`): the caller's orders, newest first, the usual page; `price` is the price paid,
+`item_name` the item's name now (CI-O-008 (4)). Both need a login and do not check bans.
+
+`POST /shop/orders` (`createShopOrder`, `x-idempotent`, `g.Active()`), checks in this order, all on the
+Idempotency-Key flow's transaction (no `config_params` are read, so nothing is read before it opens):
+
+1. `item_id` missing or not a ULID → 400 `VALIDATION_FAILED`, field `item_id`, rule `ulid`;
+2. an order already made under this key (`shop_orders.idem_key` = `ShopIdem(user, key)` = `<user id>.<key>`, as for
+   tips) replays: the same item → the first order (201, also after the item was withdrawn), another item → 422
+   `IDEMPOTENCY_KEY_REUSED` (CI-A-032 (1));
+3. unknown or inactive item → 400 `VALIDATION_FAILED`, rule `exists` (CI-A-032 (2): a reference in the body, as
+   `createBounty`'s `claim_id`; the operation declares no 404);
+4. insert the order (`ON CONFLICT (idem_key) DO NOTHING`; a concurrent twin re-reads step 2), post `P-SHOP` at the
+   item's price now, write `shop_orders.txn_id`; available < price → 409 `INSUFFICIENT_BALANCE` with
+   `required`/`available`, and the order insert rolls back with the transaction;
+5. 201 `ShopOrder` (`id`, `item_id`, `item_name`, `price`, `created_at`).
+
+One click never buys twice ("重复点击只生成一单"): the stored response (7 days), the unique `idem_key`, the unique
+posting key. Reconciliation already counts `shop_orders.price` as the buyer's consumption (`ReconcileUserRecords`).
+`shop_orders` has no index on `user_id`: the list scans the table, which holds a few rows per user and is not on a
+route of `perf/config.json`, so no numbers are owed (`docs/conventions.md` §15 (b)); an index would be the owner's
+migration if the shop grows. Tests: `TestFR_AC_4_*` here (pool of 2 with 12 concurrent requests: one key, and one
+balance) and `TestFR_AC_4_ShopContract_Integration` in `cmd/api` (bodies match the contract).
 
 ## Reconciliation (NFR-CONS, `docs/state-machines.md` §7) — `reconcile.go`
 

@@ -348,6 +348,8 @@ func Describe(bizKey string) string {
 		return "悬赏退款"
 	case "tip:pay":
 		return "证据打赏"
+	case "shop:pay":
+		return "积分商城兑换"
 	case "bounty:hold_release":
 		return "补偿保证金解冻"
 	}

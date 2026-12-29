@@ -113,9 +113,11 @@ const (
 	BizTopup  = "topup"
 	BizBounty = "bounty"
 	BizTip    = "tip"
+	BizShop   = "shop"
 	RefTopup  = "topup_order"
 	RefBounty = "bounty"
 	RefTip    = "tip"
+	RefShop   = "shop_order"
 )
 
 // TipPosting is P-TIP (FR-CL-6): tipper.available → author.available (amount). No reputation effect. Key
@@ -124,6 +126,15 @@ func TipPosting(tipID, idem, tipperID, authorID string, amount int64) Posting {
 	return Posting{
 		Key: BizTip + ":" + idem + ":pay", BizType: BizTip, RefType: RefTip, RefID: tipID,
 		Legs: []Leg{{From: UserAvailable(tipperID), To: UserAvailable(authorID), Amount: amount}},
+	}
+}
+
+// ShopPosting is P-SHOP (FR-AC-4): user.available → platform_income (price), consumption (docs/state-machines.md §7).
+// Key shop:{order}:pay; the ref is the shop_orders row.
+func ShopPosting(orderID, userID string, price int64) Posting {
+	return Posting{
+		Key: BizShop + ":" + orderID + ":pay", BizType: BizShop, RefType: RefShop, RefID: orderID,
+		Legs: []Leg{{From: UserAvailable(userID), To: PlatformIncome(), Amount: price}},
 	}
 }
 
