@@ -376,6 +376,18 @@ middle-click is left to the browser).
   closed, not a party); screenshot cases `web-bounty-rating-*`, `web-profile-created`, `web-profile-public`.
   `screens/cases.test.tsx` fixes `Date` at the screenshot run's `NOW`, so jsdom draws the same state as Playwright.
 
+### Public result (FR-BT-9, page half; CI-A-031)
+
+- A reader who is not a party (`my_role=other`) gets `BountyDetail.submissions` empty until `result_public_at`, then
+  the accepted submission in full. The page decides only from that array (the contract has no public-date field):
+  empty → the card and 「提交记录和验收结果只有发起人和接单人能看到。」, no preview of any kind (CI-A-031 (1)); not
+  empty → section `public-result` 「公开的核实结果」 with each submission as 「被验收的提交」: evidence, sources,
+  materials, note and the AI summary as a party sees them, without the pre-check tag and reasons. Parties: unchanged.
+- The last note of the publish page follows `Bounty.dc.html` v1.12: 「完整报告在悬赏完成 30 天后公开，在那之前只有你和
+  接单人能看。」
+- Tests: `src/pages/bountyPublicResult.test.tsx` (`describe('FR-BT-9'`; non-party before, non-party after, party);
+  screenshot cases `web-bounty-visitor-completed-private`, `web-bounty-visitor-public-result`.
+
 ### Shop (FR-AC-4)
 
 - `ShopPanel` (`src/components/shop/ShopPanel.tsx`, words and helpers in `src/lib/shop.ts`) on `/shop` (login

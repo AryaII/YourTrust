@@ -1193,6 +1193,47 @@ const web: ScreenCase[] = [
     routes: { [BOUNTY]: { body: RATED({ rating_closes_at: '2026-12-23T02:00:00Z' }) } },
     ready: '你没有评价。',
   },
+  // FR-BT-9 (CI-A-031): a reader who is not a party, before and after the public date of the result.
+  {
+    file: 'web-bounty-visitor-completed-private',
+    app: 'web',
+    path: `/bounties/${BOUNTY_ID}`,
+    signedIn: true,
+    routes: { [BOUNTY]: { body: viewOf('completed', 'other', [], { submission_count: 2 }) } },
+    ready: '提交记录和验收结果只有发起人和接单人能看到。',
+  },
+  {
+    file: 'web-bounty-visitor-public-result',
+    app: 'web',
+    path: `/bounties/${BOUNTY_ID}`,
+    signedIn: true,
+    routes: {
+      [BOUNTY]: {
+        body: viewOf('completed', 'other', [], {
+          submission_count: 2,
+          submissions: [
+            submission(2, {
+              precheck_status: 'pass',
+              note: '两条来源都核对过原文。',
+              evidence: [
+                {
+                  stance: 'refute',
+                  body: '原始论文的样本只有 20 人，并未得出“每天喝咖啡能长寿”的结论。',
+                  source_url: 'https://example.com/paper',
+                },
+                {
+                  stance: 'refute',
+                  body: '世界卫生组织的说明里没有这条建议。',
+                  source_url: 'https://example.com/who',
+                },
+              ],
+            }),
+          ],
+        }),
+      },
+    },
+    ready: '公开的核实结果',
+  },
   {
     file: 'web-wallet',
     app: 'web',
