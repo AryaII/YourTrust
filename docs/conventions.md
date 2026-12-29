@@ -82,7 +82,7 @@ Body for every non-2xx (spec §8 says `{code, message}`; `request_id` and `detai
 ## 8. Logging, metrics, tracing
 
 - JSON lines on stdout, one object per line: `ts` (RFC 3339 UTC), `level`, `service` (`api-server|worker|ai-service`), `request_id`, `user_id` (nullable), `route` (template, not raw path), `method`, `status`, `latency_ms`, `error_code` (nullable), `msg`, and event-specific keys in snake_case.
-- The request line of the API server (`msg` `http request`) also carries `db_queries` (how many statements the request sent to PostgreSQL) and `db_ms` (the time it waited for them, summed), from a1's PR of CI-O-007 on. Never the SQL text or its arguments.
+- The request line of the API server (`msg` `http request`) also carries `db_queries` (how many statements the request sent to PostgreSQL) and `db_ms` (the time it waited for them, summed), from a1's PR of CI-O-007 on. Never the SQL text or its arguments. `latency_ms` is in milliseconds with three decimals, as `db_ms` (CI-D-017 (6); whole milliseconds before that change).
 - **Never log**: passwords, tokens, page `snippet`, full URLs when the user disabled full-URL lookup, evidence/comment bodies, vote values, certification material, model prompts containing user data (log token counts and cost instead).
 - Metrics (Prometheus): `http_requests_total`, `http_request_duration_seconds` (by route template), `state_transition_failures_total{machine,from,to}`, `kafka_consumer_lag`, `outbox_pending`, `ai_cost_points_total`/`ai_tokens_total{model,task}`, `ledger_reconcile_diff`.
 - Trace/context: propagate `X-Request-Id` + W3C `traceparent` over HTTP and Kafka headers.
@@ -158,9 +158,9 @@ An optimisation without a number is a claim. From 2026-12-29 the numbers are tak
 
 | Kind | "Before" is | How |
 |---|---|---|
-| query (a, b) | the same transaction after `DROP INDEX`, or the old statement | A script in your module's `testdata/`: one transaction that ends in `ROLLBACK` (the seed rows included), on your own namespace database with nothing else running, as module bounty's `explain_list_indexes.sql` does. `EXPLAIN (ANALYZE, BUFFERS)`. The time is the median of at least 20 runs with `make perf-queries` (agent D builds it; until it is on main, at least 5 runs by hand, and say so) |
+| query (a, b) | the same transaction after `DROP INDEX`, or the old statement | A script in your module's `testdata/`: one transaction that ends in `ROLLBACK` (the seed rows included), on your own namespace database with nothing else running, as module bounty's `explain_list_indexes.sql` does. `EXPLAIN (ANALYZE, BUFFERS)`. The time is the median of at least 20 runs with `make perf-queries` (`perf/README.md` has the shape of a script) |
 | batch (c) | the per-row calls | As a query, and also: count the statements, and time both sides over real connections, so that the round trips count |
-| route (b, c, d) | the server built from the merge base | `make perf-compare` (agent D builds it; until then the Go driver of the perf README): a fixed rate that the "before" build passes, 5 s of warm-up that is not measured, three runs each, both builds on the same migration version |
+| route (b, c, d) | the server built from the merge base | `make perf-compare` (`perf/README.md`): a fixed rate that the "before" build passes, 5 s of warm-up that is not measured, three runs each, both builds on the same migration version |
 | page (e) | the build of the merge base | The gzip size of the changed chunks from the build output; the number of API requests on first load, counted in the page test |
 
 **What to record.** A field that could not be collected is written "not collected" with the reason; it is never left out and never estimated.
@@ -170,7 +170,8 @@ An optimisation without a number is a claim. From 2026-12-29 the numbers are tak
 - Route: offered and achieved QPS, the seconds measured, the requests sent, the error rate and the errors by status, P50, P95, P99 and max per route.
 - Resources during a route run: the server's CPU and memory; PostgreSQL connections that are active, idle in a transaction, or waiting on a lock (the maximum of 1 s samples); `seq_scan` and `idx_scan` of the tables involved (the difference over the run); Redis `keyspace_hits` and `keyspace_misses` (the difference); the outbox rows still pending at the end; the consumer lag where the tool can read it.
 - Not available in this version: GC pauses and the time a request waits for a pool connection as numbers over a run, statement statistics (`pg_stat_statements`). The metrics of §8 are specified, but the server does not export them yet (row 49 of `docs/deferred.md`).
-- Being added by a1 (CI-O-007); "not collected" until that PR is on main: statements per request and database time per request (`db_queries`, `db_ms` of the request log, §8), and profiles and the goroutine count through pprof (`YT_DEBUG_ADDR`).
+- On main since #231 (CI-O-007): statements per request and database time per request (`db_queries`, `db_ms` of the request log, §8), and profiles and the goroutine count through pprof (`YT_DEBUG_ADDR`). A build from before #231 has neither: "not collected".
+- Redis hits and misses are collected on the owner's host only: a namespace's Redis user may not run `INFO`, and the numbers are those of the whole shared Redis (CI-D-017 (3)).
 
 **Where.** (1) The table in the PR description. (2) One file `docs/perf/entries/YYYYMMDD-<agent>-<topic>.md` from the template in `docs/perf/README.md`: one file per measurement, as in the journal, so that no two agents edit the same file. (3) The module README names the entry in one line and does not repeat the numbers (§14). The journal entry of type `perf` (AGENTS.md §7) may be the one line that names the perf entry.
 

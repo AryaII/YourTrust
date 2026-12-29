@@ -671,7 +671,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 互评 */
+        /**
+         * 互评
+         * @description FR-BT-8 (CI-O-008). The poster and the taker of a `completed` bounty rate each other, once each: 1 to 5 stars and an optional comment. A rating is never changed or deleted. Rating is open for `bounty.rating_window_days` (7) days from the moment the bounty became `completed` (the time of its `bounty_events` row with `to_status = completed`). UTrust AI as taker is rated by the poster and rates nobody. 403 `FORBIDDEN`: the caller is not a party of this bounty. 409 `ILLEGAL_STATE_TRANSITION`: the bounty is not completed, the window is closed, or the caller has rated already (a retry with the same Idempotency-Key replays the first answer); the page tells which from `BountyDetail.my_rating` and `rating_closes_at`. Who sees a rating: its author always; the rated user once both have rated or the window is closed; nobody else. Only ratings the rated user can see count in `PublicProfile.service_rating`, so a hidden rating cannot be worked out from the average.
+         */
         post: operations["rateBounty"];
         delete?: never;
         options?: never;
@@ -1004,7 +1007,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * 我的兑换记录
+         * @description The caller's own shop orders, newest first (FR-AC-4, CI-O-008 (4)); for the list under the items on the shop tab.
+         */
+        get: operations["listShopOrders"];
         put?: never;
         /** 兑换商品 */
         post: operations["createShopOrder"];
@@ -1841,6 +1848,7 @@ export interface components {
         PublicProfile: {
             id: components["schemas"]["Ulid"];
             nickname: string;
+            service_rating?: components["schemas"]["ServiceRatingSummary"];
             reputation: components["schemas"]["Reputation"][];
             claims_count: number;
             evidences_count: number;
@@ -2221,6 +2229,12 @@ export interface components {
             bounty: components["schemas"]["BountySummary"];
             /** @description Id of the caller favourite of this bounty, the value removeFavourite takes; null for a guest and when the bounty is not saved (CI-A-029 (1)). Absent on a server that does not fill it yet; treat as null. */
             my_favourite_id?: components["schemas"]["Ulid"] | null;
+            /** @description The caller's own rating of the other party (rateBounty, FR-BT-8); null when there is none, for a guest and for a caller who is not a party. Absent on a server that does not build FR-BT-8 yet: treat as null. */
+            my_rating?: components["schemas"]["ServiceRating"] | null;
+            /** @description The other party's rating of the caller, only once the caller may see it: both have rated, or the rating window is closed. Null before that, when there is none, and for anybody who is not a party. Absent on a server that does not build FR-BT-8 yet: treat as null. */
+            their_rating?: components["schemas"]["ServiceRating"] | null;
+            /** @description When rating closes for this bounty: the time it became `completed` plus `bounty.rating_window_days`. Null while the bounty is not completed and for a caller who is not a party. The page shows the rating form when this is in the future and `my_rating` is null. Absent on a server that does not build FR-BT-8 yet: treat as null. */
+            rating_closes_at?: string | null;
             /** @enum {string} */
             my_role: "poster" | "taker" | "other";
             acceptance_criteria: string;
@@ -2250,6 +2264,20 @@ export interface components {
         RatingRequest: {
             stars: number;
             comment?: string;
+        };
+        /** @description One rating of a bounty's other party (FR-BT-8). */
+        ServiceRating: {
+            stars: number;
+            /** @description Absent when the rating has no comment. */
+            comment?: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        /** @description A user's service score (服务评分, FR-BT-8): the ratings received as poster or taker that the user may see. It is separate from reputation and never changes it. */
+        ServiceRatingSummary: {
+            count: number;
+            /** @description The mean of the stars, rounded to one decimal. Absent when `count` is 0. */
+            average?: number;
         };
         /** @description State after the transition */
         BountyStatusResult: {
@@ -2519,9 +2547,18 @@ export interface components {
         ShopOrder: {
             id: components["schemas"]["Ulid"];
             item_id: components["schemas"]["Ulid"];
+            /** @description The item's name at the time of reading (CI-O-008 (4)). Absent on a server that does not send it yet. */
+            item_name?: string;
             price: components["schemas"]["Points"];
             /** Format: date-time */
             created_at: string;
+        };
+        ShopOrderPage: {
+            items: components["schemas"]["ShopOrder"][];
+            page?: number;
+            page_size?: number;
+            total?: number | null;
+            has_more?: boolean;
         };
         Notification: {
             id: components["schemas"]["Ulid"];
@@ -4784,6 +4821,31 @@ export interface operations {
                     "application/json": components["schemas"]["ShopItem"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    listShopOrders: {
+        parameters: {
+            query?: {
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShopOrderPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
         };
     };

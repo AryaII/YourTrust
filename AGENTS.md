@@ -58,6 +58,7 @@ yourself**: write the problem to `docs/contract-issues.md` and carry on with som
 | `tests/e2e/`, `perf/` | **Owner + test agent** (phase 2 and 4); `perf/` also **D** (a3) from 2026-12-27 (NFR-PERF scripts) | Testcontainers, k6 |
 | `server/internal/telemetry/` (new) | **D** (a3) from 2026-12-27 | NFR-EVT: the telemetry path (batch upload, validation, idempotent insert, daily partitions); what it needs from `platform/` goes through A or a `CI-D-*` entry |
 | `docs/journal/`, `docs/interview/` | each agent writes entries; **journal agent** curates | see §7 |
+| `server/tools/perfqueries/`, `server/tools/perfkit/` | **D** (a3) from 2026-12-29 | `make perf-queries` and the SQL-free helpers it shares with `perf-compare`. Development tools in the server's Go module; they are not in `cmd/` or `internal/`, so they are never built into the two shipped binaries (CI-D-017 (7)) |
 | `docs/perf/` | each agent writes its own files in `entries/`; the `README.md` there: **Human owner** | before-and-after measurements, `docs/conventions.md` §15 |
 
 Modules never import each other's packages or read each other's tables. A and B talk through
@@ -96,6 +97,8 @@ make contract-check # tools/contract_check.py: OpenAPI, events, features, enums 
 make db-test       # migrate up, db/tests/schema_invariants.sql, migrate down, migrate up
 make dlq-replay TOPIC=<topic>.dlq   # replay dead-letter messages after a fix
 make perf          # k6 scenarios in perf/ (owner/test agent)
+make perf-queries SCRIPTS=<script>   # (dev only) before-and-after timings of the statements in a measurement script (docs/conventions.md §15, perf/README.md)
+make perf-compare BASE=<commit>      # (dev only) route timings of two builds, before and after
 
 # Run by the OWNER on the host (agents cannot run Docker, §10):
 make infra-up      # start the shared dev middleware (PostgreSQL, Redis, Kafka, ES, MinIO, Prism mock; the Nginx gateway comes with `make up`) on the host
