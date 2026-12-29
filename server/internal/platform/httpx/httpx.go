@@ -75,7 +75,8 @@ func RequestID() gin.HandlerFunc {
 // AccessLog writes one JSON line per request with the route template (never the raw path or query), and the
 // statements the request sent to PostgreSQL and the time it waited for them (db_queries, db_ms; CI-O-007): it puts a
 // db.Stats into the request context, which db.Tracer fills for every statement run with that context or one derived
-// from it. db_ms is in milliseconds with microsecond precision (three decimals).
+// from it. latency_ms and db_ms are in milliseconds with microsecond precision (three decimals; latency_ms was whole
+// milliseconds before CI-D-017 (6)).
 func AccessLog(log *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
@@ -93,10 +94,14 @@ func AccessLog(log *slog.Logger) gin.HandlerFunc {
 		}
 		log.Log(c.Request.Context(), lvl, "http request",
 			"route", route, "method", c.Request.Method, "status", c.Writer.Status(),
-			"latency_ms", time.Since(start).Milliseconds(), "error_code", code,
-			"db_queries", stats.Queries(), "db_ms", float64(stats.Duration().Microseconds())/1000)
+			"latency_ms", millis(time.Since(start)), "error_code", code,
+			"db_queries", stats.Queries(), "db_ms", millis(stats.Duration()))
 	}
 }
+
+// millis is d in milliseconds with microsecond precision (three decimals, the rest truncated): latency_ms and db_ms
+// of the request line (docs/conventions.md §8, CI-D-017 (6)), so that their ratio means something on a fast route.
+func millis(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 
 // Recovery turns a panic into 500 INTERNAL with the request id; the panic value is logged, never returned.
 func Recovery(log *slog.Logger) gin.HandlerFunc {

@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
@@ -60,6 +62,28 @@ func TestAccessLogDBStats_CountsStatements(t *testing.T) {
 	require.Equal(t, float64(4), m["db_queries"])
 	require.GreaterOrEqual(t, m["db_ms"].(float64), float64(4))
 	require.NotContains(t, buf.String(), "secret_column")
+}
+
+// TestCI_D_017_LatencyMsThreeDecimals: latency_ms of the request line is milliseconds with microsecond precision, as
+// db_ms (CI-D-017 (6)): a 1.5 ms handler logs at least 1.5, not the truncated 1, and the value has at most three
+// decimals.
+func TestCI_D_017_LatencyMsThreeDecimals(t *testing.T) {
+	assert.Equal(t, 1.5, millis(1500*time.Microsecond))
+	assert.Equal(t, 1.234, millis(1234567*time.Nanosecond), "the rest below a microsecond is truncated")
+	assert.Equal(t, 0.0, millis(999*time.Nanosecond))
+	assert.Equal(t, 250.0, millis(250*time.Millisecond))
+
+	var buf bytes.Buffer
+	e := NewEngine(logging.NewTo(&buf, "api-server", "info"))
+	e.GET("/slow", func(c *gin.Context) {
+		time.Sleep(1500 * time.Microsecond)
+		c.Status(http.StatusNoContent)
+	})
+	require.Equal(t, http.StatusNoContent, do(e, http.MethodGet, "/slow", nil).Code)
+	lat, ok := requestLine(t, &buf)["latency_ms"].(float64)
+	require.True(t, ok, "latency_ms is a JSON number")
+	require.GreaterOrEqual(t, lat, 1.5)
+	assert.InDelta(t, math.Round(lat*1000), lat*1000, 1e-6, "at most three decimals: %v", lat)
 }
 
 // TestNoPprofOnAPIEngine: the API engine never serves pprof; it lives on the YT_DEBUG_ADDR listener only.
