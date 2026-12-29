@@ -20,7 +20,7 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
 | `listFavourites` | `GET /api/v1/favourites` | FR-CL-7 (`favourite.go`). `gates.Required()` (guest → 401). The caller's rows only, newest first (`created_at DESC, id DESC`); `page`, `page_size` (≤ 50); `total` counted; an empty list is `[]`. A target folded or cancelled after it was saved stays listed. `title` (CI-B-023 (4)): a claim row the claim's title, a bounty row the title of the bounty's claim (`BountyChecker.BountyClaims` on the read's transaction; `cmd/api` answers it with one `bounty.ClaimIDsOf` call, a bounty in any state, so every bounty row has a title, CI-B-027); a folded claim's title only for its creator (`getClaim`'s rule). Two extra reads per page, whatever its size. 200 `FavouritePage` |
 | `addFavourite` | `POST /api/v1/favourites` | FR-CL-7. `gates.Active()`, `Idempotency-Key`. `target_type` `claim`/`bounty`, `target_id` a ULID (400 otherwise). A claim must be visible to the caller (`getClaim`'s rule; locked `FOR SHARE` until the commit); a bounty must exist, in any state (`BountyChecker`; `cmd/api` passes `claimBounties`: `bounty.TakerOf` for the check, `bounty.ClaimIDsOf` for the titles); otherwise 400 on `target_id`, rule `exists` (no 404 is declared, CI-B-023 (1)). An already saved target answers 201 with the first row: one row per `(user, target)` (`uq_favourites`, `ON CONFLICT DO NOTHING`, then read). 201 `Favourite` |
 | `removeFavourite` | `DELETE /api/v1/favourites/{favourite_id}` | FR-CL-7. `gates.Active()`. Deletes only the caller's row; unknown, already removed, another user's or malformed → 404, one answer (CI-B-023 (3)). 200 `Ok` |
-| `listMyClaims` | `GET /api/v1/me/claims` | FR-AC-7 (`mine.go`, CI-B-025 (1)). `gates.Required()` (guest → 401; a banned author may read). The caller's own claims, folded ones included (`status: folded`), newest first (`created_at DESC, id DESC`); `page`, `page_size` (≤ 50); page and `total` from one read-only snapshot; like and credibility counts filled after it, as `searchClaims`. `idx_claims_creator` (migration 0016) finds them: `testdata/explain_my_claims.sql` has the plans (0.05 ms with the index, a parallel seq scan of ~10 ms at 160 000 claims without it). 200 `ClaimPage` |
+| `listMyClaims` | `GET /api/v1/me/claims` | FR-AC-7 (`mine.go`, CI-B-025 (1)). `gates.Required()` (guest → 401; a banned author may read). The caller's own claims, folded ones included (`status: folded`), newest first (`created_at DESC, id DESC`); `page`, `page_size` (≤ 50); page and `total` from one read-only snapshot; like and credibility counts filled after it, as `searchClaims`. `idx_claims_creator` (migration 0016) finds them: `testdata/explain_my_claims.sql` has the plans, `docs/perf/entries/20261228-b-content-my-claims-index.md` the numbers. 200 `ClaimPage` |
 
 ## How it works
 
@@ -39,12 +39,7 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   CI-B-021 (9) the scan reads two halves (`ReopenProvisional`, `ReopenFinal`), each at most `limit` after the cursor
   along its partial index (`idx_claims_provisional_due`, `idx_claims_final_due` of migration 0014), and merges them
   (`mergeByDue`); the cursor and the order are the single query's. Measured with
-  `testdata/explain_reopen_candidates.sql` (one rolled-back transaction, 50 000 final claims, 500 candidates;
-  EXPLAIN ANALYZE, first page of 100): the single query with the OR used both indexes (BitmapOr) but probed the
-  evidence of every final claim (50 324 probes) before sorting: 251 ms with the index, 397 ms without; the split:
-  provisional half 39 ms + final half 44 ms (an index-only walk that stops after 9 369 claims); the final half
-  without the index 57 ms. A later page (cursor 10 days back): single 73 ms (199 ms without the index), final half
-  61 ms.
+  `testdata/explain_reopen_candidates.sql`: `docs/perf/entries/20261227-b-content-reopen-scan.md`.
   `createEvidence` calls `Deps.Reviews.AfterEvidence` (module review, wired in `cmd/api`) **after** its commit, also on
   a replay; never inside the evidence transaction, which holds the claim's `FOR SHARE` lock (40P01). It never fails the
   answer. See `internal/review/README.md`.
