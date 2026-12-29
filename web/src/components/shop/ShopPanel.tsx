@@ -5,9 +5,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { api } from '../../api/client';
 import { errorText, networkError, toUiError } from '../../api/errors';
-import { unwrap } from '../../api/query';
+import { newIdempotencyKey, unwrap } from '../../api/query';
 import type { components } from '../../api/schema';
-import { useIntentKey } from '../../lib/intentKey';
 import {
   ORDERS_PAGE_SIZE,
   SHOP_RULE_TEXT,
@@ -51,6 +50,10 @@ function Orders({
     queryFn: () =>
       unwrap(api.GET('/api/v1/shop/orders', { params: { query: { page, page_size: ORDERS_PAGE_SIZE } } })),
   });
+  // `has_more` is optional in `ShopOrderPage`: without it, `total` decides; without either, no next page.
+  const more = q.data
+    ? (q.data.has_more ?? (q.data.total != null && page * ORDERS_PAGE_SIZE < q.data.total))
+    : false;
   let body: ReactNode;
   if (q.isPending) body = <Spin />;
   else if (q.isError) body = <QueryError error={q.error} onRetry={() => void q.refetch()} />;
@@ -68,13 +71,13 @@ function Orders({
             {orderLine(o, items)}
           </div>
         ))}
-        {(page > 1 || q.data.has_more) && (
+        {(page > 1 || more) && (
           <Space>
             <Button disabled={page <= 1} onClick={() => onPage(page - 1)}>
               上一页
             </Button>
             <Typography.Text type="secondary">第 {page} 页</Typography.Text>
-            <Button disabled={!q.data.has_more} onClick={() => onPage(page + 1)}>
+            <Button disabled={!more} onClick={() => onPage(page + 1)}>
               下一页
             </Button>
           </Space>
@@ -97,9 +100,10 @@ function Orders({
  * row, each with its price and 「兑换」; below, 兑换记录 (`listShopOrders`). Used by the profile tab and by `/shop`.
  *
  * One order per press: one request at a time (a second click while one is in flight sends nothing, every button is
- * disabled), with an `Idempotency-Key` per intent (`useIntentKey`): a 5xx or a lost connection keeps the key, so
- * pressing 「兑换」 on the same item again cannot order twice; any definitive answer ends the intent, and the next
- * press is a new order. The server decides the balance (E1 `INSUFFICIENT_BALANCE`): its message is shown with
+ * disabled), with an `Idempotency-Key` per item and intent: a 5xx, `REQUEST_IN_PROGRESS` or a lost connection keeps
+ * that item's key (also across a press on another item) and reads the balance and the list again, so pressing
+ * 「兑换」 on the same item again cannot order twice; any definitive answer ends the intent, and the next press is a
+ * new order. The server decides the balance (E1 `INSUFFICIENT_BALANCE`): its message is shown with
  * 「去充值」, and the balance is read again. No client-side balance check, so the button is never disabled by a
  * stale balance.
  */
@@ -114,7 +118,8 @@ export function ShopPanel({
 }) {
   const { token } = theme.useToken();
   const qc = useQueryClient();
-  const keys = useIntentKey();
+  // One `Idempotency-Key` per item while its outcome is unknown, so pressing another item first does not lose it.
+  const keys = useRef(new Map<string, string>());
   const inFlight = useRef(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<Note | null>(null);
@@ -127,19 +132,30 @@ export function ShopPanel({
     queryFn: () => unwrap(api.GET('/api/v1/shop')),
   });
 
+  // After an unknown outcome the order may exist: read the balance and the list again, so the user can see it.
+  const reread = () => {
+    void qc.invalidateQueries({ queryKey: ['wallet'] });
+    void qc.invalidateQueries({ queryKey: ['shop', 'orders', userId] });
+  };
+
   const buy = async (item: ShopItem) => {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(item.id);
     setNote(null);
     const body = { item_id: item.id };
+    let key = keys.current.get(item.id);
+    if (!key) {
+      key = newIdempotencyKey();
+      keys.current.set(item.id, key);
+    }
     try {
       const { data, error, response } = await api.POST('/api/v1/shop/orders', {
-        params: { header: { 'Idempotency-Key': keys.keyFor(body) } },
+        params: { header: { 'Idempotency-Key': key } },
         body,
       });
       if (data) {
-        keys.done();
+        keys.current.delete(item.id);
         setNote({ ok: true, text: `已兑换「${data.item_name ?? item.name}」，扣除 ${data.price} 积分` });
         qc.setQueryData<Wallet>(['wallet'], (old) =>
           old ? { ...old, available: old.available - data.price } : old,
@@ -152,15 +168,17 @@ export function ShopPanel({
       const e = toUiError(error, response);
       if ((e.status ?? 500) >= 500 || e.code === 'REQUEST_IN_PROGRESS') {
         setNote({ ok: false, text: `${errorText(e)}。${SHOP_UNKNOWN}` });
+        reread();
         return;
       }
-      keys.done();
+      keys.current.delete(item.id);
       if (e.code === 'INSUFFICIENT_BALANCE') {
         void wallet.refetch();
         setNote({ ok: false, text: errorText(e), topup: true });
       } else setNote({ ok: false, text: errorText(e) });
     } catch {
       setNote({ ok: false, text: `${networkError().message}。${SHOP_UNKNOWN}` });
+      reread();
     } finally {
       inFlight.current = false;
       setBusy(null);

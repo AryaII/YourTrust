@@ -333,7 +333,8 @@ export default function BountyDetailPage() {
       </section>
 
       {/* FR-BT-8: the parties of a completed bounty; nothing for anybody else (CI-O-008). */}
-      <RatingCard d={d} />
+      {/* keyed: moving to another bounty starts a fresh form (no stars or 已评价 carried over) */}
+      <RatingCard key={b.id} d={d} />
 
       {d.timeline.length > 0 && (
         <section data-testid="bounty-timeline">

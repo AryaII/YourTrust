@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RULES_INTRO, RULE_CHAPTERS, rulesCountText } from '../lib/rules';
@@ -84,6 +87,27 @@ describe('社区规则 /rules (Rules.dc.html)', () => {
     await waitFor(() => expect(location()).toBe('/rules'));
     expect(await screen.findByTestId('rules')).toBeInTheDocument();
     expect(screen.queryByText('完整功能请登录')).toBeNull();
+  });
+
+  it('the text is word for word the prototype docs/prototype/Rules.dc.html (titles, items with their numbers, the table, the intro)', () => {
+    const html = readFileSync(
+      resolve(dirname(fileURLToPath(import.meta.url)), '../../../docs/prototype/Rules.dc.html'),
+      'utf8',
+    );
+    const all = (re: RegExp) => [...html.matchAll(re)].map((m) => m.slice(1));
+    // the 13 links of the table of contents and the 13 headings carry the same titles
+    expect(all(/<h2[^>]*>([^<]*)<\/h2>/g).map(([t]) => t)).toEqual(RULE_CHAPTERS.map((c) => c.title));
+    expect(all(/<a href="#ch\d+"[^>]*>([^<]*)<\/a>/g).map(([t]) => t)).toEqual(
+      RULE_CHAPTERS.map((c) => c.title),
+    );
+    expect(all(/<li value="(\d+)"[^>]*>([^<]*)<\/li>/g)).toEqual(
+      RULE_CHAPTERS.flatMap((c) => c.items.map((text, i) => [String(c.start + i), text])),
+    );
+    const table = RULE_CHAPTERS.find((c) => c.table)!.table!;
+    expect(all(/<th[^>]*>([^<]*)<\/th>/g).map(([t]) => t)).toEqual([...table.head]);
+    expect(all(/<td[^>]*>([^<]*)<\/td>/g).map(([t]) => t)).toEqual(table.rows.flat());
+    expect(html).toContain(`>${RULES_INTRO}<`);
+    expect(html).toContain(`>${rulesCountText()}<`);
   });
 
   it('the data: chapters numbered on without a gap, the count line matches the prototype', () => {

@@ -385,9 +385,10 @@ middle-click is left to the browser).
   兑换记录 (`listShopOrders`, 20 per page, `?page=` in the address): 「<time>　兑换「name」　−price」, the name from
   `item_name`, else from the item list, else 「商品」.
 - `createShopOrder`: one request at a time (every 「兑换」 is disabled while one is in flight, so a double click is
-  one order) with an `Idempotency-Key` per intent (`useIntentKey`): a 5xx, `REQUEST_IN_PROGRESS` or a lost
-  connection keeps the key and says the result is unknown, so pressing again cannot order twice; every other
-  answer ends the intent. Success: 「已兑换「name」，扣除 N 积分」, the balance and 兑换记录 are read again and the list
+  one order) with an `Idempotency-Key` per item and intent: a 5xx, `REQUEST_IN_PROGRESS` or a lost connection
+  keeps that item's key (also across a press on another item), says the result is unknown and reads the balance
+  and 兑换记录 again, so pressing again cannot order twice; every other answer ends the intent. 兑换记录 pages by
+  `has_more`, or by `total` when a server leaves `has_more` out (it is optional in `ShopOrderPage`). Success: 「已兑换「name」，扣除 N 积分」, the balance and 兑换记录 are read again and the list
   goes to page 1. E1 `INSUFFICIENT_BALANCE`: the server's message with 「去充值」 (`/wallet/topup`) and the balance
   read again. The page never checks the balance itself.
 - Tests: `src/pages/shop.test.tsx` (`describe('FR-AC-4'`); screenshot cases `web-profile-shop`, `web-shop-ordered`,
@@ -506,7 +507,8 @@ parties and its active arbitrators (`getArbitration`), laid out as `docs/prototy
 `docs/prototype/Rules.dc.html`: the table of contents on the left (「共 13 章 52 条」, counted from the data, and one
 anchor link per chapter, `#ch1` … `#ch13`), the text on the right (13 chapters, items numbered 1 to 52 across them,
 the table of chapter 10). The text is in `src/lib/rules.ts`, copied word for word from the prototype; when the
-owner changes the prototype (item 33 on ratings, `docs/deferred.md` row 50) that file follows. No request. Tests:
+owner changes the prototype (item 33 on ratings, `docs/deferred.md` row 50) that file follows; a test compares it
+with `docs/prototype/Rules.dc.html` item by item, so a prototype change fails CI until it is copied. No request. Tests:
 `src/pages/rules.test.tsx`; screenshot cases `web-rules`, `web-rules-chapter`.
 
 ## Guest gate (FR-AC-8)

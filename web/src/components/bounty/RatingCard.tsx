@@ -42,7 +42,7 @@ const STAR_FONT_PX = 28;
  * then shows the state that won. The prototype's tag chips and 「证据解决了你的问题吗」 are not in the contract
  * (CI-C-019 (1)).
  */
-export function RatingCard({ d, withTitle = false }: { d: BountyDetail; withTitle?: boolean }) {
+export function RatingCard({ d, inList = false }: { d: BountyDetail; inList?: boolean }) {
   const { token } = theme.useToken();
   const { run, busy } = useBountyAction(d.bounty.id);
   const [stars, setStars] = useState(0);
@@ -86,13 +86,13 @@ export function RatingCard({ d, withTitle = false }: { d: BountyDetail; withTitl
       }}
     >
       {/* In the profile's list the section above carries the heading once. */}
-      {!withTitle && (
+      {!inList && (
         <Typography.Title level={2} style={{ margin: 0, fontSize: token.fontSizeLG }}>
           {RATING_TITLE}
         </Typography.Title>
       )}
       <div data-testid="rating-intro">
-        {withTitle ? (
+        {inList ? (
           <>
             悬赏「<Link to={`/bounties/${d.bounty.id}`}>{d.bounty.claim.title}</Link>」已完成，
           </>

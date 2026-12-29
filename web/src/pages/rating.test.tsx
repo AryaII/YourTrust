@@ -1,6 +1,9 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, useNavigate } from 'react-router-dom';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { AppRoutes, Providers } from '../App';
 import type { components } from '../api/schema';
+import { routerFuture } from '../routes';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
 import {
   AI_RATES_NOBODY,
@@ -294,6 +297,57 @@ describe('FR-BT-8', () => {
     });
   });
 
+  describe('moving from one bounty to another', () => {
+    /** A link-like button inside the router, so the bounty route stays mounted and only its parameter changes. */
+    function GoTo({ path, id }: { path: string; id: string }) {
+      const navigate = useNavigate();
+      return (
+        <button type="button" data-testid={id} onClick={() => navigate(path)}>
+          go
+        </button>
+      );
+    }
+
+    // B is opened first, so on the way back it comes from the cache: the page renders at once with the card
+    // mounted, which is where state of A could leak (an uncached B shows the spinner and remounts anyway).
+    it('rating bounty A and then opening bounty B shows B’s own form, not 「已评价」 of A', async () => {
+      const B = bounty(2).id;
+      signedIn({
+        [DETAIL]: [
+          () => json(200, MAY_RATE),
+          () => json(200, completed({ my_rating: { stars: 5, created_at: inDays(0) } })),
+        ],
+        [RATE]: () => json(201, { ok: true }),
+        [`GET /api/v1/bounties/${B}`]: () =>
+          json(200, {
+            ...MAY_RATE,
+            bounty: { ...MAY_RATE.bounty, id: B, claim: { ...MAY_RATE.bounty.claim, title: '另一条' } },
+          }),
+      });
+      render(
+        <Providers>
+          <MemoryRouter initialEntries={[`/bounties/${B}`]} future={routerFuture}>
+            <AppRoutes />
+            <GoTo id="go-a" path={`/bounties/${BOUNTY_ID}`} />
+            <GoTo id="go" path={`/bounties/${B}`} />
+          </MemoryRouter>
+        </Providers>,
+      );
+      expect(await screen.findByRole('heading', { level: 1, name: '另一条' })).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('go-a'));
+      expect(await screen.findByRole('heading', { level: 1, name: '悬赏说法第 1 条' })).toBeInTheDocument();
+      await card();
+      fireEvent.click(star(5));
+      fireEvent.click(submitButton());
+      expect(await screen.findByTestId('rating-done')).toHaveTextContent('已评价 5 星');
+      fireEvent.click(screen.getByTestId('go'));
+      expect(await screen.findByRole('heading', { level: 1, name: '另一条' })).toBeInTheDocument();
+      expect(await screen.findByTestId('rating-form')).toBeInTheDocument();
+      expect(screen.queryByTestId('rating-done')).toBeNull();
+      expect(star(5)).toHaveAttribute('aria-pressed', 'false');
+    });
+  });
+
   describe('the profile (我发起的, 公开主页)', () => {
     const PROFILE = `GET /api/v1/users/${USER.id}`;
     const publicProfile = (over: Partial<components['schemas']['PublicProfile']> = {}) => ({
@@ -373,6 +427,32 @@ describe('FR-BT-8', () => {
       fireEvent.click(submitButton());
       expect(await screen.findByTestId('rating-done')).toHaveTextContent('已评价 5 星');
       expect(api.to('POST', `/api/v1/bounties/${id(1)}/ratings`)[0]!.body).toEqual({ stars: 5 });
+    });
+
+    it('409 on the profile card (the window closed meanwhile): the card stays with the server message and no form', async () => {
+      const api = signedIn({
+        [PROFILE]: () => json(200, publicProfile()),
+        'GET /api/v1/bounties': (c) =>
+          c.query.get('status') === 'completed'
+            ? json(200, page([bounty(1, { status: 'completed' })]))
+            : json(200, page([])),
+        [`GET /api/v1/bounties/${id(1)}`]: [
+          () => json(200, detailOf(1, {})),
+          () => json(200, detailOf(1, { rating_closes_at: inDays(-1) })),
+        ],
+        [`POST /api/v1/bounties/${id(1)}/ratings`]: () =>
+          apiError(409, 'ILLEGAL_STATE_TRANSITION', '评价期已结束'),
+      });
+      renderApp(`/users/${USER.id}?tab=created`);
+      await screen.findByTestId('rating-form');
+      fireEvent.click(star(2));
+      fireEvent.click(submitButton());
+      expect(await screen.findByTestId('rating-error')).toHaveTextContent('评价期已结束');
+      await waitFor(() => expect(api.to('GET', `/api/v1/bounties/${id(1)}`)).toHaveLength(2));
+      await waitFor(() => expect(screen.getByTestId('rating-card')).toHaveAttribute('data-state', 'closed'));
+      expect(screen.getByTestId('rating-error')).toHaveTextContent('评价期已结束');
+      expect(screen.queryByTestId('rating-form')).toBeNull();
+      expect(screen.queryByTestId('ratings-empty')).toBeNull();
     });
 
     it('nothing to rate: one line', async () => {

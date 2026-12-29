@@ -203,6 +203,46 @@ describe('FR-AC-4', () => {
     expect(new Set(keys).size).toBe(1);
   });
 
+  it('an unknown result keeps that item’s key across a press on another item, and reads the balance and the list again', async () => {
+    const api = signedIn({
+      [ORDER]: [
+        () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用'),
+        () => json(201, order(4, { item_id: SHOP[1]!.id, item_name: '悬赏置顶 24 小时', price: 40 })),
+        () => json(201, order(3)),
+      ],
+    });
+    renderApp('/shop');
+    fireEvent.click(await buyButton('AI 分析次数 +10'));
+    await waitFor(() => expect(note()).toHaveTextContent(SHOP_UNKNOWN));
+    await waitFor(() => expect(api.to('GET', '/api/v1/wallet').length).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(api.to('GET', '/api/v1/shop/orders').length).toBeGreaterThanOrEqual(2));
+    fireEvent.click(await buyButton('悬赏置顶 24 小时'));
+    await waitFor(() => expect(note()).toHaveTextContent('已兑换「悬赏置顶 24 小时」'));
+    fireEvent.click(await buyButton('AI 分析次数 +10'));
+    await waitFor(() => expect(note()).toHaveTextContent('已兑换「AI 分析次数 +10」'));
+    const [x1, y, x2] = api.to('POST', '/api/v1/shop/orders').map((c) => c.headers.get('Idempotency-Key'));
+    expect(x2).toBe(x1);
+    expect(y).not.toBe(x1);
+  });
+
+  it('a page without has_more pages by total', async () => {
+    signedIn({
+      [ORDERS]: (c) =>
+        json(200, {
+          items: [order(c.query.get('page') === '2' ? 1 : 2)],
+          page: Number(c.query.get('page')),
+          page_size: 20,
+          total: 21,
+        }),
+    });
+    renderApp('/shop');
+    await screen.findAllByTestId('shop-order');
+    expect(screen.getByRole('button', { name: '下一页' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/shop?page=2'));
+    await waitFor(() => expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled());
+  });
+
   it('403 ACCOUNT_BANNED: the server message, no 去充值', async () => {
     signedIn({ [ORDER]: () => apiError(403, 'ACCOUNT_BANNED', '账号已被封禁') });
     renderApp('/shop');
