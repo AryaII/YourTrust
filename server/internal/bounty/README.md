@@ -125,7 +125,8 @@ error and the others go on. `ai_precheck`, `pending_acceptance` and `rejected` a
 
 `accept.go`. `Timing` (`bounty.acceptance_timeout_hours`, `bounty.taker_response_hours`, `bounty.result_public_days`)
 is read before the transaction opens and passed to `ApplyWith`, which sets the columns some rules own: B9 and B9b
-start the 48 h acceptance timer (`due_at`, B9b also `ai_precheck_skipped`), B10 sets `result_public_at = now + 30 d`,
+start the 48 h acceptance timer (`due_at`, B9b also `ai_precheck_skipped`), B10 sets `result_public_at = now + 30 d` (B14 and B16 too, reading the parameter on the caller's transaction in
+`CloseArbitration`, CI-A-031 (2)),
 B11 stores `reject_reason` and starts the 48 h response timer of FR-BT-7. `due_at` is NULL in every state except
 `pending_acceptance` and `rejected`, so leaving them clears it. A rule that needs timing (or B11 without a reason)
 refuses to run. `Apply` is `ApplyWith` without effects. `TimingConfig` requires all three parameters to be positive:
@@ -201,7 +202,7 @@ malformed id: 404. The body reuses `detail()`, the builder publish already uses.
 - **Materials** (CI-C-005 (1)): for the poster and the taker, each evidence item with `material_keys` gets `materials`,
   one `MaterialRef` per key in the same order, with a `download_url` signed at read time and valid 15 minutes
   (`Materials.DownloadURL`, local signing, no network and no second connection inside the transaction). Nobody else
-  gets submissions, and the public result of FR-BT-9 (below) has no materials. Items stored before `material_meta` existed show their keys without `materials`; an item
+  gets submissions until the result is public (FR-BT-9, below), which carries the materials too. Items stored before `material_meta` existed show their keys without `materials`; an item
   whose links cannot be signed (object store unconfigured) is shown without `materials` and logged at WARN, and the
   rest of the page loads (degrade, architecture 11.3).
 - **`allowed_actions`** (`viewerActions`): the state table's actions for the role, minus what the action endpoint would
@@ -221,16 +222,17 @@ malformed id: 404. The body reuses `detail()`, the builder publish already uses.
   `TestFR_CL_7_BountyDetailMyFavouriteID_Integration` in `cmd/api` (addFavourite → id, other user null, removeFavourite
   → null, bodies against the contract).
 
-- **Public result** (FR-BT-9, CI-C-012 (3), CI-A-031): on a `completed` bounty a signed-in reader who is not a party
-  gets the accepted submission (body, note, `precheck_reasons: []`; no `materials` and no `material_keys` until the
-  owner decides CI-A-031 (3), since a download link cannot be taken back) from the
-  public time on: `result_public_at` (B10), or, when B14/B16 left it NULL, the time of the `bounty_events` row with
-  `to_status = completed` plus `bounty.result_public_days` (`DetailConfig`, read before the transaction). The accepted
-  submission is the completing taker's one with pre-check `pass` or `skipped`. Before that time, `submissions: []`:
-  the "stance and link only" preview cannot be written while `SubmissionEvidence.body` is required (CI-A-031 (1)).
+- **Public result** (FR-BT-9, CI-A-031): on a `completed` bounty a signed-in reader who is not a party gets the
+  accepted submission in full (body, note, `materials` with their 15-minute links and `material_keys`, as the parties
+  get them, CI-A-031 (3); `precheck_reasons: []`) from the public time on: `result_public_at`, which every way into
+  `completed` sets (B10, B14, B16; CI-A-031 (2)), or, for a bounty completed by B14/B16 before that rule (column NULL,
+  no backfill), the time of the `bounty_events` row with `to_status = completed` plus `bounty.result_public_days`
+  (`DetailConfig`, read before the transaction). The accepted submission is the completing taker's one with pre-check
+  `pass` or `skipped`. Before that time nothing of the result, only the card: `submissions: []` (CI-A-031 (1)).
   The check is a comparison at read time, so there is no expiry job and nothing to repeat. Tests:
-  `TestFR_BT_9_*` (the boundary second, only the accepted submission, refunded never, B16 from the completion time,
-  no caller), unit `TestFR_BT_9_ResultPublicRule`.
+  `TestFR_BT_9_*` (the boundary second, only the accepted submission with its materials, refunded never, B14 and B16
+  set the column and B15 does not, a NULL column from the completion time, no caller), unit
+  `TestFR_BT_9_ResultPublicRule`.
 
 Tests: `TestFR_BT_3_GetBounty*` and `TestFR_BT_6_GetBountyRejectReason_Integration` (poster, taker, other and guest;
 every body checked against `BountyDetail` in `api/openapi.yaml`; reject reason by viewer; actions by clock and
@@ -257,7 +259,9 @@ is not a transition (no `bounty_events` row, no outbox event).
   account's `PublicProfile.service_rating` (B builds the adapter; `window` from `RatingWindow(ctx, params)`, read
   before any transaction). Count and mean (one decimal, half up, integer arithmetic) of the ratings the user may
   already see, so a hidden rating moves neither. One statement: `service_ratings` by `to_user` joined to the
-  completion event; `service_ratings` has no index on `to_user` (CI-A-031 (4)).
+  completion event, by `idx_service_ratings_to_user` (migration 0020, CI-A-031 (4)): from about 15 000 ratings in
+  the table the round trip halves, at 150 000 it is 7× shorter (`testdata/service_rating_of.sql`,
+  `docs/perf/entries/20261229-a-ledger-service-rating-of.md`).
 
 Tests: `TestFR_BT_8_*` (once each, replay, 409 on a second key with the first rating unchanged; 403 for a stranger and
 UTrust AI; 409 before completion and on a refunded bounty; 404; the window's last second and its end; 400 per field;

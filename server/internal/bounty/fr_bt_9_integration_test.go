@@ -17,13 +17,15 @@ import (
 )
 
 // FR-BT-9: the result of a completed bounty becomes public bounty.result_public_days (30) after completion. Before
-// that a reader who is not a party gets submissions [] (the "stance and link only" preview of CI-C-012 (3) cannot be
-// written in the current schema, CI-A-031 (1)); from result_public_at on the accepted submission in full.
+// that a reader who is not a party gets submissions [], only the card (CI-A-031 (1)); from result_public_at on the
+// accepted submission in full, materials included (CI-A-031 (3)). Every way into completed sets result_public_at
+// (B10, B14, B16; CI-A-031 (2)); a bounty completed before that rule falls back to the completion event + 30 d.
 
 const publicAfter = 30 * 24 * time.Hour
 
 // requirePublicView checks what a non-party sees: nothing before the result is public, then exactly the accepted
-// submission with body and note, without materials or their keys (CI-A-031 (3)), and no pre-check reasons. Every body passes the BountyDetail schema.
+// submission with body and note, with its materials and their 15-minute links as the parties get them (CI-A-031
+// (3)), and no pre-check reasons. Every body passes the BountyDetail schema.
 func requirePublicView(t *testing.T, d oapi.BountyDetail, public bool, wantSeq int) {
 	t.Helper()
 	assert.Equal(t, oapi.BountyDetailMyRoleOther, d.MyRole)
@@ -40,8 +42,13 @@ func requirePublicView(t *testing.T, d oapi.BountyDetail, public bool, wantSeq i
 	assert.Equal(t, "原始报道写的是 2019 年", s.Evidence[0].Body)
 	require.NotNil(t, s.Evidence[0].SourceUrl)
 	assert.Equal(t, "https://example.com/news/1", *s.Evidence[0].SourceUrl)
-	assert.Nil(t, s.Evidence[1].Materials, "materials stay with the parties until CI-A-031 (3) is decided")
-	assert.Nil(t, s.Evidence[1].MaterialKeys)
+	assert.Nil(t, s.Evidence[0].Materials)
+	require.NotNil(t, s.Evidence[1].MaterialKeys)
+	assert.Equal(t, []string{"u/01ABC/notice.png"}, *s.Evidence[1].MaterialKeys)
+	require.NotNil(t, s.Evidence[1].Materials, "materials are public with the rest of the result")
+	require.Len(t, *s.Evidence[1].Materials, 1)
+	mr := (*s.Evidence[1].Materials)[0]
+	assert.Equal(t, oapi.MaterialRef{Id: mr.Id, Mime: "image/png", SizeBytes: 118, DownloadUrl: fakeURL("u/01ABC/notice.png")}, mr)
 	assert.Equal(t, "官方公告截图", s.Evidence[1].Body)
 	require.NotNil(t, s.Note)
 	assert.Equal(t, "两条证据互相印证", *s.Note)
@@ -104,30 +111,72 @@ func TestFR_BT_9_RefundedNeverPublic_Integration(t *testing.T) {
 	requirePublicView(t, h.detailAs(h.user(), id), false, 0)
 }
 
-// B16 (mediated) reaches completed without result_public_at: the public time is the completion event + 30 d
-// (CI-A-031 (2)). The submission under arbitration is the accepted one.
-func TestFR_BT_9_MediatedFromCompletionTime_Integration(t *testing.T) {
+// B16 (mediated) and B14 (arbitrated for the taker), through CloseArbitration, set result_public_at = completion +
+// 30 d as B10 does (CI-A-031 (2)), and the result is public from exactly then. The submission under arbitration is
+// the accepted one. B15 (refunded) sets nothing.
+func TestFR_BT_9_ArbitratedSetsResultPublicAt_Integration(t *testing.T) {
+	for _, outcome := range []string{ArbitrationOutcomeMediated, ArbitrationOutcomeTaker} {
+		t.Run(outcome, func(t *testing.T) {
+			h := newHarness(t)
+			id, completedAt := h.closedByArbitration(outcome)
+			pub := h.resultPublicAt(id)
+			require.NotNil(t, pub, "%s sets result_public_at", outcome)
+			assert.WithinDuration(t, completedAt.Add(publicAfter), *pub, time.Second)
+
+			stranger := h.user()
+			h.clk.Set(pub.Add(-time.Second))
+			requirePublicView(t, h.detailAs(stranger, id), false, 0)
+			h.clk.Set(*pub)
+			requirePublicView(t, h.detailAs(stranger, id), true, 1)
+		})
+	}
+	t.Run(ArbitrationOutcomePoster, func(t *testing.T) {
+		h := newHarness(t)
+		id, _ := h.closedByArbitration(ArbitrationOutcomePoster)
+		assert.Nil(t, h.resultPublicAt(id), "B15 ends refunded: no public result")
+		h.clk.Advance(2 * publicAfter)
+		requirePublicView(t, h.detailAs(h.user(), id), false, 0)
+	})
+}
+
+// A bounty completed by B14 or B16 before CI-A-031 (2) has result_public_at NULL (no backfill): its public time is
+// the time of its completion event + 30 d.
+func TestFR_BT_9_LegacyNullFromCompletionTime_Integration(t *testing.T) {
 	h := newHarness(t)
-	poster, taker, id := h.passed(100)
-	require.Equal(t, http.StatusOK, h.reject(poster, newKey(), id, rejectBody()).Code)
-	require.NoError(t, h.applyIn(h.svc, id, TrigRequestArbitration, &taker))
-	h.clk.Advance(24 * time.Hour)
-	completedAt := h.clk.Now()
-	require.NoError(t, db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
-		b, err := lockForTransition(context.Background(), tx, id)
-		if err != nil {
-			return err
-		}
-		_, err = h.svc.ApplyWith(context.Background(), tx, b, TrigMediated, nil, completedAt, Effects{Mediation: &Mediation{Ratio: 70}})
-		return err
-	}))
-	require.Nil(t, h.resultPublicAt(id), "B16 does not set result_public_at")
+	id, completedAt := h.closedByArbitration(ArbitrationOutcomeMediated)
+	_, err := h.pool.Exec(context.Background(), `UPDATE bounties SET result_public_at = NULL WHERE id = $1`, id)
+	require.NoError(t, err)
 
 	stranger := h.user()
 	h.clk.Set(completedAt.Add(publicAfter - time.Second))
 	requirePublicView(t, h.detailAs(stranger, id), false, 0)
 	h.clk.Set(completedAt.Add(publicAfter))
 	requirePublicView(t, h.detailAs(stranger, id), true, 1)
+}
+
+// closedByArbitration brings a bounty through B13 to arbitrating and closes it with outcome through
+// ArbitrationSide.CloseArbitration, the entry point module arbitration uses (mediated at 70 %; taker with three
+// arbitrators and the seeded percentages). It returns the bounty id and the time of the close.
+func (h *harness) closedByArbitration(outcome string) (string, time.Time) {
+	h.t.Helper()
+	poster, taker, id := h.passed(100)
+	require.Equal(h.t, http.StatusOK, h.reject(poster, newKey(), id, rejectBody()).Code)
+	require.NoError(h.t, h.applyIn(h.svc, id, TrigRequestArbitration, &taker))
+	h.clk.Advance(24 * time.Hour)
+	closedAt := h.clk.Now()
+	c := ArbitrationClose{Outcome: outcome}
+	switch outcome {
+	case ArbitrationOutcomeMediated:
+		c.Mediation = &Mediation{Ratio: 70}
+	case ArbitrationOutcomeTaker:
+		c.Compensation = &Compensation{Arbitrators: [3]string{h.user(), h.user(), h.user()}, PctTaker: 10, PctArbitrators: 9}
+	}
+	side := ArbitrationSide{svc: h.svc}
+	require.NoError(h.t, db.InTx(context.Background(), h.pool, func(tx pgx.Tx) error {
+		_, err := side.CloseArbitration(context.Background(), tx, id, c, closedAt)
+		return err
+	}))
+	return id, closedAt
 }
 
 // passed brings a mode=human bounty to pending_acceptance through the production path: submit through the API, then

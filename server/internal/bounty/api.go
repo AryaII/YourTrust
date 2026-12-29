@@ -15,6 +15,7 @@ import (
 
 	"github.com/AryaII/yourtrust/server/internal/bounty/bountydb"
 	"github.com/AryaII/yourtrust/server/internal/ledger"
+	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
@@ -364,6 +365,7 @@ type ArbitrationClose struct {
 //     floor to the taker, the rest back to the poster) and P-RELEASE of the whole hold, hold_state released, reason
 //     mediated; it returns the zero ArbitrationPaid. A missing ratio or one that is not 70, 60 or 50 is an error and nothing is written;
 //
+// B14 and B16 set result_public_at = now + bounty.result_public_days (read on tx), as B10 does (CI-A-031 (2)).
 // B14 and B15 with reason arbitrated; all with actor system, a bounty_events row and bounty.status_changed. From any
 // other state → 409 ILLEGAL_STATE_TRANSITION, nothing written; an unknown outcome → ErrUnknownOutcome. The postings use
 // the deterministic keys of docs/state-machines.md §0 rule 4, so a replay posts nothing twice. It takes no second pool
@@ -388,6 +390,18 @@ func (a ArbitrationSide) CloseArbitration(ctx context.Context, tx pgx.Tx, bounty
 		eff.Mediation = c.Mediation
 	default:
 		return ArbitrationPaid{}, fmt.Errorf("bounty %s: outcome %q: %w", bountyID, c.Outcome, ErrUnknownOutcome)
+	}
+	if trig != TrigArbitratedPoster {
+		// B14 and B16 reach completed and set result_public_at (CI-A-031 (2)). The parameter is read on tx, never
+		// through the pool, because the caller's transaction is open (AGENTS.md §8). A fresh reader: no cache to age.
+		d, err := params.New(tx, clock.Real{}).Int(ctx, ParamResultPublicDays)
+		if err != nil {
+			return ArbitrationPaid{}, fmt.Errorf("bounty %s: %w", bountyID, err)
+		}
+		if d <= 0 {
+			return ArbitrationPaid{}, fmt.Errorf("bounty %s: %s must be positive, is %d", bountyID, ParamResultPublicDays, d)
+		}
+		eff.Timing.ResultPublicAfter = time.Duration(d) * 24 * time.Hour
 	}
 	b, err := lockForTransition(ctx, tx, bountyID)
 	if err != nil {

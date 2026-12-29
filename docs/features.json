@@ -1236,8 +1236,21 @@
         "python": "test_fr_bt_9",
         "ts": "describe('FR-BT-9'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "72eb2f753115df9ee9f0eb9ef105152122cb3234",
+        "tests": [
+          "TestFR_BT_9_ResultPublicAfterDays_Integration",
+          "TestFR_BT_9_OnlyAcceptedSubmission_Integration",
+          "TestFR_BT_9_RefundedNeverPublic_Integration",
+          "TestFR_BT_9_ArbitratedSetsResultPublicAt_Integration",
+          "TestFR_BT_9_LegacyNullFromCompletionTime_Integration",
+          "TestFR_BT_9_ResultPublicRule",
+          "TestFR_BT_9_RuleColumnsArbitration"
+        ],
+        "output": "make test-fr FR=FR-BT-9: go TestFR_BT_9 passed=7 failed=0 skipped=0 ok (a non-party sees submissions [] until exactly result_public_at and the accepted submission in full from that second on, materials with their 15-minute links included (CI-A-031 (3)), pre-check reasons []; only the accepted submission; a refunded bounty never; B10, B14 and B16 set result_public_at = completion + 30 d, B15 does not (CI-A-031 (2)); a NULL column of an older B14/B16 bounty counts from its completion event; no caller sees nothing; the same answer on every read, since the expiry is a comparison at read time, no job). ts describe('FR-BT-9') passed=3 ok (a4, #241). python test_fr_bt_9 matched no test (FR-BT-9 has no AI part). Also green: go test -tags integration over internal/bounty and internal/arbitration; cmd/api -run 'TestFR_AR|TestFR_BT_9|TestFR_BT_8' 53 passed. The back office of the PRD row has no bounty route in the contract yet.",
+        "journal": "docs/journal/entries/20261229-1530-a-ledger-result-public-at.md"
+      }
     },
     {
       "id": "FR-BT-10",
