@@ -238,7 +238,43 @@ API servers with this toolchain and module cache, then runs `RUNS` rounds of bef
 `127.0.0.1:18090` with this namespace's variables, `YT_LOG_LEVEL=info`, and a **signing key and gateway key made for
 this comparison** (the seed users' tokens are signed with it in memory: neither the seed file nor `YT_JWT_SECRET` is
 read or changed), waits for `/healthz`, sends 5 s of unmeasured warm-up, then `SECONDS` at `QPS` with the Go driver,
-and stops the server. `ROUTES` takes route ids or `route/variant` of `config.json`'s scenarios with their weights;
+and stops the server.
+
+**No order bias (CI-B-029 (2)).** Each build used to run after the other in the same order, so the second one found
+the 60 s page and count caches of the first still warm: in a2's same-commit control of 2026-12-29 the second side was
+21 % faster at P50 with identical code. Now, before **every** server start, the tool deletes this namespace's route
+caches in Redis by the key patterns of the modules that own them (`claim.PageCacheKey`, `lookup.CacheKey`; their
+READMEs name the keys): `yt:<ns>:claim:*` (the claim page, its generation, the counts), `yt:<ns>:lookup:*` (the bound
+ids and their generation), and `yt:<ns>:rl:*` (rate-limit windows, which a write mix of the first build would
+otherwise use up for the second). It uses `SCAN` and `UNLINK`, never `KEYS` or `FLUSHDB`, and refuses the comparison
+if it cannot clear them. It keeps `yt:<ns>:hot:claims` (the hot list itself: only the worker rebuilds it, and no
+worker runs during a comparison), token revocations and idempotency records. Every run then starts cold and fills
+its caches during its own warm-up. The order also alternates by round (before, after; then after, before; …), so
+what cannot be cleared from here (the PostgreSQL buffer cache, the operating system's page cache) does not always
+favour the same side: use an even `RUNS` for an exactly balanced order. The entry's "Runs" line names the patterns
+and the keys cleared before each run.
+
+**Run a same-commit control first** (`docs/conventions.md` §15): `make perf-compare BASE=HEAD` with a clean working
+tree in `server/` (or with changes outside the API server only) compares a build with itself; every difference it
+shows is noise, and a real comparison must beat it. Each run also prints its own `all` P50 and P99 on stderr, so
+that an effect of the position (first or second in a round) can be told from one of the build.
+
+Two controls after this change, in the a3 sandbox (namespace a3, shared middleware on the owner's host,
+2026-12-29, default seed of 500 claims, `s1_read` mix, 100 QPS, 30 s per run):
+
+| control | after − before, `all` P50 | P95 | P99 | keys cleared before a run |
+|---|---|---|---|---|
+| a2's, before this change (3 runs, same order every round) | −21 % | | | none |
+| `RUNS=3` | −13 % | −20 % | −10 % | 500 before the first run, then 2 610–2 672 |
+| `RUNS=4` | +9 % | +21 % | +37 % | 1 106 before the first run, then about 2 600 |
+
+Per run (`RUNS=4`, `all` P50 in ms, in the order they ran): round 1 before 9.36, after 12.12; round 2 after 9.16,
+before 7.24; round 3 before 8.54, after 8.27; round 4 after 8.19, before 7.53. The second build of a round is no
+longer always the faster one, and the sign of the difference changes from one control to the next: the constant
+advantage of the second build is gone. What is left is noise of the shared, remote middleware, about ±10 % at P50 and
+±40 % at P99 in this sandbox for runs of 30 s at 100 QPS, with a downward drift over a session (round 1 was the
+slowest for both builds). So in the sandbox a route comparison shows a change only when it is clearly larger than
+that; for smaller effects use longer runs (`SECONDS=120`), more rounds (`RUNS=6`), or the owner's host. `ROUTES` takes route ids or `route/variant` of `config.json`'s scenarios with their weights;
 without it, the mix of `s1_read`. The server under test runs **without a worker**: what the routes put in the outbox
 stays pending (the entry shows it at the start and the end).
 
