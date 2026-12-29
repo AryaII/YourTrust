@@ -1673,8 +1673,33 @@
         "python": "test_fr_ac_2",
         "ts": "describe('FR-AC-2'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "619834c",
+        "tests": [
+          "TestFR_AC_2_ParseCertification",
+          "TestFR_AC_2_DetailSealer",
+          "TestFR_AC_2_CreateCertification_Integration",
+          "TestFR_AC_2_CertificationExists_Integration",
+          "TestFR_AC_2_CreateCertificationRefusals_Integration",
+          "TestFR_AC_2_CreateCertificationIdempotent_Integration",
+          "TestFR_AC_2_CreateCertificationConcurrent_Integration",
+          "TestFR_AC_2_CreateCertification_PoolOfTwo_Integration",
+          "TestFR_AC_2_CertificationDetailNotLogged_Integration",
+          "TestFR_AC_2_ListMyCertifications_Integration",
+          "TestFR_AC_2_ListMyCertificationsAuthAndPaging_Integration",
+          "TestFR_AC_2_ListMyCertifications_PoolOfTwo_Integration",
+          "TestFR_AC_2_PresignPurpose",
+          "TestFR_AC_2_CertificationKeys",
+          "TestFR_AC_2_MinIOCertificationMaterial_Integration",
+          "TestFR_AC_2_CertDetailKey",
+          "TestFR_AC_2_ServeChecksCertDetailKey",
+          "TestFR_AC_2_CertificationProductionWiring_Integration",
+          "TestFR_AC_2_PrefixRuleThroughAdapters"
+        ],
+        "output": "test-fr FR-AC-2: go TestFR_AC_2 passed=19 failed=0 skipped=0 ok (python: matched no test, FR-AC-2 has no AI part, as FR-AC-6; ts: agent C's certification page, its tests run in C's CI, the sandbox has no node_modules)",
+        "journal": "docs/journal/entries/20261229-2200-b-content-certification-request.md"
+      }
     },
     {
       "id": "FR-AC-3",

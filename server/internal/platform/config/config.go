@@ -3,6 +3,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
@@ -49,6 +50,33 @@ type Config struct {
 	// DebugAddr is YT_DEBUG_ADDR (CI-O-007): the address of the pprof listener (platform/debugsrv), for example
 	// 127.0.0.1:6060. Empty (the default) means off. Load refuses a value when Production is true.
 	DebugAddr string
+	// CertDetailKey is YT_CERT_DETAIL_KEY (CI-B-030 (2); added by a2, the one exception to the ownership of this
+	// package): base64 of the 32-byte AES-256-GCM key of certifications.detail_enc. Secret, never logged. Read it with
+	// CertDetailKeyBytes.
+	CertDetailKey string
+}
+
+// DevCertDetailKey is the fixed AES-256 key of certifications.detail_enc when YT_CERT_DETAIL_KEY is empty and YT_ENV
+// is dev or ci (CI-B-030 (2)). It is public (it is in the repository): anything encrypted with it is not protected.
+const DevCertDetailKey = "yourtrust-dev-cert-detail-key-32" // gitleaks:allow
+
+// CertDetailKeyBytes returns the key of certifications.detail_enc (CI-B-030 (2)). YT_CERT_DETAIL_KEY must be standard
+// base64 of exactly 32 bytes. Empty: in dev or ci the result is DevCertDetailKey with a warning to log once; in any
+// other environment (Production) an error, and the API server refuses to start. A value that is set but is not 32
+// bytes of base64 is an error everywhere. Neither the warning nor the error contains the value.
+func (c Config) CertDetailKeyBytes() (key []byte, warning string, err error) {
+	v := strings.TrimSpace(c.CertDetailKey)
+	if v == "" {
+		if c.Production {
+			return nil, "", errors.New("YT_CERT_DETAIL_KEY is required outside dev and ci: base64 of a 32-byte key (openssl rand -base64 32)")
+		}
+		return []byte(DevCertDetailKey), "YT_CERT_DETAIL_KEY is empty: certification details are encrypted with the public development key", nil
+	}
+	k, err := base64.StdEncoding.DecodeString(v)
+	if err != nil || len(k) != 32 {
+		return nil, "", errors.New("YT_CERT_DETAIL_KEY must be standard base64 of exactly 32 bytes")
+	}
+	return k, "", nil
 }
 
 // DefaultMockGatewayURL is the default of YT_MOCK_GATEWAY_URL and the route prefix of the mock payment page
@@ -87,6 +115,7 @@ func load(svc string, get func(string) string) (Config, error) {
 		Production:     !MockGatewayEnvs[get("YT_ENV")],
 		MinIOPublicURL: normalizeOrigin(get("YT_MINIO_PUBLIC_URL")),
 		DebugAddr:      strings.TrimSpace(get("YT_DEBUG_ADDR")),
+		CertDetailKey:  get("YT_CERT_DETAIL_KEY"),
 	}
 	var err error
 	if c.ShutdownTimeout, err = duration(get, "YT_SHUTDOWN_TIMEOUT", 15*time.Second); err != nil {

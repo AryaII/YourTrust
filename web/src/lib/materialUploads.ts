@@ -1,7 +1,7 @@
 import type { FormInstance, UploadFile } from 'antd';
 import { useRef, useState } from 'react';
 import { asUiError } from '../api/query';
-import { UPLOAD_FAILED_MESSAGE, uploadMaterial } from './upload';
+import { UPLOAD_FAILED_MESSAGE, uploadMaterial, type UploadPurpose } from './upload';
 
 export const UPLOAD_BLOCKED_MESSAGE = '有材料上传失败，请重试或移除';
 export const UPLOAD_RUNNING_MESSAGE = '材料正在上传，请稍候';
@@ -24,9 +24,10 @@ export function materialListError(list: UploadFile[] | undefined): string | null
  * Upload state of the materials of one form. The state of each file lives on the `UploadFile` in the form value:
  * `error` (its message in `response`), `uploading`, `done`; so the field rule ({@link materialListError}) and the
  * list rendering read the same thing. The `object_key` of an uploaded file is kept by `uid`, so a retry of the
- * submit does not upload it again.
+ * submit does not upload it again. `purpose` goes to `presignUpload` (CI-B-030 (5)): certification materials get
+ * keys that only `createCertification` accepts.
  */
-export function useMaterialUploads(form: FormInstance) {
+export function useMaterialUploads(form: FormInstance, purpose: UploadPurpose = 'evidence') {
   const keys = useRef(new Map<string, string>());
   const [retrying, setRetrying] = useState(0);
 
@@ -40,7 +41,7 @@ export function useMaterialUploads(form: FormInstance) {
 
   const uploadOne = async (name: FieldName, f: UploadFile): Promise<string | null> => {
     try {
-      const key = await uploadMaterial(f.originFileObj as File);
+      const key = await uploadMaterial(f.originFileObj as File, purpose);
       keys.current.set(f.uid, key);
       patch(name, f.uid, { status: 'done', response: undefined });
       return key;

@@ -95,7 +95,7 @@ func TestFR_CL_5_MinIOUploadAndVerify_Integration(t *testing.T) {
 	ctx := context.Background()
 	u := ids.NewULID()
 	for mime, body := range samples {
-		up, err := m.PresignUpload(ctx, u, mime, int64(len(body)))
+		up, err := m.PresignUpload(ctx, u, PurposeEvidence, mime, int64(len(body)))
 		require.NoError(t, err)
 		removeLater(t, m, up.Key)
 		require.Equal(t, http.StatusOK, put(t, up.URL, up.Headers, nil, body), mime)
@@ -106,6 +106,39 @@ func TestFR_CL_5_MinIOUploadAndVerify_Integration(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, body, fetch(t, link), mime)
 	}
+}
+
+// TestFR_AC_2_MinIOCertificationMaterial_Integration (CI-B-030 (5)): an upload with purpose certification is stored
+// under certification/<user_id>/; VerifyCertification accepts it with the checks of evidence (type, size); evidence's
+// Verify refuses it; no download link is signed for it; a stored evidence object is refused as a certification.
+func TestFR_AC_2_MinIOCertificationMaterial_Integration(t *testing.T) {
+	m := realStore(t)
+	ctx := context.Background()
+	u := ids.NewULID()
+	body := samples["application/pdf"]
+	up, err := m.PresignUpload(ctx, u, PurposeCertification, "application/pdf", int64(len(body)))
+	require.NoError(t, err)
+	removeLater(t, m, up.Key)
+	require.True(t, strings.HasPrefix(up.Key, "certification/"+u+"/"), up.Key)
+	require.Equal(t, http.StatusOK, put(t, up.URL, up.Headers, nil, body))
+	got, err := m.VerifyCertification(ctx, u, []string{up.Key})
+	require.NoError(t, err)
+	require.Equal(t, []Material{{Key: up.Key, Mime: "application/pdf", Size: int64(len(body))}}, got)
+	_, err = m.Verify(ctx, u, []string{up.Key})
+	require.ErrorIs(t, err, ErrMaterialInvalid)
+	_, err = m.DownloadURL(ctx, up.Key)
+	require.ErrorIs(t, err, ErrMaterialInvalid)
+	_, err = m.VerifyCertification(ctx, ids.NewULID(), []string{up.Key})
+	require.ErrorIs(t, err, ErrMaterialInvalid, "another user")
+	_, err = m.VerifyCertification(ctx, u, []string{PurposeCertification.Key(u)})
+	require.ErrorIs(t, err, ErrMaterialInvalid, "missing object")
+
+	ev, err := m.PresignUpload(ctx, u, PurposeEvidence, "application/pdf", int64(len(body)))
+	require.NoError(t, err)
+	removeLater(t, m, ev.Key)
+	require.Equal(t, http.StatusOK, put(t, ev.URL, ev.Headers, nil, body))
+	_, err = m.VerifyCertification(ctx, u, []string{ev.Key})
+	require.ErrorIs(t, err, ErrMaterialInvalid, "an evidence object is not a certification material")
 }
 
 // viaEdge sends a link signed for a public origin the way the Nginx edge does (`location ^~ /yt-materials/`): to the
@@ -150,7 +183,7 @@ func TestFR_CL_5_MinIOPublicURL_Integration(t *testing.T) {
 	ctx := context.Background()
 	u := ids.NewULID()
 	body := samples["image/png"]
-	up, err := m.PresignUpload(ctx, u, "image/png", int64(len(body)))
+	up, err := m.PresignUpload(ctx, u, PurposeEvidence, "image/png", int64(len(body)))
 	require.NoError(t, err)
 	removeLater(t, internal, up.Key)
 	require.True(t, strings.HasPrefix(up.URL, "https://localhost/"+internal.bucket+"/evidence/"), "signed for the public origin")
@@ -180,7 +213,7 @@ func TestFR_CL_5_MinIOSignedHeaders_Integration(t *testing.T) {
 	ctx := context.Background()
 	u := ids.NewULID()
 	body := samples["image/png"]
-	up, err := m.PresignUpload(ctx, u, "image/png", int64(len(body)))
+	up, err := m.PresignUpload(ctx, u, PurposeEvidence, "image/png", int64(len(body)))
 	require.NoError(t, err)
 	removeLater(t, m, up.Key)
 	require.Equal(t, http.StatusForbidden, put(t, up.URL, up.Headers, map[string]string{"Content-Type": "text/html"}, body), "another type")

@@ -12,6 +12,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/auth"
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
+	"github.com/AryaII/yourtrust/server/internal/platform/idempotency"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
 
@@ -25,6 +26,7 @@ type handlers struct {
 	svc     *Service
 	ipLimit RateLimiter // nil: no per-address limit (module tests)
 	params  IntParams   // auth.ip_per_minute; read only when ipLimit is set
+	idem    *idempotency.Service
 }
 
 func (h *handlers) routes(r *httpx.Routes, v auth.Verifier, g auth.Gates) {
@@ -40,6 +42,7 @@ func (h *handlers) routes(r *httpx.Routes, v auth.Verifier, g auth.Gates) {
 	r.API.GET("/me", auth.Required(v), h.getMe)
 	r.API.GET("/users/:user_id", g.Optional(), h.getUserProfile)       // FR-AC-7; security [{}, bearerAuth]
 	r.API.GET("/certifications", g.Required(), h.listMyCertifications) // FR-AC-2, CI-C-016 (6)
+	r.API.POST("/certifications", g.Active(), h.createCertification)   // FR-AC-2, CI-B-030
 }
 
 func badJSON() *yterr.Error {

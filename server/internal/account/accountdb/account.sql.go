@@ -173,6 +173,36 @@ func (q *Queries) GetUserByPhone(ctx context.Context, phone *string) (User, erro
 	return i, err
 }
 
+const insertCertification = `-- name: InsertCertification :exec
+INSERT INTO certifications (id, user_id, type, domain, status, material_keys, detail_enc, created_at, updated_at)
+VALUES ($1, $2, $3, NULLIF($4::text, '')::yt_domain, 'pending', $5::text[],
+        $6::bytea, $7, $7)
+`
+
+type InsertCertificationParams struct {
+	ID           string
+	UserID       string
+	Type         string
+	Domain       string
+	MaterialKeys []string
+	DetailEnc    []byte
+	Now          time.Time
+}
+
+// A new request (an empty domain = none); ticket_id stays NULL until the back office exists (CI-B-030 (3)).
+func (q *Queries) InsertCertification(ctx context.Context, arg InsertCertificationParams) error {
+	_, err := q.db.Exec(ctx, insertCertification,
+		arg.ID,
+		arg.UserID,
+		arg.Type,
+		arg.Domain,
+		arg.MaterialKeys,
+		arg.DetailEnc,
+		arg.Now,
+	)
+	return err
+}
+
 const listApprovedCertifications = `-- name: ListApprovedCertifications :many
 SELECT type, COALESCE(domain::text, '')::text AS domain FROM certifications -- '' = no domain (real_name, media)
 WHERE user_id = $1 AND status = 'approved' ORDER BY created_at, id
@@ -277,6 +307,41 @@ func (q *Queries) ListReputation(ctx context.Context, userID string) ([]ListRepu
 		return nil, err
 	}
 	return items, nil
+}
+
+const liveCertificationExists = `-- name: LiveCertificationExists :one
+SELECT EXISTS (
+  SELECT 1 FROM certifications
+  WHERE user_id = $1 AND type = $2 AND COALESCE(domain::text, '') = $3::text
+    AND status IN ('pending', 'approved')
+)
+`
+
+type LiveCertificationExistsParams struct {
+	UserID string
+	Type   string
+	Domain string
+}
+
+// A pending or approved request of the same (type, domain) by the user (an empty domain = none); idx_certifications_user.
+func (q *Queries) LiveCertificationExists(ctx context.Context, arg LiveCertificationExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, liveCertificationExists, arg.UserID, arg.Type, arg.Domain)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const lockUserCertifications = `-- name: LockUserCertifications :exec
+SELECT pg_advisory_xact_lock(hashtextextended('account:certification:' || $1::text, 0))
+`
+
+// createCertification (FR-AC-2, CI-B-030 (4)): serialises the requests of one user, so the check below and the
+// insert that follows it are one step for that user (two identical requests at once: one 201, one 409). An advisory
+// lock rather than users FOR UPDATE: a row lock on users would also block the FOR KEY SHARE that every insert
+// referencing the user takes (votes, evidence, ledger rows) for as long as this transaction runs. Transaction-scoped.
+func (q *Queries) LockUserCertifications(ctx context.Context, userID string) error {
+	_, err := q.db.Exec(ctx, lockUserCertifications, userID)
+	return err
 }
 
 const lockUserRoles = `-- name: LockUserRoles :one

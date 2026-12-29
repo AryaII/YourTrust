@@ -58,7 +58,9 @@ func TestFR_AC_7_PublicProfile_Integration(t *testing.T) {
 	ctx := context.Background()
 	id := testenv.NewUser(t, h.pool, "human")
 	h.score(id, "health", 72)
-	for _, c := range [][3]string{{"real_name", "", "approved"}, {"domain", "health", "approved"}, {"domain", "finance", "approved"}, {"domain", "health", "approved"}, {"media", "", "pending"}} {
+	// No user has two live rows of one (type, domain) (CI-B-030 (5): the owner adds a unique index as a backstop):
+	// the second health row is a rejected one, which the profile leaves out like the pending one.
+	for _, c := range [][3]string{{"real_name", "", "approved"}, {"domain", "health", "approved"}, {"domain", "finance", "approved"}, {"domain", "health", "rejected"}, {"media", "", "pending"}} {
 		var d any
 		if c[1] != "" {
 			d = c[1]
@@ -88,7 +90,7 @@ func TestFR_AC_7_PublicProfile_Integration(t *testing.T) {
 	require.Equal(t, 3, p.ClaimsCount)
 	require.Equal(t, 7, p.EvidencesCount)
 	require.Equal(t, []string{"real_name", "domain"}, p.Certifications)
-	require.Len(t, p.Details, 3, "certification_details: each approved (type, domain) once, the pending one left out")
+	require.Len(t, p.Details, 3, "certification_details: each approved (type, domain), the rejected and the pending one left out")
 	require.Equal(t, "real_name", p.Details[0].Type)
 	require.Nil(t, p.Details[0].Domain)
 	require.Equal(t, "domain", p.Details[1].Type)

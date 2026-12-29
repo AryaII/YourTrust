@@ -1,0 +1,10 @@
+# 认证申请：按用户加 advisory 锁，不锁 users 行；材料用前缀区分用途 / Certification requests: a per-user advisory lock, not a users row lock; materials told apart by key prefix
+- agent: b-content
+- feature: FR-AC-2 (`createCertification`, CI-B-030)
+- type: trade-off
+- context: 中文：同一 `(type, domain)` 已有待审或已通过时要 409，但先不加唯一索引（会让 FR-AC-7 的旧测试变红），所以要在事务里按用户串行。English: a pending or approved twin must be 409, without a unique index yet (it would turn an old FR-AC-7 test red), so requests must be serialised per user inside the transaction.
+- problem / decision: 中文：锁 `users` 行（`FOR UPDATE`）还是 advisory 锁。English: lock the `users` row (`FOR UPDATE`) or take an advisory lock.
+- how found: 中文：`FOR UPDATE` 与外键插入取的 `FOR KEY SHARE` 冲突，这个用户的投票、证据、账本写入都会等到对象存储校验和本事务结束；去掉锁后 `TestFR_AC_2_CreateCertificationConcurrent_Integration` 和 12 并发、2 连接池的测试都失败。English: `FOR UPDATE` conflicts with the `FOR KEY SHARE` that foreign-key inserts take, so the user's votes, evidence and ledger writes would wait for the object-store call and this transaction; with the lock removed, `TestFR_AC_2_CreateCertificationConcurrent_Integration` and the 12-on-a-pool-of-2 test both fail.
+- fix / choice: 中文：`pg_advisory_xact_lock(hashtextextended('account:certification:'||user_id,0))`，再检查、再插入；材料靠键前缀 `certification/` 与 `evidence/` 区分，下载链接只签 `evidence/`，不用跨模块互查。detail 用 AES-256-GCM，以行 id 作附加数据。English: `pg_advisory_xact_lock(hashtextextended('account:certification:'||user_id,0))`, then check, then insert; materials are told apart by the key prefix `certification/` vs `evidence/`, links are signed for `evidence/` only, no cross-module lookup. detail is AES-256-GCM with the row id as additional data.
+- result: 中文：两个相同请求同时到达，10 轮都是一个 201、一个 409、一行；`make test-fr FR=FR-AC-2` Go 18 个通过。English: two identical requests at once, 10 rounds: one 201, one 409, one row each time; `make test-fr FR=FR-AC-2` Go 18 passed.
+- follow-up: 中文：CI-B-031（提交材料的前缀、「每个键最多一次」的含义）；唯一索引兜底由负责人加（deferred 第 56 项）。English: CI-B-031 (submission prefix, the meaning of "each key at most once"); the owner adds the unique index as a backstop (deferred row 56).

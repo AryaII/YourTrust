@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"testing"
@@ -141,6 +142,48 @@ func TestNfrGw_MinIOPublicURL(t *testing.T) {
 	example, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".env.example"))
 	require.NoError(t, err)
 	require.Regexp(t, `(?m)^YT_MINIO_PUBLIC_URL=https://localhost$`, string(example))
+}
+
+// TestFR_AC_2_CertDetailKey (CI-B-030 (2)): YT_CERT_DETAIL_KEY is base64 of 32 bytes; empty in dev or ci gives the
+// development key and a warning; empty elsewhere, or a bad value anywhere, is an error that never names the value.
+func TestFR_AC_2_CertDetailKey(t *testing.T) {
+	good := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")) // gitleaks:allow
+	for _, e := range []string{"dev", "ci"} {
+		c, err := load("api-server", env(map[string]string{"YT_PG_DSN": "x", "YT_ENV": e}))
+		require.NoError(t, err)
+		k, warn, err := c.CertDetailKeyBytes()
+		require.NoError(t, err, e)
+		require.Equal(t, []byte(DevCertDetailKey), k, e)
+		require.Len(t, k, 32)
+		require.NotEmpty(t, warn, e)
+		c, err = load("api-server", env(map[string]string{"YT_PG_DSN": "x", "YT_ENV": e, "YT_CERT_DETAIL_KEY": good}))
+		require.NoError(t, err)
+		k, warn, err = c.CertDetailKeyBytes()
+		require.NoError(t, err, e)
+		require.Equal(t, []byte("0123456789abcdef0123456789abcdef"), k) // gitleaks:allow
+		require.Empty(t, warn)
+	}
+	for _, e := range []string{"prod", "", "staging"} {
+		c, err := load("api-server", env(map[string]string{"YT_PG_DSN": "x", "YT_ENV": e}))
+		require.NoError(t, err)
+		_, _, err = c.CertDetailKeyBytes()
+		require.Error(t, err, "empty key outside dev and ci: refuse to start (%q)", e)
+		c, err = load("api-server", env(map[string]string{"YT_PG_DSN": "x", "YT_ENV": e, "YT_CERT_DETAIL_KEY": good}))
+		require.NoError(t, err)
+		k, _, err := c.CertDetailKeyBytes()
+		require.NoError(t, err, e)
+		require.Len(t, k, 32)
+	}
+	short := base64.StdEncoding.EncodeToString([]byte("sixteen-byte-key")) // gitleaks:allow
+	for _, bad := range []string{short, "not base64 !!", good + "AA"} {
+		for _, e := range []string{"dev", "prod"} {
+			c, err := load("api-server", env(map[string]string{"YT_PG_DSN": "x", "YT_ENV": e, "YT_CERT_DETAIL_KEY": bad}))
+			require.NoError(t, err)
+			_, _, err = c.CertDetailKeyBytes()
+			require.Error(t, err, bad)
+			require.NotContains(t, err.Error(), bad, "the error never carries the value")
+		}
+	}
 }
 
 func TestValidNS(t *testing.T) {

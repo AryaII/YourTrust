@@ -12,7 +12,7 @@ import (
 func TestFR_CL_5_ParsePresign(t *testing.T) {
 	in, err := ParsePresign(evBody(t, map[string]any{"filename": "截图.png", "mime": "image/png", "size_bytes": MaxMaterialBytes}))
 	require.NoError(t, err)
-	require.Equal(t, PresignInput{Filename: "截图.png", Mime: "image/png", Size: MaxMaterialBytes}, in)
+	require.Equal(t, PresignInput{Filename: "截图.png", Mime: "image/png", Size: MaxMaterialBytes, Purpose: PurposeEvidence}, in)
 	_, err = ParsePresign(evBody(t, map[string]any{"filename": strings.Repeat("名", FilenameMax), "mime": "application/pdf", "size_bytes": 1}))
 	require.NoError(t, err)
 
@@ -37,4 +37,28 @@ func TestFR_CL_5_ParsePresign(t *testing.T) {
 	}
 	_, err = ParsePresign([]byte("["))
 	require.Equal(t, map[string]string{"body": "json"}, rules(t, err))
+}
+
+// TestFR_AC_2_PresignPurpose (CI-B-030 (5)): purpose absent is evidence; evidence and certification are accepted;
+// any other value, null or a non-string is 400 on purpose.
+func TestFR_AC_2_PresignPurpose(t *testing.T) {
+	base := func(p any, set bool) map[string]any {
+		b := map[string]any{"filename": "id.png", "mime": "image/png", "size_bytes": 10}
+		if set {
+			b["purpose"] = p
+		}
+		return b
+	}
+	in, err := ParsePresign(evBody(t, base(nil, false)))
+	require.NoError(t, err)
+	require.Equal(t, PurposeEvidence, in.Purpose)
+	for _, p := range []Purpose{PurposeEvidence, PurposeCertification} {
+		in, err := ParsePresign(evBody(t, base(string(p), true)))
+		require.NoError(t, err)
+		require.Equal(t, p, in.Purpose)
+	}
+	for _, bad := range []any{"avatar", "", "Evidence", nil, 1, []string{"evidence"}} {
+		_, err := ParsePresign(evBody(t, base(bad, true)))
+		require.Equal(t, map[string]string{"purpose": "enum"}, rules(t, err), "%v", bad)
+	}
 }

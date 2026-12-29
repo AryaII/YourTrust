@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/AryaII/yourtrust/server/internal/account"
 	"github.com/AryaII/yourtrust/server/internal/bounty"
 	"github.com/AryaII/yourtrust/server/internal/claim"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
@@ -25,7 +26,7 @@ var bucketCheckTimeout = 2 * time.Second
 // presignUpload answers 503: evidence with a source link still works (architecture 11.3, degrade instead of failing).
 // Browser links are signed for publicURL (config.Config.MinIOPublicURL, integration finding 1), or for
 // YT_MINIO_ENDPOINT when it is empty; the server's own calls always use YT_MINIO_ENDPOINT.
-func materialStore(nsp ns.NS, publicURL string, log *slog.Logger) (claim.MaterialVerifier, claim.Uploader) {
+func materialStore(nsp ns.NS, publicURL string, log *slog.Logger) (claim.MaterialVerifier, claim.Uploader, claim.CertificationVerifier) {
 	cfg := claim.MinIOConfigFromEnv(getenv, nsp.Bucket(claim.MaterialsBucket), publicURL)
 	if publicURL != "" && cfg.Bucket != claim.MaterialsBucket {
 		// The edge forwards only /yt-materials/ (CI-A-015): links to <ns>-yt-materials on it end at the web site.
@@ -34,12 +35,12 @@ func materialStore(nsp ns.NS, publicURL string, log *slog.Logger) (claim.Materia
 	}
 	if !cfg.Configured() {
 		log.Warn("materials: object store not configured, evidence materials are refused")
-		return claim.NoMaterials{}, nil
+		return claim.NoMaterials{}, nil, claim.NoMaterials{}
 	}
 	m, err := claim.NewMinIOMaterials(cfg)
 	if err != nil {
 		log.Error("materials: object store misconfigured, evidence materials are refused", "err", err.Error())
-		return claim.NoMaterials{}, nil
+		return claim.NoMaterials{}, nil, claim.NoMaterials{}
 	}
 	// A missing bucket would look like "no such object" on every material; say it once at startup instead. Not fatal:
 	// the bucket may be created after the API starts.
@@ -48,7 +49,7 @@ func materialStore(nsp ns.NS, publicURL string, log *slog.Logger) (claim.Materia
 	if err := m.CheckBucket(ctx); err != nil {
 		log.Error("materials: object store bucket check failed", "err", err.Error())
 	}
-	return m, m
+	return m, m, m
 }
 
 // bountyMaterials adapts claim's material store to bounty.Materials (CI-C-005 (1), CI-A-004 (4)): module bounty may
@@ -83,6 +84,25 @@ func bountyMaterialError(err error) error {
 		return fmt.Errorf("%w: %w", bounty.ErrMaterialInvalid, err)
 	case errors.Is(err, claim.ErrMaterialsUnavailable):
 		return fmt.Errorf("%w: %w", bounty.ErrMaterialsUnavailable, err)
+	}
+	return err
+}
+
+// accountCertMaterials adapts claim's certification check to account.CertMaterials (FR-AC-2, CI-B-030 (5)): module
+// account may not import claim. The check itself stays in claim, next to the evidence check it shares (prefix,
+// owner, stat, size, type, first bytes); only the prefix differs. With claim.NoMaterials every material is
+// unavailable.
+type accountCertMaterials struct{ m claim.CertificationVerifier }
+
+func (a accountCertMaterials) VerifyCertification(ctx context.Context, userID string, keys []string) error {
+	_, err := a.m.VerifyCertification(ctx, userID, keys)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, claim.ErrMaterialInvalid):
+		return fmt.Errorf("%w: %w", account.ErrMaterialInvalid, err)
+	case errors.Is(err, claim.ErrMaterialsUnavailable):
+		return fmt.Errorf("%w: %w", account.ErrMaterialsUnavailable, err)
 	}
 	return err
 }

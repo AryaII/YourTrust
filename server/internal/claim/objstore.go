@@ -29,20 +29,48 @@ const (
 	// VerifyTimeout bounds one Verify call (stat and the first bytes of up to 5 objects): it runs while the request's
 	// idempotency key row and one pool connection are held.
 	VerifyTimeout = 3 * time.Second
-	keyPrefix     = "evidence/"
 	sniffBytes    = 512
 )
+
+// Purpose is what an uploaded object is for (PresignRequest.purpose, CI-B-030 (5)). It decides the key prefix, and
+// the prefix decides who may use the key: createEvidence and bounty submissions take evidence keys only, a
+// certification request certification keys only, and download links are signed for evidence keys only. So no module
+// has to ask another which keys it has used.
+type Purpose string
+
+const (
+	PurposeEvidence      Purpose = "evidence"      // the default: evidence/<user_id>/<ulid>, readable through download links
+	PurposeCertification Purpose = "certification" // certification/<user_id>/<ulid>: moderators only, never signed for download
+)
+
+// prefix is the key prefix of p.
+func (p Purpose) prefix() string { return string(p) + "/" }
+
+// ParsePurpose maps a PresignRequest.purpose value to a Purpose; an unknown value is false.
+func ParsePurpose(s string) (Purpose, bool) {
+	switch Purpose(s) {
+	case PurposeEvidence, PurposeCertification:
+		return Purpose(s), true
+	}
+	return "", false
+}
 
 // MaterialMIMEs are the accepted material types (PresignRequest.mime, evidence_materials.mime).
 var MaterialMIMEs = map[string]bool{"image/jpeg": true, "image/png": true, "image/webp": true, "application/pdf": true}
 
-// MaterialKey returns a new object key for userID: evidence/<user_id>/<ulid> (CI-B-006 (4)).
-func MaterialKey(userID string) string { return keyPrefix + userID + "/" + ids.NewULID() }
+// MaterialKey returns a new evidence object key for userID: evidence/<user_id>/<ulid> (CI-B-006 (4)).
+func MaterialKey(userID string) string { return PurposeEvidence.Key(userID) }
 
-// keyOwner returns the user id of a key of the form evidence/<user_id>/<ulid>, or false. The uploader is taken from
-// the prefix only (CI-B-006 (4)): presignUpload never signs a key outside the caller's prefix.
-func keyOwner(key string) (string, bool) {
-	rest, ok := strings.CutPrefix(key, keyPrefix)
+// Key returns a new object key of purpose p for userID: <purpose>/<user_id>/<ulid> (CI-B-030 (5)).
+func (p Purpose) Key(userID string) string { return p.prefix() + userID + "/" + ids.NewULID() }
+
+// keyOwner returns the user id of an evidence key (evidence/<user_id>/<ulid>), or false.
+func keyOwner(key string) (string, bool) { return PurposeEvidence.owner(key) }
+
+// owner returns the user id of a key of the form <purpose>/<user_id>/<ulid>, or false. The uploader is taken from the
+// prefix only (CI-B-006 (4)): presignUpload never signs a key outside the caller's prefix.
+func (p Purpose) owner(key string) (string, bool) {
+	rest, ok := strings.CutPrefix(key, p.prefix())
 	if !ok {
 		return "", false
 	}
@@ -144,12 +172,15 @@ type Upload struct {
 	Expires time.Duration
 }
 
-// PresignUpload signs a PUT of exactly size bytes of type mime to a new key under userID's prefix. Content-Type,
+// PresignUpload signs a PUT of exactly size bytes of type mime to a new key of purpose under userID's prefix. Content-Type,
 // Content-Length and If-None-Match: * are signed headers: MinIO refuses an upload of another type or size, and a
 // second PUT to the same key (412), so once Verify has looked at the object nobody can swap its bytes during the
 // rest of the link's life (review finding). Verify checks type and size again.
-func (m *MinIOMaterials) PresignUpload(ctx context.Context, userID, mime string, size int64) (Upload, error) {
-	key := MaterialKey(userID)
+func (m *MinIOMaterials) PresignUpload(ctx context.Context, userID string, purpose Purpose, mime string, size int64) (Upload, error) {
+	if _, ok := ParsePurpose(string(purpose)); !ok {
+		return Upload{}, fmt.Errorf("presign upload: unknown purpose %q", purpose)
+	}
+	key := purpose.Key(userID)
 	h := http.Header{}
 	h.Set("Content-Type", mime)
 	h.Set("Content-Length", strconv.FormatInt(size, 10))
@@ -176,16 +207,26 @@ func (m *MinIOMaterials) CheckBucket(ctx context.Context) error {
 	return nil
 }
 
-// Verify implements MaterialVerifier: each key must be under userID's prefix, exist, be 1 byte to MaxMaterialBytes,
-// carry an accepted type, and start with the bytes of that type (the stored Content-Type alone is the uploader's
-// word). A missing object or a failed check is ErrMaterialInvalid; MinIO unreachable or slower than the timeout is
-// ErrMaterialsUnavailable.
+// Verify implements MaterialVerifier for evidence keys (createEvidence, bounty submissions).
 func (m *MinIOMaterials) Verify(ctx context.Context, userID string, keys []string) ([]Material, error) {
+	return m.verify(ctx, PurposeEvidence, userID, keys)
+}
+
+// VerifyCertification implements CertificationVerifier: the checks of Verify, for certification keys.
+func (m *MinIOMaterials) VerifyCertification(ctx context.Context, userID string, keys []string) ([]Material, error) {
+	return m.verify(ctx, PurposeCertification, userID, keys)
+}
+
+// verify: each key must be under userID's prefix of purpose, exist, be 1 byte to MaxMaterialBytes, carry an accepted
+// type, and start with the bytes of that type (the stored Content-Type alone is the uploader's word). A key of
+// another purpose or user, a missing object or a failed check is ErrMaterialInvalid; MinIO unreachable or slower than
+// the timeout is ErrMaterialsUnavailable.
+func (m *MinIOMaterials) verify(ctx context.Context, purpose Purpose, userID string, keys []string) ([]Material, error) {
 	ctx, cancel := context.WithTimeout(ctx, m.timeout)
 	defer cancel()
 	out := make([]Material, 0, len(keys))
 	for i, key := range keys {
-		if owner, ok := keyOwner(key); !ok || owner != userID {
+		if owner, ok := purpose.owner(key); !ok || owner != userID {
 			return nil, fmt.Errorf("material %d: not the caller's key: %w", i, ErrMaterialInvalid)
 		}
 		st, err := m.api.StatObject(ctx, m.bucket, key, minio.StatObjectOptions{})
@@ -248,8 +289,12 @@ func storeError(i int, err error) error {
 }
 
 // DownloadURL implements MaterialVerifier: a GET link valid LinkTTL, signed for the public URL. With the region
-// set it is local signing only (no request to MinIO).
+// set it is local signing only (no request to MinIO). Only evidence keys are signed (CI-B-030 (5)): a certification
+// material, or any other key, is ErrMaterialInvalid and never gets a link.
 func (m *MinIOMaterials) DownloadURL(ctx context.Context, key string) (string, error) {
+	if _, ok := keyOwner(key); !ok {
+		return "", fmt.Errorf("presign download: not an evidence key: %w", ErrMaterialInvalid)
+	}
 	u, err := m.pub.PresignedGetObject(ctx, m.bucket, key, LinkTTL, nil)
 	if err != nil {
 		return "", fmt.Errorf("presign download: %w", err)

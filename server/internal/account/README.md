@@ -3,7 +3,7 @@
 Contracts: PRD 3.7 / 13.3 (FR-AC-1, E37–E41), PRD 3.1 FR-PL-4 / 13.1 (settings), `docs/conventions.md` §7,
 `api/openapi.yaml` tags `auth`, `account` and `settings`, the token contract in `docs/phase1-a2-brief.md` (update of
 2026-12-20), `docs/state-machines.md` §8 (reputation). Tables owned here: `users`, `user_domain_reputation`,
-`reputation_events`, `certifications` (read only so far), `user_settings`. Queries: `queries/account.sql` and
+`reputation_events`, `certifications`, `user_settings`. Queries: `queries/account.sql` and
 `queries/reputation.sql` → `accountdb` (sqlc); the settings queries are hand-written pgx in
 `settings.go` (no sqlc in the sandbox; they move to `queries/account.sql` later).
 
@@ -21,6 +21,7 @@ Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module
 | `getSettings` | `GET /api/v1/settings` | `Gates.Required()` (a banned user may read). No `user_settings` row → the column defaults (`full_url_lookup` and `auto_hint` true, empty list); reading writes no row. `is_reviewer` / `is_arbitrator` come from `users` |
 | `getRoleEligibility` | `GET /api/v1/settings/eligibility` | FR-AC-6, CI-O-005. `Gates.Required()`. 200 `RoleEligibility`: per role every condition the switch checks (`reviewer`: reputation; `arbitrator`: reviewer, reputation, reviews) with `met`, `required`, `current`, `domain` (the best domain, for reputation). Read-only, no lock. AI account: both `eligible=false` |
 | `listMyCertifications` | `GET /api/v1/certifications` | FR-AC-2, CI-C-016 (6) (`certifications.go`). `Gates.Required()` (guest → 401; a banned user may read). The caller's requests in every status, newest first (`created_at DESC, id DESC`); `domain` null for `real_name` and `media`; `page`, `page_size` (≤ 50), depth ≤ 10 000; page and `total` from one read-only snapshot. Material keys and the encrypted detail are never read (moderators only). `idx_certifications_user`'s `user_id` prefix finds the rows; the sort covers one user's few rows. 200 `CertificationPage` |
+| `createCertification` | `POST /api/v1/certifications` | FR-AC-2, CI-B-030 (`certify.go`, `certcrypt.go`). `Gates.Active()` (guest 401, banned 403 `ACCOUNT_BANNED`), `Idempotency-Key` required. Body: `type` `real_name`/`domain`/`media`; `domain` required for `domain`, absent otherwise (null counts as absent); `material_keys` 1 to 5, each once; `detail` ≤ 1000 characters → 400 `VALIDATION_FAILED` with every field. Then, in the idempotency run: the materials (`CertMaterials`, below) → 400 on `material_keys`; a per-user advisory lock; a `pending` or `approved` request of the same `(type, domain)` → 409 `CERTIFICATION_EXISTS` (a `rejected` one does not block); insert `pending` with `material_keys` and the sealed `detail` (`material_ref` is no longer written). No ticket (`CertTickets`, no-op), no domain event. 422 only for a reused key with another body (conventions §6). 201 `Certification` |
 | `updateSettings` | `PUT /api/v1/settings` | `Gates.Active()` (banned → 403 `ACCOUNT_BANNED`). Partial update (CI-C-007 (3)), see "Settings" below. Invalid body → 400 `VALIDATION_FAILED`; `details.fields` names each bad field (`skip_domains[3]`); nothing is written |
 
 ## How it works
@@ -145,13 +146,29 @@ Then duplicates are removed (the first keeps its
 - **Notification red dot** (`api.go` `UnreadNotifications`, FR-AC-5, CI-C-016 (5)): `UserMe.unread_notifications`
   the same way, from module notification's `UnreadCount` through `cmd/api`'s `accountUnread` (on the pool).
 
+- **Certification requests** (`certify.go`, `certcrypt.go`, FR-AC-2, CI-B-030). *Materials*: the object-store check
+  lives in module claim (`claim.CertificationVerifier`, next to the evidence check it shares: owner prefix, stat,
+  size, type, first bytes); `cmd/api`'s `accountCertMaterials` adapts it to `CertMaterials`, because account may not
+  import claim. Only `certification/<caller>/<ulid>` keys (from `presignUpload` with `purpose: certification`) pass;
+  an evidence key or another user's key is 400; evidence refuses certification keys and no download link is ever
+  signed for them, so no module has to ask another which keys it used. *Detail*: AES-256-GCM (standard library),
+  stored as version byte `1`, 12-byte random nonce, ciphertext and tag; the certification id is the additional data,
+  so a value copied onto another row does not open. A blank or absent detail is NULL. The key is
+  `config.Config.CertDetailKeyBytes()` (`YT_CERT_DETAIL_KEY`, base64 of 32 bytes; dev/ci without it: the public
+  development key and one WARN at start; elsewhere the API server refuses to start). Neither key nor plain text is
+  logged, returned or put in an error. *Two requests at once*: `pg_advisory_xact_lock(hashtextextended(
+  'account:certification:' || user_id, 0))`, then the check, then the insert. An advisory lock rather than
+  `users ... FOR UPDATE`: the row lock would also block the `FOR KEY SHARE` that every insert referencing the user
+  (votes, evidence, ledger rows) takes, for as long as the object-store call and this transaction last. The
+  materials are verified before the lock (network call; nothing shared held but the request's own idempotency row).
+
 ## Not here yet
 
-- Certification (P2) must not call `ApplyReputation`. `createCertification` (and the review of the materials) is not
-  built: only the list is (brief Update 2026-12-28, 4). `presignUpload` needs no change for certification materials
-  (one endpoint, no purpose field; the key is under the uploader's prefix): the bucket is private and a GET link is
-  signed only for a key attached to evidence or a bounty submission. `createCertification` must refuse a key already
-  used by evidence or a submission (and those must refuse a certification's key), or a material could become public.
+- The review of a certification request (approve, reject, `certification.result`) belongs to the back office
+  (`docs/deferred.md` rows 47 and 56): it plugs a ticket writer into `Deps.CertTickets` and reads `detail_enc` with
+  `DetailSealer.Open`. Certification (P2) must not call `ApplyReputation`.
+- A partial unique index on live `(user_id, type, domain)` as a backstop to the advisory lock (owner, row 56). No
+  test data in this module has two live rows of one `(type, domain)` for a user any more.
 - Refresh-token reuse detection (revoke the whole family when a rotated token comes back).
 - Telemetry `user_registered` (`channel`): `channel` is validated but has no path to `telemetry.events` yet (CI-043 (6)).
 
@@ -178,7 +195,14 @@ folded claim are not counted).
 
 `go test -tags integration -run TestFR_AC_2 ./internal/account/` — `certifications_integration_test.go` (every
 status newest first, another user's rows absent, null domain, paging and total, no material key in the body, contract
-schema, guest 401, banned may read, bad paging 400, 12 reads on a pool of 2).
+schema, guest 401, banned may read, bad paging 400, 12 reads on a pool of 2). `make test-fr FR=FR-AC-2` adds
+`certify_test.go` (body rules, the sealer: version, fresh nonce, wrong key/row/byte/version refused) and
+`certify_integration_test.go` (each type stored with keys and sealed detail, no ticket, no outbox row; 409 for a
+pending or approved twin, not for a rejected one; guest, banned, no key, domain rule, foreign or evidence keys, store
+down; replay without a second store call, a reused key 422, a 409 not stored; two identical requests at once ×10:
+one 201 and one 409; 12 on a pool of 2: one row; the log of one request holds neither detail nor key);
+`cmd/api/certification_integration_test.go` (the production wiring, with real MinIO when set) and
+`cmd/api/main_test.go` (`TestFR_AC_2_ServeChecksCertDetailKey`).
 
 `make test-fr FR=FR-AC-1` — unit (`account_test.go`) and integration (`account_integration_test.go`, `-tags integration`,
 needs `YT_TEST_PG_DSN` and `YT_TEST_REDIS_ADDR`; skips without them).

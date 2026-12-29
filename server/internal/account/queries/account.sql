@@ -48,3 +48,24 @@ WHERE user_id = @user_id ORDER BY created_at DESC, id DESC LIMIT @lim OFFSET @of
 
 -- name: CountMyCertifications :one
 SELECT count(*) FROM certifications WHERE user_id = @user_id;
+
+-- name: LockUserCertifications :exec
+-- createCertification (FR-AC-2, CI-B-030 (4)): serialises the requests of one user, so the check below and the
+-- insert that follows it are one step for that user (two identical requests at once: one 201, one 409). An advisory
+-- lock rather than users FOR UPDATE: a row lock on users would also block the FOR KEY SHARE that every insert
+-- referencing the user takes (votes, evidence, ledger rows) for as long as this transaction runs. Transaction-scoped.
+SELECT pg_advisory_xact_lock(hashtextextended('account:certification:' || @user_id::text, 0));
+
+-- name: LiveCertificationExists :one
+-- A pending or approved request of the same (type, domain) by the user (an empty domain = none); idx_certifications_user.
+SELECT EXISTS (
+  SELECT 1 FROM certifications
+  WHERE user_id = @user_id AND type = @type AND COALESCE(domain::text, '') = @domain::text
+    AND status IN ('pending', 'approved')
+);
+
+-- name: InsertCertification :exec
+-- A new request (an empty domain = none); ticket_id stays NULL until the back office exists (CI-B-030 (3)).
+INSERT INTO certifications (id, user_id, type, domain, status, material_keys, detail_enc, created_at, updated_at)
+VALUES (@id, @user_id, @type, NULLIF(@domain::text, '')::yt_domain, 'pending', @material_keys::text[],
+        sqlc.narg(detail_enc)::bytea, @now, @now);
