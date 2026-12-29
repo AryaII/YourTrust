@@ -24,6 +24,7 @@ from yt_ai.search import FakeSearchProvider, SearchHit, SearchRouter
 from yt_ai.tasks import precheck, verify
 from yt_ai.tasks.verify import Item, VerifyHandler, ground, norm_url
 
+from . import engines
 from .conftest import SCHEMAS
 from .engine_kit import DLQ, FakeClock, FakeSleep, Msg, make_rig, raw, run_until, ulid
 
@@ -112,6 +113,7 @@ class Kit:
         clock: FakeClock | None = None,
         **settings: Any,
     ) -> None:
+        settings.setdefault("verify_engine", engines.current)
         self.settings = Settings(schema_dir=SCHEMAS, **settings)
         self.provider = provider or FakeProvider(script=script or [])
         self.search = FakeSearchProvider(default=search_hits if search_hits is not None else hits(URL_A, URL_B))
@@ -152,6 +154,9 @@ def envelope(res: Result) -> dict[str, Any]:
 
 def run(coro: Any) -> Any:
     return asyncio.run(coro)
+
+
+pytestmark = pytest.mark.usefixtures("engine")  # every test once per loop engine (tests/engines.py)
 
 
 @pytest.fixture(scope="module")
@@ -646,7 +651,7 @@ def test_fr_bt_11_precheck_is_a_separate_agent() -> None:
 def test_fr_bt_11_app_tools_dev_corpus_only_in_dev_and_ci(env: str, status: str) -> None:
     from yt_ai.main import verify_tools
 
-    s = Settings(schema_dir=SCHEMAS, deploy_env=env)
+    s = Settings(schema_dir=SCHEMAS, deploy_env=env, verify_engine=engines.current)
     router, reader, http = verify_tools(s)
     assert http is None
     handler = VerifyHandler(router, reader)

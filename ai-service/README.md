@@ -22,7 +22,7 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
 | `yt_ai/devcorpus.py` | the dev/ci search corpus: one fixed test page every fake search finds (FR-BT-11 end to end without network) |
 | `yt_ai/ulid.py` | ULIDs ai-service creates (`trace_id`) |
 | `yt_ai/tasks/common.py` | input caps (`cap_texts`), `OutputCheck` (JSON Schema + code rules), `complete_checked` (one repair call) |
-| `yt_ai/harness/` | the agent harness (loop, tools, permissions, hooks, context, memory, tracing); the verifier uses it |
+| `yt_ai/harness/` | the agent harness (loop, tools, permissions, hooks, context, memory, tracing); the verifier uses it; `engines.py` picks the loop (`own` or `langgraph`, below) |
 | `yt_ai/search/` | search adapter (PR 4): `SearchProvider` interface, `SearchRouter` (limit, cache, fallback), `HttpSearchProvider` (vendor-neutral HTTP mechanics), `FakeSearchProvider`, `TavilySearchProvider` / `SerperSearchProvider` stubs (no network) |
 | `yt_ai/evals/` | offline eval runner (PR 4): labelled JSONL → real pre-check handler → agreement report; summary citations → marker validity and cited-sentence share; same-claim judge → agreement and false "same"; verifier → grounded rate, stance accuracy, steps; samples in `evals/` |
 | `yt_ai/budget.py` | `BudgetGuard`: tokens per task type per Asia/Shanghai day, in memory, per process |
@@ -315,7 +315,7 @@ own tools, hooks and prompt. One module per part; tests in `tests/test_harness.p
 
 | # | Part | Where | What |
 |---|---|---|---|
-| 1 | loop | `loop.AgentLoop` | One turn: check limits, ask the model for one action, parse it, run hooks and the tool (or the finish hook), record the step. Stops: `finished`, `step_limit` (the last step was not an accepted finish; that action is not run), `budget` (token cap, or the model step raises `StopRun("budget")` for the daily budget), `timeout` |
+| 1 | loop | `loop.AgentLoop` (or `langgraph_loop.LangGraphLoop`, below) | One turn: check limits, ask the model for one action, parse it, run hooks and the tool (or the finish hook), record the step. Stops: `finished`, `step_limit` (the last step was not an accepted finish; that action is not run), `budget` (token cap, or the model step raises `StopRun("budget")` for the daily budget), `timeout` |
 | 2 | tools | `tools.ToolRegistry` | A JSON Schema per tool plus named code checks; arguments are validated before a tool runs. Not an action, an unknown tool or bad arguments is a `ToolError` fed back as the step's result (fixed codes and failed-check names, never the model's text), not a crash |
 | 3 | permissions and sandbox | `permissions`, `pages.py` | The registry is the allowlist (verifier: `search`, `read_page`, `claim_evidence`, `finish`; no shell, file or network except through a tool). `read_page` address rules (below). `RunLimits` per run (steps, tokens, wall time; checked between steps). Daily budget per task type (`budget.py`) |
 | 4 | hooks | `hooks` | Before a tool: `PreToolHook`s, the first error wins (verifier: `AlreadyRead`, then a `QuotaHook` each for searches and pages). On finish: the `FinishHook` (verifier: `Grounding`); a rejection sends the model back with the reasons while steps remain (its finish stays in the history as data, so the item numbers point at something it can see), otherwise the item is dropped |
@@ -323,6 +323,74 @@ own tools, hooks and prompt. One module per part; tests in `tests/test_harness.p
 | 6 | memory and handoff | `memory.Handoff` | A run keeps nothing after it ends but its result event and its log lines. A retry receives `attempt` and `feedback` (the pre-check's reasons) only, never the previous history, outputs or trace: the reasons are the only part another agent checked, and old page text must not steer a new run |
 | 7 | sub-agents | `memory` (doc) | None. The pre-check is a separate agent (own prompt, own context) reached only through the bounty's state: the server turns `ai.verify_completed` into a submission and requests the pre-check as for a human |
 | 8 | tracing | `trace.Trace` | One `StepRecord` and one `agent step` log line per step under `trace_id` (tool, log-safe arguments, outcome, result size, tokens, ms); `process` counts come from the same records, so the bounty page and the logs cannot disagree |
+
+### Two loop engines: `own` and `langgraph` (`docs/deferred.md` row 43, CI-D-019)
+
+`YT_AI_VERIFY_ENGINE` chooses the verifier's loop: `own` (`loop.AgentLoop`, the default and the only engine
+production uses) or `langgraph` (`langgraph_loop.LangGraphLoop`, for the comparison; it needs the optional extra
+`pip install -e '.[langgraph]'`, `langgraph==1.2.24`, which the production image does not install). The engine is
+picked in `harness/engines.py` and imported only when selected; `main.create_app` resolves it once at start, so
+`langgraph` without the extra is a start-up error and `own` works without it (`tests/test_verify_engines.py` starts
+the service with every `langgraph*`, `langsmith*` and `langchain_core*` import refused). LangSmith tracing is off
+whatever `LANGSMITH_TRACING` or `LANGCHAIN_TRACING_V2` say: `langsmith.configure(enabled=False)` when the module is
+imported, and a disabled tracing context around every run (tested with those variables set to `true`).
+
+LangGraph replaces the loop only. The tools, registry, hooks, limits, context rules, trace and `process` are the same
+objects; nothing outside `yt_ai/harness` knows which engine ran (a test runs the same scripts on both and compares the
+event and the step log). The graph is `START → guard → model → act → guard …`, each node able to route to `END`;
+`guard` is the shared limit check, `act` the shared turn body (parse, hooks, tool or finish hook, trace record).
+
+**What had to change in the harness (the finding).** `AgentLoop.run` had the turn body inline, so a second engine
+could not reuse the hooks without copying them. It was split into `check_limits`, `mark` and `act` (which returns a
+`Turn`: the rejections and, when the run ends, `stopped_by` and the verdict); `run` is now 19 lines of control flow.
+No behaviour changed: the 84 existing tests passed on the split before the second engine existed.
+
+Comparison, 2026-12-30, fake provider, the 32 cases of `evals/verify.sample.jsonl`
+(`YT_AI_VERIFY_ENGINE=<engine> python -m yt_ai.evals verify evals/verify.sample.jsonl`, three runs each; the runs
+were identical except for the time):
+
+| | `own` | `langgraph` |
+|---|---|---|
+| grounded rate | 1.0 (33 items) | 1.0 (33 items) |
+| stance accuracy | 0.9688 (31 of 32) | 0.9688 (31 of 32) |
+| share finished within the limits | 1.0 | 1.0 |
+| mean steps, mean searches | 3.12, 1.0 | 3.12, 1.0 |
+| tokens in, out (whole set) | 15 666, 920 | 15 666, 920 |
+| wall time, whole set (one process, first import included) | 110 to 120 ms | 684 to 704 ms |
+| import of the engine | 41 ms | 690 ms |
+| one 3-step run (mean of 300, everything fake) | 3.3 ms | 8.7 ms (about 1.8 ms more per turn) |
+| code lines of the loop (no comments, docstrings or blank lines) | 19 (`run`) | 66 (`langgraph_loop.py`) |
+| shared by both (`act`, `check_limits`, `mark`, `_record`, `Turn`) | 55 | 55 |
+| tests that needed an engine-specific branch | 0 of 70 parametrised (27 harness, 41 verifier, 2 eval) | 0 |
+| packages added | none | 26 wheels (one MPL-2.0: `meteorjson`, accepted by the owner for dev and CI, 2026-12-30) |
+
+**What the framework gave.** Explicit state passing: the graph state with reducers (`history` and `rejected` are
+appended by `operator.add`; each node returns only what it changed) replaces the mutable `LoopState` that the own
+loop threads through itself. The control flow is data (nodes and conditional edges), which can be drawn and inspected.
+Nothing of the own harness could be deleted, because `own` stays the default and every part but the loop is shared;
+the LangGraph engine itself has no `while` and no explicit outcome bookkeeping.
+
+**What had to be worked around.**
+- Where hooks attach: LangGraph has no tool hook or finish hook. We did not use its prebuilt agent or `ToolNode`:
+  they call tools through LangChain's tool and chat-model types, which would bypass our registry (schema checks,
+  fixed error codes), the pre-tool hooks and the grounding hook. The hooks stay ours, inside the `act` node.
+- How limits stop a run: LangGraph's own stop is `recursion_limit`, counted in supersteps (three per turn here) and
+  ending in `GraphRecursionError`, an exception, not a reason. Our limits run in the `guard` node and route to `END`
+  with `stopped_by`; the recursion limit is set above them as a backstop only. A per-node `timeout` exists, but it
+  would cancel a model step mid-call, and the own rule is that a step in progress is not cut, so we kept ours. The
+  daily budget's `StopRun` is caught in the `model` node and routed to `END`.
+- Per-run objects: the model step, the loop and the start time are not state (they are not data and would break a
+  checkpointer); they travel in the run's `context` (`Runtime`), which lets the graph compile once per process.
+- The fake provider plugged in unchanged, because the model step is our function, not a LangChain chat model. The
+  tests stayed deterministic: one node runs per superstep and there are no parallel branches.
+- LangSmith would send traces (with page text and model output) to an outside service as soon as an environment
+  variable says so, so it has to be switched off explicitly. The import adds about 0.7 s at start.
+
+**What it offers that the harness lacks and the product could use later.** A checkpointer (resume a run after a
+crash instead of retrying the task from the start; it needs a serialisable state and idempotent tools, and our
+`search` quota and `read_page` are not checkpoint-aware today), `interrupt_before` (pause for a person, for example a
+moderator approving a source before it is read), subgraphs for more than one agent, and streaming of each step. The
+verifier needs none of these now. The owner decides which engine stays; until then `own` is the default.
 
 ### `read_page` (`yt_ai/pages.py`)
 
@@ -424,7 +492,7 @@ AI verifier (FR-BT-11):
 ## Run
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'   # CI: '.[dev,langgraph]' (tests run on both engines)
 .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy && .venv/bin/pytest
 YT_AI_CONSUMER_ENABLED=false .venv/bin/uvicorn --factory yt_ai.main:app_from_env --port 8000
 ```

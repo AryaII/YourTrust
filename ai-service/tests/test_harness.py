@@ -17,7 +17,6 @@ import pytest
 from yt_ai.content import ContentUnavailable, EvidenceItem, FakeContentSource
 from yt_ai.harness import (
     FINISH,
-    AgentLoop,
     FinishVerdict,
     Handoff,
     LoopState,
@@ -33,11 +32,15 @@ from yt_ai.harness import (
     cut,
     fit_history,
 )
+from yt_ai.harness.engines import loop_class
 from yt_ai.pages import FakePageReader, Page, PageError
 from yt_ai.tasks import precheck, verify
 
+from . import engines
 from .engine_kit import ulid
 from .test_verify import BOUNTY, HASH, QUOTE_A, TEXT_A, TITLE, URL_A, URL_B, Kit, act, finish, inp, item, pages, task
+
+pytestmark = pytest.mark.usefixtures("engine")  # every test once per loop engine (tests/engines.py)
 
 T0 = datetime(2026, 12, 28, 9, 0, 0)
 
@@ -95,7 +98,7 @@ class Toy:
             self.ran.append(str(args["word"]))
             return {"echo": args["word"]}
 
-        self.loop = AgentLoop(
+        self.loop = loop_class(engines.current)(
             registry=ToolRegistry([Tool("echo", "echo", ECHO_ARGS, echo), Tool(FINISH, "finish", FINISH_ARGS)]),
             finish_hook=self.hook,
             limits=RunLimits(max_steps, max_tokens, max_wall_s),

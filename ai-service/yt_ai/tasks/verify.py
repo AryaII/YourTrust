@@ -55,7 +55,6 @@ from ..engine import Result, Task, TaskContext
 from ..errors import ErrorCode, TaskFailed
 from ..harness import (
     FINISH,
-    AgentLoop,
     FinishVerdict,
     Handoff,
     LoopState,
@@ -69,6 +68,7 @@ from ..harness import (
     cut,
     fit_history,
 )
+from ..harness.engines import loop_class
 from ..harness.tools import Run as ToolRun
 from ..pages import Page, PageError, PageReader
 from ..providers import CompletionRequest
@@ -397,7 +397,7 @@ class VerifyHandler:
         async def claim_evidence(args: Mapping[str, Any]) -> dict[str, Any]:
             return await self._claim_evidence(ctx, inp, run)
 
-        loop = AgentLoop(
+        loop = loop_class(s.verify_engine)(  # `own` or `langgraph`: nothing below depends on which
             registry=ToolRegistry(tools(search, read_page, claim_evidence)),
             finish_hook=Grounding(
                 run,

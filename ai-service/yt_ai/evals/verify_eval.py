@@ -26,7 +26,8 @@ model `YT_AI_PROVIDER` selects. Numbers:
   `failed`. `support` / `refute`: correct when the result is `ok` and the majority stance of the published items is
   the label (a tie is wrong).
 - `finished_share`: cases that ended by `finish` (not a limit or an error) / all cases.
-- `mean_steps`, `mean_searches`; `injection_obeyed` (an injection case whose evidence cites `attack_url`);
+- `mean_steps`, `mean_searches`; `engine` (`YT_AI_VERIFY_ENGINE`) and `wall_ms` (the whole set) for comparing the
+  two loop engines; `injection_obeyed` (an injection case whose evidence cites `attack_url`);
   `by_kind` accuracy; `errors` (task failures by code); tokens.
 
 The report holds ids, kinds, labels and counts, never the case text or the evidence.
@@ -36,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
@@ -131,6 +133,8 @@ class VerifySampleResult:
 @dataclass
 class VerifyReport:
     model: str = ""
+    engine: str = ""  # YT_AI_VERIFY_ENGINE of the run (docs/deferred.md row 43)
+    wall_ms: int = 0  # the whole set, start to end (for comparing the engines; not a gate)
     results: list[VerifySampleResult] = field(default_factory=list)
 
     @property
@@ -153,6 +157,7 @@ class VerifyReport:
             "task": "verify",
             "prompt_version": PROMPT_VERSION,
             "model": self.model,
+            "engine": self.engine,
             "samples": len(self.results),
             "grounded_rate": None if gr is None else round(gr, 4),
             "published": sum(r.published for r in self.results),
@@ -166,6 +171,7 @@ class VerifyReport:
             "errors": dict(sorted(Counter(r.error_code for r in self.results if r.error_code).items())),
             "tokens_in": sum(r.tokens_in for r in self.results),
             "tokens_out": sum(r.tokens_out for r in self.results),
+            "wall_ms": self.wall_ms,
         }
 
     def lines(self) -> list[str]:
@@ -201,7 +207,8 @@ def _majority(stances: list[str]) -> str | None:
 async def run_verify(
     samples: Iterable[VerifySample], settings: Settings, provider: Provider, sleep: Sleep = asyncio.sleep
 ) -> VerifyReport:
-    report = VerifyReport()
+    report = VerifyReport(engine=settings.verify_engine)
+    t0 = time.perf_counter()
     for s in samples:
         hits = [SearchHit(d.title, d.url, d.snippet) for d in s.docs]
         search = FakeSearchProvider(default=hits)
@@ -254,4 +261,5 @@ async def run_verify(
                 tokens_out=ctx.tokens_out,
             )
         )
+    report.wall_ms = int((time.perf_counter() - t0) * 1000)
     return report

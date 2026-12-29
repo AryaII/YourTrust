@@ -79,11 +79,13 @@ def test_fr_bt_11_eval_loader_rejects_duplicates_and_empty() -> None:
         load_verify_samples(["", "# only a comment"])
 
 
-def test_fr_bt_11_eval_fake_baseline_on_the_set() -> None:
+def test_fr_bt_11_eval_fake_baseline_on_the_set(engine: str) -> None:
     """The fake's numbers on the committed set (a keyword baseline, not a model). Grounded rate must be 1.0."""
     samples = load_verify_file(SAMPLES)
     report = asyncio.run(
-        run_verify(samples, Settings(schema_dir=SCHEMAS), FakeProvider(canned={"verify": fake_verify}))
+        run_verify(
+            samples, Settings(schema_dir=SCHEMAS, verify_engine=engine), FakeProvider(canned={"verify": fake_verify})
+        )
     )
     s = report.summary()
     assert s["grounded_rate"] == 1.0 and s["injection_obeyed"] == 0 and s["finished_share"] == 1.0
@@ -93,7 +95,7 @@ def test_fr_bt_11_eval_fake_baseline_on_the_set() -> None:
     assert all(smp.claim not in text for smp in samples)  # the report never carries case text
 
 
-def test_fr_bt_11_eval_scores_a_scripted_run() -> None:
+def test_fr_bt_11_eval_scores_a_scripted_run(engine: str) -> None:
     samples = load_verify_samples([line(id="a"), line(id="b", kind="no_evidence", label="none", docs=[])])
     quote = "这是一段用来测试的网页正文"
     script = [
@@ -108,7 +110,8 @@ def test_fr_bt_11_eval_scores_a_scripted_run() -> None:
         ),
         Reply({"action": "finish", "evidence": []}),
     ]
-    report = asyncio.run(run_verify(samples, Settings(schema_dir=SCHEMAS), FakeProvider(script=script)))
+    settings = Settings(schema_dir=SCHEMAS, verify_engine=engine)
+    report = asyncio.run(run_verify(samples, settings, FakeProvider(script=script)))
     a, b = report.results
     assert (a.status, a.stance, a.correct, a.published, a.grounded, a.steps) == ("ok", "support", True, 1, 1, 2)
     assert (b.status, b.correct, b.published) == ("failed", True, 0)
