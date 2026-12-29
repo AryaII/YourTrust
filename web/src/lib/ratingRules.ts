@@ -51,7 +51,9 @@ export function ratingLine(r: ServiceRating): string {
 }
 
 /** 服务评价 on the public profile: 「4.6 / 5（12 单）」, only when `count` is above 0 (absent = none). */
-export function serviceRatingText(s: components['schemas']['ServiceRatingSummary'] | undefined): string | null {
+export function serviceRatingText(
+  s: components['schemas']['ServiceRatingSummary'] | undefined,
+): string | null {
   if (!s || s.count <= 0 || s.average === undefined) return null;
   return `${s.average.toFixed(1)} / 5（${s.count} 单）`;
 }
