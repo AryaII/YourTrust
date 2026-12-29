@@ -55,6 +55,17 @@ func (q *Queries) CountUserEntries(ctx context.Context, ownerID *string) (int64,
 	return count, err
 }
 
+const countUserShopOrders = `-- name: CountUserShopOrders :one
+SELECT count(*) FROM shop_orders WHERE user_id = $1
+`
+
+func (q *Queries) CountUserShopOrders(ctx context.Context, userID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countUserShopOrders, userID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const ensureUserAccount = `-- name: EnsureUserAccount :exec
 INSERT INTO ledger_accounts (id, owner_type, owner_id, kind)
 VALUES ($1, 'user', $2, $3)
@@ -70,6 +81,56 @@ type EnsureUserAccountParams struct {
 func (q *Queries) EnsureUserAccount(ctx context.Context, arg EnsureUserAccountParams) error {
 	_, err := q.db.Exec(ctx, ensureUserAccount, arg.ID, arg.OwnerID, arg.Kind)
 	return err
+}
+
+const getActiveShopItem = `-- name: GetActiveShopItem :one
+SELECT id, name, price FROM shop_items WHERE id = $1 AND is_active FOR SHARE
+`
+
+type GetActiveShopItemRow struct {
+	ID    string
+	Name  string
+	Price int64
+}
+
+// The item an order is for, read inside the order's transaction; an inactive item is not for sale. FOR SHARE: a
+// withdrawal or a price change (back office, later) cannot commit between this read and the posting.
+func (q *Queries) GetActiveShopItem(ctx context.Context, id string) (GetActiveShopItemRow, error) {
+	row := q.db.QueryRow(ctx, getActiveShopItem, id)
+	var i GetActiveShopItemRow
+	err := row.Scan(&i.ID, &i.Name, &i.Price)
+	return i, err
+}
+
+const getShopOrderByIdemKey = `-- name: GetShopOrderByIdemKey :one
+SELECT o.id, o.user_id, o.item_id, o.price, o.txn_id, o.created_at, i.name AS item_name
+FROM shop_orders o JOIN shop_items i ON i.id = o.item_id
+WHERE o.idem_key = $1
+`
+
+type GetShopOrderByIdemKeyRow struct {
+	ID        string
+	UserID    string
+	ItemID    string
+	Price     int64
+	TxnID     *string
+	CreatedAt time.Time
+	ItemName  string
+}
+
+func (q *Queries) GetShopOrderByIdemKey(ctx context.Context, idemKey string) (GetShopOrderByIdemKeyRow, error) {
+	row := q.db.QueryRow(ctx, getShopOrderByIdemKey, idemKey)
+	var i GetShopOrderByIdemKeyRow
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.ItemID,
+		&i.Price,
+		&i.TxnID,
+		&i.CreatedAt,
+		&i.ItemName,
+	)
+	return i, err
 }
 
 const getTipByIdemKey = `-- name: GetTipByIdemKey :one
@@ -180,6 +241,41 @@ func (q *Queries) InsertEntry(ctx context.Context, arg InsertEntryParams) error 
 	return err
 }
 
+const insertShopOrder = `-- name: InsertShopOrder :one
+INSERT INTO shop_orders (id, user_id, item_id, price, idem_key)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (idem_key) DO NOTHING
+RETURNING id, created_at
+`
+
+type InsertShopOrderParams struct {
+	ID      string
+	UserID  string
+	ItemID  string
+	Price   int64
+	IdemKey string
+}
+
+type InsertShopOrderRow struct {
+	ID        string
+	CreatedAt time.Time
+}
+
+// P-SHOP (FR-AC-4). idem_key is unique over all users (ShopIdem joins the user's id and the Idempotency-Key): a
+// second insert of the same key returns no row and the caller reads the first order.
+func (q *Queries) InsertShopOrder(ctx context.Context, arg InsertShopOrderParams) (InsertShopOrderRow, error) {
+	row := q.db.QueryRow(ctx, insertShopOrder,
+		arg.ID,
+		arg.UserID,
+		arg.ItemID,
+		arg.Price,
+		arg.IdemKey,
+	)
+	var i InsertShopOrderRow
+	err := row.Scan(&i.ID, &i.CreatedAt)
+	return i, err
+}
+
 const insertTip = `-- name: InsertTip :one
 INSERT INTO tips (id, evidence_id, from_user, amount, idem_key)
 VALUES ($1, $2, $3, $4, $5)
@@ -288,6 +384,46 @@ func (q *Queries) InsertTxn(ctx context.Context, arg InsertTxnParams) (string, e
 	return id, err
 }
 
+const listActiveShopItems = `-- name: ListActiveShopItems :many
+SELECT id, name, COALESCE(description, '')::text AS description, price
+FROM shop_items WHERE is_active
+ORDER BY price, id
+`
+
+type ListActiveShopItemsRow struct {
+	ID          string
+	Name        string
+	Description string
+	Price       int64
+}
+
+// FR-AC-4: the items on sale (unlimited, no stock), cheapest first. description is nullable in the table and
+// required in ShopItem: an item without one shows the empty string.
+func (q *Queries) ListActiveShopItems(ctx context.Context) ([]ListActiveShopItemsRow, error) {
+	rows, err := q.db.Query(ctx, listActiveShopItems)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActiveShopItemsRow
+	for rows.Next() {
+		var i ListActiveShopItemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Description,
+			&i.Price,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUserEntries = `-- name: ListUserEntries :many
 SELECT e.id, e.txn_id, t.biz_type, t.biz_key, e.ref_type, e.ref_id, a.kind AS account_kind, e.direction, e.amount, e.created_at
 FROM ledger_entries e
@@ -336,6 +472,55 @@ func (q *Queries) ListUserEntries(ctx context.Context, arg ListUserEntriesParams
 			&i.AccountKind,
 			&i.Direction,
 			&i.Amount,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUserShopOrders = `-- name: ListUserShopOrders :many
+SELECT o.id, o.item_id, i.name AS item_name, o.price, o.created_at
+FROM shop_orders o JOIN shop_items i ON i.id = o.item_id
+WHERE o.user_id = $1
+ORDER BY o.created_at DESC, o.id DESC
+LIMIT $3 OFFSET $2
+`
+
+type ListUserShopOrdersParams struct {
+	UserID string
+	Off    int32
+	Lim    int32
+}
+
+type ListUserShopOrdersRow struct {
+	ID        string
+	ItemID    string
+	ItemName  string
+	Price     int64
+	CreatedAt time.Time
+}
+
+// listShopOrders: the caller's orders, newest first; item_name is the item's name now (CI-O-008 (4)).
+func (q *Queries) ListUserShopOrders(ctx context.Context, arg ListUserShopOrdersParams) ([]ListUserShopOrdersRow, error) {
+	rows, err := q.db.Query(ctx, listUserShopOrders, arg.UserID, arg.Off, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUserShopOrdersRow
+	for rows.Next() {
+		var i ListUserShopOrdersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ItemID,
+			&i.ItemName,
+			&i.Price,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -901,6 +1086,24 @@ func (q *Queries) ResolveAccounts(ctx context.Context, userIds []string) ([]Reso
 		return nil, err
 	}
 	return items, nil
+}
+
+const setShopOrderTxn = `-- name: SetShopOrderTxn :execrows
+UPDATE shop_orders SET txn_id = $2, updated_at = now() WHERE id = $1 AND txn_id IS NULL
+`
+
+type SetShopOrderTxnParams struct {
+	ID    string
+	TxnID *string
+}
+
+// The txn of P-SHOP, written once, in the transaction that created the order.
+func (q *Queries) SetShopOrderTxn(ctx context.Context, arg SetShopOrderTxnParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setShopOrderTxn, arg.ID, arg.TxnID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const tipTotals = `-- name: TipTotals :many

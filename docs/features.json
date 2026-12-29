@@ -1773,8 +1773,29 @@
         "python": "test_fr_ac_4",
         "ts": "describe('FR-AC-4'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "fe6dfec0b6315d2833cd041f5cef29856e1500d7",
+        "tests": [
+          "TestFR_AC_4_OrderMovesPoints_Integration",
+          "TestFR_AC_4_ReplaySameKey_Integration",
+          "TestFR_AC_4_ConcurrentSameKey_Integration",
+          "TestFR_AC_4_ConcurrentSpendOneBalance_Integration",
+          "TestFR_AC_4_ReplayAfterStoredResponseExpired_Integration",
+          "TestFR_AC_4_SameKeyOtherBody_Integration",
+          "TestFR_AC_4_TwoUsersSameKey_Integration",
+          "TestFR_AC_4_InsufficientBalance_Integration",
+          "TestFR_AC_4_ItemValidation_Integration",
+          "TestFR_AC_4_BannedAndGuest_Integration",
+          "TestFR_AC_4_ListShop_Integration",
+          "TestFR_AC_4_ListShopOrders_Integration",
+          "TestFR_AC_4_ShopPosting",
+          "TestFR_AC_4_ShopIdemPerUser",
+          "TestFR_AC_4_ShopContract_Integration"
+        ],
+        "output": "make test-fr FR=FR-AC-4: go TestFR_AC_4 passed=15 failed=0 skipped=0 ok (an order moves the price from available to platform_income in one balanced P-SHOP txn with a ledger.posted row, the order points to the txn, the wallet shows 积分商城兑换, the scoped reconciliation finds nothing; replay with Idempotent-Replayed, with and without Redis; 12 copies of one key on a 2-connection pool -> one order, the rest 409 REQUEST_IN_PROGRESS; 12 orders of 50 racing for 100 points on a 2-connection pool -> exactly two, the rest 409 INSUFFICIENT_BALANCE, no stray order; after the stored response is deleted the same key replays the first order even with the item withdrawn, another item 422 IDEMPOTENCY_KEY_REUSED; two users with one key both buy; 409 INSUFFICIENT_BALANCE with required/available leaves no order and no key, the retry after a top-up buys; 400 required/ulid/exists for missing, null, malformed, unknown and inactive items; guest 401 on all three, banned 403 on the write only; listShop cheapest first without inactive items; listShopOrders newest first, paged, price paid and item_name now, own orders only, bad paging 400; bodies match api/openapi.yaml in cmd/api). ts describe('FR-AC-4') passed=15 (agent C's pages, on main). python test_fr_ac_4 matched no test (FR-AC-4 has no AI part). Also green: go test -tags integration over internal/ledger, cmd/worker and cmd/api (all ok, 596.7 s).",
+        "journal": "docs/journal/entries/20261229-2000-a-ledger-shop-orders.md"
+      }
     },
     {
       "id": "FR-AC-5",

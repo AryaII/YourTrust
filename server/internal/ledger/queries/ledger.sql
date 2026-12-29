@@ -107,6 +107,46 @@ SELECT evidence_id, SUM(amount)::bigint AS total FROM tips
 WHERE evidence_id = ANY(@evidence_ids::bpchar[])
 GROUP BY evidence_id;
 
+-- name: ListActiveShopItems :many
+-- FR-AC-4: the items on sale (unlimited, no stock), cheapest first. description is nullable in the table and
+-- required in ShopItem: an item without one shows the empty string.
+SELECT id, name, COALESCE(description, '')::text AS description, price
+FROM shop_items WHERE is_active
+ORDER BY price, id;
+
+-- name: GetActiveShopItem :one
+-- The item an order is for, read inside the order's transaction; an inactive item is not for sale. FOR SHARE: a
+-- withdrawal or a price change (back office, later) cannot commit between this read and the posting.
+SELECT id, name, price FROM shop_items WHERE id = $1 AND is_active FOR SHARE;
+
+-- name: InsertShopOrder :one
+-- P-SHOP (FR-AC-4). idem_key is unique over all users (ShopIdem joins the user's id and the Idempotency-Key): a
+-- second insert of the same key returns no row and the caller reads the first order.
+INSERT INTO shop_orders (id, user_id, item_id, price, idem_key)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (idem_key) DO NOTHING
+RETURNING id, created_at;
+
+-- name: GetShopOrderByIdemKey :one
+SELECT o.id, o.user_id, o.item_id, o.price, o.txn_id, o.created_at, i.name AS item_name
+FROM shop_orders o JOIN shop_items i ON i.id = o.item_id
+WHERE o.idem_key = $1;
+
+-- name: SetShopOrderTxn :execrows
+-- The txn of P-SHOP, written once, in the transaction that created the order.
+UPDATE shop_orders SET txn_id = $2, updated_at = now() WHERE id = $1 AND txn_id IS NULL;
+
+-- name: ListUserShopOrders :many
+-- listShopOrders: the caller's orders, newest first; item_name is the item's name now (CI-O-008 (4)).
+SELECT o.id, o.item_id, i.name AS item_name, o.price, o.created_at
+FROM shop_orders o JOIN shop_items i ON i.id = o.item_id
+WHERE o.user_id = @user_id
+ORDER BY o.created_at DESC, o.id DESC
+LIMIT @lim OFFSET @off;
+
+-- name: CountUserShopOrders :one
+SELECT count(*) FROM shop_orders WHERE user_id = $1;
+
 -- Reconciliation (docs/state-machines.md §7, NFR-CONS, CI-A-008). Every query is read-only. user_ids NULL = every
 -- user (the daily job); a list = only those users (tests in a shared database). bpchar[] so the owner_id indexes apply.
 

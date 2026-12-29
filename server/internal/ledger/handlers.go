@@ -24,7 +24,7 @@ type handlers struct {
 	idem *idempotency.Service
 }
 
-// routes mounts the handlers. The user writes, createTopup and tipEvidence, use g.Active() (banned → 403
+// routes mounts the handlers. The user writes, createTopup, tipEvidence and createShopOrder, use g.Active() (banned → 403
 // ACCOUNT_BANNED, nothing written); reads use g.Required() and do not check bans (CI-A-002 (4)).
 func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	authed, active := g.Required(), g.Active()
@@ -34,6 +34,9 @@ func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.GET("/wallet", authed, h.getWallet)
 	r.API.GET("/wallet/ledger", authed, h.listLedger)
 	r.API.POST("/evidences/:evidence_id/tips", active, h.tipEvidence)
+	r.API.GET("/shop", authed, h.listShop)
+	r.API.GET("/shop/orders", authed, h.listShopOrders)
+	r.API.POST("/shop/orders", active, h.createShopOrder)
 }
 
 func userID(c *gin.Context) string {
