@@ -187,8 +187,8 @@ due, a second later not, a due `pending_acceptance` bounty untouched, second run
 
 ## Bounty detail (FR-BT-3, FR-BT-6) — `GET /api/v1/bounties/{bounty_id}` (`get.go`)
 
-Login required (`Gates.Required()`: a guest gets 401 `LOGIN_REQUIRED`; guests see the hall cards only). The submission
-limit (`bounty.max_submissions`) is read before the transaction; then one read-only `REPEATABLE READ` transaction: the
+Login required (`Gates.Required()`: a guest gets 401 `LOGIN_REQUIRED`; guests see the hall cards only). The parameters
+(`DetailConfig`: `bounty.max_submissions`, `bounty.result_public_days`) are read before the transaction; then one read-only `REPEATABLE READ` transaction: the
 row, the timeline (`bounty_events`, oldest first, id on ties) and the submissions come from one snapshot, and the
 Directory reads (claim reference, poster and taker nicknames) run on it, never on a second connection. Unknown or
 malformed id: 404. The body reuses `detail()`, the builder publish already uses.
@@ -201,7 +201,7 @@ malformed id: 404. The body reuses `detail()`, the builder publish already uses.
 - **Materials** (CI-C-005 (1)): for the poster and the taker, each evidence item with `material_keys` gets `materials`,
   one `MaterialRef` per key in the same order, with a `download_url` signed at read time and valid 15 minutes
   (`Materials.DownloadURL`, local signing, no network and no second connection inside the transaction). Nobody else
-  gets submissions at all. Items stored before `material_meta` existed show their keys without `materials`; an item
+  gets submissions, except the public result of FR-BT-9 (below). Items stored before `material_meta` existed show their keys without `materials`; an item
   whose links cannot be signed (object store unconfigured) is shown without `materials` and logged at WARN, and the
   rest of the page loads (degrade, architecture 11.3).
 - **`allowed_actions`** (`viewerActions`): the state table's actions for the role, minus what the action endpoint would
@@ -217,6 +217,16 @@ malformed id: 404. The body reuses `detail()`, the builder publish already uses.
   saved. Tests: `TestFR_CL_7_GetBountyMyFavouriteID_Integration` here and
   `TestFR_CL_7_BountyDetailMyFavouriteID_Integration` in `cmd/api` (addFavourite → id, other user null, removeFavourite
   → null, bodies against the contract).
+
+- **Public result** (FR-BT-9, CI-C-012 (3), CI-A-031): on a `completed` bounty a signed-in reader who is not a party
+  gets the accepted submission in full (body, note, materials with signed links, `precheck_reasons: []`) from the
+  public time on: `result_public_at` (B10), or, when B14/B16 left it NULL, the time of the `bounty_events` row with
+  `to_status = completed` plus `bounty.result_public_days` (`DetailConfig`, read before the transaction). The accepted
+  submission is the completing taker's one with pre-check `pass` or `skipped`. Before that time, `submissions: []`:
+  the "stance and link only" preview cannot be written while `SubmissionEvidence.body` is required (CI-A-031 (1)).
+  The check is a comparison at read time, so there is no expiry job and nothing to repeat. Tests:
+  `TestFR_BT_9_*` (the boundary second, only the accepted submission, refunded never, B16 from the completion time,
+  no caller), unit `TestFR_BT_9_ResultPublicRule`.
 
 Tests: `TestFR_BT_3_GetBounty*` and `TestFR_BT_6_GetBountyRejectReason_Integration` (poster, taker, other and guest;
 every body checked against `BountyDetail` in `api/openapi.yaml`; reject reason by viewer; actions by clock and

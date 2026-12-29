@@ -10,7 +10,8 @@ package bounty
 //     15-minute download links (CI-C-005 (1)), for the taker too;
 //   - the taker, in addition: their own submissions (after a reopen, B8, a new taker does not see the earlier taker's)
 //     and the reject reason;
-//   - anyone else: submissions [] and reject_reason null.
+//   - anyone else: reject_reason null and submissions [], except on a completed bounty whose result is public
+//     (FR-BT-9): from result_public_at on, the accepted submission in full, without its pre-check reasons.
 
 import (
 	"context"
@@ -28,11 +29,33 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
 
-// Get builds the BountyDetail of bountyID as callerID sees it. cfg is read before tx opens (SubmitConfig: the
-// submission limit decides whether "submit" is offered). tx should be a read-only REPEATABLE READ transaction, so the
+// DetailConfig is the snapshot of config_params that getBounty uses. Read it with Service.DetailConfig BEFORE the
+// transaction opens (AGENTS.md §8).
+type DetailConfig struct {
+	Submit            SubmitConfig  // the submission limit decides whether "submit" is offered
+	ResultPublicAfter time.Duration // bounty.result_public_days: the full result is public this long after completion
+}
+
+// DetailConfig reads the parameters of getBounty. Call it before opening the transaction.
+func (s *Service) DetailConfig(ctx context.Context) (DetailConfig, error) {
+	sc, err := s.SubmitConfig(ctx)
+	if err != nil {
+		return DetailConfig{}, err
+	}
+	d, err := s.Params.Int(ctx, ParamResultPublicDays)
+	if err != nil {
+		return DetailConfig{}, err
+	}
+	if d <= 0 {
+		return DetailConfig{}, fmt.Errorf("%s must be positive: %d", ParamResultPublicDays, d)
+	}
+	return DetailConfig{Submit: sc, ResultPublicAfter: time.Duration(d) * 24 * time.Hour}, nil
+}
+
+// Get builds the BountyDetail of bountyID as callerID sees it. cfg is read before tx opens (DetailConfig). tx should be a read-only REPEATABLE READ transaction, so the
 // row, the timeline and the submissions come from one snapshot; every read runs on tx, the Directory's included (no
 // second pool connection, AGENTS.md §8). Unknown or malformed id → 404.
-func (s *Service) Get(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, callerID, bountyID string, now time.Time) (oapi.BountyDetail, error) {
+func (s *Service) Get(ctx context.Context, tx pgx.Tx, cfg DetailConfig, callerID, bountyID string, now time.Time) (oapi.BountyDetail, error) {
 	if !ids.ValidULID(bountyID) {
 		return oapi.BountyDetail{}, yterr.ErrNotFound
 	}
@@ -76,7 +99,7 @@ func (s *Service) Get(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, callerID
 		d.Taker = alloc(d.Taker)
 		d.Taker.Id, d.Taker.Nickname = *b.TakerID, nicks[*b.TakerID]
 	}
-	d.AllowedActions = viewerActions(b, d.MyRole, callerID, cfg, now)
+	d.AllowedActions = viewerActions(b, d.MyRole, callerID, cfg.Submit, now)
 	// my_favourite_id: the caller's own favourite of this bounty, any role; null for a guest and when not saved.
 	if callerID != "" {
 		if d.MyFavouriteId, err = s.Dir.FavouriteID(ctx, tx, callerID, b.ID); err != nil {
@@ -95,8 +118,24 @@ func (s *Service) Get(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, callerID
 		}
 	}
 
+	completedAt := completedTime(events)
 	if d.MyRole == oapi.BountyDetailMyRoleOther {
 		d.RejectReason = nil
+		if callerID == "" || !resultPublic(b, completedAt, cfg.ResultPublicAfter, now) {
+			return d, nil
+		}
+		subs, err := q.ListBountySubmissions(ctx, b.ID)
+		if err != nil {
+			return oapi.BountyDetail{}, fmt.Errorf("bounty submissions: %w", err)
+		}
+		if sub, ok := acceptedSubmission(b, subs); ok {
+			out, err := s.submissionOf(ctx, sub)
+			if err != nil {
+				return oapi.BountyDetail{}, err
+			}
+			out.PrecheckReasons = []string{} // pre-check reasons stay with the parties
+			d.Submissions = []oapi.Submission{out}
+		}
 		return d, nil
 	}
 	subs, err := q.ListBountySubmissions(ctx, b.ID)
@@ -114,6 +153,53 @@ func (s *Service) Get(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, callerID
 		d.Submissions = append(d.Submissions, out)
 	}
 	return d, nil
+}
+
+// completedTime is the time of the bounty's bounty_events row with to_status completed (terminal, so at most one), or
+// nil when the bounty never completed. The rating window (FR-BT-8) and the public result (FR-BT-9) start there.
+func completedTime(events []bountydb.BountyEvent) *time.Time {
+	for _, e := range events {
+		if e.ToStatus == string(StatusCompleted) {
+			t := e.CreatedAt
+			return &t
+		}
+	}
+	return nil
+}
+
+// resultPublic reports whether the full result of a completed bounty is public at now (FR-BT-9): from
+// result_public_at on, which B10 sets. B14 and B16 leave the column NULL (the state machine sets it in B10 only), so
+// then the public time is the completion time plus result_public_days (CI-A-031 (2)). The comparison is made at read
+// time: there is no expiry scan to run or to repeat, so the expiry is idempotent by construction.
+func resultPublic(b bountydb.Bounty, completedAt *time.Time, after time.Duration, now time.Time) bool {
+	if Status(b.Status) != StatusCompleted {
+		return false
+	}
+	switch {
+	case b.ResultPublicAt != nil:
+		return !now.Before(*b.ResultPublicAt)
+	case completedAt != nil:
+		return !now.Before(completedAt.Add(after))
+	}
+	return false
+}
+
+// acceptedSubmission is the submission that completed the bounty: the one of the taker at completion whose pre-check
+// passed or was skipped. A taker has at most one (B9 and B9b lead to pending_acceptance, which never returns to
+// in_progress); the last in list order is taken all the same. A bounty forced to completed (B17) before any such
+// submission has none (CI-A-031 (1)).
+func acceptedSubmission(b bountydb.Bounty, subs []bountydb.BountySubmission) (bountydb.BountySubmission, bool) {
+	if b.TakerID == nil {
+		return bountydb.BountySubmission{}, false
+	}
+	var out bountydb.BountySubmission
+	found := false
+	for _, sub := range subs {
+		if sub.TakerID == *b.TakerID && (sub.PrecheckStatus == "pass" || sub.PrecheckStatus == "skipped") {
+			out, found = sub, true
+		}
+	}
+	return out, found
 }
 
 // alloc returns a new zero value of the type p points to: the generated BountyDetail.taker is an anonymous struct,

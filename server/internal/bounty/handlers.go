@@ -47,12 +47,12 @@ func (h *handlers) listBounties(c *gin.Context) {
 }
 
 // getBounty: GET /bounties/{bounty_id}, the detail by viewer (login required: no token → 401 LOGIN_REQUIRED). The
-// submission limit is read before the transaction opens; then one read-only REPEATABLE READ transaction, so the row,
+// parameters (DetailConfig) are read before the transaction opens; then one read-only REPEATABLE READ transaction, so the row,
 // timeline and submissions are one snapshot and the Directory reads run on it too.
 func (h *handlers) getBounty(c *gin.Context) {
 	ctx := c.Request.Context()
 	p, _ := auth.FromContext(ctx)
-	cfg, err := h.svc.SubmitConfig(ctx)
+	cfg, err := h.svc.DetailConfig(ctx)
 	if err != nil {
 		httpx.WriteError(c, err)
 		return
