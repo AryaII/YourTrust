@@ -12,7 +12,7 @@ The clickable prototype linked from the PRD is not reachable from the sandbox: b
 a2 builds `createCertification` now. One small PR on your side, against the contract of this patch (fixtures; you do not wait for a2):
 1. The upload of a certification material asks `presignUpload` with `purpose: "certification"`; evidence uploads stay without it.
 2. The form sends `domain` only when the type is 领域认证 and requires it then; the other two types send none.
-3. 409 `CERTIFICATION_EXISTS` shows 「你已有相同的认证申请或认证」 beside the form and keeps what the user typed; a 400 marks the field the server names.
+3. 409 `CERTIFICATION_EXISTS` shows 「你已有相同的认证申请或认证」 beside the form and keeps what the user typed; a 400 marks the field the server names. The fallback line of the new code is already in `web/src/api/errors.ts` and `extension/src/api/http.ts` (the owner added it with the code; `make contract-check` now compares both lists with `ErrorCode`), so do not add it again.
 4. Tests under `describe('FR-AC-2'`; screen cases for the 409 and for a field error.
 After that the owner's manual run through the pages gives you the next list.
 
