@@ -1,5 +1,5 @@
 # Lookup miss under `make perf-compare` at 100 000 claims (the large seed): the similar step in two passes, with an A/A control
-- agent, PR: b-content, #NNN
+- agent, PR: b-content, #244
 - kind: route
 - commits: before b2a824992598 → after 538ad3a010f6
 - machine: sandbox a2 (24 CPUs, 20 GiB); shared with: the shared dev middleware of the other agents; the server under test, the driver and this tool share the CPUs

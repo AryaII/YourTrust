@@ -1,5 +1,5 @@
 # The lookup miss's similar step in two passes (0.5, then the configured 0.3) with a per-chunk LIMIT (NFR-PERF, FR-PL-1)
-- agent, PR: b-content, #NNN
+- agent, PR: b-content, #244
 - kind: query
 - commits: before b2a8249 (its statement kept verbatim in the script as `sim_old`) → after 538ad3a (measured on the working tree just before that commit; the tree was identical to 538ad3a). Before is the same transaction after the script's `-- perf: before` statements; everything rolled back
 - machine: sandbox a2 (24 CPUs, 20 GiB); shared with: the shared dev middleware of the other agents (PostgreSQL on the owner's host); nothing else ran in namespace a2
