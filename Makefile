@@ -131,7 +131,7 @@ perf: ## (docker) k6: make perf [SCENARIOS="s1_read s2_write s3_hot_vote"] [PROF
 # namespace, YT_ENV=dev or ci only; each writes an entry into perf/.data/ for docs/perf/entries/.
 perf-queries: ## (dev only) query timings: make perf-queries SCRIPTS="perf/queries/x.sql" [VARS="rows=100000"] [RUNS=20]
 	@test -n "$(SCRIPTS)" || { echo "perf-queries: SCRIPTS=<path of a measurement script> (perf/README.md)"; exit 1; }
-	cd server && $(GOENV) $(GO) run ./cmd/worker perf-queries $(if $(RUNS),-runs $(RUNS)) \
+	cd server && $(GOENV) $(GO) run ./tools/perfqueries $(if $(RUNS),-runs $(RUNS)) \
 	  $(foreach v,$(VARS),-var $(v)) $(if $(NAME),-name $(NAME)) $(addprefix ../,$(SCRIPTS))
 
 perf-compare: ## (dev only) route timings of two builds: make perf-compare BASE=<commit> [ROUTES=getClaim/user,...] [QPS=100] [SECONDS=30] [RUNS=3]

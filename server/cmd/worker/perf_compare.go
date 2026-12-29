@@ -26,7 +26,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +38,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/account"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
 	ytredis "github.com/AryaII/yourtrust/server/internal/platform/redis"
+	"github.com/AryaII/yourtrust/server/tools/perfkit"
 )
 
 const cmdPerfCompare = "perf-compare"
@@ -46,9 +46,6 @@ const cmdPerfCompare = "perf-compare"
 func init() {
 	registerCommand(cmdPerfCompare, runPerfCompare)
 }
-
-// perfNumCPU is the CPUs this process may use.
-func perfNumCPU() int { return runtime.NumCPU() }
 
 var perfMigrationRe = regexp.MustCompile(`^(\d{4})_[a-z0-9_]+\.up\.sql$`)
 
@@ -77,31 +74,6 @@ func checkPerfMigrations(base string, baseV, headV, dbV int) error {
 			cmdPerfCompare, dbV, headV, headV)
 	}
 	return nil
-}
-
-// perfGit runs git in the repository and returns its trimmed output.
-func perfGit(ctx context.Context, args ...string) (string, error) {
-	out, err := exec.CommandContext(ctx, "git", append([]string{"-C", ".."}, args...)...).Output() //nolint:gosec // git with this tool's own arguments; BASE is checked by rev-parse --verify first
-	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(ee.Stderr)))
-		}
-		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
-// perfGitCommit is HEAD's short id, marked when the working tree has changes (what the "after" build is).
-func perfGitCommit(ctx context.Context) string {
-	head, err := perfGit(ctx, "rev-parse", "--short=12", "HEAD")
-	if err != nil {
-		return "unknown (" + err.Error() + ")"
-	}
-	if st, err := perfGit(ctx, "status", "--porcelain", "--", "server", "db", "perf"); err == nil && st != "" {
-		head += " + uncommitted changes"
-	}
-	return head
 }
 
 // perfMix is the driver's mix for routes: the entries of every scenario whose "route" or "route/variant" is in
@@ -226,7 +198,7 @@ func readPerfLog(r io.Reader, routes map[string]string, from, to time.Time) (per
 }
 
 func runPerfCompare(ctx context.Context, d Deps) error {
-	if err := perfEnvAllowed(cmdPerfCompare, os.Getenv("YT_ENV")); err != nil {
+	if err := perfkit.EnvAllowed(cmdPerfCompare, os.Getenv("YT_ENV")); err != nil {
 		return err
 	}
 	fs := flag.NewFlagSet(cmdPerfCompare, flag.ContinueOnError)
@@ -243,7 +215,7 @@ func runPerfCompare(ctx context.Context, d Deps) error {
 	seedPath := fs.String("seed", "../perf/.data/seed.json", "the seed file of make perf-seed")
 	outDir := fs.String("out-dir", "../perf/.data", "where the entry file is written")
 	name := fs.String("name", "", "topic of the entry file (default: compare-<base>)")
-	agent := fs.String("agent", perfAgentName(os.Getenv("YT_NS")), "agent name of the entry")
+	agent := fs.String("agent", perfkit.AgentName(os.Getenv("YT_NS")), "agent name of the entry")
 	if err := fs.Parse(os.Args[2:]); err != nil {
 		return err
 	}
@@ -278,11 +250,11 @@ func runPerfCompare(ctx context.Context, d Deps) error {
 	}
 
 	// Versions first: nothing is built for a comparison that would be refused.
-	baseSHA, err := perfGit(ctx, "rev-parse", "--verify", "--short=12", *base+"^{commit}")
+	baseSHA, err := perfkit.Git(ctx, "rev-parse", "--verify", "--short=12", *base+"^{commit}")
 	if err != nil {
 		return fmt.Errorf("%s: BASE %q: %w", cmdPerfCompare, *base, err)
 	}
-	baseFiles, err := perfGit(ctx, "ls-tree", "--name-only", baseSHA, "db/migrations/")
+	baseFiles, err := perfkit.Git(ctx, "ls-tree", "--name-only", baseSHA, "db/migrations/")
 	if err != nil {
 		return fmt.Errorf("%s: %w", cmdPerfCompare, err)
 	}
@@ -297,7 +269,7 @@ func runPerfCompare(ctx context.Context, d Deps) error {
 	if err := checkPerfMigrations(baseSHA, perfMigrationVersion(strings.Split(baseFiles, "\n")), perfMigrationVersion(headFiles), dbV); err != nil {
 		return err
 	}
-	after := perfGitCommit(ctx)
+	after := perfkit.GitCommit(ctx)
 
 	raw, err := os.ReadFile(*seedPath)
 	if err != nil {
@@ -406,17 +378,17 @@ func runPerfCompare(ctx context.Context, d Deps) error {
 	}
 	slices.Sort(notFound)
 	notFound = append(notFound, perfAlwaysMissing...)
-	entry := perfEntry{
+	entry := perfkit.Entry{
 		Agent: *agent, Kind: "route", Topic: topic, Date: time.Now(),
 		Commits: fmt.Sprintf("before %s → after %s", baseSHA, after),
-		Machine: perfMachine() + "; the server under test, the driver and this tool share the CPUs",
+		Machine: perfkit.Machine() + "; the server under test, the driver and this tool share the CPUs",
 		Data: fmt.Sprintf("the perf seed (%d users, %d claims, make perf-seed) plus what earlier runs wrote; mix: %s",
 			len(seed.Users), len(seed.Claims), strings.Join(mixNames, ", ")),
 		Command: fmt.Sprintf("make perf-compare BASE=%s ROUTES=%q QPS=%g SECONDS=%d RUNS=%d", *base, *routesFlag, *qps, *seconds, *runs),
 		Runs:    fmt.Sprintf("%d per build, alternating before and after, each after %d s of unmeasured warm-up; medians of the runs shown", *runs, *warmup),
 		Body:    body, NotFound: notFound,
 	}
-	path, err := entry.write(*outDir)
+	path, err := entry.Write(*outDir)
 	if err != nil {
 		return fmt.Errorf("%s: %w", cmdPerfCompare, err)
 	}
@@ -816,7 +788,7 @@ func perfMedianOf(stats []perfStat, f func(perfStat) float64) float64 {
 	for i, s := range stats {
 		v[i] = f(s)
 	}
-	return median(v)
+	return perfkit.Median(v)
 }
 
 // perfDBFields prints the two request-log fields of route over all runs, or "not collected".
@@ -894,7 +866,7 @@ func formatPerfCompare(before, after *perfSide, qps float64, seconds int) string
 				for j, e := range s.Elapsed {
 					secs[j] = e.Seconds()
 				}
-				measured = fmt.Sprintf("%.1f", median(secs))
+				measured = fmt.Sprintf("%.1f", perfkit.Median(secs))
 				n := 0
 				for _, d := range s.Dropped {
 					n += d
@@ -913,7 +885,7 @@ func formatPerfCompare(before, after *perfSide, qps float64, seconds int) string
 			vals[i] = v
 			fmt.Fprintf(&b, "| %s | %s | %s | %.1f | %d | %s | %s | %.2f %% | %s | %s | %s | %s | %s | %s | %s |\n",
 				route, s.Name, offered, v.qps, reqs, measured, dropped, 100*v.rate, all.Statuses(),
-				perfMs(v.p50), perfMs(v.p95), perfMs(v.p99), perfMs(v.mx), q, share)
+				perfkit.Ms(v.p50), perfkit.Ms(v.p95), perfkit.Ms(v.p99), perfkit.Ms(v.mx), q, share)
 		}
 		if vals[0].ok && vals[1].ok {
 			x, y := vals[0], vals[1]
@@ -933,7 +905,7 @@ func formatPerfCompare(before, after *perfSide, qps float64, seconds int) string
 		for i, r := range s.Res {
 			v[i] = f(r)
 		}
-		return fmt.Sprintf(format, median(v))
+		return fmt.Sprintf(format, perfkit.Median(v))
 	}
 	for _, row := range []struct {
 		name, format string

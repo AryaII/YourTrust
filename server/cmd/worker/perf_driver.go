@@ -299,17 +299,3 @@ func percentile(sorted []float64, p float64) float64 {
 	rank := int(math.Ceil(p/100*float64(n) - 1e-9)) // 1-based; the epsilon keeps 0.99×100 at 99
 	return sorted[min(max(rank, 1), n)-1]
 }
-
-// median of values (any order; not changed): the middle value, or the mean of the two middle values. 0 for none.
-func median(values []float64) float64 {
-	n := len(values)
-	if n == 0 {
-		return 0
-	}
-	v := slices.Clone(values)
-	slices.Sort(v)
-	if n%2 == 1 {
-		return v[n/2]
-	}
-	return (v[n/2-1] + v[n/2]) / 2
-}

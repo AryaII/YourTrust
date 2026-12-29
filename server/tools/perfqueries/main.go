@@ -1,10 +1,13 @@
-package main
-
-// Agent D (a3): `worker perf-queries` (`make perf-queries`), development only (docs/conventions.md §15, CI-O-006).
+// Command perfqueries is `make perf-queries`, development only (docs/conventions.md §15, CI-O-006). Agent D (a3).
+//
 // It runs measurement scripts on the database of YT_TEST_PG_DSN and prints, for each measured statement, the query
 // fields of §15 before and after a change: the plan node and the index it uses, rows read and returned, the median
 // execution time, the median round trip, buffers, statements per request. Everything happens in one transaction per
 // script that always ends in ROLLBACK: seed rows, a dropped index and anything else the script did come back.
+//
+// It is a program of its own and not a worker subcommand (owner decision 2026-12-29, CI-D-017 (7)): it sends the SQL
+// text of a developer's script, like psql does, so it must not be part of the shipped binaries, whose SQL is constant
+// (TestNfrSec_SQLIsParameterised scans cmd/ and internal/). server/Dockerfile builds only ./cmd/api and ./cmd/worker.
 //
 // The script shape (perf/README.md, "Measurement scripts"): plain SQL, one statement per `;` at the end of a line,
 // with marker comments, so that psql can still run the same file by hand:
@@ -17,6 +20,7 @@ package main
 // Statements before the first phase marker are the setup (seed rows, ANALYZE, PREPARE), run once. BEGIN and ROLLBACK
 // are skipped (the tool owns the transaction), COMMIT is refused, `\echo` lines are ignored, other psql
 // meta-commands are refused, and :'name' is replaced by the quoted value of -var name=value.
+package main
 
 import (
 	"context"
@@ -24,16 +28,19 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/AryaII/yourtrust/server/tools/perfkit"
 )
 
 const (
@@ -42,18 +49,14 @@ const (
 	perfMinRuns = 20
 )
 
-func init() {
-	registerCommand(cmdPerfQueries, runPerfQueries)
-}
-
-// perfEnvAllowed refuses every environment but dev and ci (the value of YT_ENV, exactly; unset counts as production,
-// the fail-closed rule of config.Production).
-// Its own set, so that a change to another feature's environments never widens it.
-func perfEnvAllowed(cmd, env string) error {
-	if env != "dev" && env != "ci" {
-		return fmt.Errorf("%s: refused: YT_ENV must be dev or ci (got %q); the tool drops indexes and sends load", cmd, env)
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, os.Args[1:])
+	stop()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
-	return nil
 }
 
 // perfStep is one statement of a script.
@@ -381,17 +384,6 @@ func perfRatio(before, after float64, ok bool) string {
 	}
 }
 
-func perfMs(v float64) string {
-	switch {
-	case v >= 100:
-		return fmt.Sprintf("%.0f", v)
-	case v >= 1:
-		return fmt.Sprintf("%.2f", v)
-	default:
-		return fmt.Sprintf("%.3f", v)
-	}
-}
-
 // perfQueryColumns are the columns of the table perf-queries prints (TestNfrPerf_QueriesTableColumns).
 var perfQueryColumns = []string{"query", "field", "before", "after", "ratio (before ÷ after)"}
 
@@ -420,8 +412,8 @@ func formatPerfQueryTable(rows []perfQueryRow, runs int) string {
 			if row.After != nil {
 				av = f(row.After)
 			}
-			return cell(row.Before, func(*perfQueryResult) string { return perfMs(bv) }),
-				cell(row.After, func(*perfQueryResult) string { return perfMs(av) }), perfRatio(bv, av, both)
+			return cell(row.Before, func(*perfQueryResult) string { return perfkit.Ms(bv) }),
+				cell(row.After, func(*perfQueryResult) string { return perfkit.Ms(av) }), perfRatio(bv, av, both)
 		}
 		lines := make([][3]string, 0, len(perfQueryFields))
 		lines = append(lines, [3]string{
@@ -435,15 +427,15 @@ func formatPerfQueryTable(rows []perfQueryRow, runs int) string {
 		if row.Before != nil && row.After != nil {
 			lines[1][2] = perfRatio(float64(row.Before.Plan.RowsRead), float64(row.After.Plan.RowsRead), true) + " (rows read)"
 		}
-		b1, a1, r1 := num(func(r *perfQueryResult) float64 { return median(r.ExecMs) })
-		b2, a2, r2 := num(func(r *perfQueryResult) float64 { return median(r.RoundMs) })
+		b1, a1, r1 := num(func(r *perfQueryResult) float64 { return perfkit.Median(r.ExecMs) })
+		b2, a2, r2 := num(func(r *perfQueryResult) float64 { return perfkit.Median(r.RoundMs) })
 		lines = append(lines, [3]string{b1, a1, r1}, [3]string{b2, a2, r2})
-		bb, ab, rb := num(func(r *perfQueryResult) float64 { return median(r.Buffers) })
+		bb, ab, rb := num(func(r *perfQueryResult) float64 { return perfkit.Median(r.Buffers) })
 		if row.Before != nil {
-			bb = fmt.Sprintf("%.0f", median(row.Before.Buffers))
+			bb = fmt.Sprintf("%.0f", perfkit.Median(row.Before.Buffers))
 		}
 		if row.After != nil {
-			ab = fmt.Sprintf("%.0f", median(row.After.Buffers))
+			ab = fmt.Sprintf("%.0f", perfkit.Median(row.After.Buffers))
 		}
 		lines = append(lines, [3]string{bb, ab, rb})
 		lines = append(lines, [3]string{
@@ -462,15 +454,15 @@ func formatPerfQueryTable(rows []perfQueryRow, runs int) string {
 	return b.String()
 }
 
-func runPerfQueries(ctx context.Context, _ Deps) error {
-	if err := perfEnvAllowed(cmdPerfQueries, os.Getenv("YT_ENV")); err != nil {
+func run(ctx context.Context, args []string) error {
+	if err := perfkit.EnvAllowed(cmdPerfQueries, os.Getenv("YT_ENV")); err != nil {
 		return err
 	}
 	fs := flag.NewFlagSet(cmdPerfQueries, flag.ContinueOnError)
 	runs := fs.Int("runs", perfMinRuns, "measured runs per statement (at least 20)")
 	outDir := fs.String("out-dir", "../perf/.data", "where the entry file is written")
 	name := fs.String("name", "", "topic of the entry file (default: the first script's name)")
-	agent := fs.String("agent", perfAgentName(os.Getenv("YT_NS")), "agent name of the entry (a-ledger, b-content, c-frontend, d-ai)")
+	agent := fs.String("agent", perfkit.AgentName(os.Getenv("YT_NS")), "agent name of the entry (a-ledger, b-content, c-frontend, d-ai)")
 	vars := map[string]string{}
 	fs.Func("var", "name=value for :'name' in the scripts (repeatable)", func(s string) error {
 		k, v, ok := strings.Cut(s, "=")
@@ -480,14 +472,14 @@ func runPerfQueries(ctx context.Context, _ Deps) error {
 		vars[k] = v
 		return nil
 	})
-	if err := fs.Parse(os.Args[2:]); err != nil {
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *runs < perfMinRuns {
 		return fmt.Errorf("%s: -runs %d: at least %d (docs/conventions.md §15)", cmdPerfQueries, *runs, perfMinRuns)
 	}
 	if fs.NArg() == 0 {
-		return fmt.Errorf("%s: no script: worker %s [-runs 20] [-var k=v] <script.sql> [more scripts]", cmdPerfQueries, cmdPerfQueries)
+		return fmt.Errorf("%s: no script: go run ./tools/perfqueries [-runs 20] [-var k=v] <script.sql> [more scripts]", cmdPerfQueries)
 	}
 	dsn := os.Getenv("YT_TEST_PG_DSN")
 	if dsn == "" {
@@ -518,7 +510,7 @@ func runPerfQueries(ctx context.Context, _ Deps) error {
 	var body strings.Builder
 	var data []string
 	for _, o := range outs {
-		fmt.Fprintf(&body, "### `%s`\n\n%s\n", perfRepoPath(o.path), formatPerfQueryTable(o.rows, *runs))
+		fmt.Fprintf(&body, "### `%s`\n\n%s\n", perfkit.RepoPath(o.path), formatPerfQueryTable(o.rows, *runs))
 		names := make([]string, 0, len(o.tables))
 		for t := range o.tables {
 			names = append(names, t)
@@ -535,20 +527,20 @@ func runPerfQueries(ctx context.Context, _ Deps) error {
 	}
 	scripts := make([]string, 0, fs.NArg())
 	for _, p := range fs.Args() {
-		scripts = append(scripts, perfRepoPath(p))
+		scripts = append(scripts, perfkit.RepoPath(p))
 	}
-	head := perfGitCommit(ctx)
-	entry := perfEntry{
+	head := perfkit.GitCommit(ctx)
+	entry := perfkit.Entry{
 		Agent: *agent, Kind: "query", Topic: topic, Date: time.Now(),
 		Commits:  fmt.Sprintf("%s (before = the same transaction after the script's `-- perf: before` statements, rolled back)", head),
-		Machine:  perfMachine(),
+		Machine:  perfkit.Machine(),
 		Data:     strings.Join(data, ", ") + " (counted inside the transaction, after the seed; all rolled back)",
 		Command:  fmt.Sprintf("make perf-queries SCRIPTS=%q%s RUNS=%d", strings.Join(scripts, " "), perfVarsArg(vars), *runs),
 		Runs:     fmt.Sprintf("%d per statement after one unmeasured run; medians shown", *runs),
 		Body:     body.String(),
 		NotFound: []string{"statements per request of the route: perf-queries measures statements, not routes (perf-compare reads db_queries from the request log)"},
 	}
-	path, err := entry.write(*outDir)
+	path, err := entry.Write(*outDir)
 	if err != nil {
 		return fmt.Errorf("%s: %w", cmdPerfQueries, err)
 	}
@@ -690,56 +682,6 @@ func measurePerfQuery(ctx context.Context, tx pgx.Tx, st perfStep, runs int) (*p
 	return res, nil
 }
 
-// perfEntry is a file of docs/perf/entries/ in the format of docs/perf/README.md, written to perf/.data/.
-type perfEntry struct {
-	Agent, Kind, Topic                    string
-	Date                                  time.Time
-	Commits, Machine, Data, Command, Runs string
-	Body                                  string   // the table(s)
-	NotFound                              []string // "field: reason"
-	Limits                                string
-}
-
-func (e perfEntry) write(dir string) (string, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, fmt.Sprintf("%s-%s-%s.md", e.Date.Format("20060102"), e.Agent, e.Topic))
-	f, err := os.Create(path)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = f.Close() }()
-	return path, e.render(f)
-}
-
-func (e perfEntry) render(w io.Writer) error {
-	limits := e.Limits
-	if limits == "" {
-		limits = "a sandbox run shares its CPUs with the driver and its middleware with the other agents: before compares with after, it says nothing about capacity (docs/conventions.md §15)"
-	}
-	nf := "none"
-	if len(e.NotFound) > 0 {
-		nf = strings.Join(e.NotFound, "; ")
-	}
-	_, err := fmt.Fprintf(w, `# <what was changed, one line>
-- agent, PR: %s, #NNN
-- kind: %s
-- commits: %s
-- machine: %s
-- data: %s
-- command: %s
-- runs: %s
-- measured: %s
-
-%s
-- not collected: %s
-- reading: <what the numbers say, 1–3 lines; from what size the change matters; "no gain" when that is the result>
-- limits: %s
-`, e.Agent, e.Kind, e.Commits, e.Machine, e.Data, e.Command, e.Runs, e.Date.UTC().Format(time.RFC3339), e.Body, nf, limits)
-	return err
-}
-
 // perfVarsArg is ` VARS="k=v …"` of the command line in the entry, sorted; empty without variables.
 func perfVarsArg(vars map[string]string) string {
 	if len(vars) == 0 {
@@ -751,43 +693,4 @@ func perfVarsArg(vars map[string]string) string {
 	}
 	slices.Sort(kv)
 	return fmt.Sprintf(" VARS=%q", strings.Join(kv, " "))
-}
-
-// perfAgentName maps a sandbox namespace to the agent name of journal and perf entries.
-func perfAgentName(ns string) string {
-	if n, ok := map[string]string{"a1": "a-ledger", "a2": "b-content", "a3": "d-ai", "a4": "c-frontend"}[ns]; ok {
-		return n
-	}
-	return "owner"
-}
-
-// perfMachine describes where the tool runs; what else shares the machine is for the author to add.
-func perfMachine() string {
-	where := "the owner's host"
-	if ns := os.Getenv("YT_NS"); ns != "" {
-		where = "sandbox " + ns
-	}
-	mem := "memory unknown"
-	if raw, err := os.ReadFile("/proc/meminfo"); err == nil {
-		for _, l := range strings.Split(string(raw), "\n") {
-			if f := strings.Fields(l); len(f) >= 2 && f[0] == "MemTotal:" {
-				if kb, err := strconv.ParseFloat(f[1], 64); err == nil {
-					mem = fmt.Sprintf("%.0f GiB", kb/1024/1024)
-				}
-			}
-		}
-	}
-	return fmt.Sprintf("%s (%d CPUs, %s); shared with: <fill in>", where, perfNumCPU(), mem)
-}
-
-// perfRepoPath shows a path relative to the repository (the tool runs in server/).
-func perfRepoPath(p string) string {
-	if abs, err := filepath.Abs(p); err == nil {
-		if root, err := filepath.Abs(".."); err == nil {
-			if rel, err := filepath.Rel(root, abs); err == nil && !strings.HasPrefix(rel, "..") {
-				return rel
-			}
-		}
-	}
-	return p
 }

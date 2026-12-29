@@ -84,11 +84,16 @@ percentiles. The driver itself is `server/cmd/worker/perf_driver.go`, shared wit
 
 `docs/conventions.md` §15 says when a pull request needs them and which fields; these two commands take them. Both
 are development tools for your own namespace (they refuse unless `YT_ENV` is exactly `dev` or `ci`), never part of
-CI's checks; their unit tests are (`TestNfrPerf_*` in `server/cmd/worker/perf_tools_test.go`). Each writes an entry
-`perf/.data/<date>-<agent>-<topic>.md` in the format of `docs/perf/README.md`: copy it to `docs/perf/entries/`, fill
-in the first line, "shared with", the reading and the PR number.
+CI's checks; their unit tests are (`TestNfrPerf_*` in `server/cmd/worker/perf_tools_test.go`,
+`server/tools/perfqueries/` and `server/tools/perfkit/`). Each writes an entry `perf/.data/<date>-<agent>-<topic>.md`
+in the format of `docs/perf/README.md`: copy it to `docs/perf/entries/`, fill in the first line, "shared with", the
+reading and the PR number.
 
 ### Queries: `make perf-queries`
+
+A program of its own, `server/tools/perfqueries` (`go run`), not a worker subcommand: it sends the SQL of your
+script, as psql would, and the shipped binaries (`cmd/api`, `cmd/worker`) only send constant SQL
+(`TestNfrSec_SQLIsParameterised`). It is never built into an image (owner decision 2026-12-29, CI-D-017 (7)).
 
 ```
 YT_ENV=dev make perf-queries SCRIPTS="perf/queries/notifications_user_read.sql" VARS="rows=100000" [RUNS=20] [NAME=topic]
