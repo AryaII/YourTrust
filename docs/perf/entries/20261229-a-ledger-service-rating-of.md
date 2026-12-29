@@ -1,5 +1,5 @@
 # Migration 0020 (`idx_service_ratings_to_user`) for `PublicProfile.service_rating` (`bounty.ServiceRatingOf`, CI-A-031 (4))
-- agent, PR: a-ledger, the CI-A-031 PR (number in its description)
+- agent, PR: a-ledger, #243
 - kind: query
 - commits: before a3ee0cd (`DROP INDEX idx_service_ratings_to_user` inside the script's transaction, rolled back) → after a3ee0cd (migration 0020 applied)
 - machine: sandbox a1 (24 CPUs, 20 GiB); shared with: the shared dev PostgreSQL on the host (namespace a1), other agents may use the host at the same time
