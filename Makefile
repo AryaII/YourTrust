@@ -20,7 +20,7 @@ SQLC         := github.com/sqlc-dev/sqlc/cmd/sqlc@v1.27.0
 GOLANGCI     ?= golangci-lint
 
 .PHONY: help up down migrate migrate-down gen gen-sqlc lint lint-deps test test-int test-fr smoke mock contract-check db-test \
-        dlq-replay es-reindex seed-reviewers perf perf-seed perf-tokens screens infra-up infra-down infra-reset ns-create ns-drop certs deps
+        dlq-replay es-reindex seed-reviewers perf perf-seed perf-tokens perf-queries perf-compare screens infra-up infra-down infra-reset ns-create ns-drop certs deps
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -126,6 +126,18 @@ perf: ## (docker) k6: make perf [SCENARIOS="s1_read s2_write s3_hot_vote"] [PROF
 	    -e PROFILE=$(PROFILE) -e BASE_URL=$(PERF_API) $(K6_IMAGE) run \
 	    --summary-export /perf/.data/$$s-$(PROFILE).summary.json /perf/$$s.js || rc=1; \
 	done; exit $$rc
+
+# Before-and-after numbers (docs/conventions.md §15, CI-O-006; perf/README.md). Development tools on your own
+# namespace, YT_ENV=dev or ci only; each writes an entry into perf/.data/ for docs/perf/entries/.
+perf-queries: ## (dev only) query timings: make perf-queries SCRIPTS="perf/queries/x.sql" [VARS="rows=100000"] [RUNS=20]
+	@test -n "$(SCRIPTS)" || { echo "perf-queries: SCRIPTS=<path of a measurement script> (perf/README.md)"; exit 1; }
+	cd server && $(GOENV) $(GO) run ./tools/perfqueries $(if $(RUNS),-runs $(RUNS)) \
+	  $(foreach v,$(VARS),-var $(v)) $(if $(NAME),-name $(NAME)) $(addprefix ../,$(SCRIPTS))
+
+perf-compare: ## (dev only) route timings of two builds: make perf-compare BASE=<commit> [ROUTES=getClaim/user,...] [QPS=100] [SECONDS=30] [RUNS=3]
+	@test -n "$(BASE)" || { echo "perf-compare: BASE=<commit> (the before build; perf/README.md)"; exit 1; }
+	cd server && $(GOENV) $(GO) run ./cmd/worker perf-compare -base $(BASE) $(if $(ROUTES),-routes $(ROUTES)) \
+	  $(if $(QPS),-qps $(QPS)) $(if $(SECONDS),-seconds $(SECONDS)) $(if $(RUNS),-runs $(RUNS)) $(if $(NAME),-name $(NAME))
 
 # ── database ──────────────────────────────────────────────────────────────────────
 # With YT_PG_DSN set (agent sandbox, CI) the Go runner is used; otherwise the compose `migrate` service.

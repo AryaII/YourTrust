@@ -4,8 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
-	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,69 +24,10 @@ import (
 // perfDir is the repository's perf/ directory, seen from this package.
 var perfDir = filepath.Join("..", "..", "..", "perf")
 
-// perfConfig is perf/config.json, as far as the tests and the baseline driver read it.
-type perfConfig struct {
-	Targets struct {
-		ReadP99Ms        float64 `json:"read_p99_ms"`
-		WriteP99Ms       float64 `json:"write_p99_ms"`
-		WriteP99ReportMs float64 `json:"write_p99_report_ms"` // report only (CI-D-014 (2)), never asserted on a run
-		ReadPeakQPS      float64 `json:"read_peak_qps"`
-		WritePeakQPS     float64 `json:"write_peak_qps"`
-		MaxErrorRate     float64 `json:"max_error_rate"`
-	} `json:"targets"`
-	Routes map[string]struct {
-		Method string `json:"method"`
-		Path   string `json:"path"`
-		Kind   string `json:"kind"`
-		Guest  bool   `json:"guest"`
-	} `json:"routes"`
-	Scenarios map[string]perfScenario `json:"scenarios"`
-	Seed      perfSeedConfig          `json:"seed"`
-}
-
-type perfScenario struct {
-	Kind string `json:"kind"`
-	Mix  []struct {
-		Route   string  `json:"route"`
-		Variant string  `json:"variant"`
-		Weight  float64 `json:"weight"`
-	} `json:"mix"`
-	Profiles map[string]perfProfile `json:"profiles"`
-}
-
-type perfProfile struct {
-	Stages []struct {
-		DurationS float64 `json:"duration_s"`
-		QPS       float64 `json:"qps"`
-	} `json:"stages"`
-	MaxVUs          int `json:"max_vus"`
-	ConcurrentUsers int `json:"concurrent_users"`
-}
-
-// seconds is the length of an arrival-rate profile (perf/lib.js arrivalRate).
-func (p perfProfile) seconds() float64 {
-	var s float64
-	for _, st := range p.Stages {
-		s += st.DurationS
-	}
-	return s
-}
-
-// peak is the highest rate of an arrival-rate profile.
-func (p perfProfile) peak() float64 {
-	var q float64
-	for _, st := range p.Stages {
-		q = math.Max(q, st.QPS)
-	}
-	return q
-}
-
 func loadPerfConfig(t *testing.T) perfConfig {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(perfDir, "config.json"))
+	c, err := readPerfConfig(filepath.Join(perfDir, "config.json"))
 	require.NoError(t, err)
-	var c perfConfig
-	require.NoError(t, json.Unmarshal(raw, &c))
 	return c
 }
 
@@ -163,13 +102,6 @@ func TestNfrPerf_RoutesAreInTheContract(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotContains(t, string(raw), "/api/v1", "%s: paths come from config.json routes", filepath.Base(f))
 	}
-}
-
-// perfVariants are the request variants the Go baseline driver builds (perf_baseline_integration_test.go); they
-// must be exactly those of perf/lib.js request().
-var perfVariants = []string{
-	"lookupClaims/hit", "lookupClaims/miss", "getClaim/guest", "getClaim/user", "getHotClaims/guest",
-	"searchClaims/guest", "castVote/like", "castVote/credibility", "createComment/user",
 }
 
 // TestNfrPerf_MixesAreConsistent: each scenario's mix uses only routes of its own kind, with positive weights and

@@ -4,7 +4,8 @@
 import http from 'k6/http';
 import { SharedArray } from 'k6/data';
 import exec from 'k6/execution';
-import { Rate } from 'k6/metrics';
+import { Counter, Rate } from 'k6/metrics';
+import { STATUSES, errMetric, reqMetric, summaryText } from './summary.js';
 
 export const CFG = JSON.parse(open('./config.json'));
 const SEED_FILE = __ENV.SEED_FILE || './.data/seed.json';
@@ -75,6 +76,24 @@ export function path(route, params) {
 export const REPORT_MS = CFG.targets.write_p99_report_ms;
 const writeWithinReport = new Rate(`report_write_within_${REPORT_MS}ms`);
 
+// Per route: the requests and the failed ones by status (CI-O-006 (3)), printed by handleSummary (summary.js).
+const reqCount = {};
+const errCount = {};
+for (const route of Object.keys(CFG.routes)) {
+  reqCount[route] = new Counter(reqMetric(route));
+  for (const s of [...STATUSES, 'other']) errCount[errMetric(route, s)] = new Counter(errMetric(route, s));
+}
+
+// handleSummary replaces k6's text summary with the table of summary.js (routes, achieved rate, errors by status,
+// percentiles, every threshold with its verdict); `--summary-export` of `make perf` still writes the JSON. A
+// scenario script re-exports it with the routes of its mix: export const handleSummary = summaryFor(name, mix, plan).
+export function summaryFor(scenario, mix, plan) {
+  const routes = [...new Set(mix.map((e) => e.route))];
+  return (data) => ({
+    stdout: summaryText(data, { scenario, routes, plannedPerSecond: plan && plan.seconds ? plan.planned / plan.seconds : undefined }),
+  });
+}
+
 // send makes one request of route with the given variant tag, as a guest when token is empty.
 export function send(route, variant, { params, query, body, token, key }) {
   const r = CFG.routes[route];
@@ -86,6 +105,11 @@ export function send(route, variant, { params, query, body, token, key }) {
     headers,
     tags: { name: route, route, variant },
   });
+  reqCount[route].add(1);
+  if (res.status !== 200 && res.status !== 201) {
+    const s = STATUSES.includes(res.status) ? res.status : 'other';
+    errCount[errMetric(route, s)].add(1);
+  }
   // answered writes only: a failed request (fast on a refused connection) says nothing about latency
   if (r.kind === 'write' && res.status >= 200 && res.status < 300) {
     writeWithinReport.add(res.timings.duration <= REPORT_MS, { route });
@@ -177,6 +201,7 @@ export function arrivalRate(profile) {
       maxVUs: profile.max_vus,
       stages: profile.stages.map((s) => ({ duration: `${s.duration_s}s`, target: s.qps })),
     },
+    planned,
     droppedLimit: Math.max(1, Math.floor(planned * 0.001)),
     seconds: profile.stages.reduce((s, x) => s + x.duration_s, 0),
   };
