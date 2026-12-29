@@ -478,9 +478,18 @@ parties and its active arbitrators (`getArbitration`), laid out as `docs/prototy
   `settings.test.tsx` (`describe('FR-AC-6'`); screenshot cases `web-notifications*`, `web-certification`,
   `web-settings-*`.
 
+## Community rules (社区规则)
+
+`/rules` (`src/pages/RulesPage.tsx`), linked in the header right after 热点, readable by guests, laid out as
+`docs/prototype/Rules.dc.html`: the table of contents on the left (「共 13 章 52 条」, counted from the data, and one
+anchor link per chapter, `#ch1` … `#ch13`), the text on the right (13 chapters, items numbered 1 to 52 across them,
+the table of chapter 10). The text is in `src/lib/rules.ts`, copied word for word from the prototype; when the
+owner changes the prototype (item 33 on ratings, `docs/deferred.md` row 50) that file follows. No request. Tests:
+`src/pages/rules.test.tsx`; screenshot cases `web-rules`, `web-rules-chapter`.
+
 ## Guest gate (FR-AC-8)
 
-A guest reads `/`, `/search`, `/claims/:id`, `/bounties`, `/users/:id` (`/claims/new` is login only). Every other site page shows the login prompt
+A guest reads `/`, `/search`, `/rules`, `/claims/:id`, `/bounties`, `/users/:id` (`/claims/new` is login only). Every other site page shows the login prompt
 instead of its content and sends nothing but `login_prompted`. Write buttons in later PRs use
 `useRequireLogin()(trigger, action)`. The personal entry shows 「访客」 and the first 6 characters of `anon_id`, never
 points, reputation or a red dot.
@@ -527,6 +536,7 @@ login prompt, search submit, publish form opened).
 | `/login`, `/register`                                                                                  | `login`, `register`                                                                                                                                                                       | –                                                                                                                     |
 | `/`                                                                                                    | `getHotClaims`, `searchClaims` (latest and keyword), `lookupClaims`, `listBounties`                                                                                                       | –                                                                                                                     |
 | `/search`                                                                                              | – (redirects to `/` with the same query)                                                                                                                                                  | –                                                                                                                     |
+| `/rules`                                                                                               | – (static text)                                                                                                                                                                           | –                                                                                                                     |
 | `/claims/new`                                                                                          | `searchClaims` (similar titles), `createClaim`                                                                                                                                            | –                                                                                                                     |
 | `/claims/:id`                                                                                          | `getClaim`, `listEvidences`, `listComments`, `castVote`, `removeLike`, `createEvidence`, `presignUpload` (+ PUT to the object store), `createComment`, `getAiSummary`, `listClaimReviews` | `getAiSummary` (a signed-in user who voted, or sees `ai_summary_available`, gets 「AI 暂不可用」; others see no card) |
 | `/bounties`                                                                                            | `listBounties`                                                                                                                                                                            | –                                                                                                                     |

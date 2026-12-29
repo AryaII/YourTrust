@@ -10,9 +10,10 @@ import { routes } from '../routes';
 
 /**
  * Top navigation. Login-only targets open the login prompt for a guest instead of navigating (「发起核实」:
- * trigger `create_claim`). Search lives on the home page (prototype `Home.dc.html`), so it has no item.
+ * trigger `create_claim`). Search lives on the home page (prototype `Home.dc.html`), so it has no item. 社区规则
+ * sits next to 热点, as `Rules.dc.html` draws the header; guests may read it.
  */
-const NAV = ['/', '/claims/new', '/bounties', '/bounties/new'] as const;
+const NAV = ['/', '/rules', '/claims/new', '/bounties', '/bounties/new'] as const;
 
 /**
  * FR-AC-5 red dot: `UserMe.unread_notifications` > 0 (absent = 0; CI-C-016 (5)), from `getMe`, read again once a

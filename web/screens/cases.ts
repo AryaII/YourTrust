@@ -1643,6 +1643,15 @@ const web: ScreenCase[] = [
     },
     afterReady: '去充值',
   },
+  // 社区规则 (Rules.dc.html): a guest at the top, and the page opened at chapter 8 from its anchor.
+  { file: 'web-rules', app: 'web', path: '/rules', routes: {}, ready: '共 13 章 52 条' },
+  {
+    file: 'web-rules-chapter',
+    app: 'web',
+    path: '/rules#ch8',
+    routes: {},
+    ready: '验收后双方可以互评，评价计入服务评分。',
+  },
   { file: 'web-login-prompt', app: 'web', path: '/wallet', routes: {}, ready: '完整功能请登录' },
   { file: 'web-not-found', app: 'web', path: '/no-such-page', routes: {}, ready: '页面不存在' },
 ];
