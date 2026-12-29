@@ -50,11 +50,12 @@ inserted **directly** (the exception of CI-D-014 (5)), not through the API:
 
 - each claim with its bound source `https://perf.yourtrust.test/large/NNNNNN` (normalised and hashed by
   `lookup.NormalizeURL`, so the lookup hit finds it), 3 likes and 2 comments of seeded voters, `vote_count` and
-  `comment_count` set, creation times spread one hour apart over the last 90 days;
+  `comment_count` set, creation times one hour apart over the last 90 days, the newest an hour old (no like or comment in the future);
 - titles `[压测] L000123 号：网传<城市><词><后缀>`: 400 distinct topics (10 cities × the 8 search terms × 5 suffixes),
   so the lookup miss's pg_trgm search does not match a quarter of the table;
 - by 50 authors of their own (`perflarge_uNNNN`, no password), who create nothing else: that is how
-  `make perf-clean` recognises the set;
+  `make perf-clean` recognises the set (exactly the e-mails `perflarge.uNNNN@yourtrust.test`, and the title
+  `[压测] L…` as well; a look-alike account is never matched);
 - in batches of 5 000 claims, one transaction each, in order: an interrupted run continues where it stopped;
 - no event rows and no outbox, so no consumer indexes them: **the search index is rebuilt from PostgreSQL** at the
   end, with the same `ESIndex.Rebuild` as `make es-reindex` (all claims, the alias moved to the new index). The hot
@@ -73,8 +74,9 @@ index rebuild 8 s (105 232 documents), the whole command 27 s with the 500 defau
 **The owner's stack is also for manual testing**: the large set shows in the hot list and in search while it
 exists. Remove it after the run with **`make perf-clean`**: per batch of claims, in one transaction, it deletes their
 likes, comments, sources and the claims, then rebuilds the search index and drops the large claims from
-`perf/.data/seed.json` (the default size stays usable). It **refuses**, naming the table and deleting nothing of
-that batch, while anything else refers to the set (evidence, review panels, bounties, arbitrations, AI tasks and
+`perf/.data/seed.json` (the default size stays usable). It **refuses**, naming the table and deleting nothing at all
+(the whole set is checked in one statement first; a reference added during the clean stops it at that batch, and
+the claims deleted until then still leave the seed file and the index), while anything else refers to the set (evidence, review panels, bounties, arbitrations, AI tasks and
 traces, favourites, reports, tickets, approvals): those carry points or state. It deletes any vote or comment on a
 large claim, also one a load run or a tester added. The authors stay (the next large seed reuses them). Cached
 copies disappear with their TTL: a claim page 60 s, a lookup hit of a large URL 10 min. Other options (a namespace
@@ -123,7 +125,7 @@ healthy (server **and** worker running: the worker indexes claims and builds the
    `dislike_count` is therefore known before the first vote. The counts are `ClaimStats`, which `getClaim` returns
    only to a user with a credibility vote on the claim, so a *checker* (another author's user, never a voter) casts
    one in `setup()` (fixed key per claim: a repeat replays it; its requests are tagged `s3_check` and count in no
-   threshold). `teardown()` reads the counts every 2 s until they match or 70 s pass (one claim-page cache life
+   threshold). `teardown()` reads the counts (each read at most 10 s) every 2 s until they match or 70 s pass (one claim-page cache life
    plus jitter), then prints `s3_hot_vote counts: before … ; expected … ; after …: ✓/✗ (settled after N s)`. A
    mismatch fails the run (threshold `s3_count_mismatch count==0`, and `exec.test.fail`). It compares the API's
    counts with the votes sent: the API counts the PostgreSQL rows and serves them through the claim page cached in

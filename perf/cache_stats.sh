@@ -36,17 +36,18 @@ read_redis() {
 }
 
 report() {
-  local scenario=$1 before=$2 after=$3
+  local scenario=$1 before=$2 after=$3 num='^[0-9]+$'
   # shellcheck disable=SC2086
   set -- $before
-  local b_state=$1 bh=${1:-} bm=${2:-}
+  local bh=${1:-} bm=${2:-}
   # shellcheck disable=SC2086
   set -- $after
-  local a_state=$1 ah=${1:-} am=${2:-}
-  if [ "$b_state" = unavailable ] || [ "$a_state" = unavailable ]; then
+  local ah=${1:-} am=${2:-}
+  if ! [[ $bh =~ $num && $bm =~ $num && $ah =~ $num && $am =~ $num ]]; then
     local why=$before
-    [ "$a_state" = unavailable ] && why=$after
-    echo "cache ($scenario, whole Redis instance, report only): not collected: ${why#unavailable }"
+    [[ $bh =~ $num && $bm =~ $num ]] && why=$after
+    why=${why#unavailable }
+    echo "cache ($scenario, whole Redis instance, report only): not collected: ${why:-no reading}"
     return 0
   fi
   local dh=$((ah - bh)) dm=$((am - bm))

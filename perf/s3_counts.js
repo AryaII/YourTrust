@@ -12,7 +12,8 @@ export function planVotes(mine) {
   const values = [];
   const delta = { like: 0, dislike: 0 };
   mine.forEach((m, i) => {
-    if (!m || typeof m.like !== 'boolean' || typeof m.dislike !== 'boolean') {
+    // MyVotes requires like; dislike is optional in the contract (CI-O-002): absent means false
+    if (!m || typeof m.like !== 'boolean' || (m.dislike !== undefined && typeof m.dislike !== 'boolean')) {
       throw new Error(`voter ${i}: no MyVotes (the read before the run failed), so what it sends is unknown`);
     }
     if (m.like) { // like -> dislike

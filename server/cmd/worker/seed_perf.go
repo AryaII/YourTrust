@@ -231,13 +231,21 @@ func runPerfCleanLarge(ctx context.Context, d Deps, s *perfSeeder, cfg perfSeedC
 	t0 := time.Now()
 	n, err := s.CleanLarge(ctx, "", batch)
 	fmt.Printf("%s -clean-large: %d large claims deleted with their likes, comments and sources in %s\n", cmdSeedPerf, n, time.Since(t0).Round(time.Second))
+	if err != nil && n == 0 {
+		return fmt.Errorf("%s -clean-large: %w", cmdSeedPerf, err)
+	}
+	// Also after a clean stopped part way (a reference added during it): the deleted claims must leave the seed
+	// file and the index. The rest of the set stays until the next make perf-clean.
+	if ferr := dropLargeFromSeedFile(path); ferr != nil {
+		return fmt.Errorf("%s -clean-large: %w", cmdSeedPerf, errors.Join(err, ferr))
+	}
+	if ierr := rebuildPerfSearchIndex(ctx, d); ierr != nil {
+		return fmt.Errorf("%s -clean-large: %w", cmdSeedPerf, errors.Join(err, ierr))
+	}
 	if err != nil {
-		return fmt.Errorf("%s -clean-large: %w", cmdSeedPerf, err)
+		return fmt.Errorf("%s -clean-large: stopped after %d claims (seed file and index updated): %w", cmdSeedPerf, n, err)
 	}
-	if err := dropLargeFromSeedFile(path); err != nil {
-		return fmt.Errorf("%s -clean-large: %w", cmdSeedPerf, err)
-	}
-	return rebuildPerfSearchIndex(ctx, d)
+	return nil
 }
 
 // dropLargeFromSeedFile rewrites the seed file at path without the large claims (Author -1). A missing file is fine.

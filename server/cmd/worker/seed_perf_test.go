@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -139,11 +140,27 @@ func TestNfrPerf_MixesAreConsistent(t *testing.T) {
 // minute of margin perf/lib.js checkSeed keeps ends before that (make perf signs new tokens per scenario).
 func TestNfrPerf_RunsFitTheTokenLife(t *testing.T) {
 	c := loadPerfConfig(t)
+	// S3 has no stages: its longest run is the sum of the four limits s3_hot_vote.js declares, which it also passes
+	// to checkSeed and uses in its options (read from the script, so changing one there is checked here)
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "perf", "s3_hot_vote.js"))
+	require.NoError(t, err)
+	script := string(raw)
+	s3 := 0
+	for _, name := range []string{"SETUP_S", "RUN_S", "GRACEFUL_S", "TEARDOWN_S"} {
+		m := regexp.MustCompile(`(?m)^const ` + name + ` = (\d+);`).FindStringSubmatch(script)
+		require.NotNil(t, m, "s3_hot_vote.js declares %s", name)
+		v, _ := strconv.Atoi(m[1])
+		s3 += v
+	}
+	assert.Contains(t, script, "checkSeed(SETUP_S + RUN_S + GRACEFUL_S + TEARDOWN_S, N)")
+	for _, use := range []string{"setupTimeout: `${SETUP_S}s`", "maxDuration: `${RUN_S}s`", "gracefulStop: `${GRACEFUL_S}s`", "teardownTimeout: `${TEARDOWN_S}s`"} {
+		assert.Contains(t, script, use)
+	}
 	for name, sc := range c.Scenarios {
 		for pname, p := range sc.Profiles {
 			secs := p.seconds()
 			if p.ConcurrentUsers > 0 {
-				secs = 460 // s3_hot_vote.js checkSeed: setupTimeout 180 + maxDuration 180 + teardownTimeout 100
+				secs = float64(s3)
 			}
 			assert.Less(t, time.Duration(secs+60)*time.Second, account.MaxAccessTTL, "%s/%s", name, pname)
 		}

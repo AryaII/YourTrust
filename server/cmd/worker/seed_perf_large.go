@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -195,7 +196,8 @@ func insertPerfLargeBatch(ctx context.Context, pool *pgxpool.Pool, cfg perfSeedC
 		if err != nil {
 			return nil, fmt.Errorf("source of claim %d: %w", k, err)
 		}
-		at := now.Add(-time.Duration(k%perfLargeSpreadHours) * time.Hour)
+		// the newest claim is an hour old, so its likes and comments (minutes after it) are never in the future
+		at := now.Add(-time.Duration(k%perfLargeSpreadHours+1) * time.Hour)
 		cID[i], cTitle[i], cDomain[i], cAuthor[i], cAt[i] = ids.NewULID(), title, domain, authorIDs[author], at
 		sID[i], sHash[i], sURL[i] = ids.NewULID(), norm.URLHash, norm.URL
 		for j := range l.LikesPerClaim {
@@ -248,51 +250,44 @@ func insertPerfLargeBatch(ctx context.Context, pool *pgxpool.Pool, cfg perfSeedC
 // errPerfLargeInUse is returned by CleanLarge when something outside the large set refers to it.
 var errPerfLargeInUse = errors.New("the large seed set is in use")
 
-// CleanLarge deletes the large set of tag: per batch of claims, in one transaction, their votes, comments, bound
-// sources and the claims themselves. Before each batch it refuses, deleting nothing of that batch, when any other
-// row refers to one of these claims or comments (evidence, review panels, bounties, arbitrations, AI tasks and
-// traces, favourites, reports, tickets, approvals): those carry points or state, and a load seed never deletes them.
-// The authors stay (a later large seed reuses them). It returns the number of claims deleted.
+// CleanLarge deletes the large set of tag. It first checks the whole set in one statement and refuses, deleting
+// nothing, when any other row refers to one of its claims or comments (evidence, review panels, bounties,
+// arbitrations, AI tasks and traces, favourites, reports, tickets, approvals): those carry points or state, and a
+// load seed never deletes them. Then, per batch of claims, in one transaction, it checks that batch again (a row
+// added meanwhile stops it there) and deletes their votes, comments, bound sources and the claims. The authors stay
+// (a later large seed reuses them). It returns the number of claims deleted, also together with an error.
 func (s *perfSeeder) CleanLarge(ctx context.Context, tag string, batch int) (int, error) {
 	authorIDs, err := existingPerfUsers(ctx, s.Pool, tag+perfLargeTag)
 	if err != nil || len(authorIDs) == 0 {
 		return 0, err
 	}
+	// The whole set first, in one statement: a reference anywhere stops the clean before anything is deleted.
+	all, err := perfLargeClaimsOf(ctx, s.Pool, authorIDs, 0)
+	if err != nil || len(all) == 0 {
+		return 0, err
+	}
+	used, err := perfLargeRefs(ctx, s.Pool, all)
+	if err != nil {
+		return 0, err
+	}
+	if len(used) > 0 {
+		return 0, fmt.Errorf("%w: rows of %s refer to its claims or comments; nothing was deleted", errPerfLargeInUse, strings.Join(used, ", "))
+	}
 	deleted := 0
 	for {
 		var claimIDs []string
 		err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-			rows, err := tx.Query(ctx, `SELECT id FROM claims WHERE creator_id = ANY($1::bpchar[]) ORDER BY id LIMIT $2 FOR UPDATE`, authorIDs, batch)
+			var err error
+			if claimIDs, err = perfLargeClaimsOf(ctx, tx, authorIDs, batch); err != nil || len(claimIDs) == 0 {
+				return err
+			}
+			// again per batch, under the row locks: a reference added since the check above
+			used, err := perfLargeRefs(ctx, tx, claimIDs)
 			if err != nil {
-				return err
-			}
-			claimIDs, err = pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil || len(claimIDs) == 0 {
-				return err
-			}
-			var used []string
-			rows, err = tx.Query(ctx, `WITH c AS (SELECT unnest($1::bpchar[]) AS id),
-				m AS (SELECT id FROM comments WHERE claim_id IN (SELECT id FROM c))
-				SELECT r.t FROM (VALUES
-				  ('evidences',         EXISTS (SELECT 1 FROM evidences        WHERE claim_id IN (SELECT id FROM c))),
-				  ('review_panels',     EXISTS (SELECT 1 FROM review_panels    WHERE claim_id IN (SELECT id FROM c))),
-				  ('bounties',          EXISTS (SELECT 1 FROM bounties         WHERE claim_id IN (SELECT id FROM c))),
-				  ('arbitrations',      EXISTS (SELECT 1 FROM arbitrations     WHERE claim_id IN (SELECT id FROM c))),
-				  ('ai_summary_tasks',  EXISTS (SELECT 1 FROM ai_summary_tasks WHERE claim_id IN (SELECT id FROM c))),
-				  ('ai_traces',         EXISTS (SELECT 1 FROM ai_traces        WHERE claim_id IN (SELECT id FROM c))),
-				  ('favourites',        EXISTS (SELECT 1 FROM favourites       WHERE target_id IN (SELECT id FROM c))),
-				  ('reports',           EXISTS (SELECT 1 FROM reports          WHERE target_id IN (SELECT id FROM c UNION ALL SELECT id FROM m))),
-				  ('tickets',           EXISTS (SELECT 1 FROM tickets          WHERE target_id IN (SELECT id FROM c UNION ALL SELECT id FROM m))),
-				  ('approval_requests', EXISTS (SELECT 1 FROM approval_requests WHERE target_id IN (SELECT id FROM c UNION ALL SELECT id FROM m)))
-				) AS r(t, used) WHERE r.used`, claimIDs)
-			if err != nil {
-				return err
-			}
-			if used, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
 				return err
 			}
 			if len(used) > 0 {
-				return fmt.Errorf("%w: rows of %s refer to its claims or comments; nothing of this batch was deleted (%d claims deleted before it)",
+				return fmt.Errorf("%w: rows of %s were added during the clean; nothing of this batch was deleted (%d claims deleted before it)",
 					errPerfLargeInUse, strings.Join(used, ", "), deleted)
 			}
 			// one literal statement each: SQL is never built at run time (TestNfrSec_SQLIsParameterised)
@@ -320,10 +315,49 @@ func (s *perfSeeder) CleanLarge(ctx context.Context, tag string, batch int) (int
 	}
 }
 
-// existingPerfUsers returns the ids of the perf users of tag that exist, without creating any.
+// perfLargeQuerier is a pool or a transaction.
+type perfLargeQuerier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// perfLargeClaimsOf returns the ids of the large claims of authorIDs (their title must be a large one too: defence
+// in depth), at most limit of them (0: all), locked FOR UPDATE when q is a transaction.
+func perfLargeClaimsOf(ctx context.Context, q perfLargeQuerier, authorIDs []string, limit int) ([]string, error) {
+	rows, err := q.Query(ctx, `SELECT id FROM claims WHERE creator_id = ANY($1::bpchar[]) AND starts_with(title, $2)
+		ORDER BY id LIMIT NULLIF($3::int, 0) FOR UPDATE`, authorIDs, perfTitlePrefix+perfLargeMark, limit)
+	if err != nil {
+		return nil, fmt.Errorf("large claims: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// perfLargeRefs names the tables whose rows refer to one of claimIDs or to a comment on one of them.
+func perfLargeRefs(ctx context.Context, q perfLargeQuerier, claimIDs []string) ([]string, error) {
+	rows, err := q.Query(ctx, `WITH c AS (SELECT unnest($1::bpchar[]) AS id),
+		m AS (SELECT id FROM comments WHERE claim_id IN (SELECT id FROM c))
+		SELECT r.t FROM (VALUES
+		  ('evidences',         EXISTS (SELECT 1 FROM evidences        WHERE claim_id IN (SELECT id FROM c))),
+		  ('review_panels',     EXISTS (SELECT 1 FROM review_panels    WHERE claim_id IN (SELECT id FROM c))),
+		  ('bounties',          EXISTS (SELECT 1 FROM bounties         WHERE claim_id IN (SELECT id FROM c))),
+		  ('arbitrations',      EXISTS (SELECT 1 FROM arbitrations     WHERE claim_id IN (SELECT id FROM c))),
+		  ('ai_summary_tasks',  EXISTS (SELECT 1 FROM ai_summary_tasks WHERE claim_id IN (SELECT id FROM c))),
+		  ('ai_traces',         EXISTS (SELECT 1 FROM ai_traces        WHERE claim_id IN (SELECT id FROM c))),
+		  ('favourites',        EXISTS (SELECT 1 FROM favourites       WHERE target_id IN (SELECT id FROM c))),
+		  ('reports',           EXISTS (SELECT 1 FROM reports          WHERE target_id IN (SELECT id FROM c UNION ALL SELECT id FROM m))),
+		  ('tickets',           EXISTS (SELECT 1 FROM tickets          WHERE target_id IN (SELECT id FROM c UNION ALL SELECT id FROM m))),
+		  ('approval_requests', EXISTS (SELECT 1 FROM approval_requests WHERE target_id IN (SELECT id FROM c UNION ALL SELECT id FROM m)))
+		) AS r(t, used) WHERE r.used`, claimIDs)
+	if err != nil {
+		return nil, fmt.Errorf("large set references: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// existingPerfUsers returns the ids of the perf users of tag that exist, without creating any: exactly the e-mails
+// upsertPerfUsers gives them (perf<tag>.uNNNN@yourtrust.test), never another account whose e-mail starts the same.
 func existingPerfUsers(ctx context.Context, pool *pgxpool.Pool, tag string) ([]string, error) {
-	rows, err := pool.Query(ctx, `SELECT id FROM users WHERE starts_with(email, $1) AND email LIKE '%@yourtrust.test'`,
-		"perf"+strings.ToLower(tag)+".u")
+	pattern := "^" + regexp.QuoteMeta("perf"+strings.ToLower(tag)+".u") + `[0-9]{4}@yourtrust\.test$`
+	rows, err := pool.Query(ctx, `SELECT id FROM users WHERE email ~ $1`, pattern)
 	if err != nil {
 		return nil, fmt.Errorf("perf users: %w", err)
 	}

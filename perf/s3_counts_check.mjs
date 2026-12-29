@@ -18,7 +18,10 @@ assert.deepEqual(planVotes([]).delta, { like: 0, dislike: 0 });
 
 // a voter whose read failed makes the plan unknown: refuse instead of guessing
 assert.throws(() => planVotes([none, null]), /voter 1: no MyVotes/);
-assert.throws(() => planVotes([{ like: true }]), /voter 0/);
+assert.throws(() => planVotes([{ dislike: true }]), /voter 0/, 'like is required');
+assert.throws(() => planVotes([{ like: false, dislike: 'yes' }]), /voter 0/);
+// dislike is optional in MyVotes: absent means false
+assert.deepEqual(planVotes([{ like: true }, { like: false }]).values, ['dislike', 'like']);
 
 assert.deepEqual(expectedCounts({ like: 3, dislike: 0 }, { like: -2, dislike: 2 }), { like: 1, dislike: 2 });
 

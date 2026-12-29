@@ -268,4 +268,6 @@ func TestNfrPerf_CacheHitRateReport(t *testing.T) {
 		run("", "report", "s2_write", "10 5", "unavailable redis-cli INFO stats failed: x"))
 	assert.Contains(t, run("", "report", "s2_write", "unavailable no counters", "10 5"), "not collected: no counters")
 	assert.Contains(t, run("", "report", "s1_read", "100 50", "3 1"), "not collected: the counters went down")
+	assert.Contains(t, run("", "report", "s1_read", "", "1 2"), "not collected: no reading", "an empty reading never fails make perf")
+	assert.Contains(t, run("", "report", "s1_read", "1 2", ""), "not collected: no reading")
 }

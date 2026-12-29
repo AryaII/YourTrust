@@ -104,16 +104,38 @@ func TestNfrPerf_SeedLarge_Integration(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "make perf-clean")
 
-	// a favourite on a large claim: the clean refuses, names the table and deletes nothing of that batch
+	// a favourite on one large claim, a ticket on a comment of another: with batches of 3 (three batches), the clean
+	// refuses before the first one, names both tables, and deletes nothing at all
 	fav := ids.NewULID()
-	_, err = pool.Exec(ctx, `INSERT INTO favourites (id, user_id, target_type, target_id) VALUES ($1, $2, 'claim', $3)`, fav, voterIDs[0], claimIDs[5])
+	_, err = pool.Exec(ctx, `INSERT INTO favourites (id, user_id, target_type, target_id) VALUES ($1, $2, 'claim', $3)`, fav, voterIDs[0], claimIDs[7])
 	require.NoError(t, err)
-	_, err = s.CleanLarge(ctx, tag, 100)
+	var commentID string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM comments WHERE claim_id = $1 LIMIT 1`, claimIDs[2]).Scan(&commentID))
+	ticket := ids.NewULID()
+	_, err = pool.Exec(ctx, `INSERT INTO tickets (id, kind, target_type, target_id, due_at) VALUES ($1, 'report', 'comment', $2, now() + interval '1 day')`, ticket, commentID)
+	require.NoError(t, err)
+	n, err := s.CleanLarge(ctx, tag, 3)
 	require.ErrorIs(t, err, errPerfLargeInUse)
+	assert.Equal(t, 0, n)
 	assert.Contains(t, err.Error(), "favourites")
+	assert.Contains(t, err.Error(), "tickets", "a reference to a comment of the set counts")
+	assert.Contains(t, err.Error(), "nothing was deleted")
 	var left int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM claims WHERE id = ANY($1::bpchar[])`, claimIDs).Scan(&left))
-	assert.Equal(t, 8, left)
+	assert.Equal(t, 8, left, "not one batch deleted")
+	_, err = pool.Exec(ctx, `DELETE FROM tickets WHERE id = $1`, ticket)
+	require.NoError(t, err)
+
+	// an account whose e-mail merely starts like the set's authors (a tester's), with a claim titled like a large
+	// one: not an author of the set, so its claim stays
+	lookalike := ids.NewULID()
+	_, err = pool.Exec(ctx, `INSERT INTO users (id, nickname, email, kind) VALUES ($1, $2, $3, 'human')`,
+		lookalike, "qa"+strings.ToLower(id[len(id)-6:]), "perf"+strings.ToLower(tag)+"large.u.qa@yourtrust.test")
+	require.NoError(t, err)
+	stranger := ids.NewULID()
+	_, err = pool.Exec(ctx, `INSERT INTO claims (id, title, domain, creator_id) VALUES ($1, $2, 'other', $3)`, stranger, perfTitlePrefix+"L000000 号：测试", lookalike)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = big.Exec(context.Background(), `DELETE FROM claims WHERE id = $1`, stranger) })
 
 	// another claim outside the set, with a like of a voter: untouched by the clean
 	other := testenv.NewClaim(t, big, voterIDs[1], false)
@@ -134,6 +156,9 @@ func TestNfrPerf_SeedLarge_Integration(t *testing.T) {
 		(SELECT count(*) FROM votes WHERE claim_id = $2)`, claimIDs, other.ID).Scan(&claims, &sources, &votes, &comments, &otherVotes))
 	assert.Equal(t, [4]int{0, 0, 0, 0}, [4]int{claims, sources, votes, comments}, "every row of the set is gone")
 	assert.Equal(t, 1, otherVotes, "a claim outside the set keeps its rows")
+	var strangerLeft int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM claims WHERE id = $1`, stranger).Scan(&strangerLeft))
+	assert.Equal(t, 1, strangerLeft, "a look-alike account's claim is not the set's")
 	deleted, err = s.CleanLarge(ctx, tag, 3)
 	require.NoError(t, err)
 	assert.Equal(t, 0, deleted, "a second clean has nothing to do")
