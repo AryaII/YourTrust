@@ -39,3 +39,12 @@ ORDER BY score DESC, domain LIMIT 1;
 -- ck_users_arbitrator_is_reviewer and ck_users_ai_roles stay the last guard.
 UPDATE users SET is_reviewer = @is_reviewer, is_arbitrator = @is_arbitrator, version = version + 1, updated_at = @now
 WHERE id = @id;
+
+-- name: ListMyCertifications :many
+-- listMyCertifications (FR-AC-2, CI-C-016 (6)): the caller's requests in every status, newest first. The user_id
+-- prefix of idx_certifications_user finds them; the sort covers one user's few rows.
+SELECT id, type, COALESCE(domain::text, '')::text AS domain, status, created_at FROM certifications
+WHERE user_id = @user_id ORDER BY created_at DESC, id DESC LIMIT @lim OFFSET @off;
+
+-- name: CountMyCertifications :one
+SELECT count(*) FROM certifications WHERE user_id = @user_id;

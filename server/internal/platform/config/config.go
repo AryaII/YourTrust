@@ -46,6 +46,9 @@ type Config struct {
 	// default port, no trailing slash; normalizeOrigin). Empty means
 	// "sign for MinIOEndpoint" (today's behaviour). The API server and the worker validate it with CheckMinIOPublicURL.
 	MinIOPublicURL string
+	// DebugAddr is YT_DEBUG_ADDR (CI-O-007): the address of the pprof listener (platform/debugsrv), for example
+	// 127.0.0.1:6060. Empty (the default) means off. Load refuses a value when Production is true.
+	DebugAddr string
 }
 
 // DefaultMockGatewayURL is the default of YT_MOCK_GATEWAY_URL and the route prefix of the mock payment page
@@ -83,6 +86,7 @@ func load(svc string, get func(string) string) (Config, error) {
 		MockGateway:    MockGatewayEnvs[get("YT_ENV")],
 		Production:     !MockGatewayEnvs[get("YT_ENV")],
 		MinIOPublicURL: normalizeOrigin(get("YT_MINIO_PUBLIC_URL")),
+		DebugAddr:      strings.TrimSpace(get("YT_DEBUG_ADDR")),
 	}
 	var err error
 	if c.ShutdownTimeout, err = duration(get, "YT_SHUTDOWN_TIMEOUT", 15*time.Second); err != nil {
@@ -93,6 +97,9 @@ func load(svc string, get func(string) string) (Config, error) {
 	}
 	if c.NS != "" && !ValidNS(c.NS) {
 		return c, fmt.Errorf("YT_NS %q: must match [a-z][a-z0-9]{1,15}", c.NS)
+	}
+	if c.DebugAddr != "" && c.Production {
+		return c, errors.New("YT_DEBUG_ADDR is set but YT_ENV is not dev or ci: pprof is served in dev and ci only; unset YT_DEBUG_ADDR")
 	}
 	if c.PGDSN == "" {
 		return c, fmt.Errorf("YT_PG_DSN is required")

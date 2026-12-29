@@ -57,13 +57,16 @@ type bountyText struct{ to, title, body string }
 
 // bountyTexts maps bounty.status_changed reasons to the parties told and the text (docs/state-machines.md §1). A
 // reason not listed makes no notification: the actor is the only party (published, submitted, cancelled), the
-// arbitration events say it (arbitration_requested), or the parties cannot be read yet (no_taker, reopened, ai_failed,
-// forced; CI-B-028). The recipient is the taker when the message is consumed (the event carries no taker_id), so a
-// reason after which the taker can change is left out: precheck_failed (B7) may be followed by B8 and a new B2 before a
-// delayed or replayed message is read, and the note would reach the next taker (CI-B-028 (3)). The reasons kept end
-// in a state where the taker is fixed.
+// arbitration events say it (arbitration_requested), or an administrator ended it (forced, not in CI-B-028 (3)). The
+// taker told is the event's taker_id (eventTaker in consumer.go).
 var bountyTexts = map[string][]bountyText{
-	"taken":            {{toPoster, "你的悬赏已被接单", "悬赏「%s」已有人接单，核实结果提交后会通知你。"}},
+	"taken": {{toPoster, "你的悬赏已被接单", "悬赏「%s」已有人接单，核实结果提交后会通知你。"}},
+	// CI-B-028 (3): the poster of a bounty that ends or reopens without a taker, and the taker of a failed precheck.
+	"no_taker":  {{toPoster, "悬赏无人接单", "悬赏「%s」到截止时间仍无人接单，赏金已退回你的账户，发布费不退。"}},
+	"reopened":  {{toPoster, "悬赏已重新开放", "悬赏「%s」的核实结果三次未通过 AI 初审，悬赏已重新开放接单，截止时间不变，原接单人不能再接。"}},
+	"ai_failed": {{toPoster, "AI 核实未完成", "悬赏「%s」的 AI 核实未能完成，赏金已退回你的账户，发布费不退。"}},
+	"precheck_failed": {{toTaker, "核实结果未通过 AI 初审",
+		"你为悬赏「%s」提交的核实结果未通过 AI 初审，请到悬赏页查看原因，修改后在截止时间前重新提交。"}},
 	"precheck_passed":  {{toPoster, "你的悬赏进入待验收", "悬赏「%s」的核实结果已提交，请在 48 小时内验收，逾期将自动通过。"}},
 	"precheck_skipped": {{toPoster, "你的悬赏进入待验收", "悬赏「%s」的核实结果已提交（AI 初审未完成），请在 48 小时内验收，逾期将自动通过。"}},
 	"accepted":         {{toTaker, "核实结果已通过验收", "悬赏「%s」已完成，赏金已结算给你。"}},
@@ -85,6 +88,11 @@ var bountyTexts = map[string][]bountyText{
 		{toTaker, "调解已达成", "悬赏「%s」的仲裁以调解结案，赏金按双方接受的比例结算。"},
 	},
 }
+
+// takerFromEventOnly: reasons whose taker is told only when the event names it (CI-B-028 (3)). After precheck_failed
+// (B7) the bounty may pass B8 and a new B2 before a late or replayed message is read; the taker read then is the next
+// one.
+var takerFromEventOnly = map[string]bool{"precheck_failed": true}
 
 // bountyNotes: bounty.status_changed with reason → the notes of its parties.
 func bountyNotes(bountyID, reason, claimTitle string, f BountyFacts) []note {
