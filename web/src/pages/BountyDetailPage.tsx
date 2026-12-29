@@ -9,6 +9,7 @@ import { FavouriteButton } from '../components/FavouriteButton';
 import { QueryError } from '../components/QueryError';
 import { AiProcessPanel } from '../components/bounty/AiProcessPanel';
 import { BountyActions } from '../components/bounty/BountyActions';
+import { RatingCard } from '../components/bounty/RatingCard';
 import {
   isTerminal,
   pointState,
@@ -330,6 +331,9 @@ export default function BountyDetailPage() {
           </Typography.Text>
         )}
       </section>
+
+      {/* FR-BT-8: the parties of a completed bounty; nothing for anybody else (CI-O-008). */}
+      <RatingCard d={d} />
 
       {d.timeline.length > 0 && (
         <section data-testid="bounty-timeline">

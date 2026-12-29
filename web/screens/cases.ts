@@ -209,6 +209,32 @@ const PROFILE_OWN_ROUTES: Routes = {
   },
 };
 
+/**
+ * 互评 (FR-BT-8): a completed bounty seen by its poster (小明), the window open until 2026-12-29 (NOW + 5 days) and
+ * nothing rated; each case overrides the three rating fields.
+ */
+const RATED = (
+  over: Partial<components['schemas']['BountyDetail']>,
+  n = 1,
+  title = '路段封闭通知是否属实？',
+) => {
+  const d = viewOf(
+    'completed',
+    'poster',
+    [],
+    {
+      taker: { id: '01HZ8K3M5Q7R9T1V3X5Z7B9K01', nickname: '周记者' },
+      hold_state: 'released',
+      my_rating: null,
+      their_rating: null,
+      rating_closes_at: '2026-12-29T02:00:00Z',
+      ...over,
+    },
+    { deadline: DEADLINE, poster: { id: USER.id, nickname: USER.nickname } },
+  );
+  return { ...d, bounty: { ...d.bounty, id: bounty(n).id, claim: { ...d.bounty.claim, title } } };
+};
+
 /** 积分商城 (FR-AC-4): the four sample items of `Profile.dc.html`, two orders, and a press that succeeds. */
 const shopItem = (n: number, name: string, description: string, price: number) => ({
   id: `01HZ8K3M5Q7R9T1V3X5Z7B9S0${n}`,
@@ -1130,6 +1156,43 @@ const web: ScreenCase[] = [
     },
     ready: '接单人接受了验收结果，赏金已退还。',
   },
+  // 互评 (FR-BT-8) on the bounty page: may rate, both rated, window closed.
+  {
+    file: 'web-bounty-rating-open',
+    app: 'web',
+    path: `/bounties/${BOUNTY_ID}`,
+    signedIn: true,
+    routes: { [BOUNTY]: { body: RATED({}) } },
+    ready: '验收后评价回访',
+    act: async (p) => {
+      await p.getByRole('button', { name: '4 星' }).click();
+      await p.getByRole('textbox', { name: '补充评价' }).fill('证据充分，来源可靠。');
+    },
+    afterReady: '证据充分，来源可靠。',
+  },
+  {
+    file: 'web-bounty-rating-both',
+    app: 'web',
+    path: `/bounties/${BOUNTY_ID}`,
+    signedIn: true,
+    routes: {
+      [BOUNTY]: {
+        body: RATED({
+          my_rating: { stars: 4, comment: '证据充分，来源可靠。', created_at: '2026-12-23T02:00:00Z' },
+          their_rating: { stars: 5, comment: '验收标准写得清楚。', created_at: '2026-12-23T06:00:00Z' },
+        }),
+      },
+    },
+    ready: '对方的评价：5 星：验收标准写得清楚。',
+  },
+  {
+    file: 'web-bounty-rating-closed',
+    app: 'web',
+    path: `/bounties/${BOUNTY_ID}`,
+    signedIn: true,
+    routes: { [BOUNTY]: { body: RATED({ rating_closes_at: '2026-12-23T02:00:00Z' }) } },
+    ready: '你没有评价。',
+  },
   {
     file: 'web-wallet',
     app: 'web',
@@ -1210,12 +1273,27 @@ const web: ScreenCase[] = [
     signedIn: true,
     routes: {
       ...PROFILE_OWN_ROUTES,
-      'GET /api/v1/bounties': {
-        body: page([
-          bounty(1, { status: 'pending_acceptance', reward: 200, deadline: DEADLINE }),
-          bounty(2, { status: 'in_progress', reward: 60, deadline: DEADLINE }),
-          bounty(3, { status: 'completed', reward: 100, deadline: DEADLINE }),
-        ]),
+      // 验收后评价回访 (FR-BT-8) reads the completed ones: one to rate, one rated and waiting for the other side.
+      'GET /api/v1/bounties': (req) => ({
+        body:
+          req.query.get('status') === 'completed'
+            ? page([
+                bounty(3, { status: 'completed', reward: 100, deadline: DEADLINE }),
+                bounty(4, { status: 'completed', reward: 60, deadline: DEADLINE }),
+              ])
+            : page([
+                bounty(1, { status: 'pending_acceptance', reward: 200, deadline: DEADLINE }),
+                bounty(2, { status: 'in_progress', reward: 60, deadline: DEADLINE }),
+                bounty(3, { status: 'completed', reward: 100, deadline: DEADLINE }),
+              ]),
+      }),
+      [`GET /api/v1/bounties/${bounty(3).id}`]: { body: RATED({}, 3) },
+      [`GET /api/v1/bounties/${bounty(4).id}`]: {
+        body: RATED(
+          { my_rating: { stars: 5, created_at: '2026-12-23T02:00:00Z' } },
+          4,
+          '小区电梯更换文件是否真实？',
+        ),
       },
       // 我发起的说法 (FR-AC-7, listMyClaims): one under review, one final, one folded.
       'GET /api/v1/me/claims': {
@@ -1337,6 +1415,7 @@ const web: ScreenCase[] = [
           ],
           claims_count: 12,
           evidences_count: 31,
+          service_rating: { count: 12, average: 4.6 },
           certifications: ['实名已认证'],
         },
       },
