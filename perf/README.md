@@ -85,7 +85,9 @@ of its own for load runs) are in CI-D-018.
 **What 100 000 claims show** (the Go driver, s1_read at only 200 QPS for 30 s, same sandbox, 0 errors): lookup miss
 P50 281 ms, P99 575 ms; claim detail of a logged-in user P99 321 ms; lookup hit P99 270 ms; guest detail P99 198
 ms; hot list 128 ms; search 135 ms. With 500 claims the same mix passed at 1 000 QPS. These are the scans CI-D-017
-(4) gave a2; re-measure once that fix is on main.
+(4) gave a2. The same run again after a2's fix (#235) was merged: lookup miss P50 187 ms, **P99 374 ms (still over
+200)**; claim detail of a user P99 56 ms; lookup hit 40 ms; guest detail 41 ms; hot list 13 ms; search 21 ms (one
+run each, shared middleware: compare with care). At this size the lookup miss is the one route left over target.
 
 `make perf` signs fresh tokens (`seed-perf -tokens-only`) before each scenario, because each one must finish inside
 15 minutes (`TestNfrPerf_RunsFitTheTokenLife`).
