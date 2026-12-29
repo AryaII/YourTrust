@@ -135,21 +135,20 @@
 </x-dc>
 <script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1280}}'>
 class Component extends DCLogic {
-  constructor(props){ super(props); this.state={tab:'pub',hasArb:true,star:0,rtags:[],solve:'',rtext:'',rerr:'',rated:false,favC:['c1','c2'],favB:['b1','b2'],balance:520,stock:{top:20,badge:5},spent:[],msg:'',ok:true}; }
+  constructor(props){ super(props); this.state={tab:'pub',hasArb:true,star:0,rtags:[],solve:'',rtext:'',rerr:'',rated:false,favC:['c1','c2'],favB:['b1','b2'],balance:520,spent:[],msg:'',ok:true}; }
   renderVals(){
     const s=this.state;
-    // [名称, 说明, 价格, 库存键（null 为不限量）]
+    // [名称, 说明, 价格]。商城的商品都不限量（FR-AC-4，CI-O-010）
     const items=[
-      ['AI 分析次数 +10','今日 AI 分析额度增加 10 次，当天有效',50,null],
-      ['提前解锁完整报告','解锁一份仍在 30 天保护期内的悬赏报告',80,null],
-      ['悬赏置顶 24 小时','你发布的悬赏在悬赏广场置顶 24 小时',40,null],
-      ['领域徽章边框','主页头像加上所在领域的徽章边框',60,null]
+      ['AI 分析次数 +10','今日 AI 分析额度增加 10 次，当天有效',50],
+      ['提前解锁完整报告','解锁一份仍在 30 天保护期内的悬赏报告',80],
+      ['悬赏置顶 24 小时','你发布的悬赏在悬赏广场置顶 24 小时',40],
+      ['领域徽章边框','主页头像加上所在领域的徽章边框',60]
     ];
     const buy=it=>()=>{
-      const [name,,price,key]=it;
-      if(key&&s.stock[key]<=0) return this.setState({msg:'「'+name+'」已兑完',ok:false});
+      const [name,,price]=it;
       if(s.balance<price) return this.setState({msg:'积分不足，还差 '+(price-s.balance)+' 积分',ok:false});
-      this.setState({balance:s.balance-price,stock:key?{...s.stock,[key]:s.stock[key]-1}:s.stock,
+      this.setState({balance:s.balance-price,
         spent:[...s.spent,{t:'12 月 13 日　兑换「'+name+'」　−'+price}],msg:'已兑换「'+name+'」，扣除 '+price+' 积分',ok:true});
     };
     const chipOf=st=>'border-radius:6px;padding:0 8px;font-weight:700;background:'+(st==='定论'?'#dff0e6;color:#1e5c3a':st==='暂定'?'#fdf0d5;color:#7a4d00':'#eef0f2;color:#4a5864');
@@ -189,12 +188,11 @@ class Component extends DCLogic {
       tabs:[['pub','公开主页'],['created','我发起的（仅自己可见）'],['records','我的记录（仅自己可见）'],['favs','我的收藏（仅自己可见）'],['notice','通知（仅自己可见）'],['mine','我的账户（仅自己可见）'],['shop','积分商城（仅自己可见）']].map(([id,label])=>({label,pick:()=>this.setState({tab:id}),dot:id==='notice'?'display:inline-block;margin-left:6px;width:8px;height:8px;border-radius:50%;background:#d93025':'display:none',style:'height:44px;padding:0 14px;border:1px solid #17324d;border-radius:8px;'+(s.tab===id?'background:#17324d;color:#fff':'background:#fff;color:#17324d')})),
       domains:[['民生',82],['健康',56],['科技',40]].map(([name,score])=>({name,score,bar:'height:10px;border-radius:5px;background:#2b6f9e;width:'+score+'%'})),
       goods:items.map(it=>{
-        const [name,desc,price,key]=it;
-        const out=key&&s.stock[key]<=0;
+        const [name,desc,price]=it;
         return {name,desc,price,buy:buy(it),
-          stock:key?'库存 '+s.stock[key]+' 件':'不限量',
-          label:out?'已兑完':'兑换',
-          btn:'height:44px;padding:0 20px;border-radius:8px;font-weight:700;'+(out?'border:1px solid #9aa8b4;background:#eef0f2;color:#4a5864':'border:0;background:#17324d;color:#fff')};
+          stock:'不限量',
+          label:'兑换',
+          btn:'height:44px;padding:0 20px;border-radius:8px;font-weight:700;border:0;background:#17324d;color:#fff'};
       })
     };
   }

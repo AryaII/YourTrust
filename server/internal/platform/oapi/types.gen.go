@@ -1251,7 +1251,7 @@ type BindSourceResponse struct {
 	UrlHash string `json:"url_hash"`
 }
 
-// BountyDetail Viewer-specific (spec 8.1). Only poster and taker see submissions and reject_reason; others get empty arrays/null. A taker sees only its own submissions and their pre-check reasons, also after a reopen (B8) brought a new taker (CI-A-012 (1)); the poster sees all of them, in created_at order. Requires login (guests see cards only). FR-BT-9 (P2, not built; rule changed by CI-C-012 (3)): once a bounty is completed, every signed-in reader gets the accepted submission with, per evidence item, only stance and source_url (the conclusion and the key sources); from result_public_at on (bounty.result_public_days after completion) the accepted submission is returned in full (body, note, materials). Earlier submissions and pre-check reasons stay with the parties.
+// BountyDetail Viewer-specific (spec 8.1). Only poster and taker see submissions and reject_reason; others get empty arrays/null. A taker sees only its own submissions and their pre-check reasons, also after a reopen (B8) brought a new taker (CI-A-012 (1)); the poster sees all of them, in created_at order. Requires login (guests see cards only). FR-BT-9 (P2; CI-A-031): until result_public_at a reader who is not a party gets nothing of the result (empty arrays, as while the bounty runs); from result_public_at on (bounty.result_public_days after completion) every signed-in reader gets the accepted submission in full (stance, source_url, body, note, materials). The rule of CI-C-012 (3) that showed stance and source_url at once is withdrawn (CI-A-031 (1)). Every transition into completed sets result_public_at (B10, B14, B16, B17; CI-A-031 (2)); for a bounty completed before that rule the server counts from the completion event. Earlier submissions and pre-check reasons stay with the parties.
 type BountyDetail struct {
 	AcceptanceCriteria string `json:"acceptance_criteria"`
 	AiPrecheckSkipped  *bool  `json:"ai_precheck_skipped,omitempty"`
@@ -2304,7 +2304,7 @@ type SubmissionEvidence struct {
 	Body         string    `json:"body"`
 	MaterialKeys *[]string `json:"material_keys,omitempty"`
 
-	// Materials Responses only, one entry per key of material_keys, in the same order, with a download_url that is valid for 15 minutes. Present only for the poster and the taker of the bounty (CI-C-005 (1)); never accepted in a request.
+	// Materials Responses only, one entry per key of material_keys, in the same order, with a download_url that is valid for 15 minutes. Present for the poster and the taker of the bounty (CI-C-005 (1)) and, from result_public_at on, for every signed-in reader together with the rest of the accepted submission (CI-C-012 (3), CI-A-031 (3)); never accepted in a request.
 	Materials *[]MaterialRef           `json:"materials,omitempty"`
 	SourceUrl *string                  `json:"source_url,omitempty"`
 	Stance    SubmissionEvidenceStance `json:"stance"`
