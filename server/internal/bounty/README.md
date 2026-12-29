@@ -424,8 +424,8 @@ same cards.
   filters are planned per call: PostgreSQL keeps the custom plan, the generic one (seq scan) costs far more.
 - **Since migration 0012** (CI-A-021 decided): `status=open` + `reward_desc` → `idx_bounties_list_reward`, and
   `mine=taken` without a status (or with an ended one) → `idx_bounties_taker`. Before and after numbers:
-  `docs/perf/entries/20261226-a-ledger-bounty-list-indexes.md`. The script is `testdata/explain_list_indexes.sql`
-  (its header has the command); run it **only on your own namespace with no tests running**: the `DROP INDEX` holds an
+  `docs/perf/entries/20261226-a-ledger-bounty-list-indexes.md`. The script is `testdata/explain_list_indexes.sql`,
+  in the shape `make perf-queries` reads (CI-D-017 (1); its header has the command; `psql -f` still runs it); run it **only on your own namespace with no tests running**: the `DROP INDEX` holds an
   ACCESS EXCLUSIVE lock on `bounties` until the rollback.
 - One read-only `REPEATABLE READ` transaction: `total` and `items` come from one snapshot, and the Directory reads
   (claim title and domain, poster nicknames, one query each per page) run on it, never on a second connection.
