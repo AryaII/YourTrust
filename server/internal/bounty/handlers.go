@@ -101,6 +101,35 @@ func (h *handlers) routes(r *httpx.Routes, g auth.Gates) {
 	r.API.POST("/bounties/:bounty_id/accept", active, h.acceptBountyResult)
 	r.API.POST("/bounties/:bounty_id/reject", active, h.rejectBountyResult)
 	r.API.POST("/bounties/:bounty_id/accept-result", active, h.acceptRejection)
+	r.API.POST("/bounties/:bounty_id/ratings", active, h.rateBounty)
+}
+
+// rateBounty: POST /bounties/{bounty_id}/ratings (x-idempotent), FR-BT-8. The rating window is read before the
+// transaction opens (AGENTS.md §8); the body is validated inside the idempotency run, so a replay returns the stored
+// 201 and a second rating with another key gets 409.
+func (h *handlers) rateBounty(c *gin.Context) {
+	body, err := idempotency.ReadBody(c, maxBody)
+	if err != nil {
+		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON"}))
+		return
+	}
+	p, _ := auth.FromContext(c.Request.Context())
+	window, err := RatingWindow(c.Request.Context(), h.svc.Params)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	id := c.Param("bounty_id")
+	h.idem.Handle(c, p.UserID, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+		in, err := ParseRating(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		if err := h.svc.Rate(ctx, tx, window, p.UserID, id, in, h.svc.Clock.Now()); err != nil {
+			return 0, nil, err
+		}
+		return http.StatusCreated, oapi.Ok{Ok: true}, nil
+	})
 }
 
 // acceptRejection: POST /bounties/{bounty_id}/accept-result (x-idempotent), B12 by the taker. No body and no

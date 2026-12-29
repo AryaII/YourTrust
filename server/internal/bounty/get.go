@@ -34,6 +34,7 @@ import (
 type DetailConfig struct {
 	Submit            SubmitConfig  // the submission limit decides whether "submit" is offered
 	ResultPublicAfter time.Duration // bounty.result_public_days: the full result is public this long after completion
+	RatingWindow      time.Duration // bounty.rating_window_days: the parties may rate this long after completion
 }
 
 // DetailConfig reads the parameters of getBounty. Call it before opening the transaction.
@@ -49,7 +50,11 @@ func (s *Service) DetailConfig(ctx context.Context) (DetailConfig, error) {
 	if d <= 0 {
 		return DetailConfig{}, fmt.Errorf("%s must be positive: %d", ParamResultPublicDays, d)
 	}
-	return DetailConfig{Submit: sc, ResultPublicAfter: time.Duration(d) * 24 * time.Hour}, nil
+	w, err := RatingWindow(ctx, s.Params)
+	if err != nil {
+		return DetailConfig{}, err
+	}
+	return DetailConfig{Submit: sc, ResultPublicAfter: time.Duration(d) * 24 * time.Hour, RatingWindow: w}, nil
 }
 
 // Get builds the BountyDetail of bountyID as callerID sees it. cfg is read before tx opens (DetailConfig). tx should be a read-only REPEATABLE READ transaction, so the
@@ -100,6 +105,15 @@ func (s *Service) Get(ctx context.Context, tx pgx.Tx, cfg DetailConfig, callerID
 		d.Taker.Id, d.Taker.Nickname = *b.TakerID, nicks[*b.TakerID]
 	}
 	d.AllowedActions = viewerActions(b, d.MyRole, callerID, cfg.Submit, now)
+	completedAt := completedTime(events)
+	// FR-BT-8: my_rating, their_rating, rating_closes_at for a party of a completed bounty; "rate" while it may.
+	canRate, err := partyRatings(ctx, q, b, &d, callerID, completedAt, cfg.RatingWindow, now)
+	if err != nil {
+		return oapi.BountyDetail{}, err
+	}
+	if canRate {
+		d.AllowedActions = append(d.AllowedActions, oapi.BountyDetailAllowedActionsRate)
+	}
 	// my_favourite_id: the caller's own favourite of this bounty, any role; null for a guest and when not saved.
 	if callerID != "" {
 		if d.MyFavouriteId, err = s.Dir.FavouriteID(ctx, tx, callerID, b.ID); err != nil {
@@ -118,7 +132,6 @@ func (s *Service) Get(ctx context.Context, tx pgx.Tx, cfg DetailConfig, callerID
 		}
 	}
 
-	completedAt := completedTime(events)
 	if d.MyRole == oapi.BountyDetailMyRoleOther {
 		d.RejectReason = nil
 		if callerID == "" || !resultPublic(b, completedAt, cfg.ResultPublicAfter, now) {
@@ -280,7 +293,7 @@ func (s *Service) submissionOf(ctx context.Context, row bountydb.BountySubmissio
 //   - request_arbitration: only on a mode=human bounty and only before due_at (B13, FR-AR-1: once the taker's 48 h
 //     have passed the no-reply scan owns the bounty, CI-A-022 (3)); accept_result stays offered after due_at, as its
 //     money result is the scan's;
-//   - rate is not offered: its endpoint ships with ratings (FR-BT-8).
+//   - rate is not a state transition and not in the state table: Get adds it after partyRatings (FR-BT-8).
 func viewerActions(b bountydb.Bounty, role oapi.BountyDetailMyRole, callerID string, cfg SubmitConfig, now time.Time) []oapi.BountyDetailAllowedActions {
 	out := []oapi.BountyDetailAllowedActions{}
 	for _, a := range AllowedActions(Status(b.Status), role) {
@@ -294,8 +307,6 @@ func viewerActions(b bountydb.Bounty, role oapi.BountyDetailMyRole, callerID str
 			ok = b.DueAt != nil && now.Before(*b.DueAt)
 		case oapi.BountyDetailAllowedActionsRequestArbitration:
 			ok = b.Mode == ModeHuman && b.DueAt != nil && now.Before(*b.DueAt)
-		case oapi.BountyDetailAllowedActionsRate:
-			ok = false
 		}
 		if ok {
 			out = append(out, a)

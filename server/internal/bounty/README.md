@@ -188,7 +188,7 @@ due, a second later not, a due `pending_acceptance` bounty untouched, second run
 ## Bounty detail (FR-BT-3, FR-BT-6) — `GET /api/v1/bounties/{bounty_id}` (`get.go`)
 
 Login required (`Gates.Required()`: a guest gets 401 `LOGIN_REQUIRED`; guests see the hall cards only). The parameters
-(`DetailConfig`: `bounty.max_submissions`, `bounty.result_public_days`) are read before the transaction; then one read-only `REPEATABLE READ` transaction: the
+(`DetailConfig`: `bounty.max_submissions`, `bounty.result_public_days`, `bounty.rating_window_days`) are read before the transaction; then one read-only `REPEATABLE READ` transaction: the
 row, the timeline (`bounty_events`, oldest first, id on ties) and the submissions come from one snapshot, and the
 Directory reads (claim reference, poster and taker nicknames) run on it, never on a second connection. Unknown or
 malformed id: 404. The body reuses `detail()`, the builder publish already uses.
@@ -207,8 +207,11 @@ malformed id: 404. The body reuses `detail()`, the builder publish already uses.
 - **`allowed_actions`** (`viewerActions`): the state table's actions for the role, minus what the action endpoint would
   refuse now: `take` only before the deadline, not for an excluded taker and not on a `mode=ai` bounty; `submit` not
   after the deadline and below the limit; `reject` only before `due_at`; `request_arbitration` (FR-AR-1) only on a
-  `mode=human` bounty and only before `due_at` (`accept_result` stays after it). `rate` (FR-BT-8) is never offered until
-  its endpoint exists (CI-A-012 (2)). E50 and E51 stay with `takeBounty`.
+  `mode=human` bounty and only before `due_at` (`accept_result` stays after it). `rate` (FR-BT-8) is not in the state
+  table: `Get` adds it for a party of a completed bounty while the window is open and the caller has not rated (never
+  for UTrust AI). E50 and E51 stay with `takeBounty`.
+- **Ratings** (FR-BT-8): `my_rating`, `their_rating` and `rating_closes_at` for the parties of a completed bounty, null
+  for anybody else; see "Service ratings" below.
 - **`arbitration_id`** (FR-AR-1): for a bounty in `arbitrating`, `completed` or `refunded`, read through the
   `Arbitrations` interface (`Deps.Arbitrations`, filled in `cmd/api` with `arbitration.ForBounty`) on the read
   transaction; shown to every logged-in viewer (an id only: `getArbitration` lets in the parties and the arbitrators).
@@ -232,6 +235,34 @@ Tests: `TestFR_BT_3_GetBounty*` and `TestFR_BT_6_GetBountyRejectReason_Integrati
 every body checked against `BountyDetail` in `api/openapi.yaml`; reject reason by viewer; actions by clock and
 exclusion; a new taker after a reopen does not see the earlier taker's submission; 404; `mode=ai`; 12 reads on a
 2-connection pool), unit `TestFR_BT_3_GetBountyViewerActions`. The guest matrix in `cmd/api` checks the 401.
+
+## Service ratings (FR-BT-8, CI-O-008) — `POST /api/v1/bounties/{bounty_id}/ratings` (`rating.go`)
+
+The poster and the taker of a `completed` bounty rate each other once each (1–5 stars, optional comment of at most 500
+characters, trimmed, blank = none). A rating is never changed or deleted; it touches neither reputation nor points and
+is not a transition (no `bounty_events` row, no outbox event).
+
+- **Window**: from the time of the bounty's `bounty_events` row with `to_status = completed` (no column on `bounties`,
+  migration 0019) for `bounty.rating_window_days` (7); open while `now < completion + window`.
+- **rateBounty**: the window is read before the transaction (`RatingWindow`); then under `platform/idempotency`:
+  unknown id → 404; not the poster or the taker → 403 `FORBIDDEN` (UTrust AI, the taker of a `mode=ai` bounty, is rated
+  but rates nobody: 403); not completed, window closed, or already rated → 409 `ILLEGAL_STATE_TRANSITION`, nothing
+  written. Replay with the same key → the stored 201 `{ok:true}`. Two requests of one caller with different keys: the
+  unique `(bounty_id, from_user)` with `ON CONFLICT DO NOTHING` lets one row in; the other gets 409. The bounty row is
+  read without a lock: `completed` is terminal.
+- **Who sees a rating**: its author always (`my_rating`); the rated user once both have rated or the window is closed
+  (`their_rating`); nobody else. `rating_closes_at` for the parties of a completed bounty only.
+- **`ServiceRatingOf(ctx, q, userID, window, now) (oapi.ServiceRatingSummary, error)`** in `api.go`, for module
+  account's `PublicProfile.service_rating` (B builds the adapter; `window` from `RatingWindow(ctx, params)`, read
+  before any transaction). Count and mean (one decimal, half up, integer arithmetic) of the ratings the user may
+  already see, so a hidden rating moves neither. One statement: `service_ratings` by `to_user` joined to the
+  completion event; `service_ratings` has no index on `to_user` (CI-A-031 (4)).
+
+Tests: `TestFR_BT_8_*` (once each, replay, 409 on a second key with the first rating unchanged; 403 for a stranger and
+UTrust AI; 409 before completion and on a refunded bounty; 404; the window's last second and its end; 400 per field;
+visibility on both sides of "both rated" and of the window; the average while a rating is hidden; a third user and no
+caller get nulls; 12 concurrent ratings on a 2-connection pool → one 201, eleven 409), unit `TestFR_BT_8_ParseRating`,
+`TestFR_BT_8_MeanTenths`.
 
 ## Poster's view and taker's view (FR-BT-10)
 

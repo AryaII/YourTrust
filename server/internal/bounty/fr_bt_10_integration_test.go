@@ -125,6 +125,11 @@ func TestFR_BT_10_WrongRoleGets403_Integration(t *testing.T) {
 		}
 		for role, user := range callers {
 			for _, a := range h.detailAs(user, f.id).AllowedActions {
+				if a == oapi.BountyDetailAllowedActionsRate { // FR-BT-8: both parties rate, nobody else
+					assert.NotEqual(t, oapi.BountyDetailMyRoleOther, role, "%s: getBounty offers rate to %s", f.state, role)
+					assert.Equal(t, StatusCompleted, f.state, "rate only on a completed bounty")
+					continue
+				}
 				assert.Equal(t, actionOwner[a], role, "%s: getBounty offers %s to %s", f.state, a, role)
 			}
 			for _, ep := range fr10Endpoints {
