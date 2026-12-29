@@ -1,0 +1,11 @@
+# 两处顺序扫描：一处是自连接，一处是空表 / Two sequential scans: one a self-join, one an empty table
+- agent: b-content
+- feature: NFR-PERF (CI-D-017 (4)), lookupClaims (FR-PL-1), getClaim (FR-CL-3)
+- type: perf / bug
+- context: 中文：a3 试跑时 `claims` 每次查询未命中约 1 次顺序扫描，`evidences` 每个登录用户的详情约 1.5 次。English: in a3's trial `claims` had about one sequential scan per lookup miss and `evidences` about 1.5 per logged-in claim detail.
+- how found: 中文：用 pgx tracer 走生产装配，列出两个路由发出的每句 SQL；再按 pgx 缓存语句的方式 PREPARE 后 EXPLAIN，并在沙箱里 seed 后对比 `pg_stat_user_tables`。English: a pgx tracer on the production wiring listed every statement of both routes; then EXPLAIN of each as a prepared statement (as pgx caches them), and `pg_stat_user_tables` before and after a seeded run in the sandbox.
+- problem / decision: 中文：`SimilarClaims` 把匹配行再 JOIN 回 `claims` 取列，计划器估计匹配多时用哈希连接 + 全表顺序扫描。`evidences` 不是缺索引：perf seed 不写证据，一两页的表顺序扫描本来就最便宜。English: `SimilarClaims` joined its matches back to `claims` for the columns, which the planner did as a hash join over a full sequential scan when it expected many matches. `evidences` lacks no index: the perf seed writes no evidence, and on a one- or two-page table a sequential scan is the cheapest plan.
+- fix / choice: 中文：在三元组扫描里直接取列，去掉回表连接（没选未命中结果短缓存：真实页面标题很少重复，命中率低）；`evidences` 不改，建议 seed 加证据（CI-B-029）。English: take the columns in the trigram scan and drop the join back (not a short cache of miss results: real page titles rarely repeat, so it would rarely hit); `evidences` unchanged, the seed should add evidence (CI-B-029).
+- result: 中文：三轮共 6 964 → 0 次 `claims` 顺序扫描；10 万条时 buffers 14 556 → 3 271；扣掉 A/A 对照（after 已快 21%）后 P50 约快三分之一（0.52 ÷ 0.79 ≈ 0.66），P99 无差别。English: `claims` sequential scans 6 964 → 0 over three runs; buffers 14 556 → 3 271 at 100 000 claims; net of the A/A control (after already 21 % faster) P50 is about a third faster (0.52 ÷ 0.79 ≈ 0.66), P99 nothing measurable.
+- lesson: 中文：路由对比先跑一次 A/A：缓存让第二个跑的构建占便宜。English: run an A/A first in a route comparison: caches favour whichever build runs second.
+- follow-up: 中文：CI-B-029（seed 加证据；perf-compare 的顺序偏差）。English: CI-B-029 (evidence in the seed; perf-compare's order bias).

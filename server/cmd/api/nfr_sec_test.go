@@ -17,11 +17,13 @@ import (
 // pgx.Batch.Queue, which has no context.
 var sqlArg = map[string]int{"Exec": 1, "Query": 1, "QueryRow": 1, "Prepare": 2, "Queue": 0, "ExecParams": 1}
 
-// TestNfrSec_SQLIsParameterised (PRD 9 "参数化查询", architecture 11.1): in every non-test Go file of the server, the
-// SQL text given to Exec, Query, QueryRow or Prepare is a constant: a string literal, a package-level constant, or
-// a + of those. Values reach the database only as $n arguments, so no request data can become SQL. sqlc's generated
-// code passes its named constants, so it passes too. A call whose SQL is built at run time (fmt.Sprintf, a variable,
-// strings.Join, a concatenation with a variable) fails the test with its position.
+// TestNfrSec_SQLIsParameterised (PRD 9 "参数化查询", architecture 11.1): in every non-test Go file under
+// server/internal/ and server/cmd/, the code of the two shipped binaries (cmd/api and cmd/worker), the SQL text given
+// to Exec, Query, QueryRow or Prepare is a constant: a string literal, a package-level constant, or a + of those.
+// Values reach the database only as $n arguments, so no request data can become SQL. sqlc's generated code passes its
+// named constants, so it passes too. A call whose SQL is built at run time (fmt.Sprintf, a variable, strings.Join, a
+// concatenation with a variable) fails the test with its position. server/tools/ is not scanned: it holds development
+// tools (make perf-queries runs a script's SQL, as psql does) that are never built into an image (CI-D-017 (7)).
 func TestNfrSec_SQLIsParameterised(t *testing.T) {
 	root := filepath.Join("..", "..")
 	fset := token.NewFileSet()
