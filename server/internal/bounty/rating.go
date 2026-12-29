@@ -48,7 +48,7 @@ type RatingInput struct {
 }
 
 // ParseRating validates the raw RatingRequest body: stars a bare integer 1–5 ("5", 4.0, 5.5 are 400); comment
-// optional, at most 500 characters after trimming (as PostgreSQL char_length counts them), no control characters
+// optional, at most 500 characters as sent (the contract's maxLength), stored trimmed, no control characters
 // except line breaks and tabs; a blank comment counts as none. All failing fields are listed.
 func ParseRating(body []byte) (RatingInput, error) {
 	obj, ok := jsonx.Object(body)
@@ -65,11 +65,12 @@ func ParseRating(body []byte) (RatingInput, error) {
 	}
 	if raw, present := obj["comment"]; present && string(raw) != "null" {
 		v, ok := jsonx.String(raw)
+		long := utf8.RuneCountInString(v) > maxRatingComment // RatingRequest.comment maxLength applies to the request as sent
 		v = strings.TrimSpace(v)
 		switch {
 		case !ok:
 			bad = append(bad, yterr.FieldError{Field: "comment", Rule: "type", Message: "评价内容须为文字"})
-		case utf8.RuneCountInString(v) > maxRatingComment:
+		case long:
 			bad = append(bad, yterr.FieldError{Field: "comment", Rule: "length", Message: fmt.Sprintf("评价内容最多 %d 个字", maxRatingComment)})
 		case hasControl(v):
 			bad = append(bad, yterr.FieldError{Field: "comment", Rule: "charset", Message: "评价内容不能包含控制字符"})
@@ -164,8 +165,11 @@ func ratingClosesAt(ctx context.Context, q *bountydb.Queries, bountyID string, w
 // whether "rate" is allowed now (window open, not rated yet, not UTrust AI). completedAt comes from the timeline Get
 // already read. Anybody else, and any bounty that is not completed, keeps the three fields null.
 func partyRatings(ctx context.Context, q *bountydb.Queries, b bountydb.Bounty, d *oapi.BountyDetail, callerID string, completedAt *time.Time, window time.Duration, now time.Time) (bool, error) {
-	if d.MyRole == oapi.BountyDetailMyRoleOther || Status(b.Status) != StatusCompleted || completedAt == nil {
+	if d.MyRole == oapi.BountyDetailMyRoleOther || Status(b.Status) != StatusCompleted {
 		return false, nil
+	}
+	if completedAt == nil { // the same broken invariant Rate reports (ratingClosesAt)
+		return false, fmt.Errorf("bounty %s: completed without a completed event", b.ID)
 	}
 	closes := completedAt.Add(window).UTC()
 	d.RatingClosesAt = &closes

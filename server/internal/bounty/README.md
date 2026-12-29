@@ -201,7 +201,7 @@ malformed id: 404. The body reuses `detail()`, the builder publish already uses.
 - **Materials** (CI-C-005 (1)): for the poster and the taker, each evidence item with `material_keys` gets `materials`,
   one `MaterialRef` per key in the same order, with a `download_url` signed at read time and valid 15 minutes
   (`Materials.DownloadURL`, local signing, no network and no second connection inside the transaction). Nobody else
-  gets submissions, except the public result of FR-BT-9 (below). Items stored before `material_meta` existed show their keys without `materials`; an item
+  gets submissions, and the public result of FR-BT-9 (below) has no materials. Items stored before `material_meta` existed show their keys without `materials`; an item
   whose links cannot be signed (object store unconfigured) is shown without `materials` and logged at WARN, and the
   rest of the page loads (degrade, architecture 11.3).
 - **`allowed_actions`** (`viewerActions`): the state table's actions for the role, minus what the action endpoint would
@@ -222,7 +222,8 @@ malformed id: 404. The body reuses `detail()`, the builder publish already uses.
   → null, bodies against the contract).
 
 - **Public result** (FR-BT-9, CI-C-012 (3), CI-A-031): on a `completed` bounty a signed-in reader who is not a party
-  gets the accepted submission in full (body, note, materials with signed links, `precheck_reasons: []`) from the
+  gets the accepted submission (body, note, `precheck_reasons: []`; no `materials` and no `material_keys` until the
+  owner decides CI-A-031 (3), since a download link cannot be taken back) from the
   public time on: `result_public_at` (B10), or, when B14/B16 left it NULL, the time of the `bounty_events` row with
   `to_status = completed` plus `bounty.result_public_days` (`DetailConfig`, read before the transaction). The accepted
   submission is the completing taker's one with pre-check `pass` or `skipped`. Before that time, `submissions: []`:
@@ -442,7 +443,7 @@ read-only transaction).
 
 ## Auth
 
-`Deps.Gates` (`auth.Gates`, built by `cmd/api/gates.go`). Every write (publish, cancel, take, submit, accept, reject, accept-result) is behind `Gates.Active()`: a banned account gets 403 `ACCOUNT_BANNED` before any idempotency, transaction or money work (CI-B-001, CI-A-002); `cmd/api/banned_integration_test.go` checks each route. Module tests use `authtest.Gates(&authtest.Accounts{})`.
+`Deps.Gates` (`auth.Gates`, built by `cmd/api/gates.go`). Every write (publish, cancel, take, submit, accept, reject, accept-result, rate) is behind `Gates.Active()`: a banned account gets 403 `ACCOUNT_BANNED` before any idempotency, transaction or money work (CI-B-001, CI-A-002); `cmd/api/banned_integration_test.go` checks each route. Module tests use `authtest.Gates(&authtest.Accounts{})`.
 
 ## Cross-module data
 

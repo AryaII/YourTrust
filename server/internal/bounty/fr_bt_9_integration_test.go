@@ -23,7 +23,7 @@ import (
 const publicAfter = 30 * 24 * time.Hour
 
 // requirePublicView checks what a non-party sees: nothing before the result is public, then exactly the accepted
-// submission with body, note and materials, and no pre-check reasons. Every body passes the BountyDetail schema.
+// submission with body and note, without materials or their keys (CI-A-031 (3)), and no pre-check reasons. Every body passes the BountyDetail schema.
 func requirePublicView(t *testing.T, d oapi.BountyDetail, public bool, wantSeq int) {
 	t.Helper()
 	assert.Equal(t, oapi.BountyDetailMyRoleOther, d.MyRole)
@@ -40,8 +40,9 @@ func requirePublicView(t *testing.T, d oapi.BountyDetail, public bool, wantSeq i
 	assert.Equal(t, "原始报道写的是 2019 年", s.Evidence[0].Body)
 	require.NotNil(t, s.Evidence[0].SourceUrl)
 	assert.Equal(t, "https://example.com/news/1", *s.Evidence[0].SourceUrl)
-	require.NotNil(t, s.Evidence[1].Materials, "the full report has the materials")
-	assert.Len(t, *s.Evidence[1].Materials, 1)
+	assert.Nil(t, s.Evidence[1].Materials, "materials stay with the parties until CI-A-031 (3) is decided")
+	assert.Nil(t, s.Evidence[1].MaterialKeys)
+	assert.Equal(t, "官方公告截图", s.Evidence[1].Body)
 	require.NotNil(t, s.Note)
 	assert.Equal(t, "两条证据互相印证", *s.Note)
 }

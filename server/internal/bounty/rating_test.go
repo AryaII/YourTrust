@@ -35,7 +35,8 @@ func TestFR_BT_8_ParseRating(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, []rune(*in.Comment), 500)
 	for _, body := range []string{`{}`, `{"stars":0}`, `{"stars":6}`, `{"stars":"5"}`, `{"stars":4.0}`, `{"stars":1e0}`,
-		`{"stars":5,"comment":"` + strings.Repeat("评", 501) + `"}`, `{"stars":5,"comment":"a\u0000"}`, `{"stars":5,"comment":[]}`,
+		`{"stars":5,"comment":"` + strings.Repeat("评", 501) + `"}`,
+		`{"stars":5,"comment":"` + strings.Repeat("评", 499) + `  "}`, // 501 as sent: maxLength is on the request `{"stars":5,"comment":"a\u0000"}`, `{"stars":5,"comment":[]}`,
 		`[]`, `nope`} {
 		_, err := ParseRating([]byte(body))
 		assert.Error(t, err, body)

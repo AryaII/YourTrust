@@ -147,6 +147,12 @@ func (s *Service) Get(ctx context.Context, tx pgx.Tx, cfg DetailConfig, callerID
 				return oapi.BountyDetail{}, err
 			}
 			out.PrecheckReasons = []string{} // pre-check reasons stay with the parties
+			// Materials (download links) and their object keys stay with the parties until the owner decides
+			// CI-A-031 (3): SubmissionEvidence.materials says "only for the poster and the taker", and a link
+			// handed out cannot be taken back.
+			for i := range out.Evidence {
+				out.Evidence[i].Materials, out.Evidence[i].MaterialKeys = nil, nil
+			}
 			d.Submissions = []oapi.Submission{out}
 		}
 		return d, nil
