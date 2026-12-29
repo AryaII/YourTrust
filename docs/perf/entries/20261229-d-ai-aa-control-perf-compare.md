@@ -1,5 +1,5 @@
 # perf-compare same-commit control after CI-B-029 (2): caches cleared before every run, order alternating
-- agent, PR: d-ai, #NNN
+- agent, PR: d-ai, #242
 - kind: route
 - commits: before c0dcf0bc2191 → after c0dcf0bc2191 + uncommitted changes
 - machine: sandbox a3 (24 CPUs, 20 GiB); shared with: the other agents' namespaces on the owner's host (PostgreSQL, Redis, Elasticsearch remote); the server under test, the driver and this tool share the CPUs
