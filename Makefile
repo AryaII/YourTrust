@@ -20,7 +20,7 @@ SQLC         := github.com/sqlc-dev/sqlc/cmd/sqlc@v1.27.0
 GOLANGCI     ?= golangci-lint
 
 .PHONY: help up down migrate migrate-down gen gen-sqlc lint lint-deps test test-int test-fr smoke mock contract-check db-test \
-        dlq-replay es-reindex seed-reviewers perf perf-seed perf-tokens perf-queries perf-compare screens infra-up infra-down infra-reset ns-create ns-drop certs deps
+        dlq-replay es-reindex seed-reviewers perf perf-seed perf-clean perf-tokens perf-queries perf-compare screens infra-up infra-down infra-reset ns-create ns-drop certs deps
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -100,15 +100,23 @@ PERF_API     ?= http://server:8080
 endif
 PERF_NETWORK ?= yourtrust_default
 K6_IMAGE     := grafana/k6:0.55.0
+SIZE         ?= default
 PERF_SEED    := $(COMPOSE) run --rm --no-deps -u "$$(id -u):$$(id -g)" -v "$(CURDIR)/perf:/perf" worker /app/worker seed-perf \
                 -config /perf/config.json -out /perf/.data/seed.json
 
-perf-seed: ## (dev only) users, tokens, claims and likes for the k6 scenarios into perf/.data/seed.json [PERF_API=...]
+perf-seed: ## (dev only) users, tokens, claims and likes for the k6 scenarios into perf/.data/seed.json [SIZE=default|large] [PERF_API=...]
 	mkdir -p perf/.data
 ifneq ($(strip $(YT_PG_DSN)),)
-	cd server && $(GOENV) $(GO) run ./cmd/worker seed-perf -api $(PERF_API) -config ../perf/config.json -out ../perf/.data/seed.json
+	cd server && $(GOENV) $(GO) run ./cmd/worker seed-perf -size $(SIZE) -api $(PERF_API) -config ../perf/config.json -out ../perf/.data/seed.json
 else
-	$(PERF_SEED) -api $(PERF_API)
+	$(PERF_SEED) -size $(SIZE) -api $(PERF_API)
+endif
+
+perf-clean: ## (dev only) delete the large seed set of make perf-seed SIZE=large and rebuild the search index (CI-D-018)
+ifneq ($(strip $(YT_PG_DSN)),)
+	cd server && $(GOENV) $(GO) run ./cmd/worker seed-perf -clean-large -config ../perf/config.json -out ../perf/.data/seed.json
+else
+	$(PERF_SEED) -clean-large
 endif
 
 perf-tokens: ## (dev only) fresh 15-minute tokens in perf/.data/seed.json (make perf does it before every scenario)
@@ -122,9 +130,12 @@ perf: ## (docker) k6: make perf [SCENARIOS="s1_read s2_write s3_hot_vote"] [PROF
 	@test -f perf/.data/seed.json || { echo "perf: no perf/.data/seed.json: run make perf-seed first (perf/README.md)"; exit 1; }
 	rc=0; for s in $(SCENARIOS); do \
 	  $(MAKE) --no-print-directory perf-tokens || exit 1; \
+	  before=$$(COMPOSE="$(COMPOSE)" bash perf/cache_stats.sh read || true); \
 	  docker run --rm --network $(PERF_NETWORK) -u "$$(id -u):$$(id -g)" -v "$(CURDIR)/perf:/perf" \
 	    -e PROFILE=$(PROFILE) -e BASE_URL=$(PERF_API) $(K6_IMAGE) run \
 	    --summary-export /perf/.data/$$s-$(PROFILE).summary.json /perf/$$s.js || rc=1; \
+	  after=$$(COMPOSE="$(COMPOSE)" bash perf/cache_stats.sh read || true); \
+	  bash perf/cache_stats.sh report "$$s" "$$before" "$$after" || true; \
 	done; exit $$rc
 
 # Before-and-after numbers (docs/conventions.md §15, CI-O-006; perf/README.md). Development tools on your own

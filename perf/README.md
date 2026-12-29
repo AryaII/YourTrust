@@ -13,8 +13,10 @@ Targets (PRD ch. 9, kept in `config.json` and checked by `TestNfrPerf_TargetsAre
 | `lib.js` | shared k6 code: reads `config.json` and the seed file (`SharedArray`), builds each request variant, thresholds per route |
 | `s1_read.js` | S1: lookup hit 20, lookup miss (pg_trgm "可能相关") 30, claim detail as guest 15 / as a user 10, hot list 15, search 10; ramp 2 min to 2 000 QPS, hold 10 min |
 | `s2_write.js` | S2: like 60, credibility vote 30, comment 10; ramp 1 min to 200 QPS, hold 5 min |
-| `s3_hot_vote.js` | S3: 1 000 different users vote on one claim at the same moment, once each; all 200, P99 < 500 ms |
+| `s3_hot_vote.js` | S3: 1 000 different users vote on one claim at the same moment, once each; all 200, P99 < 500 ms, and afterwards the claim's like and dislike counts are exactly what the votes imply (below) |
+| `s3_counts.js` | S3's plan and verdict (no k6 import): the value each voter sends, the expected counts, the comparison; `node perf/s3_counts_check.mjs` checks it without k6 |
 | `summary.js` | the end-of-run text of every scenario (`handleSummary`, no k6 import): per route requests, achieved rate, errors by status, P50/P95/P99/max, every threshold with ✓/✗; `node perf/summary_check.mjs` checks it without k6 |
+| `cache_stats.sh` | the Redis hits, misses and hit rate of each `make perf` scenario (`INFO stats` before and after; report only, see Commands) |
 | `queries/` | measurement scripts for `make perf-queries` (below): `arbitrations_requested_by.sql` (migration 0018), `notifications_user_read.sql`, `claim_ids_of_batch.sql` (CI-B-027) |
 | `.data/` | (not committed) `seed.json` with live tokens, mode 0600; k6 summaries `<scenario>-<profile>.summary.json`; the entries the two measurement tools write |
 
@@ -40,6 +42,53 @@ The edge limit is scenario S8 (later). CI-D-014.
    hot list and the page bindings (`https://perf.yourtrust.test/news/NNNN`) fill as in production. A repeated or
    interrupted run replays instead of duplicating.
 
+### The large size: `make perf-seed SIZE=large`, `make perf-clean` (CI-O-009 (3), CI-D-018)
+
+500 claims fit in memory, so a sequential scan does not show. `SIZE=large` first runs the default seed above
+(unchanged), then adds `seed.large` of `config.json`: **100 000 claims** with the rows the four read routes touch,
+inserted **directly** (the exception of CI-D-014 (5)), not through the API:
+
+- each claim with its bound source `https://perf.yourtrust.test/large/NNNNNN` (normalised and hashed by
+  `lookup.NormalizeURL`, so the lookup hit finds it), 3 likes and 2 comments of seeded voters, `vote_count` and
+  `comment_count` set, creation times one hour apart over the last 90 days, the newest an hour old (no like or comment in the future);
+- titles `[压测] L000123 号：网传<城市><词><后缀>`: 400 distinct topics (10 cities × the 8 search terms × 5 suffixes),
+  so the lookup miss's pg_trgm search does not match a quarter of the table;
+- by 50 authors of their own (`perflarge_uNNNN`, no password), who create nothing else: that is how
+  `make perf-clean` recognises the set (exactly the e-mails `perflarge.uNNNN@yourtrust.test`, and the title
+  `[压测] L…` as well; a look-alike account is never matched);
+- in batches of 5 000 claims, one transaction each, in order: an interrupted run continues where it stopped;
+- no event rows and no outbox, so no consumer indexes them: **the search index is rebuilt from PostgreSQL** at the
+  end, with the same `ESIndex.Rebuild` as `make es-reindex` (all claims, the alias moved to the new index). The hot
+  list is recomputed from PostgreSQL by the worker's job within a minute, as for any claim.
+
+The seed file then lists all 100 500 claims (about 28 MB; the large ones with `"author": -1`). The hit and miss
+variants pick a claim uniformly from that list, so at this size almost every lookup and detail read is of a claim
+nobody read before (a cold row, an uncached page): the hit sends the claim's bound URL, the miss an unbound URL with
+the claim's topic as the page title. S3 takes user 0, an author of default claims only, as its checker for a large
+claim.
+
+Timing in the a3 sandbox (namespace a3, shared middleware on the owner's host, 2026-12-29): the large set 17 s, the
+index rebuild 8 s (105 232 documents), the whole command 27 s with the 500 default claims already there (replays).
+`make perf-clean` 16 s.
+
+**The owner's stack is also for manual testing**: the large set shows in the hot list and in search while it
+exists. Remove it after the run with **`make perf-clean`**: per batch of claims, in one transaction, it deletes their
+likes, comments, sources and the claims, then rebuilds the search index and drops the large claims from
+`perf/.data/seed.json` (the default size stays usable). It **refuses**, naming the table and deleting nothing at all
+(the whole set is checked in one statement first; a reference added during the clean stops it at that batch, and
+the claims deleted until then still leave the seed file and the index), while anything else refers to the set (evidence, review panels, bounties, arbitrations, AI tasks and
+traces, favourites, reports, tickets, approvals): those carry points or state. It deletes any vote or comment on a
+large claim, also one a load run or a tester added. The authors stay (the next large seed reuses them). Cached
+copies disappear with their TTL: a claim page 60 s, a lookup hit of a large URL 10 min. Other options (a namespace
+of its own for load runs) are in CI-D-018.
+
+**What 100 000 claims show** (the Go driver, s1_read at only 200 QPS for 30 s, same sandbox, 0 errors): lookup miss
+P50 281 ms, P99 575 ms; claim detail of a logged-in user P99 321 ms; lookup hit P99 270 ms; guest detail P99 198
+ms; hot list 128 ms; search 135 ms. With 500 claims the same mix passed at 1 000 QPS. These are the scans CI-D-017
+(4) gave a2. The same run again after a2's fix (#235) was merged: lookup miss P50 187 ms, **P99 374 ms (still over
+200)**; claim detail of a user P99 56 ms; lookup hit 40 ms; guest detail 41 ms; hot list 13 ms; search 21 ms (one
+run each, shared middleware: compare with care). At this size the lookup miss is the one route left over target.
+
 `make perf` signs fresh tokens (`seed-perf -tokens-only`) before each scenario, because each one must finish inside
 15 minutes (`TestNfrPerf_RunsFitTheTokenLife`).
 
@@ -49,7 +98,9 @@ Prerequisites: `.env` filled from `.env.example` with **`YT_ENV=dev`** (the seed
 healthy (server **and** worker running: the worker indexes claims and builds the hot list).
 
 1. `make perf-seed` → `seed-perf: 2050 users (50 authors), 500 claims, tokens valid until …`. Wait 60 s so the
-   hot list is recomputed and Elasticsearch has indexed the claims.
+   hot list is recomputed and Elasticsearch has indexed the claims. For the large size: `make perf-seed SIZE=large`
+   → also `large set: 100000 claims …`, `search index rebuilt …` and `100500 claims`; after the runs `make
+   perf-clean` (above).
 2. Smoke first, a few seconds per scenario: `make perf PROFILE=smoke` → three k6 summaries, every threshold ✓.
 3. Full run: `make perf` (about 13 + 6 + 3 minutes) or one scenario at a time: `make perf SCENARIOS=s1_read`.
    Results: the summary of `summary.js` in the terminal (the route fields of `docs/conventions.md` §15: requests,
@@ -60,6 +111,29 @@ healthy (server **and** worker running: the worker indexes claims and builds the
    `targets.write_p99_report_ms` (300 ms); their combined P99 is within 300 ms exactly when it is ≥ 99 %. It has
    no threshold and never fails a run (the pass target stays 500 ms). Per route: the Go driver prints a
    `report only:` line for each write route.
+   **Cache hit rate** (report only, CI-O-009 (1)): after each scenario `make perf` prints
+   `cache (<scenario>, whole Redis instance, report only): hits H, misses M, hit rate R %`: the difference of
+   `keyspace_hits` and `keyspace_misses` of `INFO stats` (`perf/cache_stats.sh`, `redis-cli` inside the compose
+   `redis` container) from before the scenario to after it. Architecture 13.3 asks S1 for a rate above 90 %; nothing
+   fails on it. **These are the counters of the whole Redis instance**: every key and every client counts (the
+   server's claim pages, lookup results, hot list and rate-limit counters, the worker's jobs, anybody else on that
+   Redis), so the number is valid only while nothing else uses that Redis during the run. A rate per cache (claim
+   pages, lookups) needs counters in the server itself (the §8 metrics, deferred row 49): not built. When Redis
+   cannot be read the line says `not collected` and why (the agent sandbox has no Docker, and a namespace user may
+   not run `INFO`, CI-D-017 (3)).
+   **S3 checks the counts** (CI-O-009 (2)). k6 VUs share no memory, so `setup()` decides what each voter sends:
+   it reads every voter's own vote (`my_votes`, these are the `getClaim` requests of the S3 summary) and assigns the
+   opposite like value (dislike after a like, like after a dislike or none). The change to `like_count` and
+   `dislike_count` is therefore known before the first vote. The counts are `ClaimStats`, which `getClaim` returns
+   only to a user with a credibility vote on the claim, so a *checker* (another author's user, never a voter) casts
+   one in `setup()` (fixed key per claim: a repeat replays it; its requests are tagged `s3_check` and count in no
+   threshold). `teardown()` reads the counts (each read at most 10 s) every 2 s until they match or 70 s pass (one claim-page cache life
+   plus jitter), then prints `s3_hot_vote counts: before … ; expected … ; after …: ✓/✗ (settled after N s)`. A
+   mismatch fails the run (threshold `s3_count_mismatch count==0`, and `exec.test.fail`). It compares the API's
+   counts with the votes sent: the API counts the PostgreSQL rows and serves them through the claim page cached in
+   Redis, so a lost vote and a stale cache page that outlives the wait both fail it; it does not read PostgreSQL and
+   Redis separately (there is no Redis vote counter to compare, CI-B-010 (1)). It assumes nothing else votes on
+   that claim during the run; a failed vote also fails the count check (it was planned as a change).
 4. Write the result into `docs/perf/` (architecture §13: environment, version, command, numbers, bottleneck).
 
 If it fails: `network yourtrust_default not found` → the stack is not up or the compose project has another name:

@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/internal/account"
+	"github.com/AryaII/yourtrust/server/internal/lookup"
 	"github.com/AryaII/yourtrust/server/internal/platform/config"
 )
 
@@ -137,11 +140,27 @@ func TestNfrPerf_MixesAreConsistent(t *testing.T) {
 // minute of margin perf/lib.js checkSeed keeps ends before that (make perf signs new tokens per scenario).
 func TestNfrPerf_RunsFitTheTokenLife(t *testing.T) {
 	c := loadPerfConfig(t)
+	// S3 has no stages: its longest run is the sum of the four limits s3_hot_vote.js declares, which it also passes
+	// to checkSeed and uses in its options (read from the script, so changing one there is checked here)
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "perf", "s3_hot_vote.js"))
+	require.NoError(t, err)
+	script := string(raw)
+	s3 := 0
+	for _, name := range []string{"SETUP_S", "RUN_S", "GRACEFUL_S", "TEARDOWN_S"} {
+		m := regexp.MustCompile(`(?m)^const ` + name + ` = (\d+);`).FindStringSubmatch(script)
+		require.NotNil(t, m, "s3_hot_vote.js declares %s", name)
+		v, _ := strconv.Atoi(m[1])
+		s3 += v
+	}
+	assert.Contains(t, script, "checkSeed(SETUP_S + RUN_S + GRACEFUL_S + TEARDOWN_S, N)")
+	for _, use := range []string{"setupTimeout: `${SETUP_S}s`", "maxDuration: `${RUN_S}s`", "gracefulStop: `${GRACEFUL_S}s`", "teardownTimeout: `${TEARDOWN_S}s`"} {
+		assert.Contains(t, script, use)
+	}
 	for name, sc := range c.Scenarios {
 		for pname, p := range sc.Profiles {
 			secs := p.seconds()
 			if p.ConcurrentUsers > 0 {
-				secs = 240 // s3_hot_vote.js checkSeed(240, N)
+				secs = float64(s3)
 			}
 			assert.Less(t, time.Duration(secs+60)*time.Second, account.MaxAccessTTL, "%s/%s", name, pname)
 		}
@@ -197,6 +216,68 @@ func TestNfrPerf_SeedClaimsAreValid(t *testing.T) {
 	assert.Regexp(t, `^[0-9a-f]{16}$`, perfDomainHash(c.Seed.Host), "LookupRequest.domain_hash pattern")
 	assert.Error(t, perfSeedConfig{Users: 10, Authors: 10, Claims: 1, Host: "h", SearchTerms: []string{"x"}}.validate(), "authors < users")
 	assert.Error(t, perfSeedConfig{Users: 10, Authors: 1, Claims: 1, Host: "Perf.Host", SearchTerms: []string{"x"}}.validate(), "host lower-case")
+}
+
+// TestNfrPerf_SeedLargeClaimsAreValid (CI-O-009 (3)): the large size is 100 000 claims; each large claim satisfies
+// CreateClaimRequest like the default ones, has a distinct URL on the seed host that normalises to itself (the
+// lookup hit finds its source), its number reads back from its title, and its title never looks like a default
+// claim's (so neither seed reads the other's claims). The topics of the miss variant vary (400 at this config).
+func TestNfrPerf_SeedLargeClaimsAreValid(t *testing.T) {
+	c := loadPerfConfig(t)
+	require.NoError(t, c.Seed.validateLarge())
+	assert.Equal(t, 100000, c.Seed.Large.Claims, "CI-O-009 (3): 100 000 claims")
+	assert.GreaterOrEqual(t, c.Seed.Users-c.Seed.Authors, c.Seed.Large.LikesPerClaim)
+	urls, topics := map[string]bool{}, map[string]bool{}
+	for _, n := range []int{0, 1, 7, 8, 79, 80, 399, 400, 12345, c.Seed.Large.Claims - 1} {
+		title, topic, url, domain, author := perfLargeClaimSpec(c.Seed, n)
+		assert.True(t, utf8.RuneCountInString(title) >= 5 && utf8.RuneCountInString(title) <= 120, title)
+		assert.True(t, strings.HasSuffix(title, topic), title)
+		assert.Contains(t, perfDomains, domain)
+		assert.Less(t, author, c.Seed.Large.Authors)
+		assert.Equal(t, n, perfLargeIndex(title), title)
+		norm, err := lookup.NormalizeURL(url, nil)
+		require.NoError(t, err)
+		assert.Equal(t, url, norm.URL, "the URL is already normal")
+		assert.False(t, urls[url], "claim %d repeats a URL", n)
+		urls[url] = true
+	}
+	for n := range c.Seed.Large.Claims {
+		_, topic, _, _, _ := perfLargeClaimSpec(c.Seed, n)
+		topics[topic] = true
+	}
+	assert.Len(t, topics, len(c.Seed.SearchTerms)*len(perfPlaces)*len(perfSuffixes), "distinct topics of the miss variant")
+	for n := range c.Seed.Claims {
+		title, _, _, _, _ := perfClaimSpec(c.Seed, n)
+		assert.Equal(t, -1, perfLargeIndex(title), "a default claim is not a large one: %s", title)
+	}
+	for _, bad := range []string{"[压测] L12x 号：", "[压测] 0001 号：x", "L000001 号：x", "[压测] L-1 号：x"} {
+		assert.Equal(t, -1, perfLargeIndex(bad), bad)
+	}
+	bad := c.Seed
+	bad.Large.Batch = 0
+	assert.Error(t, bad.validateLarge())
+	bad = c.Seed
+	bad.Large.LikesPerClaim = c.Seed.Users
+	assert.Error(t, bad.validateLarge(), "more likes per claim than voters")
+}
+
+// TestNfrPerf_CleanDropsLargeFromSeedFile: after make perf-clean the seed file lists only the default claims (the
+// large ones carry Author -1), so the next run sends no request for a deleted claim; users, tokens and the rest stay.
+func TestNfrPerf_CleanDropsLargeFromSeedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "seed.json")
+	require.NoError(t, dropLargeFromSeedFile(path), "no seed file: nothing to do")
+	file := perfSeedFile{Version: perfSeedVersion, Authors: 1, Users: []perfUser{{ID: "U1", Token: "t1"}},
+		Claims: []perfClaim{{ID: "A", Author: 0}, {ID: "B", Author: 3}, {ID: "L0", Author: -1}, {ID: "L1", Author: -1}}}
+	require.NoError(t, writePerfSeedFile(path, file))
+	require.NoError(t, dropLargeFromSeedFile(path))
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var got perfSeedFile
+	require.NoError(t, json.Unmarshal(raw, &got))
+	assert.Equal(t, []perfClaim{{ID: "A", Author: 0}, {ID: "B", Author: 3}}, got.Claims)
+	assert.Equal(t, file.Users, got.Users)
+	require.NoError(t, os.WriteFile(path, []byte(`{"version": 9}`), 0o600))
+	assert.Error(t, dropLargeFromSeedFile(path), "not a seed file of this version")
 }
 
 // TestNfrPerf_SeedRefusedInProduction: the command refuses to run unless YT_ENV is dev or ci (fail closed).

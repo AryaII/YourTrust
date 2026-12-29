@@ -68,6 +68,8 @@ type perfSeedConfig struct {
 	LikesPerClaim int      `json:"likes_per_claim"`
 	Host          string   `json:"host"`
 	SearchTerms   []string `json:"search_terms"`
+	// Large is the large size (seed-perf -size large, seed_perf_large.go); the default size does not read it.
+	Large perfLargeConfig `json:"large"`
 }
 
 func (c perfSeedConfig) validate() error {
@@ -153,8 +155,13 @@ func runSeedPerf(ctx context.Context, d Deps) error {
 	out := fs.String("out", "../perf/.data/seed.json", "seed file to write")
 	api := fs.String("api", "http://localhost:8080", "API server base URL (the server itself, not the edge)")
 	tokensOnly := fs.Bool("tokens-only", false, "re-sign the tokens of an existing seed file; no API call")
+	size := fs.String("size", perfSizeDefault, "default (seed.claims through the API) or large (plus seed.large.claims inserted directly)")
+	cleanLarge := fs.Bool("clean-large", false, "delete the large set (make perf-clean); nothing else")
 	if err := fs.Parse(os.Args[2:]); err != nil {
 		return err
+	}
+	if *size != perfSizeDefault && *size != perfSizeLarge {
+		return fmt.Errorf("%s: -size %q: default or large", cmdSeedPerf, *size)
 	}
 	tokens := &account.Tokens{Secret: []byte(d.Cfg.JWTSecret), Clock: clock.Real{}}
 	if *tokensOnly {
@@ -174,15 +181,115 @@ func runSeedPerf(ctx context.Context, d Deps) error {
 		Timeout:   15 * time.Second,
 		Transport: &http.Transport{MaxIdleConnsPerHost: perfSeedWorkers}, // reuse one connection per worker
 	}}
+	if *cleanLarge {
+		return runPerfCleanLarge(ctx, d, s, conf.Seed, *out)
+	}
+	t0 := time.Now()
 	file, err := s.Seed(ctx, conf.Seed, "")
 	if err != nil {
 		return fmt.Errorf("%s: %w", cmdSeedPerf, err)
 	}
+	if *size == perfSizeLarge {
+		if err := runPerfSeedLarge(ctx, d, s, conf.Seed, &file); err != nil {
+			return fmt.Errorf("%s: %w", cmdSeedPerf, err)
+		}
+	}
 	if err := writePerfSeedFile(*out, file); err != nil {
 		return fmt.Errorf("%s: %w", cmdSeedPerf, err)
 	}
-	fmt.Printf("%s: %d users (%d authors), %d claims, tokens valid until %s, written to %s\n",
-		cmdSeedPerf, len(file.Users), file.Authors, len(file.Claims), file.ExpiresAt.Format(time.RFC3339), *out)
+	fmt.Printf("%s: %d users (%d authors), %d claims, tokens valid until %s, written to %s (%s)\n",
+		cmdSeedPerf, len(file.Users), file.Authors, len(file.Claims), file.ExpiresAt.Format(time.RFC3339), *out,
+		time.Since(t0).Round(time.Second))
+	return nil
+}
+
+// runPerfSeedLarge adds the large set to file (after the default seed) and rebuilds the search index so it holds
+// the bulk too, printing how long each step took.
+func runPerfSeedLarge(ctx context.Context, d Deps, s *perfSeeder, cfg perfSeedConfig, file *perfSeedFile) error {
+	voterIDs := make([]string, 0, len(file.Users)-file.Authors)
+	for _, u := range file.Users[file.Authors:] {
+		voterIDs = append(voterIDs, u.ID)
+	}
+	t0 := time.Now()
+	large, inserted, err := s.SeedLarge(ctx, cfg, voterIDs, "", time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s: large set: %d claims (%d inserted now, with %d likes and %d comments each) in %s\n", cmdSeedPerf,
+		len(large), inserted, cfg.Large.LikesPerClaim, cfg.Large.CommentsPerClaim, time.Since(t0).Round(time.Second))
+	file.Claims = append(file.Claims, large...)
+	return rebuildPerfSearchIndex(ctx, d)
+}
+
+// runPerfCleanLarge is seed-perf -clean-large (make perf-clean). It also removes the large claims from the seed file
+// at path, when there is one, so that the next make perf does not send requests for deleted claims.
+func runPerfCleanLarge(ctx context.Context, d Deps, s *perfSeeder, cfg perfSeedConfig, path string) error {
+	batch := cfg.Large.Batch
+	if batch < 1 {
+		batch = 5000
+	}
+	t0 := time.Now()
+	n, err := s.CleanLarge(ctx, "", batch)
+	fmt.Printf("%s -clean-large: %d large claims deleted with their likes, comments and sources in %s\n", cmdSeedPerf, n, time.Since(t0).Round(time.Second))
+	if err != nil && n == 0 {
+		return fmt.Errorf("%s -clean-large: %w", cmdSeedPerf, err)
+	}
+	// Also after a clean stopped part way (a reference added during it): the deleted claims must leave the seed
+	// file and the index. The rest of the set stays until the next make perf-clean.
+	if ferr := dropLargeFromSeedFile(path); ferr != nil {
+		return fmt.Errorf("%s -clean-large: %w", cmdSeedPerf, errors.Join(err, ferr))
+	}
+	if ierr := rebuildPerfSearchIndex(ctx, d); ierr != nil {
+		return fmt.Errorf("%s -clean-large: %w", cmdSeedPerf, errors.Join(err, ierr))
+	}
+	if err != nil {
+		return fmt.Errorf("%s -clean-large: stopped after %d claims (seed file and index updated): %w", cmdSeedPerf, n, err)
+	}
+	return nil
+}
+
+// dropLargeFromSeedFile rewrites the seed file at path without the large claims (Author -1). A missing file is fine.
+func dropLargeFromSeedFile(path string) error {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var file perfSeedFile
+	if err := json.Unmarshal(raw, &file); err != nil || file.Version != perfSeedVersion {
+		return fmt.Errorf("%s is not a version %d seed file (run make perf-seed)", path, perfSeedVersion)
+	}
+	kept := file.Claims[:0]
+	for _, c := range file.Claims {
+		if c.Author >= 0 {
+			kept = append(kept, c)
+		}
+	}
+	if len(kept) == len(file.Claims) {
+		return nil
+	}
+	file.Claims = kept
+	if err := writePerfSeedFile(path, file); err != nil {
+		return err
+	}
+	fmt.Printf("%s -clean-large: %s now lists the %d claims of the default size\n", cmdSeedPerf, path, len(kept))
+	return nil
+}
+
+// rebuildPerfSearchIndex rebuilds the claims index from PostgreSQL (the same rebuild as make es-reindex), so the
+// bulk inserted or deleted without events is in the index or gone from it.
+func rebuildPerfSearchIndex(ctx context.Context, d Deps) error {
+	if d.Cfg.ESURL == "" {
+		fmt.Printf("%s: YT_ES_URL is empty: the search index was not rebuilt (make es-reindex)\n", cmdSeedPerf)
+		return nil
+	}
+	t0 := time.Now()
+	if err := runReindexClaims(ctx, d); err != nil {
+		return err
+	}
+	fmt.Printf("%s: search index rebuilt from PostgreSQL in %s\n", cmdSeedPerf, time.Since(t0).Round(time.Second))
 	return nil
 }
 
