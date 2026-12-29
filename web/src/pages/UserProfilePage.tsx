@@ -10,6 +10,9 @@ import { FavouriteLists } from '../components/FavouriteLists';
 import { ArbitrationEntry, MyArbitrations, MyClaims } from '../components/profile/ProfileLists';
 import { ARB_PENDING, useArbitrationEntry } from '../lib/myLists';
 import { QueryError } from '../components/QueryError';
+import { PendingRatings } from '../components/profile/PendingRatings';
+import { ShopPanel } from '../components/shop/ShopPanel';
+import { serviceRatingText } from '../lib/ratingRules';
 import { BOUNTY_STATUS_LABEL, cardTitle } from '../lib/bountyLabels';
 import { DOMAIN_LABEL } from '../lib/claimLabels';
 import { pageParam } from '../lib/claimRules';
@@ -68,7 +71,25 @@ function Soon({ title, testId }: { title?: string; testId: string }) {
   );
 }
 
-/** 分领域核实信誉 bars (scores are 0 to 100), the counts of the profile, 服务评价 (not built). */
+/**
+ * 服务评价 (FR-BT-8, CI-O-008): 「服务评价 4.6 / 5（12 单）」 and the line that it is separate from reputation, as the
+ * prototype draws it, when `service_rating.count` is above 0; otherwise (or from a server without the field)
+ * 「还没有服务评价」.
+ */
+function ServiceRating({ p }: { p: PublicProfile }) {
+  const text = serviceRatingText(p.service_rating);
+  return (
+    <div data-testid="profile-service-rating" style={{ marginTop: 8 }}>
+      <div>
+        <Typography.Text strong>服务评价</Typography.Text>
+        {`${WIDE_SPACE}${text ?? '还没有服务评价'}`}
+      </div>
+      <Typography.Text type="secondary">服务评价与核实信誉分开计算。</Typography.Text>
+    </div>
+  );
+}
+
+/** 分领域核实信誉 bars (scores are 0 to 100), the counts of the profile, 服务评价. */
 function PublicTab({ p }: { p: PublicProfile }) {
   const { token } = theme.useToken();
   const domains = scoredDomains(p.reputation);
@@ -110,7 +131,7 @@ function PublicTab({ p }: { p: PublicProfile }) {
           <Typography.Text data-testid="profile-counts">
             {`发起说法 ${p.claims_count} 条 · 提交证据 ${p.evidences_count} 条`}
           </Typography.Text>
-          <Soon title="服务评价" testId="soon-service-rating" />
+          <ServiceRating p={p} />
         </section>
       </Col>
       <Col xs={24} lg={14}>
@@ -318,7 +339,8 @@ function SettingsLink() {
  * `docs/prototype/Profile.dc.html` (CI-O-004). The header (nickname, 「认证：……」 from `certification_details`) and
  * the tab row; the tab and the page of each list live in the address (`?tab=`, `?page=`, `?cpage=`, `?apage=`).
  * Another user's page, and every page for a guest, shows only 「公开主页」. Built: 公开主页 (reputation per domain,
- * counts), 我发起的说法, 我发起的悬赏, 我参与的仲裁（当事人）, 我的悬赏接单, 我的收藏, 通知, 我的账户, and the view
+ * counts), 我发起的说法, 我发起的悬赏, 我参与的仲裁（当事人）, 我的悬赏接单, 我的收藏, 通知, 我的账户, 积分商城 (FR-AC-4,
+ * `?page=` pages 兑换记录), and the view
  * `?tab=arb` (我担任仲裁员的案件) that 「仲裁」 opens. Every other tab or section shows 「即将开放」; what each needs
  * from the contract is in CI-D-010. A user who does not exist: the 404 page. Of the prototype's header links
  * 「设置」 and 「仲裁」 are built, on the own page; 认证申请 is in the user menu and 联系审核团队 comes with its feature.
@@ -372,7 +394,7 @@ export default function UserProfilePage() {
         <Col xs={24} lg={14}>
           <Space direction="vertical" size={22} style={{ width: '100%' }}>
             <MyBounties mine="posted" userId={p.id} page={page} onPage={onPage} />
-            <Soon title="验收后评价回访" testId="soon-rating" />
+            <PendingRatings userId={p.id} />
           </Space>
         </Col>
       </Row>
@@ -399,6 +421,7 @@ export default function UserProfilePage() {
   else if (tab === 'favs') content = <FavouriteLists userId={p.id} page={page} onPage={onPage} />;
   else if (tab === 'mine') content = <AccountTab />;
   else if (tab === 'notice') content = <NotificationCenter embedded />;
+  else if (tab === 'shop') content = <ShopPanel userId={p.id} page={page} onPage={onPage} />;
   else if (tab === ARB_VIEW)
     content = <MyArbitrations userId={p.id} role="arbitrator" page={page} onPage={onPage} />;
   else content = <Soon testId={`soon-tab-${tab}`} />;

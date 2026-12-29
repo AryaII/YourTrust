@@ -27,6 +27,14 @@ export const routes: AppRoute[] = [
     component: lazy(() => import('./pages/HomePage')),
   },
   {
+    path: '/rules',
+    name: 'RulesPage',
+    title: '社区规则',
+    area: 'site',
+    access: 'public',
+    component: lazy(() => import('./pages/RulesPage')),
+  },
+  {
     path: '/search',
     name: 'SearchPage',
     title: '搜索', // redirects to `/` with the same query: search is on the home page

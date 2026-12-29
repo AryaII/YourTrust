@@ -348,10 +348,51 @@ middle-click is left to the browser).
   `ArbitrationPage` has `total` and no `has_more`, so its 下一页 uses `page × page_size < total`.
 - 我的账户 (`getWallet`): available, 冻结中, 去充值 and the rule line; the entries stay on `/wallet`.
 - 我的收藏: the favourite lists below.
-- Everything else (服务评价, 历史贡献, 验收后评价回访, 我的评论, and the tab 积分商城) shows its heading and
-  「即将开放」; what each needs is in CI-D-010.
+- 积分商城: the shop panel below.
+- 服务评价 on 公开主页 and 验收后评价回访 on 我发起的: the ratings below.
+- Everything else (历史贡献, 我的评论) shows its heading and 「即将开放」; what each needs is in CI-D-010.
 - Tests: `src/pages/profilePrototype.test.tsx`, `src/pages/profileData.test.tsx` (`describe('FR-AC-7'`); screenshot
   cases `web-profile-*` in `screens/cases.ts`.
+
+### Ratings (FR-BT-8, CI-O-008)
+
+- `RatingCard` (`src/components/bounty/RatingCard.tsx`, rules and words in `src/lib/ratingRules.ts`), the card
+  验收后评价回访 of `Profile.dc.html`, on the bounty page of a party and in the profile. State from `BountyDetail`
+  only (`ratingState`): `rating_closes_at` in the future and `my_rating` null → the form (five star buttons
+  `N 星` with `aria-pressed`, 「补充评价（选填）」 up to 500 characters, 「提交评价」, 「评价截止 <time>」; no star →
+  「请先打分」); `my_rating` → 「已评价 N 星，谢谢反馈。」 and the own comment; window over without one → 「评价期已于
+  <time> 结束，你没有评价。」 and no form. `their_rating` is shown when sent; until then 「对方的评价在双方都评价后，
+  或评价期结束后显示。」, after the window 「对方没有在评价期内评价。」; the poster of a `mode=ai` bounty reads 「UTrust AI
+  不评价发起人。」. Not a party, not completed, or the three fields absent (older server): no card.
+- `rateBounty` runs through `useBountyAction` (kind `rate`): one request at a time, an `Idempotency-Key` per
+  intent; any 404/409 reads the bounty again and the server's message stays under the card. The prototype's tag
+  chips and 「回访：证据解决了你的问题吗」 are not in the contract (CI-C-019 (1)).
+- Profile, 我发起的: `PendingRatings` (`src/components/profile/PendingRatings.tsx`) reads
+  `listBounties?mine=posted&status=completed` (3 rows) and `getBounty` for each (`BountySummary` has no rating
+  fields, CI-C-019 (2)); one card per open window (to rate, or rated and waiting), else 「没有待评价的悬赏。」.
+- 公开主页: 「服务评价　4.6 / 5（12 单）」 from `PublicProfile.service_rating` when `count` > 0, else 「还没有服务评价」,
+  and 「服务评价与核实信誉分开计算。」.
+- Tests: `src/pages/rating.test.tsx` (`describe('FR-BT-8'`; fixtures may rate, has rated, both rated, window
+  closed, not a party); screenshot cases `web-bounty-rating-*`, `web-profile-created`, `web-profile-public`.
+  `screens/cases.test.tsx` fixes `Date` at the screenshot run's `NOW`, so jsdom draws the same state as Playwright.
+
+### Shop (FR-AC-4)
+
+- `ShopPanel` (`src/components/shop/ShopPanel.tsx`, words and helpers in `src/lib/shop.ts`) on `/shop` (login
+  only) and in the profile tab 积分商城, laid out as that tab of `docs/prototype/Profile.dc.html`: on the left 可用积分
+  (`getWallet`), the rule line 「兑换只花积分。核实信誉分不能兑换，也不能购买。」 and the answer of the last press; on
+  the right the items of `listShop`, two per row, each with its description, 「不限量」, the price and 「兑换」; below,
+  兑换记录 (`listShopOrders`, 20 per page, `?page=` in the address): 「<time>　兑换「name」　−price」, the name from
+  `item_name`, else from the item list, else 「商品」.
+- `createShopOrder`: one request at a time (every 「兑换」 is disabled while one is in flight, so a double click is
+  one order) with an `Idempotency-Key` per item and intent: a 5xx, `REQUEST_IN_PROGRESS` or a lost connection
+  keeps that item's key (also across a press on another item), says the result is unknown and reads the balance
+  and 兑换记录 again, so pressing again cannot order twice; every other answer ends the intent. 兑换记录 pages by
+  `has_more`, or by `total` when a server leaves `has_more` out (it is optional in `ShopOrderPage`). Success: 「已兑换「name」，扣除 N 积分」, the balance and 兑换记录 are read again and the list
+  goes to page 1. E1 `INSUFFICIENT_BALANCE`: the server's message with 「去充值」 (`/wallet/topup`) and the balance
+  read again. The page never checks the balance itself.
+- Tests: `src/pages/shop.test.tsx` (`describe('FR-AC-4'`); screenshot cases `web-profile-shop`, `web-shop-ordered`,
+  `web-shop-insufficient`.
 
 ### Favourites (FR-CL-7)
 
@@ -460,9 +501,19 @@ parties and its active arbitrators (`getArbitration`), laid out as `docs/prototy
   `settings.test.tsx` (`describe('FR-AC-6'`); screenshot cases `web-notifications*`, `web-certification`,
   `web-settings-*`.
 
+## Community rules (社区规则)
+
+`/rules` (`src/pages/RulesPage.tsx`), linked in the header right after 热点, readable by guests, laid out as
+`docs/prototype/Rules.dc.html`: the table of contents on the left (「共 13 章 52 条」, counted from the data, and one
+anchor link per chapter, `#ch1` … `#ch13`), the text on the right (13 chapters, items numbered 1 to 52 across them,
+the table of chapter 10). The text is in `src/lib/rules.ts`, copied word for word from the prototype; when the
+owner changes the prototype (item 33 on ratings, `docs/deferred.md` row 50) that file follows; a test compares it
+with `docs/prototype/Rules.dc.html` item by item, so a prototype change fails CI until it is copied. No request. Tests:
+`src/pages/rules.test.tsx`; screenshot cases `web-rules`, `web-rules-chapter`.
+
 ## Guest gate (FR-AC-8)
 
-A guest reads `/`, `/search`, `/claims/:id`, `/bounties`, `/users/:id` (`/claims/new` is login only). Every other site page shows the login prompt
+A guest reads `/`, `/search`, `/rules`, `/claims/:id`, `/bounties`, `/users/:id` (`/claims/new` is login only). Every other site page shows the login prompt
 instead of its content and sends nothing but `login_prompted`. Write buttons in later PRs use
 `useRequireLogin()(trigger, action)`. The personal entry shows 「访客」 and the first 6 characters of `anon_id`, never
 points, reputation or a red dot.
@@ -503,22 +554,24 @@ Each page and the operations it calls. **Missing** = not registered in `server/`
 load, before expiry, and once after a 401), `logout` (when the user clicks it) and `postEvents` (only on events:
 login prompt, search submit, publish form opened).
 
-| Page                                                                                                            | Operations                                                                                                                                                                                | Missing on the server                                                                                                 |
-| --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| shell (any page)                                                                                                | `refreshToken`, `logout`, `postEvents`                                                                                                                                                    | `postEvents` (fire and forget: nothing visible)                                                                       |
-| `/login`, `/register`                                                                                           | `login`, `register`                                                                                                                                                                       | –                                                                                                                     |
-| `/`                                                                                                             | `getHotClaims`, `searchClaims` (latest and keyword), `lookupClaims`, `listBounties`                                                                                                       | –                                                                                                                     |
-| `/search`                                                                                                       | – (redirects to `/` with the same query)                                                                                                                                                  | –                                                                                                                     |
-| `/claims/new`                                                                                                   | `searchClaims` (similar titles), `createClaim`                                                                                                                                            | –                                                                                                                     |
-| `/claims/:id`                                                                                                   | `getClaim`, `listEvidences`, `listComments`, `castVote`, `removeLike`, `createEvidence`, `presignUpload` (+ PUT to the object store), `createComment`, `getAiSummary`, `listClaimReviews` | `getAiSummary` (a signed-in user who voted, or sees `ai_summary_available`, gets 「AI 暂不可用」; others see no card) |
-| `/bounties`                                                                                                     | `listBounties`                                                                                                                                                                            | –                                                                                                                     |
-| `/bounties/new`                                                                                                 | `searchClaims`, `getClaim`, `getWallet`, `createBounty`                                                                                                                                   | –                                                                                                                     |
-| `/bounties/:id`                                                                                                 | `getBounty`, `takeBounty`, `cancelBounty`, `submitBountyEvidence`, `presignUpload` (+ PUT), `acceptBountyResult`, `rejectBountyResult`, `acceptRejection`, `requestArbitration`           | `requestArbitration` (「申请仲裁」 gets 404 `NOT_FOUND`)                                                              |
-| `/wallet`                                                                                                       | `getWallet`, `listLedger`                                                                                                                                                                 | –                                                                                                                     |
-| `/wallet/topup`                                                                                                 | `createTopup`, `getTopup`, then `pay_url` (`/mock-gateway/…`)                                                                                                                             | –                                                                                                                     |
-| `/reviews`                                                                                                      | `listAssignedReviews` (open, closed), `listEvidences`, `voteReview`                                                                                                                       | –                                                                                                                     |
-| `/arbitrations/:id`                                                                                             | `getArbitration`, `getBounty` or `getClaim` (title), `submitStatement`, `respondMediation`, `voteArbitration`, `recuseArbitrator`                                                         | `submitStatement`, `respondMediation`, `recuseArbitrator` (404 `NOT_FOUND` until a1 builds them)                      |
-| placeholders: `/shop`, `/notifications`, `/favourites`, `/tickets`, `/settings`, `/users/:id`, every `/admin/*` | none yet                                                                                                                                                                                  | –                                                                                                                     |
+| Page                                                                                                   | Operations                                                                                                                                                                                    | Missing on the server                                                                                                 |
+| ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| shell (any page)                                                                                       | `refreshToken`, `logout`, `postEvents`                                                                                                                                                        | `postEvents` (fire and forget: nothing visible)                                                                       |
+| `/login`, `/register`                                                                                  | `login`, `register`                                                                                                                                                                           | –                                                                                                                     |
+| `/`                                                                                                    | `getHotClaims`, `searchClaims` (latest and keyword), `lookupClaims`, `listBounties`                                                                                                           | –                                                                                                                     |
+| `/search`                                                                                              | – (redirects to `/` with the same query)                                                                                                                                                      | –                                                                                                                     |
+| `/rules`                                                                                               | – (static text)                                                                                                                                                                               | –                                                                                                                     |
+| `/claims/new`                                                                                          | `searchClaims` (similar titles), `createClaim`                                                                                                                                                | –                                                                                                                     |
+| `/claims/:id`                                                                                          | `getClaim`, `listEvidences`, `listComments`, `castVote`, `removeLike`, `createEvidence`, `presignUpload` (+ PUT to the object store), `createComment`, `getAiSummary`, `listClaimReviews`     | `getAiSummary` (a signed-in user who voted, or sees `ai_summary_available`, gets 「AI 暂不可用」; others see no card) |
+| `/bounties`                                                                                            | `listBounties`                                                                                                                                                                                | –                                                                                                                     |
+| `/bounties/new`                                                                                        | `searchClaims`, `getClaim`, `getWallet`, `createBounty`                                                                                                                                       | –                                                                                                                     |
+| `/bounties/:id`                                                                                        | `getBounty`, `takeBounty`, `cancelBounty`, `submitBountyEvidence`, `presignUpload` (+ PUT), `acceptBountyResult`, `rejectBountyResult`, `rateBounty`, `acceptRejection`, `requestArbitration` | `requestArbitration` (「申请仲裁」 gets 404 `NOT_FOUND`), `rateBounty` (a1, FR-BT-8)                                  |
+| `/wallet`                                                                                              | `getWallet`, `listLedger`                                                                                                                                                                     | –                                                                                                                     |
+| `/wallet/topup`                                                                                        | `createTopup`, `getTopup`, then `pay_url` (`/mock-gateway/…`)                                                                                                                                 | –                                                                                                                     |
+| `/reviews`                                                                                             | `listAssignedReviews` (open, closed), `listEvidences`, `voteReview`                                                                                                                           | –                                                                                                                     |
+| `/arbitrations/:id`                                                                                    | `getArbitration`, `getBounty` or `getClaim` (title), `submitStatement`, `respondMediation`, `voteArbitration`, `recuseArbitrator`                                                             | `submitStatement`, `respondMediation`, `recuseArbitrator` (404 `NOT_FOUND` until a1 builds them)                      |
+| `/shop`, profile tab 积分商城                                                                          | `getWallet`, `listShop`, `listShopOrders`, `createShopOrder`                                                                                                                                  | `listShop`, `listShopOrders`, `createShopOrder` (a1, FR-AC-4)                                                         |
+| placeholders: `/notifications`, `/favourites`, `/tickets`, `/settings`, `/users/:id`, every `/admin/*` | none yet                                                                                                                                                                                      | –                                                                                                                     |
 
 Tests are named by feature: `describe('FR-AC-1 …')`, `describe('FR-CL-2 …')`; error cases carry the E-number in the
 test name.
