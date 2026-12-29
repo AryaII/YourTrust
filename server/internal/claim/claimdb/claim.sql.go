@@ -1751,19 +1751,22 @@ func (q *Queries) SettlementEvidence(ctx context.Context, arg SettlementEvidence
 }
 
 const similarClaims = `-- name: SimilarClaims :many
-SELECT c.id, c.title, c.domain::text AS domain, c.status, c.verdict_state, c.verdict, c.vote_count, c.evidence_count,
-       c.comment_count, c.hot_score, c.last_activity_at, c.created_at, m.sim::float8 AS similarity,
+SELECT m.id, m.title, m.domain, m.status, m.verdict_state, m.verdict, m.vote_count, m.evidence_count,
+       m.comment_count, m.hot_score, m.last_activity_at, m.created_at, m.sim::float8 AS similarity,
        (m.ord <= $1::bigint)::boolean AS by_title
 FROM (
-  SELECT DISTINCT ON (t.id) t.id, similarity(t.title, p.txt) AS sim, p.ord
+  SELECT DISTINCT ON (t.id) t.id, t.title, t.domain, t.status, t.verdict_state, t.verdict, t.vote_count,
+         t.evidence_count, t.comment_count, t.hot_score, t.last_activity_at, t.created_at,
+         similarity(t.title, p.txt) AS sim, p.ord
   FROM unnest($2::text[]) WITH ORDINALITY AS p(txt, ord)
   CROSS JOIN LATERAL (
-    SELECT cl.id, cl.title FROM claims cl WHERE cl.status = 'normal' AND cl.title % p.txt
+    SELECT cl.id, cl.title, cl.domain::text AS domain, cl.status, cl.verdict_state, cl.verdict, cl.vote_count,
+           cl.evidence_count, cl.comment_count, cl.hot_score, cl.last_activity_at, cl.created_at
+    FROM claims cl WHERE cl.status = 'normal' AND cl.title % p.txt
   ) t
   ORDER BY t.id, similarity(t.title, p.txt) DESC, p.ord
 ) m
-JOIN claims c ON c.id = m.id
-ORDER BY m.sim DESC, c.hot_score DESC, c.created_at DESC, c.id DESC
+ORDER BY m.sim DESC, m.hot_score DESC, m.created_at DESC, m.id DESC
 LIMIT $3
 `
 
@@ -1794,7 +1797,9 @@ type SimilarClaimsRow struct {
 // matched with `%`, which uses idx_claims_title_trgm (the threshold is set by SetSimilarityThreshold in the same
 // transaction). The first @title_chunks texts come from the page title, the rest from the snippet. A claim matched by
 // several chunks keeps its best score; on a tie the earlier chunk wins, so the title basis beats the snippet.
-// Order: similarity, then hot_score, then newest.
+// Order: similarity, then hot_score, then newest. The matched rows carry their columns from the trigram scan: a join
+// back to claims for them was planned as a hash join over a sequential scan of every claim, once per lookup miss
+// (CI-D-017 (4); testdata/explain_similar_claims.sql).
 func (q *Queries) SimilarClaims(ctx context.Context, arg SimilarClaimsParams) ([]SimilarClaimsRow, error) {
 	rows, err := q.db.Query(ctx, similarClaims, arg.TitleChunks, arg.Texts, arg.Lim)
 	if err != nil {
