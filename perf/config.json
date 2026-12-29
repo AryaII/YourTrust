@@ -64,11 +64,12 @@
     "host": "perf.yourtrust.test",
     "search_terms": ["自来水", "疫苗", "地铁", "高考", "退休金", "台风", "外卖", "芯片"],
     "large": {
-      "_comment": "make perf-seed SIZE=large (CI-O-009 (3), CI-D-018): these claims are inserted directly, by their own authors, with a bound source, likes and comments each, in batches of one transaction; make perf-clean deletes them",
+      "_comment": "make perf-seed SIZE=large (CI-O-009 (3), CI-D-018, CI-B-029 (1)): these claims are inserted directly, by their own authors, with a bound source, likes, comments and evidence each (the evidence by other authors of the set), in batches of one transaction; make perf-clean deletes them",
       "claims": 100000,
       "authors": 50,
       "likes_per_claim": 3,
       "comments_per_claim": 2,
+      "evidence_per_claim": 3,
       "batch": 5000
     }
   }

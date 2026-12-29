@@ -215,8 +215,8 @@ func runPerfSeedLarge(ctx context.Context, d Deps, s *perfSeeder, cfg perfSeedCo
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%s: large set: %d claims (%d inserted now, with %d likes and %d comments each) in %s\n", cmdSeedPerf,
-		len(large), inserted, cfg.Large.LikesPerClaim, cfg.Large.CommentsPerClaim, time.Since(t0).Round(time.Second))
+	fmt.Printf("%s: large set: %d claims (%d inserted now, with %d likes, %d comments and %d evidence items each) in %s\n", cmdSeedPerf,
+		len(large), inserted, cfg.Large.LikesPerClaim, cfg.Large.CommentsPerClaim, cfg.Large.EvidencePerClaim, time.Since(t0).Round(time.Second))
 	file.Claims = append(file.Claims, large...)
 	return rebuildPerfSearchIndex(ctx, d)
 }
@@ -230,7 +230,7 @@ func runPerfCleanLarge(ctx context.Context, d Deps, s *perfSeeder, cfg perfSeedC
 	}
 	t0 := time.Now()
 	n, err := s.CleanLarge(ctx, "", batch)
-	fmt.Printf("%s -clean-large: %d large claims deleted with their likes, comments and sources in %s\n", cmdSeedPerf, n, time.Since(t0).Round(time.Second))
+	fmt.Printf("%s -clean-large: %d large claims deleted with their likes, comments, seeded evidence and sources in %s\n", cmdSeedPerf, n, time.Since(t0).Round(time.Second))
 	if err != nil && n == 0 {
 		return fmt.Errorf("%s -clean-large: %w", cmdSeedPerf, err)
 	}

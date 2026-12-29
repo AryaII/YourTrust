@@ -49,8 +49,10 @@ The edge limit is scenario S8 (later). CI-D-014.
 inserted **directly** (the exception of CI-D-014 (5)), not through the API:
 
 - each claim with its bound source `https://perf.yourtrust.test/large/NNNNNN` (normalised and hashed by
-  `lookup.NormalizeURL`, so the lookup hit finds it), 3 likes and 2 comments of seeded voters, `vote_count` and
-  `comment_count` set, creation times one hour apart over the last 90 days, the newest an hour old (no like or comment in the future);
+  `lookup.NormalizeURL`, so the lookup hit finds it), 3 likes and 2 comments of seeded voters, **3 evidence items**
+  (CI-B-029 (1)) by three other authors of the set (never the claim's creator; support and refute alternate; body
+  `压测证据 L000123-j：…`, source `…/large/000123/evidence/j`, no material), `vote_count`, `comment_count` and
+  `evidence_count` set, so the claim detail reads `evidences` at a real size (300 000 rows); creation times one hour apart over the last 90 days, the newest an hour old (no like or comment in the future);
 - titles `[压测] L000123 号：网传<城市><词><后缀>`: 400 distinct topics (10 cities × the 8 search terms × 5 suffixes),
   so the lookup miss's pg_trgm search does not match a quarter of the table;
 - by 50 authors of their own (`perflarge_uNNNN`, no password), who create nothing else: that is how
@@ -67,17 +69,23 @@ nobody read before (a cold row, an uncached page): the hit sends the claim's bou
 the claim's topic as the page title. S3 takes user 0, an author of default claims only, as its checker for a large
 claim.
 
-Timing in the a3 sandbox (namespace a3, shared middleware on the owner's host, 2026-12-29): the large set 17 s, the
-index rebuild 8 s (105 232 documents), the whole command 27 s with the 500 default claims already there (replays).
-`make perf-clean` 16 s.
+Timing in the a3 sandbox (namespace a3, shared middleware on the owner's host, 2026-12-29, with the evidence of
+CI-B-029 (1)): the large set 23 s (17 s without evidence), the index rebuild 7 s (105 238 documents), the whole
+command 33 s with the 500 default claims already there (replays). `make perf-clean` 28 s (16 s without evidence).
 
 **The owner's stack is also for manual testing**: the large set shows in the hot list and in search while it
 exists. Remove it after the run with **`make perf-clean`**: per batch of claims, in one transaction, it deletes their
-likes, comments, sources and the claims, then rebuilds the search index and drops the large claims from
+seeded evidence, likes, comments, sources and the claims, then rebuilds the search index and drops the large claims from
 `perf/.data/seed.json` (the default size stays usable). It **refuses**, naming the table and deleting nothing at all
 (the whole set is checked in one statement first; a reference added during the clean stops it at that batch, and
-the claims deleted until then still leave the seed file and the index), while anything else refers to the set (evidence, review panels, bounties, arbitrations, AI tasks and
-traces, favourites, reports, tickets, approvals): those carry points or state. It deletes any vote or comment on a
+the claims deleted until then still leave the seed file and the index), while anything else refers to the set (evidence it did not seed, review panels, bounties, arbitrations, AI tasks and
+traces, favourites, reports, tickets, approvals; and materials, tips, reports or tickets of a seeded evidence item): those carry points or state.
+**How it tells its own evidence from other evidence**: an item counts as seeded only when all three hold: its author
+is one of the set's authors (the exact e-mails above, who create nothing outside the set), its body starts with
+`压测证据 L`, and it has no material. Anything else on a large claim, for example a tester's item, or one that copies
+the mark from another account, makes it refuse. The claims of a batch are locked `FOR UPDATE`, so no evidence can be
+added to them between the check and the delete; the delete repeats the three conditions, and a row it missed would
+make the claim's delete fail on the foreign key instead of disappearing. It deletes any vote or comment on a
 large claim, also one a load run or a tester added. The authors stay (the next large seed reuses them). Cached
 copies disappear with their TTL: a claim page 60 s, a lookup hit of a large URL 10 min. Other options (a namespace
 of its own for load runs) are in CI-D-018.
