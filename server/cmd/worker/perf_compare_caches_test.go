@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"path"
 	"testing"
 
@@ -43,6 +44,12 @@ func TestNfrPerf_CompareClearsOnlyRouteCaches(t *testing.T) {
 			assert.False(t, perfPatternHits(p, k), "ns %q: %s is not a cache and must stay", n, k)
 		}
 	}
+	// without a namespace the patterns would cover a namespace called claim, lookup or rl: refused before any SCAN
+	for _, name := range []ns.NS{"claim", "lookup", "rl"} {
+		assert.True(t, perfPatternHits(perfCachePatterns(""), name.RedisKey("idem", "x", "k")), "why the empty namespace is refused: %s", name)
+	}
+	_, err := perfClearCaches(context.Background(), nil, "")
+	assert.ErrorIs(t, err, errPerfNoNamespace)
 	other := ns.NS("a1")
 	for _, k := range []string{claim.PageCacheKey(other, id), lookup.CacheKey(other, hash), other.RedisKey("rl", "x")} {
 		assert.False(t, perfPatternHits(perfCachePatterns("a3"), k), "%s belongs to another namespace", k)

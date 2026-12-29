@@ -1,4 +1,4 @@
-# <what was changed, one line>
+# perf-compare same-commit control after CI-B-029 (2): caches cleared before every run, order alternating
 - agent, PR: d-ai, #NNN
 - kind: route
 - commits: before c0dcf0bc2191 → after c0dcf0bc2191 + uncommitted changes
@@ -45,5 +45,5 @@ seq_scan / idx_scan over the run (summed over the runs; tables with a change):
 - after: claims 0 / 68683, claim_sources 6 / 6734, evidences 4807 / 0, votes 2 / 4263, comments 0 / 3083, users 0 / 2475, favourites 0 / 1208, config_params 39 / 0
 
 - not collected: Redis keyspace_hits, keyspace_misses: NOPERM User a3 has no permissions to run the 'info' command; consumer lag: the tool reads no Kafka offsets, and the worker is not started for a route comparison (the server's metrics are not exported yet, deferred row 49); GC pauses, the wait for a pool connection: the server exports no metrics yet (deferred row 49); statement statistics: pg_stat_statements is not installed
-- reading: a same-commit control after CI-B-029 (2) (caches cleared before every run, order alternating). The difference is noise: +9 % at P50 here, −13 % in the RUNS=3 control just before, against a constant −21 % for the second build before the change. Per run the second build of a round is no longer always faster (round 1: 9.36 → 12.12 ms; rounds 2–4: −1.9, −0.3, −0.7 ms). Noise floor in this sandbox at 100 QPS for 30 s: about ±10 % at P50, ±40 % at P99.
+- reading: a same-commit control after CI-B-029 (2) (caches cleared before every run, order alternating). The difference is noise: +9 % at P50 here, −13 % in the RUNS=3 control just before, against a constant −21 % for the second build before the change. Per run the second build of a round was faster in 3 of 4 rounds, but by 0.3–1.9 ms, not a fifth (round 1: 9.36 → 12.12 ms; rounds 2–4: −1.9, −0.3, −0.7 ms). Noise floor in this sandbox at 100 QPS for 30 s: about ±10 % at P50, ±40 % at P99.
 - limits: a sandbox run shares its CPUs with the driver and its middleware with the other agents: before compares with after, it says nothing about capacity (docs/conventions.md §15)

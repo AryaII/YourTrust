@@ -231,6 +231,9 @@ func runPerfCompare(ctx context.Context, d Deps) error {
 			cmdPerfCompare, *warmup+*seconds, account.MaxAccessTTL)
 	}
 	// a server left over from an interrupted run would answer /healthz and be measured instead of the new one
+	if d.Cfg.NS == "" { // CI-B-029 (2): the caches are cleared by namespace prefix
+		return fmt.Errorf("%s: %w", cmdPerfCompare, errPerfNoNamespace)
+	}
 	probe, err := net.Listen("tcp", *addr)
 	if err != nil {
 		return fmt.Errorf("%s: %s is in use (a server of an interrupted run?): %w", cmdPerfCompare, *addr, err)

@@ -85,7 +85,12 @@ is one of the set's authors (the exact e-mails above, who create nothing outside
 `压测证据 L`, and it has no material. Anything else on a large claim, for example a tester's item, or one that copies
 the mark from another account, makes it refuse. The claims of a batch are locked `FOR UPDATE`, so no evidence can be
 added to them between the check and the delete; the delete repeats the three conditions, and a row it missed would
-make the claim's delete fail on the foreign key instead of disappearing. It deletes any vote or comment on a
+make the claim's delete fail on the foreign key instead of disappearing. One gap remains, as for comments before:
+`reports` and `tickets` have no foreign key on `target_id`, so a report filed on a seeded item or a comment in the
+moment between a batch's check and its delete would point at a deleted row. Tips and materials cannot: their foreign
+keys fail the batch. Run `make perf-clean` while nobody is reporting load data.
+**A large set seeded before CI-B-029 (1)** has no evidence on its existing claims, and a resumed seed would add
+evidence only to the new ones: run `make perf-clean` once, then `make perf-seed SIZE=large`. It deletes any vote or comment on a
 large claim, also one a load run or a tester added. The authors stay (the next large seed reuses them). Cached
 copies disappear with their TTL: a claim page 60 s, a lookup hit of a large URL 10 min. Other options (a namespace
 of its own for load runs) are in CI-D-018.
@@ -247,7 +252,8 @@ caches in Redis by the key patterns of the modules that own them (`claim.PageCac
 READMEs name the keys): `yt:<ns>:claim:*` (the claim page, its generation, the counts), `yt:<ns>:lookup:*` (the bound
 ids and their generation), and `yt:<ns>:rl:*` (rate-limit windows, which a write mix of the first build would
 otherwise use up for the second). It uses `SCAN` and `UNLINK`, never `KEYS` or `FLUSHDB`, and refuses the comparison
-if it cannot clear them. It keeps `yt:<ns>:hot:claims` (the hot list itself: only the worker rebuilds it, and no
+if it cannot clear them, and it runs only in a namespace (`YT_NS` set): without one the patterns would also match the
+keys of a namespace called `claim`, `lookup` or `rl`. It keeps `yt:<ns>:hot:claims` (the hot list itself: only the worker rebuilds it, and no
 worker runs during a comparison), token revocations and idempotency records. Every run then starts cold and fills
 its caches during its own warm-up. The order also alternates by round (before, after; then after, before; …), so
 what cannot be cleared from here (the PostgreSQL buffer cache, the operating system's page cache) does not always
@@ -269,9 +275,11 @@ Two controls after this change, in the a3 sandbox (namespace a3, shared middlewa
 | `RUNS=4` | +9 % | +21 % | +37 % | 1 106 before the first run, then about 2 600 |
 
 Per run (`RUNS=4`, `all` P50 in ms, in the order they ran): round 1 before 9.36, after 12.12; round 2 after 9.16,
-before 7.24; round 3 before 8.54, after 8.27; round 4 after 8.19, before 7.53. The second build of a round is no
-longer always the faster one, and the sign of the difference changes from one control to the next: the constant
-advantage of the second build is gone. What is left is noise of the shared, remote middleware, about ±10 % at P50 and
+before 7.24; round 3 before 8.54, after 8.27; round 4 after 8.19, before 7.53. The second build of a round was
+still faster in 3 of the 4 rounds, but by 0.3 to 1.9 ms, not by a fifth; and the sign of the median difference
+changes from one control to the next (−13 %, +9 %). So the large, steady advantage of the second build is gone; a
+small position effect from what cannot be cleared (the PostgreSQL buffer cache) may remain, and alternating the
+order spreads it over both builds. What is left is noise of the shared, remote middleware, about ±10 % at P50 and
 ±40 % at P99 in this sandbox for runs of 30 s at 100 QPS, with a downward drift over a session (round 1 was the
 slowest for both builds). So in the sandbox a route comparison shows a change only when it is clearly larger than
 that; for smaller effects use longer runs (`SECONDS=120`), more rounds (`RUNS=6`), or the owner's host. `ROUTES` takes route ids or `route/variant` of `config.json`'s scenarios with their weights;

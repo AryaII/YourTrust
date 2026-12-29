@@ -12,6 +12,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	goredis "github.com/redis/go-redis/v9"
@@ -37,7 +38,13 @@ func perfCachePatterns(n ns.NS) []string {
 
 // perfClearCaches deletes the keys of perfCachePatterns(n) with SCAN and UNLINK (never KEYS, never FLUSHDB) and
 // returns how many it deleted. A failure is returned: a comparison that cannot start cold is refused, not measured.
+//
+// It refuses without a namespace: then the patterns are `yt:claim:*`, `yt:lookup:*` and `yt:rl:*`, which would also
+// match every key of a namespace that happens to be called claim, lookup or rl on the same Redis.
 func perfClearCaches(ctx context.Context, rdb *goredis.Client, n ns.NS) (int, error) {
+	if n == "" {
+		return 0, errPerfNoNamespace
+	}
 	deleted := 0
 	for _, pattern := range perfCachePatterns(n) {
 		iter := rdb.Scan(ctx, 0, pattern, 1000).Iterator()
@@ -67,6 +74,9 @@ func perfClearCaches(ctx context.Context, rdb *goredis.Client, n ns.NS) (int, er
 	}
 	return deleted, nil
 }
+
+// errPerfNoNamespace: perf-compare clears caches by namespace prefix and so needs YT_NS.
+var errPerfNoNamespace = errors.New("YT_NS is empty: perf-compare clears this namespace's route caches by prefix and runs only in a namespace (make ns-create)")
 
 // perfSideOrder is the order of the two builds in round run (1-based): before first in odd rounds, after first in
 // even ones.

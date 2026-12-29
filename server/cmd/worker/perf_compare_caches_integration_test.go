@@ -35,6 +35,7 @@ func TestNfrPerf_CompareClearsCaches_Integration(t *testing.T) {
 	if base != "" {
 		n = ns.NS(string(base) + ":" + sub) // yt:<ns>:<sub>:…, inside the namespace's key prefix
 	}
+	// (without YT_NS, the sub-prefix alone is the namespace: perfClearCaches refuses only the empty one)
 	var caches []string
 	for i := range 700 { // 2 100 keys: several SCAN pages and UNLINK batches
 		c := fmt.Sprintf("%026d", i)

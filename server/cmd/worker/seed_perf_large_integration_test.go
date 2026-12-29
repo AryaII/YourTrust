@@ -177,6 +177,26 @@ func TestNfrPerf_SeedLarge_Integration(t *testing.T) {
 	assert.Equal(t, 16, evidenceLeft, "no seeded evidence deleted while refusing")
 	_, err = pool.Exec(ctx, `DELETE FROM tickets WHERE id = $1`, ticket)
 	require.NoError(t, err)
+	// an item by an author of the set but without the mark is not seeded either
+	_, err = pool.Exec(ctx, `INSERT INTO evidences (id, claim_id, author_id, stance, body, source_url) VALUES ($1, $2, $3, 'refute', '手写的证据', 'https://example.org/y')`,
+		foreign, claimIDs[6], authorIDs[0])
+	require.NoError(t, err)
+	n, err = s.CleanLarge(ctx, tag, 3)
+	require.ErrorIs(t, err, errPerfLargeInUse)
+	assert.Equal(t, 0, n)
+	assert.Contains(t, err.Error(), "evidences", "an unmarked item of a set author")
+	_, err = pool.Exec(ctx, `DELETE FROM evidences WHERE id = $1`, foreign)
+	require.NoError(t, err)
+	// a tip on a seeded item carries points: refused
+	tip := ids.NewULID()
+	_, err = pool.Exec(ctx, `INSERT INTO tips (id, evidence_id, from_user, amount, idem_key) VALUES ($1, $2, $3, 1, $4)`, tip, seededID, voterIDs[0], "perf-test-"+tip)
+	require.NoError(t, err)
+	n, err = s.CleanLarge(ctx, tag, 3)
+	require.ErrorIs(t, err, errPerfLargeInUse)
+	assert.Equal(t, 0, n)
+	assert.Contains(t, err.Error(), "tips")
+	_, err = pool.Exec(ctx, `DELETE FROM tips WHERE id = $1`, tip)
+	require.NoError(t, err)
 
 	// an account whose e-mail merely starts like the set's authors (a tester's), with a claim titled like a large
 	// one: not an author of the set, so its claim stays
