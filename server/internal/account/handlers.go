@@ -38,7 +38,8 @@ func (h *handlers) routes(r *httpx.Routes, v auth.Verifier, g auth.Gates) {
 	r.API.POST("/auth/refresh", h.refresh)                                                // security: [] — the refresh token is the credential
 	r.API.POST("/auth/logout", auth.Required(v), h.logout)
 	r.API.GET("/me", auth.Required(v), h.getMe)
-	r.API.GET("/users/:user_id", g.Optional(), h.getUserProfile) // FR-AC-7; security [{}, bearerAuth]
+	r.API.GET("/users/:user_id", g.Optional(), h.getUserProfile)       // FR-AC-7; security [{}, bearerAuth]
+	r.API.GET("/certifications", g.Required(), h.listMyCertifications) // FR-AC-2, CI-C-016 (6)
 }
 
 func badJSON() *yterr.Error {

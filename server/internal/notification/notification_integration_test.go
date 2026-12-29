@@ -60,9 +60,6 @@ func (f *fakeFacts) Bounty(ctx context.Context, tx pgx.Tx, bountyID string) (Bou
 	if !ok {
 		return BountyFacts{}, ErrUnknown
 	}
-	if b.TakerID == "" {
-		return BountyFacts{}, ErrNoParties
-	}
 	return b, nil
 }
 
@@ -211,9 +208,9 @@ func TestFR_AC_5_ArbitrationAssigned_Integration(t *testing.T) {
 }
 
 // TestFR_AC_5_StatusChangesAndAssignment_Integration: a bounty status change (rejected → the taker), a reviewer
-// assignment (review.panel_opened → each reviewer) and a claim verdict (final → the creator) each write their rows; a
-// bounty without a taker (ErrNoParties) is processed without a row; an unknown bounty, an unknown claim and a bad
-// payload are Permanent (dead-lettered) and write nothing.
+// assignment (review.panel_opened → each reviewer) and a claim verdict (final → the creator) each write their rows; an
+// unknown bounty, an unknown claim and a bad payload (a malformed taker_id included) are Permanent (dead-lettered) and
+// write nothing.
 func TestFR_AC_5_StatusChangesAndAssignment_Integration(t *testing.T) {
 	h := newHarness(t, 4)
 	ctx := context.Background()
@@ -246,19 +243,10 @@ func TestFR_AC_5_StatusChangesAndAssignment_Integration(t *testing.T) {
 	require.Len(t, rs, 1)
 	assert.Equal(t, "你发起的说法有了定论", rs[0].Payload["title"])
 
-	untaken := ids.NewULID()
-	h.facts.mu.Lock()
-	h.facts.bounties[untaken] = BountyFacts{ClaimID: claimID, PosterID: poster}
-	h.facts.mu.Unlock()
-	id := uuid.New()
-	require.NoError(t, h.handler(GroupBounties).Handle(ctx, event(id, "bounty.status_changed", map[string]any{
-		"bounty_id": untaken, "from_status": "in_progress", "to_status": "refunded", "reason": "deadline_missed"})))
-	assert.True(t, h.processed(GroupBounties, id), "processed, nobody readable to tell (CI-B-028)")
-	assert.Empty(t, h.rows(poster))
-
 	for name, rec := range map[string]kafka.Record{
 		"unknown bounty": event(uuid.Nil, "bounty.status_changed", map[string]any{"bounty_id": ids.NewULID(), "reason": "rejected"}),
 		"bad payload":    event(uuid.Nil, "bounty.status_changed", map[string]any{"bounty_id": "x", "reason": "rejected"}),
+		"bad taker_id":   event(uuid.Nil, "bounty.status_changed", map[string]any{"bounty_id": bountyID, "reason": "precheck_failed", "taker_id": "x"}),
 		"no arbitrators": event(uuid.Nil, "arbitration.status_changed", map[string]any{"arbitration_id": ids.NewULID(), "bounty_id": bountyID, "to_status": "awaiting_statements"}),
 		"not json":       {Value: []byte("{")},
 	} {
@@ -270,6 +258,58 @@ func TestFR_AC_5_StatusChangesAndAssignment_Integration(t *testing.T) {
 	assert.True(t, kafka.IsPermanent(err), "unknown claim: %v", err)
 	assert.True(t, errors.Is(err, ErrUnknown))
 	assert.Len(t, h.rows(reviewers[0]), 1, "a failed message writes nothing")
+}
+
+// TestFR_AC_5_BountyWithoutTaker_Integration (CI-B-028 (3)): a bounty with no taker tells its poster for no_taker,
+// reopened and ai_failed; precheck_failed tells the event's taker_id, also when the bounty has a new taker by the time
+// the message is read (B8 then B2), and nobody when the event names none; a replay writes nothing twice.
+func TestFR_AC_5_BountyWithoutTaker_Integration(t *testing.T) {
+	h := newHarness(t, 4)
+	ctx := context.Background()
+	bountyID, poster, oldTaker, _ := h.arbitrationCase()
+	nextTaker := h.user()
+	h.facts.mu.Lock()
+	f := h.facts.bounties[bountyID]
+	f.TakerID = nextTaker // the bounty was reopened and taken again before the messages are read
+	h.facts.bounties[bountyID] = f
+	untaken := ids.NewULID()
+	h.facts.bounties[untaken] = BountyFacts{ClaimID: f.ClaimID, PosterID: poster}
+	h.facts.mu.Unlock()
+	send := func(id uuid.UUID, payload map[string]any) {
+		t.Helper()
+		require.NoError(t, h.handler(GroupBounties).Handle(ctx, event(id, "bounty.status_changed", payload)))
+	}
+
+	precheck := uuid.New()
+	send(precheck, map[string]any{"bounty_id": bountyID, "from_status": "ai_precheck", "to_status": "in_progress",
+		"reason": "precheck_failed", "actor_type": "system", "taker_id": oldTaker})
+	send(precheck, map[string]any{"bounty_id": bountyID, "from_status": "ai_precheck", "to_status": "in_progress",
+		"reason": "precheck_failed", "actor_type": "system", "taker_id": oldTaker})
+	rs := h.rows(oldTaker)
+	require.Len(t, rs, 1, "the taker the event names, once")
+	assert.Equal(t, "核实结果未通过 AI 初审", rs[0].Payload["title"])
+	assert.Equal(t, "precheck_failed", rs[0].Payload["reason"])
+	assert.Empty(t, h.rows(nextTaker), "never the taker read at consume time")
+
+	noTaker := uuid.New()
+	send(noTaker, map[string]any{"bounty_id": bountyID, "from_status": "ai_precheck", "to_status": "in_progress",
+		"reason": "precheck_failed", "actor_type": "system", "taker_id": nil})
+	assert.True(t, h.processed(GroupBounties, noTaker))
+	assert.Empty(t, h.rows(nextTaker), "no taker_id: nobody")
+	assert.Len(t, h.rows(oldTaker), 1)
+
+	send(uuid.New(), map[string]any{"bounty_id": bountyID, "from_status": "ai_precheck", "to_status": "open",
+		"reason": "reopened", "actor_type": "system", "taker_id": oldTaker})
+	send(uuid.New(), map[string]any{"bounty_id": untaken, "from_status": "open", "to_status": "refunded",
+		"reason": "no_taker", "actor_type": "system"})
+	send(uuid.New(), map[string]any{"bounty_id": untaken, "from_status": "open", "to_status": "refunded",
+		"reason": "ai_failed", "actor_type": "system"})
+	var titles []string
+	for _, r := range h.rows(poster) {
+		titles = append(titles, r.Payload["title"].(string))
+	}
+	assert.ElementsMatch(t, []string{"悬赏已重新开放", "悬赏无人接单", "AI 核实未完成"}, titles)
+	assert.Len(t, h.rows(oldTaker), 1, "reopened tells the poster only")
 }
 
 // TestFR_AC_5_Requested_Integration: notification.requested for moderation.result writes the row from this module's

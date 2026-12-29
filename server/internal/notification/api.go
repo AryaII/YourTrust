@@ -94,8 +94,8 @@ type ClaimHead struct {
 // connection, AGENTS.md §8), read-only and without a lock. cmd/internal/adapters implements it over module bounty's
 // and module claim's exported functions.
 type Facts interface {
-	// Bounty returns the parties and the claim of bountyID; ErrUnknown when no bounty has that id. A bounty whose
-	// poster the exports cannot give (no taker: bounty.ArbitrationPartiesOf needs one) is ErrNoParties.
+	// Bounty returns the parties and the claim of bountyID in any state (TakerID is the taker now, "" when it has
+	// none); ErrUnknown when no bounty has that id.
 	Bounty(ctx context.Context, tx pgx.Tx, bountyID string) (BountyFacts, error)
 	// Claims returns the head of each id that names a claim; other ids are absent.
 	Claims(ctx context.Context, tx pgx.Tx, claimIDs []string) (map[string]ClaimHead, error)
@@ -103,10 +103,6 @@ type Facts interface {
 	// of the panel the case was requested for), "" when no closed panel of the claim has that arbitration.
 	ReviewDissenter(ctx context.Context, tx pgx.Tx, claimID, arbitrationID string) (string, error)
 }
-
-// ErrNoParties: the bounty exists, but who it concerns cannot be read through the exports (it has no taker; CI-B-028).
-// The handler writes nothing for that event.
-var ErrNoParties = errors.New("notification: bounty parties unavailable")
 
 // Querier is what UnreadCount runs on: the pool, or the caller's transaction.
 type Querier = notificationdb.DBTX

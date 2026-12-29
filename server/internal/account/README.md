@@ -20,6 +20,7 @@ Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module
 | `getMe` | `GET /api/v1/me` | status and roles read from the DB; banned → 403. Contact data masked; reputation for all 9 domains (missing row = 0) |
 | `getSettings` | `GET /api/v1/settings` | `Gates.Required()` (a banned user may read). No `user_settings` row → the column defaults (`full_url_lookup` and `auto_hint` true, empty list); reading writes no row. `is_reviewer` / `is_arbitrator` come from `users` |
 | `getRoleEligibility` | `GET /api/v1/settings/eligibility` | FR-AC-6, CI-O-005. `Gates.Required()`. 200 `RoleEligibility`: per role every condition the switch checks (`reviewer`: reputation; `arbitrator`: reviewer, reputation, reviews) with `met`, `required`, `current`, `domain` (the best domain, for reputation). Read-only, no lock. AI account: both `eligible=false` |
+| `listMyCertifications` | `GET /api/v1/certifications` | FR-AC-2, CI-C-016 (6) (`certifications.go`). `Gates.Required()` (guest → 401; a banned user may read). The caller's requests in every status, newest first (`created_at DESC, id DESC`); `domain` null for `real_name` and `media`; `page`, `page_size` (≤ 50), depth ≤ 10 000; page and `total` from one read-only snapshot. Material keys and the encrypted detail are never read (moderators only). `idx_certifications_user`'s `user_id` prefix finds the rows; the sort covers one user's few rows. 200 `CertificationPage` |
 | `updateSettings` | `PUT /api/v1/settings` | `Gates.Active()` (banned → 403 `ACCOUNT_BANNED`). Partial update (CI-C-007 (3)), see "Settings" below. Invalid body → 400 `VALIDATION_FAILED`; `details.fields` names each bad field (`skip_domains[3]`); nothing is written |
 
 ## How it works
@@ -140,7 +141,11 @@ Then duplicates are removed (the first keeps its
 
 ## Not here yet
 
-- Certification (P2) must not call `ApplyReputation`.
+- Certification (P2) must not call `ApplyReputation`. `createCertification` (and the review of the materials) is not
+  built: only the list is (brief Update 2026-12-28, 4). `presignUpload` needs no change for certification materials
+  (one endpoint, no purpose field; the key is under the uploader's prefix): the bucket is private and a GET link is
+  signed only for a key attached to evidence or a bounty submission. `createCertification` must refuse a key already
+  used by evidence or a submission (and those must refuse a certification's key), or a material could become public.
 - Refresh-token reuse detection (revoke the whole family when a rotated token comes back).
 - Telemetry `user_registered` (`channel`): `channel` is validated but has no path to `telemetry.events` yet (CI-043 (6)).
 
@@ -164,6 +169,10 @@ refused, guest/banned/bad body, 12 concurrent switches on a pool of 2 never leav
 fields, a pending certification hidden, no contact data, 404, bad token 401, a banned user) and
 `cmd/api/account_authors_integration_test.go` (the real counts: folded claims, folded evidence and evidence on a
 folded claim are not counted).
+
+`go test -tags integration -run TestFR_AC_2 ./internal/account/` — `certifications_integration_test.go` (every
+status newest first, another user's rows absent, null domain, paging and total, no material key in the body, contract
+schema, guest 401, banned may read, bad paging 400, 12 reads on a pool of 2).
 
 `make test-fr FR=FR-AC-1` — unit (`account_test.go`) and integration (`account_integration_test.go`, `-tags integration`,
 needs `YT_TEST_PG_DSN` and `YT_TEST_REDIS_ADDR`; skips without them).

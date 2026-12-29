@@ -41,9 +41,40 @@ func TestFR_AC_5_BountyTemplates(t *testing.T) {
 	require.Equal(t, "悬赏「某路段将封闭一周」的发起人驳回了你的提交。你可以在 48 小时内接受结果或申请仲裁。",
 		bountyNotes(b, "rejected", "某路段将封闭一周", f)[0].Body)
 	require.Empty(t, bountyNotes(b, "rejected", "x", BountyFacts{PosterID: f.PosterID}), "no taker: nobody to tell")
-	for _, r := range []string{"published", "submitted", "cancelled", "arbitration_requested", "no_taker", "reopened", "forced", "precheck_failed"} {
+	for _, r := range []string{"published", "submitted", "cancelled", "arbitration_requested", "forced"} {
 		require.Empty(t, bountyNotes(b, r, "x", f), r)
 	}
+}
+
+// TestFR_AC_5_BountyWithoutTakerTemplates (CI-B-028 (3)): no_taker, reopened and ai_failed tell the poster only (a
+// bounty with no taker included); precheck_failed tells the taker only.
+func TestFR_AC_5_BountyWithoutTakerTemplates(t *testing.T) {
+	poster, taker, b := ids.NewULID(), ids.NewULID(), ids.NewULID()
+	for reason, title := range map[string]string{"no_taker": "悬赏无人接单", "reopened": "悬赏已重新开放", "ai_failed": "AI 核实未完成"} {
+		for _, f := range []BountyFacts{{PosterID: poster}, {PosterID: poster, TakerID: taker}} {
+			notes := bountyNotes(b, reason, "某路段将封闭一周", f)
+			require.Len(t, notes, 1, reason)
+			require.Equal(t, poster, notes[0].UserID, reason)
+			require.Equal(t, title, notes[0].Title)
+			require.Contains(t, notes[0].Body, "「某路段将封闭一周」")
+		}
+	}
+	notes := bountyNotes(b, "precheck_failed", "某路段将封闭一周", BountyFacts{PosterID: poster, TakerID: taker})
+	require.Len(t, notes, 1)
+	require.Equal(t, taker, notes[0].UserID)
+	require.Equal(t, "核实结果未通过 AI 初审", notes[0].Title)
+	require.Empty(t, bountyNotes(b, "precheck_failed", "x", BountyFacts{PosterID: poster}), "no taker named: nobody")
+}
+
+// TestFR_AC_5_EventTaker (CI-B-028 (3)): the event's taker_id wins over the taker read at consume time; without it,
+// precheck_failed tells nobody and a reason with a fixed taker falls back to the current one.
+func TestFR_AC_5_EventTaker(t *testing.T) {
+	old, next := ids.NewULID(), ids.NewULID()
+	require.Equal(t, old, eventTaker("precheck_failed", &old, next), "replayed after B8 + B2: the taker it was about")
+	require.Equal(t, "", eventTaker("precheck_failed", nil, next), "no taker_id: never the consume-time taker")
+	require.Equal(t, old, eventTaker("rejected", &old, next))
+	require.Equal(t, next, eventTaker("rejected", nil, next), "an event written before taker_id existed")
+	require.Equal(t, "", eventTaker("no_taker", nil, ""))
 }
 
 // TestFR_AC_5_ArbitrationAndReviewTemplates: 「你被指派为仲裁员」 for each arbitrator and 「你的案件请你陈述」 for both

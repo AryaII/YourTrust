@@ -13,22 +13,20 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/review"
 )
 
-// NotificationFacts is notification.Facts over module bounty's bounty.ArbitrationPartiesOf, module claim's
+// NotificationFacts is notification.Facts over module bounty's bounty.PartiesOf, module claim's
 // claim.Directory.Heads, module review's review.Dissenters and module arbitration's arbitration.PanelArbitrations, all
 // read-only and without a lock on the notifier's transaction (AGENTS.md §8). Agent B.
 type NotificationFacts struct{}
 
 var _ notification.Facts = NotificationFacts{}
 
-// Bounty gives the poster, the taker and the claim of a bounty. bounty.ArbitrationPartiesOf is the only export that
-// names the poster, and it needs a taker: a bounty without one is notification.ErrNoParties (CI-B-028).
+// Bounty gives the poster, the current taker ("" when none) and the claim of a bounty in any state, through
+// bounty.PartiesOf (CI-B-028 (3)).
 func (NotificationFacts) Bounty(ctx context.Context, tx pgx.Tx, bountyID string) (notification.BountyFacts, error) {
-	p, err := bounty.ArbitrationPartiesOf(ctx, tx, bountyID)
+	p, err := bounty.PartiesOf(ctx, tx, bountyID)
 	switch {
 	case errors.Is(err, bounty.ErrBountyNotFound):
 		return notification.BountyFacts{}, notification.ErrUnknown
-	case errors.Is(err, bounty.ErrNoTaker):
-		return notification.BountyFacts{}, notification.ErrNoParties
 	case err != nil:
 		return notification.BountyFacts{}, err
 	}
