@@ -342,9 +342,6 @@ export default function BountyDetailPage() {
             style={{ display: 'flex', flexDirection: 'column', gap: token.marginXS }}
           >
             <Typography.Text strong>公开的核实结果</Typography.Text>
-            <Typography.Text type="secondary">
-              公开期已到，被验收的那次提交向所有登录读者公开。
-            </Typography.Text>
             {d.submissions.map((s) => (
               <SubmissionItem key={s.id} s={s} publicResult />
             ))}
