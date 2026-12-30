@@ -12,9 +12,10 @@ export default defineConfig({
   fullyParallel: true,
   // Against the whole system every test user comes from one address, and login, register and refresh share the
   // Nginx zone yt_login (10 a minute, burst 5). Parallel workers would all meet it at once and back off together, so
-  // those runs take one worker; the helpers in e2e/support.ts wait 7 s on a 429, so a test needs more than 30 s.
+  // those runs take one worker. The helpers in e2e/support.ts wait on a 429: a register for its `Retry-After`, which
+  // Nginx always sets to 60 s (up to 4 × 60 s per user), a reload 7 s (up to 4 × 7 s); 10 minutes cover two users.
   workers: backend ? 1 : undefined,
-  timeout: backend ? 180_000 : 30_000,
+  timeout: backend ? 600_000 : 30_000,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? 'github' : 'list',
   use: {

@@ -57,7 +57,8 @@ test.describe('悬赏：充值、发布、接单、提交证据、AI 初审、�
     browser,
     request,
   }) => {
-    test.setTimeout(300_000);
+    // Two registrations that may each wait out Nginx's `Retry-After: 60` up to 4 times, plus the AI pre-check.
+    test.setTimeout(900_000);
     const token = runToken();
     const title = `悬赏测试 ${token} 某地自来水检出超标`;
     const criteria = `需要供水单位的公告或检测报告，附原始链接（端到端测试 ${token}）`;
@@ -123,16 +124,17 @@ test.describe('悬赏：充值、发布、接单、提交证据、AI 初审、�
         await expect(takerPage.getByTestId('action-alert')).toContainText('证据已提交，等待 AI 初审');
       });
 
-      await test.step('等 AI 初审（异步）：刷新页面，直到状态变为「待验收」（最多 90 秒）', async () => {
+      await test.step('等 AI 初审（异步）：刷新页面，直到状态变为「待验收」（最多 120 秒）', async () => {
         // Every reload costs one refresh from the rate-limited zone (10 a minute for the whole run), so the page is
-        // loaded every 8 s at most; 90 s gives the AI pre-check the 60 s of the first version plus room for back-offs.
+        // loaded every 8 s at most. 120 s: the poll stops one interval before its deadline and each reload may back
+        // off up to 28 s, so this still leaves the AI pre-check at least the 60 s of the first version.
         await expect
           .poll(
             async () => {
               await reloadSignedIn(takerPage);
               return (await bountyStatus(takerPage).textContent()) ?? '';
             },
-            { timeout: 90_000, intervals: [8_000] },
+            { timeout: 120_000, intervals: [8_000] },
           )
           .toBe('待验收');
         await expect(takerPage.getByTestId('submission').first()).toContainText('供水单位已发布检测公告');

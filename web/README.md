@@ -579,8 +579,9 @@ E2E_BASE_URL=https://<nginx address> npm run e2e
 Without `E2E_BASE_URL` they are skipped and `npm run e2e` runs the smoke spec against `vite preview` as before; with
 it, the smoke spec is skipped (it expects the page without a backend). Rate limit: login, register and refresh share
 the Nginx zone `yt_login` (10 requests a minute per address, burst 5), all test users come from one address, and
-every load of a signed-in page calls refresh. So these runs use one worker and a 180 s test timeout
-(`playwright.config.ts`); `registerByApi` waits on a 429 (`Retry-After`, else 7 s) and tries again, at most 4 times;
+every load of a signed-in page calls refresh. So these runs use one worker and a 10 minute test timeout
+(`playwright.config.ts`); `registerByApi` waits on a 429 for its `Retry-After` (Nginx always sends 60 s; 7 s when
+absent) and tries again, at most 4 times;
 and every reload of a signed-in page goes through `reloadSignedIn`, which loads again after 7 s, at most 4 times,
 while the header still shows the guest. The search spec polls the index from a visitor's page, which calls no
 refresh. Waiting a minute between two runs still helps. Each run registers its own users (8 in all) and makes its

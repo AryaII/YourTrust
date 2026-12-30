@@ -102,7 +102,9 @@ function retryAfterMs(value: string | undefined): number | null {
  * Registers through the public API (`register`), to save the form steps in every spec but the account spec.
  * One run of all five specs registers 8 users (7 here, 1 through the account spec's form), against the server's 10 a
  * minute (`auth.ip_per_minute`) and the Nginx zone above. On 429 it waits (`Retry-After`, else 7 s) and tries again,
- * at most 4 times; then it fails with the last answer.
+ * at most 4 times; then it fails with the last answer. Nginx's own 429 always says `Retry-After: 60`
+ * (`@yt_rate_limited`), so against the zone one retry costs a minute; the test timeouts in `playwright.config.ts`
+ * leave room for that.
  */
 export async function registerByApi(request: APIRequestContext, role: string): Promise<TestUser> {
   const id = newIdentity(role);
@@ -137,6 +139,9 @@ export async function reloadSignedIn(page: Page, path?: string): Promise<void> {
     await expect(settled).toBeVisible();
     if (await user.isVisible()) return;
     await backOff(RATE_LIMIT_BACKOFF_MS);
+    // A guest that still holds the token tries refresh again on its next API request; if that one got through, the
+    // page is signed in already, and another load would only spend one more refresh.
+    if (await user.isVisible()) return;
   }
   if (path === undefined) await page.reload();
   else await page.goto(path);
