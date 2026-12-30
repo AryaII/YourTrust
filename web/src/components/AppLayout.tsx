@@ -56,6 +56,9 @@ function UserEntry() {
     <Dropdown
       menu={{
         items: [
+          // The prototype's header has 「我的主页」 (`Home.dc.html`); without it the own profile was reachable only
+          // through the top-up page.
+          { key: `/users/${state.user.id}`, label: '我的主页' },
           { key: '/wallet', label: '钱包' },
           {
             key: '/notifications',

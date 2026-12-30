@@ -563,6 +563,27 @@ against the panel's real `localStore` and `readActiveTab` (`extension/src/test/s
 A PR that changes a page adds a case here when the page or state is new, runs `make screens` and commits the PNGs
 of the changed pages.
 
+## Browser tests against the whole system (owner, CI-O-011 (4))
+
+Five specs in `e2e/` walk fixed user paths through the pages against the system of `make up`:
+`account` (register, 我的主页, log out, log in, a login-only page asks for the login), `claim` (发起核实 with a URL,
+vote, comment, back from 我发起的), `search` (find a new claim by a token of the run once it is indexed; the empty
+state), `bounty` (two browsers: top-up through the mock gateway, publish, take from the hall, submit, AI pre-check,
+accept, both rate) and `shop-certification` (redeem an item; a certification with an uploaded image, then the 409
+of an identical one). Run them on the host in the official Playwright image of the version in `package.json`:
+
+```
+E2E_BASE_URL=https://<nginx address> npm run e2e
+```
+
+Without `E2E_BASE_URL` they are skipped and `npm run e2e` runs the smoke spec against `vite preview` as before. Each
+run registers its own users (7 in all; the server allows 10 registrations a minute from one address) and makes its
+own data, with a token from the time and a random part; nothing depends on seed data or on another spec. Helpers
+(`e2e/support.ts`) register through the public `register` route and restore the session from local storage, as a
+reload does; the account spec uses the forms. No `/internal/` route, no database or Redis. Each user action is one
+`test.step` titled in Chinese, and a failure keeps its trace (`trace: 'retain-on-failure'`): open it with
+`npx playwright show-trace test-results/<test>/trace.zip`. Not in CI yet (`docs/deferred.md` row 60).
+
 ## Against the real backend (status 2026-12-23)
 
 Each page and the operations it calls. **Missing** = not registered in `server/` today; the server answers 404
