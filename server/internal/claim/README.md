@@ -283,8 +283,21 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   - *Old entries after a deploy*: an entry without `stats.dislike_count` (written before CI-O-002) or without
     `stats.partly_credible_count` (before CI-O-003) is treated as unreadable (`decodePage`) and rebuilt from
     PostgreSQL, so getClaim never serves stats without a field or with a guessed 0.
-  - *Hit rate*: `Service.PageStats()` counts hits, misses and PostgreSQL loads per process (Prometheus export comes
-    with observability, P1). 97% on the test mix (20 claims, long-tail reads, one write per 50 reads).
+  - *Hit rate*: `Service.PageStats()` counts hits, misses and PostgreSQL loads per process; the same hits and misses
+    go to Prometheus as `cache_requests_total{cache="claim_page"}` (below). 97% on the test mix (20 claims, long-tail
+    reads, one write per 50 reads).
+- **Cache counters** (`cache_requests_total{cache,result}`, `platform/metrics`, CI-O-010). Three fixed names, the
+  constants `CacheName*` in `api.go`. A miss is every read PostgreSQL answers: not cached, unreadable, Redis down or not
+  configured.
+
+  | `cache` | Key | What one hit or miss is |
+  |---|---|---|
+  | `claim_page` | `yt:claim:<id>` | one read of the page per `getClaim` and per `getAiSummary` (`Service.page`); the same count as `PageStats` |
+  | `claim_counts` | `yt:claim:cnt:<id>` | one per **distinct** claim of a list whose three counts are filled (`SummaryCounts.Fill`: hot list, search, newest list, my claims, both lookup steps); the `MGET` reads one entry per claim |
+  | `hot_list` | `yt:hot:claims` (ZSET) | one per `getHotClaims` request (`hotFromRedis`); a miss is also an empty ZSET (not built yet), where PostgreSQL answers (E35) |
+
+  Vote stats have no cache of their own (they are part of `claim_page`); modules vote, account and review read no
+  cache, so they count nothing. `TestNfrCache_MetricsClaimPage_Integration`, `…ClaimCounts…`, `…HotList…`.
 - **Evidence snapshot for the AI summary** (`snapshot.go`, FR-PL-3 server side, CI-D-001, contract
   `api/internal.openapi.yaml` `getClaimEvidenceSnapshot`). `GET /internal/ai/evidence/{claim_id}?evidence_hash=`:
   read-only, one REPEATABLE READ transaction (`ClaimExists`, then `ListEvidenceSnapshot`: active evidence, `ORDER BY
@@ -489,7 +502,8 @@ integration: a guest hit with no PostgreSQL read and a TTL of 60 s ±10%, the vi
 misses → 1 load, an unknown id loaded once (marker 30 s ±10%), TTLs spread, the generation a fresh ULID that never
 repeats after the key expires (ABA), a stale write-back refused after a
 concurrent Forget, a folded page from the cache only for its author, E35 with Redis refusing and with Redis hanging,
-the 90% hit rate, comment/evidence/binding invalidating a cached page, pool of 2 with 12 readers and 12 commenters.
+the 90% hit rate, comment/evidence/binding invalidating a cached page, pool of 2 with 12 readers and 12 commenters,
+one hit and one miss of each cache counter (`claim_page`, `claim_counts`, `hot_list`; `lookup_bindings` in lookup).
 `cmd/api`: `TestNfrCache_VoteInvalidatesCachedPage_Integration` (castVote, its replay and removeLike on a cached page,
 production wiring).
 
