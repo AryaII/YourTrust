@@ -24,7 +24,7 @@ from .judge import Candidate as JudgeCandidate
 from .judge import JudgeInput, SameClaimJudge
 from .pages import HttpPageReader, PageReader
 from .pages import client as page_client
-from .providers import FAKE_ANSWER_ENVS, Provider, from_settings
+from .providers import FAKE_ANSWER_ENVS, MaskingProvider, Provider, from_settings
 from .publisher import KafkaPublisher, Publisher
 from .search import SearchRouter
 from .search import from_settings as search_from_settings
@@ -103,10 +103,13 @@ def create_app(
                 await http.aclose()  # after the engine (in-flight tasks may still read), and even when cancelled
             if page_http is not None:
                 await page_http.aclose()
+            if provider is None:  # the one from_settings made (its HTTP client); an injected one is the caller's
+                await app.state.provider.aclose()
 
     app = FastAPI(title="YourTrust ai-service", version="0.1.0", lifespan=lifespan)
     app.state.settings = s
-    app.state.provider = provider or from_settings(s)
+    # Every model call masks first (CI-O-011 (2)), an injected provider's too; masking twice changes nothing.
+    app.state.provider = from_settings(s) if provider is None else MaskingProvider.around(provider)
     http: httpx.AsyncClient | None = None
     if content is None:
         if s.content_base_url and s.internal_token:

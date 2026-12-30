@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi.routing import APIRoute
@@ -20,7 +20,7 @@ from yt_ai.content import EvidenceItem, FakeContentSource
 from yt_ai.engine import event_id
 from yt_ai.events import EventValidator
 from yt_ai.main import HANDLERS, create_app
-from yt_ai.providers import FakeProvider, fake_summary, from_settings
+from yt_ai.providers import FakeProvider, MaskingProvider, fake_summary, from_settings
 from yt_ai.providers.fake import Fail, Reply
 from yt_ai.tasks import summary
 from yt_ai.tasks.summary import (
@@ -489,8 +489,8 @@ def test_fr_pl_3_evidence_source_recovers_within_retries() -> None:
 def test_fr_pl_3_app_fake_provider_passes_the_handler(validator: EventValidator) -> None:
     """The provider the app builds for YT_AI_PROVIDER=fake answers a valid summary (no INVALID_OUTPUT on the host)."""
     provider = from_settings(Settings(deploy_env="dev"))
-    assert isinstance(provider, FakeProvider)
-    rig = rig_for(provider)
+    assert isinstance(provider, MaskingProvider) and isinstance(provider.inner, FakeProvider)
+    rig = rig_for(cast(FakeProvider, provider))  # the masked app provider; the rig only passes it on
     feed(rig, summary_task(1))
     run(run_until(rig, lambda: len(rig.results()) == 1))
     (ev,) = rig.results()
@@ -499,7 +499,7 @@ def test_fr_pl_3_app_fake_provider_passes_the_handler(validator: EventValidator)
     assert ev["payload"]["summary"] == want["summary"]  # 3 items: no count note
     assert ev["payload"]["references"] == [{"n": n, "evidence_id": it.evidence_id} for n, it in enumerate(ITEMS, 1)]
     assert "[1]" in ev["payload"]["summary"] and "[3]" in ev["payload"]["summary"]
-    assert provider.calls == []  # the app's instance records no calls (they would hold user text)
+    assert isinstance(provider.inner, FakeProvider) and provider.inner.calls == []  # the app's instance records none
     assert_valid(rig, validator)
 
 

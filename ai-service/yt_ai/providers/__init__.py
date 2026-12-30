@@ -8,8 +8,9 @@ from typing import Any
 
 from ..config import Settings
 from .anthropic import AnthropicProvider
-from .base import CompletionRequest, CompletionResult, Provider, ProviderError
+from .base import CompletionRequest, CompletionResult, Provider, ProviderError, ProviderRefused
 from .fake import Canned, FakeProvider
+from .masking import MaskingProvider
 from .qwen import QwenProvider
 
 __all__ = [
@@ -17,8 +18,10 @@ __all__ = [
     "CompletionRequest",
     "CompletionResult",
     "FakeProvider",
+    "MaskingProvider",
     "Provider",
     "ProviderError",
+    "ProviderRefused",
     "QwenProvider",
     "fake_judge",
     "fake_summary",
@@ -150,6 +153,12 @@ FAKE_ANSWERS: dict[str, Canned] = {
 
 
 def from_settings(s: Settings) -> Provider:
+    """The configured provider, wrapped in `MaskingProvider` (every model call of the app masks personal numbers
+    first, the fake provider's too, so the tests cover it)."""
+    return MaskingProvider(_unmasked(s))
+
+
+def _unmasked(s: Settings) -> Provider:
     if s.provider == "qwen":
         return QwenProvider(model=s.model, api_key=s.qwen_api_key, base_url=s.qwen_base_url)
     if s.provider == "anthropic":

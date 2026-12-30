@@ -11,6 +11,7 @@ from yt_ai.providers import (
     AnthropicProvider,
     CompletionRequest,
     FakeProvider,
+    MaskingProvider,
     ProviderError,
     QwenProvider,
     fake_summary,
@@ -41,16 +42,22 @@ def test_fake_output_depends_on_data_not_only_instructions() -> None:
     assert asyncio.run(FakeProvider().complete(REQ)).output != asyncio.run(FakeProvider().complete(other)).output
 
 
-@pytest.mark.parametrize("p", [QwenProvider("m", "k", "u"), AnthropicProvider("m", "k")])
+@pytest.mark.parametrize("p", [QwenProvider("", "k", "u"), AnthropicProvider("m", "k")])
 def test_stubs_never_call_the_network(p: QwenProvider | AnthropicProvider) -> None:
+    """The Anthropic stub, and Qwen while it is not configured (here: no model), raise before any network use."""
     with pytest.raises(ProviderError):
         asyncio.run(p.complete(REQ))
 
 
 def test_from_settings_picks_by_config() -> None:
-    assert isinstance(from_settings(Settings()), FakeProvider)
-    assert isinstance(from_settings(Settings(provider="qwen")), QwenProvider)
-    assert isinstance(from_settings(Settings(provider="anthropic")), AnthropicProvider)
+    for s, want in (
+        (Settings(), FakeProvider),
+        (Settings(provider="qwen"), QwenProvider),
+        (Settings(provider="anthropic"), AnthropicProvider),
+    ):
+        p = from_settings(s)
+        assert isinstance(p, MaskingProvider), "every provider the app builds masks first (CI-O-011 (2))"
+        assert isinstance(p.inner, want)
 
 
 def test_load_rejects_bad_values() -> None:

@@ -26,7 +26,7 @@ error and costs a step; there is no repair call.
 Grounding is checked by code, never by the prompt (`ground`). An item is kept only when
 1. its `source_url` is a page `read_page` returned in this run (requested or final URL, fragment ignored),
 2. its `quote` (8 to 300 characters) is found in that page's text as shown to the model (NFKC, case and white space
-   folded),
+   folded; both masked by `providers.masking.mask_text`, because the model saw the masked page),
 3. every number in its `body` and at least `MIN_COVERAGE` of its tokens occur in the quote's window, and
 4. quote and body agree on negation.
 Otherwise it is `not_grounded`; the same page and quote twice, or a URL the claim already has as evidence, is
@@ -72,6 +72,7 @@ from ..harness.engines import loop_class
 from ..harness.tools import Run as ToolRun
 from ..pages import Page, PageError, PageReader
 from ..providers import CompletionRequest
+from ..providers.masking import mask_text
 from ..search import SearchLimitExceeded, SearchRouter, SearchUnavailable
 from ..ulid import new_ulid
 from .common import OutputCheck, cap_texts
@@ -264,15 +265,22 @@ def ground(item: Item, pages: Mapping[str, str]) -> str | None:
     text = pages.get(norm_url(item.source_url))
     if text is None:
         return "not_grounded"
-    page = norm_text(text)
-    quote = norm_text(item.quote)
-    at = page.find(quote) if len(quote) >= MIN_QUOTE_CHARS else -1
+    # Like with like: the model was shown the page through `MaskingProvider`, so its quote holds `[手机号]` where the
+    # page holds a number. The page is masked here the same way; the quote is tried as written and masked (a quote
+    # that starts inside a longer digit run is not masked on its own), and the body's numbers are taken after masking.
+    page = norm_text(mask_text(text))
+    at, quote = -1, ""
+    for q in dict.fromkeys((norm_text(item.quote), norm_text(mask_text(item.quote)))):
+        at = page.find(q) if len(q) >= MIN_QUOTE_CHARS else -1
+        if at >= 0:
+            quote = q
+            break
     if at < 0:
         return "not_grounded"
     window = page[max(0, at - WINDOW_CHARS) : at + len(quote) + WINDOW_CHARS]
-    if not numbers(item.body) <= numbers(window):
+    if not numbers(mask_text(item.body)) <= numbers(window):
         return "not_grounded"
-    if coverage(item.body, tokens(window)) < MIN_COVERAGE:
+    if coverage(mask_text(item.body), tokens(window)) < MIN_COVERAGE:
         return "not_grounded"
     if negated(item.body) != negated(item.quote):
         return "not_grounded"
@@ -325,7 +333,7 @@ class Grounding:
             reason = ground(item, self.run.shown)
             url = self.run.canon.get(norm_url(item.source_url), item.source_url)
             finals = {k for k, v in self.run.canon.items() if v == url}
-            key = (url, norm_text(item.quote))
+            key = (url, norm_text(mask_text(item.quote)))  # a raw and a masked quote of one passage are one
             if reason is None and (
                 key in seen
                 or finals & self.run.existing_urls
@@ -342,13 +350,15 @@ class Grounding:
 
 
 def published_body(item: Item) -> str:
-    """The body as `ai.verify_completed` carries it: the model's body plus the quote."""
-    return item.body + QUOTE_LABEL.format(item.quote)
+    """The body as `ai.verify_completed` carries it: the model's body plus the quote, masked (`providers.masking`):
+    a number the model copied from somewhere unmasked (a URL) is not published either."""
+    return mask_text(item.body + QUOTE_LABEL.format(item.quote))
 
 
 def repeat_key(stance: str, body: str, source_url: str | None) -> tuple[str, str, str]:
-    """CI-D-015 (2): two items are the same when stance, body and source URL are equal after trimming."""
-    return (stance, body.strip(), (source_url or "").strip())
+    """CI-D-015 (2): two items are the same when stance, body and source URL are equal after trimming. The body is
+    compared masked, so an older unmasked body and the masked body published now still match."""
+    return (stance, mask_text(body).strip(), (source_url or "").strip())
 
 
 class VerifyHandler:
@@ -508,7 +518,9 @@ class VerifyHandler:
         except Exception as e:  # a reader bug must not crash the run: the page is unusable (review finding 1)
             log.warning("verify read_page error", extra={"task_id": ctx.task.task_id, "error_type": type(e).__name__})
             return {"error": "unreachable"}
-        text, was_cut = cut(page.text, ctx.settings.verify_page_chars)  # harness part 5: only this text is kept
+        text, was_cut = cut(
+            mask_text(page.text), ctx.settings.verify_page_chars
+        )  # masked first: a cut never splits a number  # harness part 5: only this text is kept
         key = norm_url(url)
         run.shown[key] = text
         run.canon[key] = key

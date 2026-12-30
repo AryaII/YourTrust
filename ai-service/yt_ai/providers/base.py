@@ -23,9 +23,15 @@ class ProviderError(Exception):
     rejected key (counted, then the DLQ). Keep the HTTP client's exception type: `httpx.ConnectTimeout` is an outage,
     `httpx.ReadTimeout` (the request was sent) counts (CI-D-006 (3))."""
 
-    def __init__(self, message: str = "", *, status: int | None = None) -> None:
+    def __init__(self, message: str = "", *, status: int | None = None, code: str = "") -> None:
         super().__init__(message)
         self.status = status
+        self.code = code  # the vendor's error code when it sent one: a fixed identifier, never message text
+
+
+class ProviderRefused(ProviderError):
+    """The vendor refused the input itself (Qwen `DataInspectionFailed`): the same text is refused again, so a retry
+    cannot help. The engine ends the task at once as `INPUT_REFUSED` (not retried, no dead letter)."""
 
 
 @dataclass(frozen=True)
@@ -60,3 +66,7 @@ class Provider(abc.ABC):
     def ready(self) -> bool:
         """True when the configuration needed for a call is present. Must not call the network."""
         return True
+
+    async def aclose(self) -> None:
+        """Release what the provider holds (its HTTP client). Called once on shutdown; the default holds nothing."""
+        return None
