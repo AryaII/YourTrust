@@ -188,7 +188,7 @@ func (c *Consumer) deadLetter(ctx context.Context, r Record, attempts int, cause
 	for {
 		err := c.DLQ.Produce(ctx, []Message{m})[0]
 		if err == nil {
-			// Counted once, after the dead-letter topic acknowledged it; a failed publish below is retried, not counted.
+			// Counted per acknowledged publish; a failed publish below is retried, not counted.
 			metrics.DeadLetter(c.Group, r.Topic)
 			c.Log.ErrorContext(ctx, "kafka message dead-lettered", "group", c.Group, "topic", r.Topic,
 				"partition", r.Partition, "offset", r.Offset, "attempts", attempts, "dlq", m.Topic,
