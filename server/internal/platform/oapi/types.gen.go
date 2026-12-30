@@ -1398,7 +1398,7 @@ type CertificationRequest struct {
 	// Domain 领域：livelihood=民生, health=健康, technology=科技, finance=财经, education=教育, culture_sports=文体, politics=政治, rule_of_law=法治, other=其他
 	Domain *Domain `json:"domain,omitempty"`
 
-	// MaterialKeys Object keys from presignUpload with purpose certification, 1 to 5 (CI-B-030 (1), (5)). Visible to moderators only; never returned.
+	// MaterialKeys Object keys from presignUpload with purpose certification, 1 to 5 (CI-B-030 (1), (5)). No key twice in one request (400); a key the same user uploaded before may be used again in a later request, for example after a rejection (CI-B-031 (2)). Visible to moderators only; never returned.
 	MaterialKeys []string                 `json:"material_keys"`
 	Type         CertificationRequestType `json:"type"`
 }
@@ -1972,7 +1972,7 @@ type PresignRequest struct {
 	Filename string             `json:"filename"`
 	Mime     PresignRequestMime `json:"mime"`
 
-	// Purpose What the object is for: evidence (the default when absent) or certification (CI-B-030 (5)). It decides the prefix of object_key, evidence/<user_id>/<ulid> or certification/<user_id>/<ulid>; evidence accepts evidence keys only and a certification request certification keys only. Any other value is 400 VALIDATION_FAILED.
+	// Purpose What the object is for: evidence (the default when absent) or certification (CI-B-030 (5)). It decides the prefix of object_key, evidence/<user_id>/<ulid> or certification/<user_id>/<ulid>; evidence accepts evidence keys only and a certification request certification keys only. Any other value is 400 VALIDATION_FAILED. Bounty submission materials use evidence (CI-B-031 (1)).
 	Purpose   *string `json:"purpose,omitempty"`
 	SizeBytes int     `json:"size_bytes"`
 }
