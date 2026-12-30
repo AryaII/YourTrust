@@ -12,7 +12,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
+	"github.com/AryaII/yourtrust/server/internal/platform/metrics"
 )
+
+func topupFailures(from string) float64 {
+	return metrics.Value("state_transition_failures_total",
+		map[string]string{"machine": TopupMachine, "from": from, "to": "paid"})
+}
 
 // Happy path: order → callback → points visible at once, one P-TOPUP txn, entries and both outbox events.
 func TestFR_AC_3_TopupCreditsAvailable(t *testing.T) {
@@ -183,9 +189,11 @@ func TestFR_AC_3_E44_PageClosedOrderStaysPendingThenCloses(t *testing.T) {
 	require.EqualValues(t, 200, h.balance(u, KindAvailable))
 
 	h.clk.Advance(time.Minute) // exactly 30 min
+	refused := topupFailures("pending")
 	w = h.callback(unpaid, "g-"+unpaid)
 	require.Equal(t, http.StatusConflict, w.Code, "expired order refuses the callback even before the scan ran")
 	require.Equal(t, "ILLEGAL_STATE_TRANSITION", errCode(t, w))
+	require.Equal(t, refused+1, topupFailures("pending"), "CI-O-010: counted once, from pending to paid")
 
 	n, err := h.svc.CloseExpiredTopups(ctx, 100)
 	require.NoError(t, err)
@@ -195,9 +203,11 @@ func TestFR_AC_3_E44_PageClosedOrderStaysPendingThenCloses(t *testing.T) {
 	w = h.do(http.MethodGet, "/api/v1/topup/"+late, u, "", nil)
 	require.Equal(t, "paid", decode[map[string]any](t, w)["status"], "a paid order is never closed")
 
+	refused = topupFailures("closed")
 	w = h.callback(unpaid, "g-"+unpaid)
 	require.Equal(t, http.StatusConflict, w.Code)
 	require.Equal(t, "ILLEGAL_STATE_TRANSITION", errCode(t, w))
+	require.Equal(t, refused+1, topupFailures("closed"))
 	require.EqualValues(t, 200, h.balance(u, KindAvailable), "closed order never credits")
 	require.Zero(t, h.count(`SELECT count(*) FROM ledger_txns WHERE ref_id=$1`, unpaid))
 

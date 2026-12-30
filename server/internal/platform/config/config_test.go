@@ -20,6 +20,18 @@ func TestLoadDefaults(t *testing.T) {
 	require.Equal(t, 15*time.Second, c.ShutdownTimeout)
 }
 
+// CI-O-010: YT_METRICS_ADDR is empty (off) by default and, unlike YT_DEBUG_ADDR, accepted in production.
+func TestMetrics_MetricsAddrAllowedInEveryEnv(t *testing.T) {
+	c, err := load("api-server", env(map[string]string{"YT_PG_DSN": "x"}))
+	require.NoError(t, err)
+	require.Empty(t, c.MetricsAddr)
+	for _, e := range []string{"dev", "ci", "prod", ""} {
+		c, err := load("worker", env(map[string]string{"YT_PG_DSN": "x", "YT_ENV": e, "YT_METRICS_ADDR": " :9100 "}))
+		require.NoError(t, err, e)
+		require.Equal(t, ":9100", c.MetricsAddr, e)
+	}
+}
+
 func TestLoadRequiresDSN(t *testing.T) {
 	_, err := load("api-server", env(nil))
 	require.Error(t, err)

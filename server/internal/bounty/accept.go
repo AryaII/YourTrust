@@ -207,13 +207,13 @@ func (s *Service) Reject(ctx context.Context, tx pgx.Tx, tm Timing, callerID, bo
 		return oapi.BountyStatusResult{}, yterr.ErrForbidden
 	}
 	if Status(b.Status) != StatusPendingAcceptance {
-		return oapi.BountyStatusResult{}, yterr.ErrIllegalState
+		return oapi.BountyStatusResult{}, illegal(Status(b.Status), TrigReject)
 	}
 	if b.DueAt == nil { // B9 and B9b always set it; without it the scan could never accept this bounty
 		return oapi.BountyStatusResult{}, fmt.Errorf("reject %s: pending_acceptance without due_at", b.ID)
 	}
 	if !now.Before(*b.DueAt) { // due_at <= now is what the scan matches
-		return oapi.BountyStatusResult{}, errAcceptanceWindowClosed
+		return oapi.BountyStatusResult{}, refuse(Status(b.Status), TrigReject, errAcceptanceWindowClosed)
 	}
 	nb, err := s.ApplyWith(ctx, tx, b, TrigReject, &callerID, now, Effects{Timing: tm, RejectReason: reason})
 	if err != nil {

@@ -53,6 +53,16 @@ taker; B17 `force_complete` from `open` is refused, CI-045), `P-RELEASE` (skippe
 `mode=ai`; sets `hold_state='released'`, which `ck_bounties_hold_terminal` requires for a terminal row). `P-MEDIATE`
 and `P-COMPENSATE` return an error until M7.
 
+**Metric (CI-O-010, `failures.go`).** Every refusal of a transition of this machine with 409
+`ILLEGAL_STATE_TRANSITION` counts `state_transition_failures_total{machine="bounty",from,to}`: `from` is the bounty's
+status (`none` before B1), `to` the state the trigger leads to (every trigger has exactly one,
+`TestStateTransitionFailure_TargetsAreUnique`). Counted: the rule lookup and the guards of `Apply` (B7, B8, B8b),
+take, submit (also over the submission limit), reject, and the two window-closed 409s (reject after `due_at`,
+arbitration request after `due_at`). Not counted: E6 (a request on an `arbitrating` bounty, which the arbitration
+module answers with `ARBITRATION_ALREADY_REQUESTED`), `VERSION_CONFLICT`, `BOUNTY_ALREADY_TAKEN` (a lost race, not a
+wrong state), 403s, and the ratings' 409s (a rating is not a transition). This module reads no cache of its own, so it
+adds no `cache_requests_total` name; the `config_params` reads it makes are counted by `platform/params`.
+
 ## Cancel, B4 (FR-BT-2, E2) — `POST /api/v1/bounties/{bounty_id}/cancel`
 
 Under `platform/idempotency` (replay → stored 200 + `Idempotent-Replayed: true`). Lock the row; caller ≠ poster → 403

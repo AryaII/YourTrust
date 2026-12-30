@@ -16,6 +16,7 @@ import (
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
+	"github.com/AryaII/yourtrust/server/internal/platform/metrics"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
 
@@ -76,7 +77,8 @@ func RequestID() gin.HandlerFunc {
 // statements the request sent to PostgreSQL and the time it waited for them (db_queries, db_ms; CI-O-007): it puts a
 // db.Stats into the request context, which db.Tracer fills for every statement run with that context or one derived
 // from it. latency_ms and db_ms are in milliseconds with microsecond precision (three decimals; latency_ms was whole
-// milliseconds before CI-D-017 (6)).
+// milliseconds before CI-D-017 (6)). The same route template, method, status and duration feed http_requests_total and
+// http_request_duration_seconds (platform/metrics, CI-O-010).
 func AccessLog(log *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
@@ -92,9 +94,11 @@ func AccessLog(log *slog.Logger) gin.HandlerFunc {
 		if c.Writer.Status() >= 500 {
 			lvl = slog.LevelError
 		}
+		elapsed := time.Since(start)
+		metrics.ObserveRequest(route, c.Request.Method, c.Writer.Status(), elapsed)
 		log.Log(c.Request.Context(), lvl, "http request",
 			"route", route, "method", c.Request.Method, "status", c.Writer.Status(),
-			"latency_ms", millis(time.Since(start)), "error_code", code,
+			"latency_ms", millis(elapsed), "error_code", code,
 			"db_queries", stats.Queries(), "db_ms", millis(stats.Duration()))
 	}
 }

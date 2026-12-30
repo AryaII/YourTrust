@@ -86,7 +86,7 @@ func (s *Service) Take(ctx context.Context, tx pgx.Tx, cfg TakeConfig, callerID,
 		if b.TakerID != nil && !Status(b.Status).Terminal() {
 			return oapi.BountyStatusResult{}, errAlreadyTaken
 		}
-		return oapi.BountyStatusResult{}, yterr.ErrIllegalState
+		return oapi.BountyStatusResult{}, illegal(Status(b.Status), TrigTake)
 	}
 	if !now.Before(b.Deadline) {
 		return oapi.BountyStatusResult{}, errDeadlinePassed

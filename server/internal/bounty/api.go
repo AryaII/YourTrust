@@ -324,7 +324,12 @@ func (a ArbitrationSide) RequestArbitration(ctx context.Context, tx pgx.Tx, call
 	// Reject leaves a due pending_acceptance bounty to the auto-accept scan (CI-A-005). Without this a late request
 	// would race the scan into a different end state (arbitrating vs refunded). Contract text: CI-A-022 (3).
 	if Status(b.Status) == StatusRejected && b.DueAt != nil && !now.Before(*b.DueAt) {
-		return ArbitrationParties{}, errResponseWindowClosed
+		return ArbitrationParties{}, refuse(Status(b.Status), TrigRequestArbitration, errResponseWindowClosed)
+	}
+	// E6: already arbitrating. The arbitration module answers ARBITRATION_ALREADY_REQUESTED, not
+	// ILLEGAL_STATE_TRANSITION, so this refusal is not counted in state_transition_failures_total (CI-O-010).
+	if Status(b.Status) == StatusArbitrating {
+		return ArbitrationParties{}, yterr.ErrIllegalState
 	}
 	nb, err := a.svc.Apply(ctx, tx, b, TrigRequestArbitration, &callerID, now)
 	if err != nil {

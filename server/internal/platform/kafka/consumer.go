@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	"github.com/AryaII/yourtrust/server/internal/platform/metrics"
 )
 
 // Handler applies one message. It must be idempotent (at-least-once delivery): the usual shape is one transaction
@@ -50,6 +52,43 @@ type Consumer struct {
 	DLQ     Producer    // dead-letter producer; nil = no dead-lettering (retry forever, log and skip Permanent)
 }
 
+// lagTable is the process-wide lag of every (group, topic, partition) this process has fetched from: messages not yet
+// committed, as of the last fetch or commit (kafka_consumer_lag). It lives outside Consumer so that a caller building
+// a new Consumer per batch still adds up all its partitions. A partition revoked by a rebalance keeps its last value
+// until it is fetched again (one worker replica today; docs/conventions.md §8 does not ask for more).
+var lagTable = struct {
+	sync.Mutex
+	m map[lagKey]int64
+}{m: map[lagKey]int64{}}
+
+type lagKey struct {
+	group, topic string
+	partition    int
+}
+
+// observeLag records the lag of r's partition and sets kafka_consumer_lag{group,topic} to the sum over the partitions
+// of that group and topic. At fetch time the message itself still counts (done=false); after its commit it does not.
+// A Record without a high watermark (a fake Fetcher) changes nothing.
+func (c *Consumer) observeLag(r Record, done bool) {
+	if r.HighWaterMark <= 0 {
+		return
+	}
+	lag := r.HighWaterMark - r.Offset
+	if done {
+		lag--
+	}
+	lagTable.Lock()
+	defer lagTable.Unlock()
+	lagTable.m[lagKey{c.Group, r.Topic, r.Partition}] = max(lag, 0)
+	var sum int64
+	for k, l := range lagTable.m {
+		if k.group == c.Group && k.topic == r.Topic {
+			sum += l
+		}
+	}
+	metrics.SetConsumerLag(c.Group, r.Topic, sum)
+}
+
 // InfraRetryDelays is the backoff for infrastructure errors (rule 3): 1 s, 5 s, 30 s, then the last one for ever.
 var InfraRetryDelays = []time.Duration{time.Second, 5 * time.Second, 30 * time.Second}
 
@@ -82,6 +121,7 @@ func (c *Consumer) Process(ctx context.Context, r Record) error {
 	if len(retry) == 0 {
 		retry = RetryDelays
 	}
+	c.observeLag(r, false)
 	counted := 0     // runs that ended in an error that counts (Permanent included)
 	infraStreak := 0 // infrastructure errors in a row: the backoff step; any other outcome resets it
 	var lastWarn time.Time
@@ -182,7 +222,9 @@ func (c *Consumer) commit(ctx context.Context, r Record) error {
 		}
 		c.Log.WarnContext(ctx, "kafka commit failed; the message will be redelivered", "group", c.Group, "topic", r.Topic,
 			"partition", r.Partition, "offset", r.Offset, "err", err.Error())
+		return nil
 	}
+	c.observeLag(r, true)
 	return nil
 }
 

@@ -33,6 +33,9 @@ Postings built here (amounts are `int64`, `CompensationHold = reward × pct / 10
 
 ## Top-up (FR-AC-3)
 
+Metric (CI-O-010): a callback refused with 409 `ILLEGAL_STATE_TRANSITION` because the order is closed or expired
+counts `state_transition_failures_total{machine="topup_order",from=<pending|closed>,to="paid"}` (`TopupMachine`).
+
 | Endpoint | Notes |
 |---|---|
 | `POST /api/v1/topup` | login + `Idempotency-Key`; `amount_cny` must be a bare JSON integer within `topup.min_cny`–`topup.max_cny` (E42 → 400, no order); points = amount × `topup.points_per_cny`; `expires_at` = now + `topup.close_minutes`. The four parameters are read (`Service.TopupConfig`) **before** the idempotency transaction opens, so a request never holds its transaction connection while waiting for a second one (pool exhaustion; `TestFR_AC_3_CreateTopupPoolBound_Integration`) |

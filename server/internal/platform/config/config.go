@@ -50,6 +50,9 @@ type Config struct {
 	// DebugAddr is YT_DEBUG_ADDR (CI-O-007): the address of the pprof listener (platform/debugsrv), for example
 	// 127.0.0.1:6060. Empty (the default) means off. Load refuses a value when Production is true.
 	DebugAddr string
+	// MetricsAddr is YT_METRICS_ADDR (CI-O-010): the address of the Prometheus listener (platform/metrics), for example
+	// 127.0.0.1:9100 or :9100 inside the compose network. Empty (the default) means off. Allowed in every YT_ENV.
+	MetricsAddr string
 	// CertDetailKey is YT_CERT_DETAIL_KEY (CI-B-030 (2); added by a2, the one exception to the ownership of this
 	// package): base64 of the 32-byte AES-256-GCM key of certifications.detail_enc. Secret, never logged. Read it with
 	// CertDetailKeyBytes.
@@ -115,6 +118,7 @@ func load(svc string, get func(string) string) (Config, error) {
 		Production:     !MockGatewayEnvs[get("YT_ENV")],
 		MinIOPublicURL: normalizeOrigin(get("YT_MINIO_PUBLIC_URL")),
 		DebugAddr:      strings.TrimSpace(get("YT_DEBUG_ADDR")),
+		MetricsAddr:    strings.TrimSpace(get("YT_METRICS_ADDR")),
 		CertDetailKey:  get("YT_CERT_DETAIL_KEY"),
 	}
 	var err error

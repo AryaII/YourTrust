@@ -41,6 +41,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
 	"github.com/AryaII/yourtrust/server/internal/platform/kafka"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
+	"github.com/AryaII/yourtrust/server/internal/platform/metrics"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 	ytredis "github.com/AryaII/yourtrust/server/internal/platform/redis"
 	"github.com/AryaII/yourtrust/server/internal/review"
@@ -248,6 +249,14 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return fmt.Errorf("YT_DEBUG_ADDR: %w", err)
 	}
 	defer func() { _ = dbg.Close() }()
+	if err := metrics.RegisterPool(pool); err != nil {
+		return fmt.Errorf("metrics: %w", err)
+	}
+	ms, err := metrics.Start(cfg.MetricsAddr, log) // /metrics on its own listener; nil when YT_METRICS_ADDR is empty (CI-O-010)
+	if err != nil {
+		return fmt.Errorf("YT_METRICS_ADDR: %w", err)
+	}
+	defer func() { _ = ms.Close() }()
 
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: e, ReadHeaderTimeout: cfg.ReadyTimeout * 5}
 	errc := make(chan error, 1)

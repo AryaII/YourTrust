@@ -28,6 +28,12 @@ D) once a1's `NextVerifyAttempt` is on main (not wired yet).
   Kafka down → rows stay `pending` and are sent once Kafka is back (nothing lost). Crash after the broker's ack and
   before the commit → the row is sent again, byte for byte (same `event_id`); consumers dedupe on `event_id`.
 - **Consumer.** One message at a time; the offset is committed only after the handler's transaction committed.
+- **Lag (CI-O-010).** `Reader.Fetch` copies the partition's high watermark into `Record.HighWaterMark`; `Consumer`
+  sets `kafka_consumer_lag{group,topic}` (`platform/metrics`) to the sum over the partitions of that group and topic in this process (a process-wide table, so a Consumer built per batch still adds up) of the
+  messages not yet committed: at fetch time the message itself counts, after its commit it does not. `group` is the
+  plain name of `events/topics.yaml`, `topic` the full (namespaced) name. The value is as of the last fetch or commit:
+  a consumer stuck on one message keeps showing that message's lag, an idle one its last value (0 once caught up).
+  A Record without a high watermark (fakes) changes nothing. A partition revoked by a rebalance keeps its last value until it is fetched again (one worker replica today). The telemetry writer's batch fast path (`internal/telemetry`, agent D) does not go through `Consumer` and sets no lag yet.
   A handler error is one of three kinds (`events/README.md` rule 3): an **infrastructure** error (`Infrastructure`,
   below) is retried without limit and not counted, after 1 s, 5 s, 30 s and then every 30 s, with one WARN line
   `kafka consumer waiting on infrastructure` per minute (group, topic, partition, offset, `dependency`) and one INFO
