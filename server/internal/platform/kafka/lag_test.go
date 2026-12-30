@@ -41,6 +41,21 @@ func TestMetrics_ConsumerLagFromHighWaterMark(t *testing.T) {
 	require.Equal(t, 0.0, lagOf(group, topic))
 }
 
+// A caller that builds a new Consumer per batch (as the telemetry writer's slow path does) still sums every partition
+// of its group and topic: the lag table is per process, not per Consumer.
+func TestMetrics_ConsumerLagSurvivesNewConsumerPerBatch(t *testing.T) {
+	const group, topic = "lag-test-group-3", "lag-test.topic"
+	for _, r := range []Record{
+		{Topic: topic, Partition: 0, Offset: 0, HighWaterMark: 4}, // 3 left after commit
+		{Topic: topic, Partition: 1, Offset: 0, HighWaterMark: 3}, // 2 left after commit
+	} {
+		c := newConsumer(&fakeFetcher{}, func(context.Context, Record) error { return nil }, &sleeps{}, io.Discard)
+		c.Group = group
+		require.NoError(t, c.Process(context.Background(), r))
+	}
+	require.Equal(t, 5.0, lagOf(group, topic))
+}
+
 // A failed commit leaves the lag as it was at fetch time (the message will be delivered again); a Record without a
 // high watermark (a fake or a tool) changes nothing.
 func TestMetrics_ConsumerLagUnchangedOnFailedCommitOrUnknownMark(t *testing.T) {

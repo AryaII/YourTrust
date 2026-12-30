@@ -58,7 +58,8 @@ and `P-COMPENSATE` return an error until M7.
 status (`none` before B1), `to` the state the trigger leads to (every trigger has exactly one,
 `TestStateTransitionFailure_TargetsAreUnique`). Counted: the rule lookup and the guards of `Apply` (B7, B8, B8b),
 take, submit (also over the submission limit), reject, and the two window-closed 409s (reject after `due_at`,
-arbitration request after `due_at`). Not counted: `VERSION_CONFLICT`, `BOUNTY_ALREADY_TAKEN` (a lost race, not a
+arbitration request after `due_at`). Not counted: E6 (a request on an `arbitrating` bounty, which the arbitration
+module answers with `ARBITRATION_ALREADY_REQUESTED`), `VERSION_CONFLICT`, `BOUNTY_ALREADY_TAKEN` (a lost race, not a
 wrong state), 403s, and the ratings' 409s (a rating is not a transition). This module reads no cache of its own, so it
 adds no `cache_requests_total` name; the `config_params` reads it makes are counted by `platform/params`.
 

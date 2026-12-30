@@ -32,6 +32,7 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
+	"github.com/AryaII/yourtrust/server/internal/platform/metrics"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
@@ -349,10 +350,14 @@ func TestFR_AR_1_E6_SecondRequestRefused_Integration(t *testing.T) {
 	require.Equal(t, http.StatusCreated, again.Code)
 	assert.Equal(t, norm(first.Body.Bytes()), norm(again.Body.Bytes()), "replay: same answer")
 
+	failures := map[string]string{"machine": bounty.Machine, "from": "arbitrating", "to": "arbitrating"}
+	before := metrics.Value("state_transition_failures_total", failures)
 	w := h.request(b.taker, ids.NewULID(), b.id)
 	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	assert.Equal(t, string(oapi.ARBITRATIONALREADYREQUESTED), errCodeOf(w.Body.String()))
 	assert.Equal(t, snap, h.written(b.id), "nothing written by the replay or the refusal")
+	assert.Equal(t, before, metrics.Value("state_transition_failures_total", failures),
+		"CI-O-010: E6 is not ILLEGAL_STATE_TRANSITION and is not counted")
 }
 
 // TestFR_AR_1_E6_ConcurrentRequests_Integration: 12 requests with 12 keys at once on a pool of 2 connections

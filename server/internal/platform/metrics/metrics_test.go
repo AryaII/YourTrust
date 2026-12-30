@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -115,54 +117,72 @@ func TestMetrics_ListenerServesOnlyMetrics(t *testing.T) {
 	}
 }
 
-// CI-O-010 (3): CacheResult counts hits and misses under cache_requests_total{cache,result}.
+// CI-O-010 (3): CacheResult counts hits and misses under cache_requests_total{cache,result}. Like every test here it
+// compares before and after, so it also passes with -count=2 (the registry lives as long as the test binary).
 func TestMetrics_CacheResult(t *testing.T) {
+	const hit, miss = `cache_requests_total{cache="test_cache",result="hit"}`, `cache_requests_total{cache="test_cache",result="miss"}`
+	before := scrape(t)
 	metrics.CacheResult("test_cache", true)
 	metrics.CacheResult("test_cache", true)
 	metrics.CacheResult("test_cache", false)
-	body := scrape(t)
-	require.Contains(t, body, `cache_requests_total{cache="test_cache",result="hit"} 2`)
-	require.Contains(t, body, `cache_requests_total{cache="test_cache",result="miss"} 1`)
+	after := scrape(t)
+	require.Equal(t, sample(t, before, hit)+2, sample(t, after, hit))
+	require.Equal(t, sample(t, before, miss)+1, sample(t, after, miss))
 }
 
 // The other named metrics appear with their labels once set.
 func TestMetrics_NamedMetricsAppear(t *testing.T) {
+	const failure = `state_transition_failures_total{from="completed",machine="test_machine",to="refunded"}`
+	before := sample(t, scrape(t), failure)
 	metrics.StateTransitionFailure("test_machine", "completed", "refunded")
 	metrics.SetConsumerLag("test-group", "test.topic", 7)
 	metrics.SetReconcileDiff(0)
 	body := scrape(t)
-	require.Contains(t, body, `state_transition_failures_total{from="completed",machine="test_machine",to="refunded"} 1`)
+	require.Equal(t, before+1, sample(t, body, failure))
 	require.Contains(t, body, `kafka_consumer_lag{group="test-group",topic="test.topic"} 7`)
 	require.Contains(t, body, "ledger_reconcile_diff 0")
 }
 
+// The test gauge and the test pool are registered once per test binary (a name, and the pool, are registered once
+// per process), so the tests that use them pass with -count=2.
+var (
+	gaugeOnce sync.Once
+	gaugeFail atomic.Bool
+	poolOnce  sync.Once
+	testPool  *pgxpool.Pool
+)
+
 // GaugeFunc: a read that works is exported; a failed read leaves the series out of that scrape (never a wrong 0).
 func TestMetrics_GaugeFuncAbsentOnError(t *testing.T) {
-	fail := false
-	require.NoError(t, metrics.GaugeFunc("test_gauge_func", "test", func(ctx context.Context) (float64, error) {
-		if _, ok := ctx.Deadline(); !ok {
-			return 0, errors.New("no deadline")
-		}
-		if fail {
-			return 0, errors.New("db down")
-		}
-		return 42, nil
-	}, logging.NewTo(io.Discard, "worker", "info")))
+	gaugeOnce.Do(func() {
+		require.NoError(t, metrics.GaugeFunc("test_gauge_func", "test", func(ctx context.Context) (float64, error) {
+			if _, ok := ctx.Deadline(); !ok {
+				return 0, errors.New("no deadline")
+			}
+			if gaugeFail.Load() {
+				return 0, errors.New("db down")
+			}
+			return 42, nil
+		}, logging.NewTo(io.Discard, "worker", "info")))
+	})
+	gaugeFail.Store(false)
 	require.Contains(t, scrape(t), "test_gauge_func 42")
-	fail = true
+	gaugeFail.Store(true)
 	require.NotContains(t, scrape(t), "test_gauge_func ")
+	gaugeFail.Store(false)
 	require.Error(t, metrics.GaugeFunc("test_gauge_func", "test", nil, nil), "a name is registered once")
 }
 
 // db_pool_connections{state} comes from pool.Stat() without a query: a pool that has never connected reports 0 in use
 // and its limit as max.
 func TestMetrics_PoolConnections(t *testing.T) {
-	cfg, err := pgxpool.ParseConfig("postgres://u@127.0.0.1:1/x?pool_max_conns=3") // never dialled
-	require.NoError(t, err)
-	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
-	require.NoError(t, err)
-	defer pool.Close()
-	require.NoError(t, metrics.RegisterPool(pool))
+	poolOnce.Do(func() {
+		cfg, err := pgxpool.ParseConfig("postgres://u@127.0.0.1:1/x?pool_max_conns=3") // never dialled, never closed
+		require.NoError(t, err)
+		testPool, err = pgxpool.NewWithConfig(context.Background(), cfg)
+		require.NoError(t, err)
+		require.NoError(t, metrics.RegisterPool(testPool))
+	})
 	body := scrape(t)
 	for _, want := range []string{
 		`db_pool_connections{state="acquired"} 0`, `db_pool_connections{state="idle"} 0`,
@@ -170,15 +190,15 @@ func TestMetrics_PoolConnections(t *testing.T) {
 	} {
 		require.Contains(t, body, want)
 	}
-	require.Error(t, metrics.RegisterPool(pool), "one pool per process")
+	require.Error(t, metrics.RegisterPool(testPool), "one pool per process")
 }
 
 // Value reads one series of a counter or a gauge; an unknown series is 0.
 func TestMetrics_Value(t *testing.T) {
 	l := map[string]string{"cache": "value_test", "result": "hit"}
-	require.Zero(t, metrics.Value("cache_requests_total", l))
+	before := metrics.Value("cache_requests_total", l)
 	metrics.CacheResult("value_test", true)
-	require.Equal(t, 1.0, metrics.Value("cache_requests_total", l))
+	require.Equal(t, before+1, metrics.Value("cache_requests_total", l))
 	metrics.SetReconcileDiff(3)
 	require.Equal(t, 3.0, metrics.Value("ledger_reconcile_diff", nil))
 	metrics.SetReconcileDiff(0)

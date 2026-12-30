@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -77,8 +78,8 @@ func init() {
 	Registry.MustRegister(
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
-		httpRequests, httpDuration, stateFailures, cacheRequests, kafkaLag, reconcileDiff,
-	)
+		httpRequests, httpDuration, stateFailures, cacheRequests, kafkaLag,
+	) // reconcileDiff: at its first value (SetReconcileDiff)
 }
 
 // knownMethods closes the method label: anything else a client sends is counted as OTHER.
@@ -118,8 +119,15 @@ func SetConsumerLag(group, topic string, lag int64) {
 	kafkaLag.WithLabelValues(group, topic).Set(float64(lag))
 }
 
-// SetReconcileDiff sets ledger_reconcile_diff to the number of differences of the last reconciliation.
-func SetReconcileDiff(n int) { reconcileDiff.Set(float64(n)) }
+// SetReconcileDiff sets ledger_reconcile_diff to the number of differences of the last reconciliation. The gauge is
+// registered at the first call, so a process that never reconciled (the API server, a worker before its first run)
+// does not export a 0 that would read as "consistent".
+func SetReconcileDiff(n int) {
+	reconcileOnce.Do(func() { Registry.MustRegister(reconcileDiff) })
+	reconcileDiff.Set(float64(n))
+}
+
+var reconcileOnce sync.Once
 
 // Value returns the current value of the counter or gauge name whose labels are exactly labels (nil for a metric
 // without labels), or 0 when that series does not exist yet. For tests of any module: take the value before and after

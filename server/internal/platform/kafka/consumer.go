@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
@@ -49,14 +50,25 @@ type Consumer struct {
 	Sleep   Sleep
 	Clock   clock.Clock // paces the infrastructure WARN line; nil = the wall clock
 	DLQ     Producer    // dead-letter producer; nil = no dead-lettering (retry forever, log and skip Permanent)
+}
 
-	lags map[int]int64 // per partition: messages not yet committed, as of the last fetch or commit (kafka_consumer_lag)
+// lagTable is the process-wide lag of every (group, topic, partition) this process has fetched from: messages not yet
+// committed, as of the last fetch or commit (kafka_consumer_lag). It lives outside Consumer so that a caller building
+// a new Consumer per batch still adds up all its partitions. A partition revoked by a rebalance keeps its last value
+// until it is fetched again (one worker replica today; docs/conventions.md §8 does not ask for more).
+var lagTable = struct {
+	sync.Mutex
+	m map[lagKey]int64
+}{m: map[lagKey]int64{}}
+
+type lagKey struct {
+	group, topic string
+	partition    int
 }
 
 // observeLag records the lag of r's partition and sets kafka_consumer_lag{group,topic} to the sum over the partitions
-// this consumer has seen. At fetch time the message itself still counts (done=false); after its commit it does not. A
-// Record without a high watermark (a fake Fetcher) changes nothing. One Consumer runs in one goroutine, so the map
-// needs no lock.
+// of that group and topic. At fetch time the message itself still counts (done=false); after its commit it does not.
+// A Record without a high watermark (a fake Fetcher) changes nothing.
 func (c *Consumer) observeLag(r Record, done bool) {
 	if r.HighWaterMark <= 0 {
 		return
@@ -65,13 +77,14 @@ func (c *Consumer) observeLag(r Record, done bool) {
 	if done {
 		lag--
 	}
-	if c.lags == nil {
-		c.lags = map[int]int64{}
-	}
-	c.lags[r.Partition] = max(lag, 0)
+	lagTable.Lock()
+	defer lagTable.Unlock()
+	lagTable.m[lagKey{c.Group, r.Topic, r.Partition}] = max(lag, 0)
 	var sum int64
-	for _, l := range c.lags {
-		sum += l
+	for k, l := range lagTable.m {
+		if k.group == c.Group && k.topic == r.Topic {
+			sum += l
+		}
 	}
 	metrics.SetConsumerLag(c.Group, r.Topic, sum)
 }

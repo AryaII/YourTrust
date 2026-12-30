@@ -21,6 +21,7 @@ import (
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/jsonx"
+	"github.com/AryaII/yourtrust/server/internal/platform/metrics"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
 	"github.com/AryaII/yourtrust/server/internal/platform/params"
@@ -33,6 +34,11 @@ const (
 	ParamTopupPointsPerCNY = "topup.points_per_cny"
 	ParamTopupCloseMinutes = "topup.close_minutes"
 )
+
+// TopupMachine is the machine label of state_transition_failures_total for the top-up order machine
+// (docs/state-machines.md §6; platform/metrics, CI-O-010): a callback refused because the order is closed or expired
+// counts from=<status>, to="paid".
+const TopupMachine = "topup_order"
 
 // Errors of this module. E42 wording follows PRD 13.3 ("提示范围"); the others are drafts (docs/contract-issues.md CI-038).
 var (
@@ -183,6 +189,7 @@ func (s *Service) Callback(ctx context.Context, orderID string, cb oapi.TopupCal
 			out = s.view(o)
 			return nil
 		case o.Status == "closed", !now.Before(o.ExpiresAt):
+			metrics.StateTransitionFailure(TopupMachine, o.Status, "paid") // CI-O-010
 			return errTopupClosed
 		}
 		res, err := s.Poster.Post(ctx, tx, TopupPosting(o.ID, o.UserID, o.Points))
@@ -198,6 +205,7 @@ func (s *Service) Callback(ctx context.Context, orderID string, cb oapi.TopupCal
 			return err
 		}
 		if n != 1 {
+			metrics.StateTransitionFailure(TopupMachine, o.Status, "paid") // CI-O-010
 			return yterr.ErrIllegalState
 		}
 		if _, err := s.Out.Write(ctx, tx, outbox.Event{

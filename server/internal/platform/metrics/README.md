@@ -15,9 +15,9 @@ reaches it; bind it to `127.0.0.1` or the compose network. Unlike pprof (`platfo
 | `db_pool_connections` | gauge | `state` = `acquired`, `idle`, `constructing`, `max` | `RegisterPool`, read from `pool.Stat()` at scrape time (no query); API server and worker |
 | `outbox_pending` | gauge | — | worker only (`cmd/worker/main.go`): `outbox.CountPending` at scrape time on the partial index of pending rows, within 3 s; absent from a scrape whose read failed |
 | `kafka_consumer_lag` | gauge | `group`, `topic` | `kafka.Consumer` (worker), see `platform/kafka/README.md` |
-| `state_transition_failures_total` | counter | `machine`, `from`, `to` | the module of the machine: `bounty` today (`internal/bounty/README.md`) |
+| `state_transition_failures_total` | counter | `machine`, `from`, `to` | the module of the machine: `bounty` (`internal/bounty/README.md`) and `topup_order` (`internal/ledger`, a callback on a closed or expired order) today; arbitration waits for CI-A-033 |
 | `cache_requests_total` | counter | `cache`, `result` = `hit`, `miss` | `CacheResult`, called by the module that reads the cache |
-| `ledger_reconcile_diff` | gauge | — | worker, after each reconciliation run (differences found; a failed run keeps the last value) |
+| `ledger_reconcile_diff` | gauge | — | worker, after each reconciliation run (differences found; a failed run keeps the last value); registered at the first run, so it is absent before (never a 0 that reads as consistent) |
 | `go_*`, `process_*` | | | Go's runtime and process collectors |
 
 **Labels take values from closed sets only.** `route` is the route template (`c.FullPath()`), or `unmatched` for a
