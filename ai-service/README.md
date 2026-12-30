@@ -8,7 +8,7 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
 | `yt_ai/main.py` | app factory: `/healthz`, `/readyz`, `/v1/judge-same-claim` (FR-PL-6, below) |
 | `yt_ai/judge.py` | FR-PL-6 same-claim judge: prompt constants (`PROMPT_VERSION`), output check, budget, 24 h cache, single flight (below) |
 | `yt_ai/auth.py` | `X-Internal-Token` check (`AI_SERVICE_TOKEN`), constant-time compare, fails closed when unset |
-| `yt_ai/providers/` | `Provider` interface (`base.py`), `FakeProvider` (deterministic, tests), `QwenProvider` / `AnthropicProvider` stubs (no network) |
+| `yt_ai/providers/` | `Provider` interface (`base.py`), `FakeProvider` (deterministic, tests), `QwenProvider` (httpx, CI-O-011), `AnthropicProvider` stub (no network), `MaskingProvider` (`masking.py`, every app call), the check command (`check.py`) (below) |
 | `yt_ai/engine.py` | task engine: dispatch, bounded pool, retry, commit watermark, DLQ, UUIDv5 event ids, duplicate record (below) |
 | `yt_ai/retry.py` | rule 3 of `events/README.md` (CI-A-017, NFR-MQ): `infrastructure_cause` (the closed list, the only place that decides), `Retry` (per-message state: outage waits, counted retries) |
 | `yt_ai/consumer.py` | `ai.tasks` input: `parse` (pure classifier, reasons are fixed categories) and the aiokafka consumer factory |
@@ -425,6 +425,73 @@ escapes into the verify run.
   `YT_AI_SEARCH_MAX_RESULTS`. Logs carry provider, outcome, hit count, query length; never the query or hits.
 - Tavily and Serper are stubs: the real client is `HttpSearchProvider` plus a vendor `Wire` (request builder and
   parser), written when the owner supervises real vendor calls. Keys: `YT_AI_TAVILY_API_KEY`, `YT_AI_SERPER_API_KEY`.
+
+## Model providers: Qwen, masking, check command (CI-O-011)
+
+`from_settings` builds the provider `YT_AI_PROVIDER` names and wraps it in `MaskingProvider`; nothing else picks one.
+
+**Qwen** (`providers/qwen.py`): the vendor's OpenAI-compatible chat completions over `httpx`, no SDK. Settings, all
+required (`/readyz` is 503 while one is empty): `YT_AI_PROVIDER=qwen`, `YT_AI_MODEL` (the vendor's model name),
+`YT_AI_QWEN_API_KEY`, `YT_AI_QWEN_BASE_URL` (ends in `/compatible-mode/v1`; region and workspace are in it, no
+default). The body is `model`, a `system` message (our instructions) and a `user` message (`data` as one JSON string),
+`max_completion_tokens`, `temperature` 0, `stream` false, `response_format` `json_object`, `enable_thinking` false.
+Text that is not one JSON object, empty `content` or `finish_reason` `length` returns `output={}` with the real token
+counts (the repair path). One `httpx.AsyncClient`, closed on shutdown; per-call timeout `YT_AI_CALL_TIMEOUT_S`.
+
+How each documented status is classified today (`yt_ai.retry.infrastructure_cause`, rule 3 of `events/README.md`):
+
+| Status, vendor code | Class | What happens to a task |
+|---|---|---|
+| connect timeout, refused, reset, DNS | outage | retried without limit, not counted |
+| 502, 503 `ServiceUnavailable`, 504 | outage | retried without limit, not counted |
+| 400 `InvalidParameter`, 401 `InvalidApiKey`, 403 `AccessDenied`, 404 `ModelNotFound` | counts | 3 retries, then `MODEL_UNAVAILABLE` + DLQ |
+| 429 `Throttling.*` or `insufficient_quota`, 500 `InternalError` | counts (rule 3's closed list has only 502, 503, 504; CI-D-020 (1) asks to add them) | 3 retries, then `MODEL_UNAVAILABLE` + DLQ |
+| read timeout (request sent) | counts (CI-D-006 (3)) | 3 retries, then `MODEL_UNAVAILABLE` + DLQ |
+| 400 or 403 `DataInspectionFailed` (the vendor refuses the text) | permanent for this input | at once `INPUT_REFUSED`, `retryable=false`, no DLQ (CI-D-020 (2)) |
+
+The judge route answers every error at once (503 `MODEL_UNAVAILABLE`, or 200 `timeout` for a read timeout).
+Logged on an error: status, error code, a request id if the answer has one; never the message text, the answer text,
+`reasoning_content` or the key.
+
+**Masking** (`providers/masking.py`): every string value of `data` (not `instructions`) has mainland mobile numbers
+replaced by `[手机号]` and 18-character identity numbers with a valid check character by `[身份证号]`, the fake
+provider's calls too. Not masked: digits glued to letters or longer digit runs (order numbers, ULIDs), decimals,
+anything inside a URL (a URL ends at the first non-ASCII character). A bare 11-digit integer that starts 13–19 is
+masked (it cannot be told from a phone number). Texts are masked before ai-service cuts them, so a cut never leaves
+the head of a number; a text that arrives already cut (the judge's snippet) can end in an unmasked partial number.
+Full-width digits and addresses are not masked yet (`docs/deferred.md` row 59 (d)). The verifier's grounding check
+masks the page text, the quote and the body the same way before comparing (the model saw the masked page), so a quote
+that holds a masked number is kept; duplicates and repeats are compared masked, and the published body is masked
+(a public hotline number in an evidence body shows as `[手机号]`).
+
+**Check command** (the owner runs it on the host; the sandbox cannot reach the vendor). Export the four settings
+above first (for example from the repository's env file), then in `ai-service`:
+
+```bash
+.venv/bin/python -m yt_ai.providers.check                # one small call
+.venv/bin/python -m yt_ai.providers.check --error-probe  # a model name that cannot exist: the error body's shape
+```
+
+It prints `provider`, `model`, `base_url_host`, `latency_ms`, `http_status`, `answer_model`, `tokens_in`,
+`tokens_out`, `finish_reason`, `output_parsed`; on an error `http_status`, `error_code`, `error_type`. Exit 0 only when
+the answer was 200 and parsed. `--error-probe` prints `http_status`, `header_names` and `body_shape` (key names and
+value types only), which shows where this interface puts the error code and the request id. Neither prints the key,
+the request or any answer text.
+
+**Evaluations against Qwen**: the same settings, then the two sets below (`precheck`, and `verify` on its fake search
+corpus, so only the model is real). The daily token budget applies (`YT_AI_DAILY_BUDGET_PRECHECK`,
+`YT_AI_DAILY_BUDGET_VERIFY`; in memory per process, so each eval run starts with a full day); a run that hits it ends
+its remaining samples with `BUDGET_EXHAUSTED`.
+
+```bash
+.venv/bin/python -m yt_ai.evals precheck evals/precheck.sample.jsonl --min-agreement 0.8
+.venv/bin/python -m yt_ai.evals verify evals/verify.sample.jsonl --min-agreement 0.8
+```
+
+| Date | Set | Model | Agreement or stance accuracy | Grounded rate | Tokens in, out | Wall time | By |
+|---|---|---|---|---|---|---|---|
+| | precheck | | | n/a | | | |
+| | verify | | | | | | |
 
 ## Eval runner
 

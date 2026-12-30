@@ -53,6 +53,7 @@ from ..engine import Sleep, Task, TaskContext, utc_now
 from ..errors import TaskFailed
 from ..pages import FakePageReader, Page
 from ..providers import Provider
+from ..providers.masking import mask_text
 from ..search import FakeSearchProvider, SearchHit, SearchRouter
 from ..tasks.verify import PROMPT_VERSION, QUOTE_LABEL, VerifyHandler, norm_text, norm_url
 from .runner import SampleError
@@ -187,8 +188,9 @@ def _quote_of(body: str) -> str:
 
 
 def regrounded(evidence: Iterable[dict[str, str]], docs: Iterable[Doc]) -> int:
-    """Count published items whose URL is a readable corpus page and whose quote is on it (independent check)."""
-    texts = {norm_url(d.url): norm_text(d.text) for d in docs if d.text is not None}
+    """Count published items whose URL is a readable corpus page and whose quote is on it (independent check). The
+    page is masked first (`providers.masking`): the model saw it masked, so a published quote carries `[手机号]`."""
+    texts = {norm_url(d.url): norm_text(mask_text(d.text)) for d in docs if d.text is not None}
     n = 0
     for e in evidence:
         page = texts.get(norm_url(e["source_url"]))

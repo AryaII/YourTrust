@@ -19,11 +19,12 @@ import argparse
 import asyncio
 import logging
 import sys
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from .. import config
 from ..jsonlog import JSONFormatter
-from ..providers import FakeProvider, Provider, fake_judge, fake_summary, fake_verify, from_settings
+from ..providers import FakeProvider, MaskingProvider, Provider, fake_judge, fake_summary, fake_verify, from_settings
 from ..providers.fake import Canned
 from .judge_eval import load_judge_file, run_judge
 from .runner import load_file, run_precheck
@@ -39,7 +40,19 @@ BASELINE: dict[str, Canned] = {
 
 
 def provider_for(s: config.Settings) -> Provider:
-    return FakeProvider(canned=BASELINE) if s.provider == "fake" else from_settings(s)
+    """Masked like the app's provider (`from_settings`), the baseline too, so the eval sees what the app sends."""
+    return MaskingProvider(FakeProvider(canned=BASELINE)) if s.provider == "fake" else from_settings(s)
+
+
+async def _closing[S, R](
+    run: Callable[[S, config.Settings, Provider], Awaitable[R]], samples: S, settings: config.Settings
+) -> R:
+    """Runs one evaluation and closes the provider's HTTP client in the same event loop."""
+    provider = provider_for(settings)
+    try:
+        return await run(samples, settings, provider)
+    finally:
+        await provider.aclose()
 
 
 def setup_logging() -> None:
@@ -88,26 +101,26 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     if args.task == "summary":
-        sreport = asyncio.run(run_summary(summary_samples, settings, provider_for(settings)))
+        sreport = asyncio.run(_closing(run_summary, summary_samples, settings))
         for line in sreport.lines():
             print(line)
         # Gate (CI-C-008 (9)): after the code check every published marker must point to an item of the snapshot.
         return 1 if sreport.marker_validity not in (None, 1.0) else 0
     if args.task == "judge":
-        jreport = asyncio.run(run_judge(judge_samples, settings, provider_for(settings)))
+        jreport = asyncio.run(_closing(run_judge, judge_samples, settings))
         for line in jreport.lines():
             print(line)
         too_low = args.min_agreement is not None and jreport.agreement < args.min_agreement
         too_many = args.max_false_same is not None and jreport.false_same > args.max_false_same
         return 1 if too_low or too_many else 0
     if args.task == "verify":
-        vreport = asyncio.run(run_verify(verify_samples, settings, provider_for(settings)))
+        vreport = asyncio.run(_closing(run_verify, verify_samples, settings))
         for line in vreport.lines():
             print(line)
         too_low = args.min_agreement is not None and vreport.stance_accuracy < args.min_agreement
         # Gate (owner decision 2026-12-28 (3)): after the code check every published item is grounded.
         return 1 if vreport.grounded_rate not in (None, 1.0) or too_low else 0
-    report = asyncio.run(run_precheck(samples, settings, provider_for(settings)))
+    report = asyncio.run(_closing(run_precheck, samples, settings))
     for line in report.lines():
         print(line)
     if args.min_agreement is not None and report.agreement < args.min_agreement:

@@ -19,6 +19,7 @@ from jsonschema import Draft202012Validator
 from ..engine import TaskContext
 from ..errors import invalid_output
 from ..providers import CompletionRequest, CompletionResult
+from ..providers.masking import mask_text
 
 log = logging.getLogger(__name__)
 
@@ -27,11 +28,12 @@ CodeRule = Callable[[dict[str, Any]], bool]
 
 def cap_texts(texts: Sequence[str], item_max: int, total_max: int) -> tuple[list[str], bool]:
     """Cut each text to `item_max` characters and all of them together to `total_max`, in order.
-    Returns the cut texts and whether anything was cut. Characters are code points (Python `str`)."""
+    Returns the cut texts and whether anything was cut. Characters are code points (Python `str`). Each text is
+    masked first (`providers.masking`), so a cut never leaves the unmasked head of a phone or identity number."""
     out: list[str] = []
     left = total_max
     cut = False
-    for t in texts:
+    for t in map(mask_text, texts):
         keep = min(len(t), item_max, left)
         if keep < len(t):
             cut = True

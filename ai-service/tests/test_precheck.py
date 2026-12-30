@@ -10,7 +10,7 @@ import asyncio
 import hashlib
 import json
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -19,7 +19,7 @@ from yt_ai.content import FakeContentSource, PrecheckInput, PrecheckItem
 from yt_ai.engine import event_id
 from yt_ai.events import EventValidator
 from yt_ai.main import HANDLERS
-from yt_ai.providers import FakeProvider, from_settings
+from yt_ai.providers import FakeProvider, MaskingProvider, from_settings
 from yt_ai.providers.fake import Fail, Reply
 from yt_ai.tasks import precheck
 from yt_ai.tasks.common import OutputCheck, cap_texts
@@ -393,14 +393,14 @@ def test_fr_bt_5_app_fake_provider_passes_the_handler(validator: EventValidator)
     """With YT_ENV=dev the provider the app builds for YT_AI_PROVIDER=fake answers a valid pre-check, so the
     end-to-end chain on the host reaches B9 (pass) and not the B9b fallback of INVALID_OUTPUT."""
     provider = from_settings(Settings(deploy_env="dev"))
-    assert isinstance(provider, FakeProvider)
-    rig = rig_for(provider)
+    assert isinstance(provider, MaskingProvider) and isinstance(provider.inner, FakeProvider)
+    rig = rig_for(cast(FakeProvider, provider))  # the masked app provider; the rig only passes it on
     feed(rig, precheck_task(1))
     run(run_until(rig, lambda: len(rig.results()) == 1))
     (ev,) = rig.results()
     assert ev["event_type"] == "ai.precheck_completed"
     assert ev["payload"]["result"] == "pass" and ev["payload"]["reasons"] == []
-    assert provider.calls == []  # the app's instance records no calls (they would hold user text)
+    assert isinstance(provider.inner, FakeProvider) and provider.inner.calls == []  # the app's instance records none
     assert_valid(rig, validator)
 
 
@@ -409,8 +409,8 @@ def test_fr_bt_5_app_fake_provider_outside_dev_fails_closed(deploy_env: str, val
     """A deploy that forgets YT_AI_PROVIDER must not pass every pre-check: outside YT_ENV=dev|ci the fake fits no
     output schema, so the task fails INVALID_OUTPUT (Go degrades to manual, B9b)."""
     provider = from_settings(Settings(deploy_env=deploy_env))
-    assert isinstance(provider, FakeProvider)
-    rig = rig_for(provider)
+    assert isinstance(provider, MaskingProvider) and isinstance(provider.inner, FakeProvider)
+    rig = rig_for(cast(FakeProvider, provider))  # the masked app provider; the rig only passes it on
     feed(rig, precheck_task(1))
     run(run_until(rig, lambda: len(rig.results()) == 1))
     (ev,) = rig.results()

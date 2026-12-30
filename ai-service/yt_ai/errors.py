@@ -5,6 +5,7 @@
 | MODEL_UNAVAILABLE   | model unreachable or timed out after the retries (E54/57) | true      | yes             |
 | BUDGET_EXHAUSTED    | daily token budget of that task type used up              | true      | no              |
 | INVALID_OUTPUT      | output failed the schema after one repair attempt         | false     | no              |
+| INPUT_REFUSED       | the vendor refused the input itself (Qwen DataInspection) | false     | no              |
 | INPUT_UNAVAILABLE   | content source down after the retries                     | true      | yes             |
 | INPUT_UNAVAILABLE   | content changed (the hashed snapshot cannot be served)    | false     | no              |
 | UNSUPPORTED_TASK    | no handler for this task type (yet)                       | false     | no              |
@@ -21,6 +22,7 @@ class ErrorCode(StrEnum):
     BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
     INVALID_OUTPUT = "INVALID_OUTPUT"
     INPUT_UNAVAILABLE = "INPUT_UNAVAILABLE"
+    INPUT_REFUSED = "INPUT_REFUSED"
     UNSUPPORTED_TASK = "UNSUPPORTED_TASK"
     INTERNAL = "INTERNAL"
 
@@ -57,6 +59,13 @@ def input_unavailable() -> TaskFailed:
 
 def input_changed() -> TaskFailed:
     return TaskFailed(ErrorCode.INPUT_UNAVAILABLE, retryable=False, dlq=False, reason="input_changed")
+
+
+def input_refused() -> TaskFailed:
+    """The vendor refused the text (content inspection): the same text is refused again, so no retry and no dead
+    letter (a replay could not help). Go skips the pre-check (B9b) as for any ai.task_failed; a summary waits the
+    1 h of an unknown code (server/internal/claim/README.md). CI-D-020 (2) asks the owner to confirm the code."""
+    return TaskFailed(ErrorCode.INPUT_REFUSED, retryable=False, dlq=False, reason="input_refused")
 
 
 def unsupported_task() -> TaskFailed:
