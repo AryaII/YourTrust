@@ -127,6 +127,13 @@ def test_fr_bt_11_eval_regrounding_is_independent() -> None:
     assert regrounded([ok, wrong_quote, unreadable, no_quote], docs) == 1
 
 
+def test_fr_bt_11_eval_regrounding_compares_masked_with_masked() -> None:
+    """The model saw the page masked (CI-O-011 (2)), so a published quote holds `[手机号]`: still grounded."""
+    docs = [Doc(url="https://a.example/p", text="热线电话是13812345678，欢迎市民来电咨询。")]
+    masked = {"source_url": "https://a.example/p", "body": "x\n原文摘录：「热线电话是[手机号]，欢迎市民来电咨询」"}
+    assert regrounded([{**masked, "stance": "support"}], docs) == 1
+
+
 def _result(**kw: Any) -> VerifySampleResult:
     base: dict[str, Any] = dict(
         id="a", kind="supported", label="support", status="ok", stance="support", correct=True, stopped_by="finished",

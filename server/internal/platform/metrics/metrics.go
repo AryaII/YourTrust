@@ -68,6 +68,10 @@ var (
 		Name: "kafka_consumer_lag",
 		Help: "Messages of the topic not yet committed by the consumer group in this process, summed over its partitions, as of the last fetch or commit.",
 	}, []string{"group", "topic"})
+	deadLetters = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "yt_kafka_dead_letters_total",
+		Help: "Messages a consumer group gave up on and published to <topic>.dlq, by consumer group and source topic.",
+	}, []string{"group", "topic"})
 	reconcileDiff = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "ledger_reconcile_diff",
 		Help: "Differences found by the last ledger reconciliation of this worker (0 = consistent).",
@@ -78,7 +82,7 @@ func init() {
 	Registry.MustRegister(
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
-		httpRequests, httpDuration, stateFailures, cacheRequests, kafkaLag,
+		httpRequests, httpDuration, stateFailures, cacheRequests, kafkaLag, deadLetters,
 	) // reconcileDiff: at its first value (SetReconcileDiff)
 }
 
@@ -117,6 +121,14 @@ func CacheResult(cache string, hit bool) {
 // SetConsumerLag sets kafka_consumer_lag for group (the plain name of events/topics.yaml) and topic.
 func SetConsumerLag(group, topic string, lag int64) {
 	kafkaLag.WithLabelValues(group, topic).Set(float64(lag))
+}
+
+// DeadLetter counts one message that consumer group gave up on and that its dead-letter topic acknowledged
+// (yt_kafka_dead_letters_total, docs/deferred.md row 24). group is the plain name of events/topics.yaml; topic is the
+// source topic as consumed, the same value as the topic label of kafka_consumer_lag (the plain name of
+// events/topics.yaml in CI and production, with the process's own YT_NS prefix in dev). Never a key or an offset.
+func DeadLetter(group, topic string) {
+	deadLetters.WithLabelValues(group, topic).Inc()
 }
 
 // SetReconcileDiff sets ledger_reconcile_diff to the number of differences of the last reconciliation. The gauge is

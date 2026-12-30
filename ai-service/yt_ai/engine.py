@@ -10,7 +10,8 @@
   provider, content API, Kafka) is retried in place without limit and not counted, the partition waits (nothing past
   it is committed); any other error of a step (model call, content read, handler run, publish) counts, 3 retries per
   message with `retry_delays_s`, then `ai.task_failed` plus the original message on the DLQ with `x-error` and
-  `x-attempts` (replayable with `make dlq-replay`).
+  `x-attempts` (replayable with `make dlq-replay`). A model vendor that refuses the input itself (`ProviderRefused`,
+  content inspection) ends the task at once as `INPUT_REFUSED`: the same text is refused again, so no retry, no DLQ.
 - Idempotency: a result's `event_id` is UUIDv5("<event_type>:<task_id>"), so a duplicate or replay produces the same
   id and the Go side dedupes on `processed_events`. A bounded in-process record of finished tasks makes a duplicate
   delivery (also after the engine restarts its consumer) cost no model call and publish nothing again: the outcome
@@ -45,10 +46,18 @@ from .consumer import (
     parse,
 )
 from .content import ContentChanged, ContentSource, ContentUnavailable
-from .errors import TaskFailed, input_changed, input_unavailable, internal, model_unavailable, unsupported_task
+from .errors import (
+    TaskFailed,
+    input_changed,
+    input_refused,
+    input_unavailable,
+    internal,
+    model_unavailable,
+    unsupported_task,
+)
 from .events import EventValidator
 from .ns import NS
-from .providers import CompletionRequest, CompletionResult, Provider, ProviderError
+from .providers import CompletionRequest, CompletionResult, Provider, ProviderError, ProviderRefused
 from .publisher import OutMessage, Publisher, PublishError
 from .retry import WARN_EVERY_S, Retry, infrastructure_cause
 
@@ -179,6 +188,10 @@ class TaskContext:
                 self._first = started
             try:
                 res = await asyncio.wait_for(self._provider.complete(req), timeout=req.timeout_s + self._grace)
+            except ProviderRefused as e:  # the vendor refused the text: a retry gets the same answer
+                self._last = self._clock()
+                self._log("model refused the input", logging.WARNING, attempt=self.attempts, error_code=e.code)
+                raise input_refused() from None
             except (ProviderError, TimeoutError) as e:
                 self._last = self._clock()
                 self._failed("model call failed", e)

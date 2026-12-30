@@ -90,15 +90,15 @@ func checkCertSchema(t *testing.T, body []byte) {
 type certRow struct {
 	userID, typ, domain, status string
 	keys                        []string
-	ref, ticket                 *string
+	ticket                      *string
 	detail                      []byte
 }
 
 func (h *harness) certRowOf(id string) certRow {
 	var r certRow
 	require.NoError(h.t, h.pool.QueryRow(context.Background(), `SELECT user_id, type, COALESCE(domain::text, ''), status,
-		material_keys, material_ref, ticket_id, detail_enc FROM certifications WHERE id = $1`, id).
-		Scan(&r.userID, &r.typ, &r.domain, &r.status, &r.keys, &r.ref, &r.ticket, &r.detail))
+		material_keys, ticket_id, detail_enc FROM certifications WHERE id = $1`, id).
+		Scan(&r.userID, &r.typ, &r.domain, &r.status, &r.keys, &r.ticket, &r.detail))
 	return r
 }
 
@@ -116,7 +116,7 @@ type certBody struct {
 }
 
 // TestFR_AC_2_CreateCertification_Integration (CI-B-030): each type creates a pending row with its keys; the detail is
-// stored sealed and opens with the key; no detail is NULL; material_ref and ticket_id stay NULL; no outbox row; the
+// stored sealed and opens with the key; no detail is NULL; ticket_id stays NULL; no outbox row; the
 // answer matches the contract and carries neither keys nor detail; the new request is in listMyCertifications.
 func TestFR_AC_2_CreateCertification_Integration(t *testing.T) {
 	h := newHarness(t, opts{})
@@ -157,7 +157,6 @@ func TestFR_AC_2_CreateCertification_Integration(t *testing.T) {
 		assert.Equal(t, "pending", r.status)
 		assert.Equal(t, tc.domain, r.domain)
 		assert.Equal(t, tc.body["material_keys"], r.keys)
-		assert.Nil(t, r.ref, "material_ref is no longer written (0021)")
 		assert.Nil(t, r.ticket, "no ticket until the back office exists (CI-B-030 (3))")
 		if tc.detail == "" {
 			assert.Nil(t, r.detail, "no detail: NULL")
