@@ -1,4 +1,5 @@
 import '@testing-library/jest-dom/vitest';
+import { configure } from '@testing-library/react';
 import { createRequire } from 'node:module';
 
 /**
@@ -47,6 +48,10 @@ function unboundSelectorCaches() {
   }
 }
 unboundSelectorCaches();
+
+// findBy*/waitFor wait 5 s instead of 1 s, as in web/src/test/setup.ts: Ant Design forms and drawers are slow on a
+// 2-core CI runner. It only changes how long a failing wait takes; a passing test is as fast as before.
+configure({ asyncUtilTimeout: 5000 });
 
 // Ant Design's Modal and Drawer ask for pseudo-element styles, which jsdom does not implement (it logs an error).
 const getComputedStyle = window.getComputedStyle.bind(window);
