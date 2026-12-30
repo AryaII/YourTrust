@@ -11,6 +11,7 @@ import (
 	"github.com/AryaII/yourtrust/server/cmd/worker/reconcile"
 	"github.com/AryaII/yourtrust/server/internal/ledger"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	"github.com/AryaII/yourtrust/server/internal/platform/metrics"
 )
 
 // reconcileEvery is the period of the reconciliation ("run daily by reconcile job"); reconcileFirstAfter delays the
@@ -41,6 +42,7 @@ func runReconcile(ctx context.Context, d Deps) error {
 		if err != nil && ctx.Err() == nil {
 			d.Log.ErrorContext(ctx, "ledger reconcile failed", "err", err.Error())
 		} else if err == nil {
+			metrics.SetReconcileDiff(rep.DiffCount()) // ledger_reconcile_diff (CI-O-010); a failed run keeps the last value
 			logReport(ctx, d.Log, rep)
 		}
 		t.Reset(reconcileEvery)

@@ -433,7 +433,9 @@ func TestFR_BT_6_E55_FirstWins_Integration(t *testing.T) {
 	h.clk.Set(due)
 	h.autoAccept()
 	after := h.accSnap(id, poster, taker)
+	refused := failures("completed", "completed") // CI-O-010: the refused accept is counted once, with state labels
 	h.requireAccRefused(h.accept(poster, newKey(), id), http.StatusConflict, oapi.ILLEGALSTATETRANSITION, id, poster, taker, after)
+	require.Equal(t, refused+1, failures("completed", "completed"))
 	h.requireCompletedBy(id, poster, taker, "auto_accepted", ActorSystem, nil, 100, due)
 
 	poster, taker, id = h.awaitingAcceptance(100)

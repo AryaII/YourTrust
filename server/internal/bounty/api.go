@@ -324,7 +324,7 @@ func (a ArbitrationSide) RequestArbitration(ctx context.Context, tx pgx.Tx, call
 	// Reject leaves a due pending_acceptance bounty to the auto-accept scan (CI-A-005). Without this a late request
 	// would race the scan into a different end state (arbitrating vs refunded). Contract text: CI-A-022 (3).
 	if Status(b.Status) == StatusRejected && b.DueAt != nil && !now.Before(*b.DueAt) {
-		return ArbitrationParties{}, errResponseWindowClosed
+		return ArbitrationParties{}, refuse(Status(b.Status), TrigRequestArbitration, errResponseWindowClosed)
 	}
 	nb, err := a.svc.Apply(ctx, tx, b, TrigRequestArbitration, &callerID, now)
 	if err != nil {

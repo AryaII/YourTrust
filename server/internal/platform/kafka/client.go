@@ -109,7 +109,8 @@ func (f *Reader) Fetch(ctx context.Context) (Record, error) {
 	for _, x := range m.Headers {
 		h[x.Key] = string(x.Value)
 	}
-	return Record{Topic: m.Topic, Partition: m.Partition, Offset: m.Offset, Key: m.Key, Value: m.Value, Headers: h}, nil
+	return Record{Topic: m.Topic, Partition: m.Partition, Offset: m.Offset, Key: m.Key, Value: m.Value, Headers: h,
+		HighWaterMark: m.HighWaterMark}, nil
 }
 
 // Commit implements Fetcher (kafka-go stores Offset+1).

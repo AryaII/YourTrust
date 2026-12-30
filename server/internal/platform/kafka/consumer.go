@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	"github.com/AryaII/yourtrust/server/internal/platform/metrics"
 )
 
 // Handler applies one message. It must be idempotent (at-least-once delivery): the usual shape is one transaction
@@ -48,6 +49,31 @@ type Consumer struct {
 	Sleep   Sleep
 	Clock   clock.Clock // paces the infrastructure WARN line; nil = the wall clock
 	DLQ     Producer    // dead-letter producer; nil = no dead-lettering (retry forever, log and skip Permanent)
+
+	lags map[int]int64 // per partition: messages not yet committed, as of the last fetch or commit (kafka_consumer_lag)
+}
+
+// observeLag records the lag of r's partition and sets kafka_consumer_lag{group,topic} to the sum over the partitions
+// this consumer has seen. At fetch time the message itself still counts (done=false); after its commit it does not. A
+// Record without a high watermark (a fake Fetcher) changes nothing. One Consumer runs in one goroutine, so the map
+// needs no lock.
+func (c *Consumer) observeLag(r Record, done bool) {
+	if r.HighWaterMark <= 0 {
+		return
+	}
+	lag := r.HighWaterMark - r.Offset
+	if done {
+		lag--
+	}
+	if c.lags == nil {
+		c.lags = map[int]int64{}
+	}
+	c.lags[r.Partition] = max(lag, 0)
+	var sum int64
+	for _, l := range c.lags {
+		sum += l
+	}
+	metrics.SetConsumerLag(c.Group, r.Topic, sum)
 }
 
 // InfraRetryDelays is the backoff for infrastructure errors (rule 3): 1 s, 5 s, 30 s, then the last one for ever.
@@ -82,6 +108,7 @@ func (c *Consumer) Process(ctx context.Context, r Record) error {
 	if len(retry) == 0 {
 		retry = RetryDelays
 	}
+	c.observeLag(r, false)
 	counted := 0     // runs that ended in an error that counts (Permanent included)
 	infraStreak := 0 // infrastructure errors in a row: the backoff step; any other outcome resets it
 	var lastWarn time.Time
@@ -182,7 +209,9 @@ func (c *Consumer) commit(ctx context.Context, r Record) error {
 		}
 		c.Log.WarnContext(ctx, "kafka commit failed; the message will be redelivered", "group", c.Group, "topic", r.Topic,
 			"partition", r.Partition, "offset", r.Offset, "err", err.Error())
+		return nil
 	}
+	c.observeLag(r, true)
 	return nil
 }
 

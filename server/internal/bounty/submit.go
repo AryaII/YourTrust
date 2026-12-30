@@ -290,13 +290,13 @@ func submitAllowed(b bountydb.Bounty, cfg SubmitConfig, callerID string, now tim
 		return yterr.ErrForbidden
 	}
 	if Status(b.Status) != StatusInProgress {
-		return yterr.ErrIllegalState
+		return illegal(Status(b.Status), TrigSubmit)
 	}
 	if now.After(b.Deadline) { // B5: now ≤ deadline (both ends inclusive)
 		return errDeadlinePassed
 	}
 	if int64(b.SubmissionCount) >= cfg.maxSubmissions {
-		return yterr.ErrIllegalState
+		return illegal(Status(b.Status), TrigSubmit)
 	}
 	return nil
 }
