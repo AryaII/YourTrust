@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { session } from '../api/client';
 import { REFRESH_TOKEN_KEY } from '../auth/session';
-import { apiError, json, mockFetch, tokenPair } from '../test/fetchMock';
+import { USER, apiError, json, mockFetch, tokenPair } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
 
 function type(label: string, value: string) {
@@ -232,6 +232,15 @@ describe('FR-AC-1 session in the shell', () => {
     expect(await screen.findByTestId('guest-entry')).toBeInTheDocument();
     expect(m.to('POST', '/api/v1/auth/logout')[0]!.body).toEqual({ refresh_token: 'refresh-2' });
     expect(localStorage.getItem(REFRESH_TOKEN_KEY)).toBeNull();
+  });
+
+  it('FR-AC-7 「我的主页」 in the user menu opens the own profile', async () => {
+    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
+    mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)) });
+    renderApp('/');
+    fireEvent.mouseEnter(await screen.findByTestId('user-entry'));
+    fireEvent.click(await screen.findByText('我的主页'));
+    await waitFor(() => expect(location()).toBe(`/users/${USER.id}`));
   });
 
   it('a signed-in user who opens /login is sent on to the target', async () => {

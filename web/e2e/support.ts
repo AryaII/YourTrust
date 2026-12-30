@@ -1,0 +1,196 @@
+import {
+  expect,
+  test,
+  type APIRequestContext,
+  type Browser,
+  type BrowserContext,
+  type Page,
+} from '@playwright/test';
+
+/**
+ * Shared helpers of the browser tests that run against the whole system (`make up`, `E2E_BASE_URL` pointing at
+ * Nginx; CI-O-011 (4)). Every run makes its own users and data; nothing depends on seed data or on another spec.
+ * Only public pages and public API routes are used: no `/internal/`, no database, no Redis.
+ */
+
+/** The address of the whole system. Without it these specs are skipped, so `npm run e2e` behaves as before. */
+export const BACKEND = process.env.E2E_BASE_URL;
+
+/** Call first inside `test.describe`: skips the group when no backend is configured. */
+export function needsBackend(): void {
+  test.skip(!BACKEND, 'needs the whole system: run `make up` and set E2E_BASE_URL to the Nginx address');
+}
+
+const LETTERS = 'abcdefghijklmnopqrstuvwxyz';
+
+/**
+ * A token unique to the run: six letters from the time in seconds, then five random letters. Letters only, so the
+ * search tokenizer (IK) keeps it as one word and nicknames stay within their character rules.
+ */
+export function runToken(): string {
+  let t = Math.floor(Date.now() / 1000);
+  let time = '';
+  for (let i = 0; i < 6; i++) {
+    time = LETTERS.charAt(t % 26) + time;
+    t = Math.floor(t / 26);
+  }
+  let random = '';
+  for (let i = 0; i < 5; i++) random += LETTERS.charAt(Math.floor(Math.random() * 26));
+  return time + random;
+}
+
+/**
+ * The accessible name of an Ant Design button. Ant Design shows a two-character Chinese label with a space
+ * (「确 定」, 「接 单」), so the match allows whitespace between the characters and anchors both ends.
+ */
+export function buttonName(label: string): RegExp {
+  const chars = Array.from(label).map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp(`^${chars.join('\\s*')}$`);
+}
+
+/** A claim page address: `/claims/` and a ULID. */
+export const CLAIM_URL = /\/claims\/[0-9A-HJKMNP-TV-Z]{26}$/;
+/** A bounty page address. */
+export const BOUNTY_URL = /\/bounties\/[0-9A-HJKMNP-TV-Z]{26}$/;
+
+export interface Identity {
+  nickname: string;
+  email: string;
+  password: string;
+}
+
+/** A new identity; `role` (at most 8 letters) makes the nickname readable in a trace. Nickname ≤ 20 characters. */
+export function newIdentity(role: string): Identity {
+  const t = runToken();
+  return {
+    nickname: `${role.slice(0, 8)}_${t}`,
+    email: `${role.slice(0, 8)}.${t}@example.com`,
+    // Made at run time (letters and digits, as the password rule asks); never a fixed secret.
+    password: `Pw${t}${Math.floor(Math.random() * 9000 + 1000)}`,
+  };
+}
+
+export interface TestUser extends Identity {
+  id: string;
+  refreshToken: string;
+}
+
+/**
+ * Registers through the public API (`register`), to save the form steps in every spec but the account spec.
+ * The server allows 10 registrations per minute from one address (`auth.ip_per_minute`); one run of all five specs
+ * registers 8 users (7 here, 1 through the account spec's form), so wait a minute before running them again.
+ */
+export async function registerByApi(request: APIRequestContext, role: string): Promise<TestUser> {
+  const id = newIdentity(role);
+  const res = await request.post('/api/v1/auth/register', {
+    data: { nickname: id.nickname, email: id.email, password: id.password, channel: 'web' },
+  });
+  if (res.status() !== 201) {
+    // The error body only: a 201 body holds tokens and is never printed.
+    throw new Error(`register ${id.nickname} answered ${res.status()}: ${await res.text()}`);
+  }
+  const body = (await res.json()) as { refresh_token: string; user: { id: string } };
+  return { ...id, id: body.user.id, refreshToken: body.refresh_token };
+}
+
+/**
+ * Signs the page in as `user` the way a reload after login does: the site keeps the refresh token and the user id in
+ * local storage (`yt.refresh_token`, `yt.session_user`: `src/auth/session.ts`) and restores the session from them.
+ * Set once, then the site rotates the token itself.
+ */
+export async function signIn(page: Page, user: TestUser): Promise<void> {
+  await page.goto('/');
+  await page.evaluate(
+    ([token, userId]) => {
+      localStorage.setItem('yt.refresh_token', token);
+      localStorage.setItem('yt.session_user', userId);
+    },
+    [user.refreshToken, user.id] as const,
+  );
+  await page.reload();
+  await expect(page.getByTestId('user-entry')).toContainText(user.nickname);
+}
+
+/** A second browser (its own storage) for a second user, with the same base URL and TLS setting as `page`. */
+export async function newBrowserContext(browser: Browser): Promise<BrowserContext> {
+  const { baseURL, ignoreHTTPSErrors } = test.info().project.use;
+  return browser.newContext({ baseURL, ignoreHTTPSErrors });
+}
+
+/** Opens the signed-in user's menu (top right) and picks `item` (我的主页, 钱包, 认证申请, 退出登录 …). */
+export async function userMenu(page: Page, item: string): Promise<void> {
+  await page.getByTestId('user-entry').hover();
+  await page.getByRole('menuitem', { name: item }).click();
+}
+
+/** The top navigation (热点, 社区规则, 发起核实, 悬赏广场, 发布悬赏). */
+export async function nav(page: Page, item: string): Promise<void> {
+  await page.getByRole('banner').getByRole('menuitem', { name: item }).click();
+}
+
+/**
+ * Gets points the way the pages offer it in dev: 钱包 → 充值 → 确认支付 (the default 100 元 = 1000 积分) → 去支付
+ * opens the mock gateway page (YT_ENV dev or ci) → 「支付」 there; the top-up page reads the order every 3 s
+ * and shows 充值成功.
+ */
+export async function topUpThroughPages(page: Page): Promise<void> {
+  await test.step('打开钱包，点「充值」', async () => {
+    await userMenu(page, '钱包');
+    await page
+      .getByRole('main')
+      .getByRole('button', { name: buttonName('充值') })
+      .click();
+    await expect(page).toHaveURL(/\/wallet\/topup$/);
+  });
+  await test.step('用默认金额 100 元点「确认支付」', async () => {
+    await expect(page.getByTestId('topup-points')).toHaveText('100 元 = 1000 积分');
+    await page.getByRole('button', { name: '确认支付' }).click();
+  });
+  await test.step('点「去支付」，在打开的模拟支付页点「支付」', async () => {
+    const opened = page.context().waitForEvent('page');
+    await page.getByRole('link', { name: '去支付' }).click();
+    const gateway = await opened;
+    await gateway.getByRole('button', { name: '支付' }).click();
+    await expect(gateway.getByText('已支付')).toBeVisible();
+    await gateway.close();
+  });
+  await test.step('回到充值页，看到「充值成功」和到账积分', async () => {
+    await expect(page.getByText('充值成功')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText('已到账 1000 积分')).toBeVisible();
+  });
+}
+
+/**
+ * 发起核实 through the page: title, 领域, optional source URL, then the submit button. While the user types, the page
+ * looks for similar claims; if it finds some it stops and the button reads 「仍然发起」, so this presses the button
+ * again until the claim page opens. A repeated press sends the same content with the same Idempotency-Key, so the
+ * claim is created once. Ends on the new claim page; returns its address.
+ */
+export async function createClaimThroughPage(
+  page: Page,
+  claim: { title: string; domain?: string; sourceUrl?: string },
+): Promise<string> {
+  await test.step('点顶部「发起核实」', async () => {
+    await nav(page, '发起核实');
+    await expect(page.getByRole('heading', { level: 1, name: '发起核实' })).toBeVisible();
+  });
+  const main = page.getByRole('main');
+  await test.step('填写说法标题、选领域、填来源网址', async () => {
+    await main.getByLabel('说法标题').fill(claim.title);
+    await main
+      .getByRole('group', { name: '领域' })
+      .getByRole('button', { name: buttonName(claim.domain ?? '其他') })
+      .click();
+    if (claim.sourceUrl) await main.getByLabel('网址（可选）').fill(claim.sourceUrl);
+  });
+  await test.step('点「发起」（有相似说法时再点「仍然发起」），打开新说法页', async () => {
+    await expect(async () => {
+      if (!CLAIM_URL.test(new URL(page.url()).pathname)) {
+        await main.getByRole('button', { name: /^(仍然)?发起$/ }).click({ timeout: 2_000 });
+      }
+      await expect(page).toHaveURL(CLAIM_URL, { timeout: 3_000 });
+    }).toPass({ timeout: 20_000 });
+    await expect(page.getByRole('heading', { level: 1, name: claim.title })).toBeVisible();
+  });
+  return new URL(page.url()).pathname;
+}

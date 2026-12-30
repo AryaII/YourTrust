@@ -1,0 +1,8 @@
+# Five browser tests of fixed user paths, written without a browser / 五条固定用户路径的浏览器测试，在没有浏览器的容器里写成
+- agent: c-frontend · feature: CI-O-011 (4) browser tests (FR-AC-1/2/3/4/7, FR-CL-2/3/4/6, FR-BT-1/3/4/5/6/8) · type: trade-off
+- context / 背景: account, claim, search, bounty, shop-certification specs in `web/e2e/` against `make up`; the container has no Chromium (deferred row 23), so they were only compiled and listed. / 五个 spec 只能编译和列出，未在浏览器里跑过。
+- decisions / 取舍: (1) sign-in by `register` + local storage, as a reload restores it (the account spec alone uses the forms); (2) two-character Ant Design buttons read 「确 定」, so names are matched with `^确\s*定$`; (3) 发起核实 may stop on 「已有相似说法」, so the helper presses again until the claim page opens (same content, same Idempotency-Key, one claim); (4) asynchronous steps (search index, AI pre-check) reload inside `expect.poll` (30 s, 60 s), never a fixed wait. / 用接口注册加本地存储恢复会话；双字按钮按「确\s*定」匹配；发起时遇到相似说法就再按一次（同内容同幂等键）；异步步骤刷新加轮询，不固定等待。
+- found / 发现: the header had no 「我的主页」 (the prototype has it); the own profile was reachable only through the top-up page. Added to the user menu with a unit test. / 顶栏缺「我的主页」，原型有；已加到用户菜单并加单测。
+- found / 发现: the creator may not cast a credibility vote (CI-B-003 (1)), so the claim spec uses a second user for 可信 and the comment. / 发起人不能投可信度票，说法 spec 用第二个用户投票和评论。
+- result / 结果: `tsc`, `eslint`, `playwright test --list` (7 tests in 6 files) green; web unit tests 918 passed. / 编译、lint、列出均通过；网站单测 918 个通过。
+- follow-up / 后续: the first host run (owner) decides what is wrong in the locators; deferred row 60. / 首次宿主机运行由负责人进行，之后修定位。
