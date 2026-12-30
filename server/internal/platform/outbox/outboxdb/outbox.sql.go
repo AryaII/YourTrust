@@ -11,6 +11,19 @@ import (
 	"github.com/google/uuid"
 )
 
+const countPendingOutboxEvents = `-- name: CountPendingOutboxEvents :one
+SELECT count(*) FROM outbox_events WHERE status = 'pending'
+`
+
+// outbox_pending (platform/metrics, CI-O-010): rows the relay has not sent yet. The partial index
+// idx_outbox_pending_seq (WHERE status = 'pending') serves it, so it reads the backlog only, never the sent rows.
+func (q *Queries) CountPendingOutboxEvents(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countPendingOutboxEvents)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const insertOutboxEvent = `-- name: InsertOutboxEvent :exec
 INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, event_version, topic, partition_key, payload, headers)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)

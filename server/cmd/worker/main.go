@@ -23,6 +23,8 @@ import (
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
 	"github.com/AryaII/yourtrust/server/internal/platform/kafka"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
+	"github.com/AryaII/yourtrust/server/internal/platform/metrics"
+	"github.com/AryaII/yourtrust/server/internal/platform/outbox"
 )
 
 // Job is one background loop. It must return when ctx is cancelled.
@@ -110,6 +112,11 @@ func run() error {
 		return fmt.Errorf("YT_DEBUG_ADDR: %w", err)
 	}
 	defer func() { _ = dbg.Close() }()
+	ms, err := startMetrics(cfg.MetricsAddr, pool, log) // /metrics on its own listener; nil when YT_METRICS_ADDR is empty (CI-O-010)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ms.Close() }()
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: e, ReadHeaderTimeout: cfg.ReadyTimeout * 5}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -150,4 +157,25 @@ func run() error {
 	}
 	log.Info("stopped")
 	return nil
+}
+
+// startMetrics registers the worker's own gauges (db_pool_connections of its pool; outbox_pending, counted at scrape
+// time on the partial index of pending rows) and starts the /metrics listener at addr (CI-O-010). Empty addr: the
+// gauges are registered, nothing listens and nothing is ever counted.
+func startMetrics(addr string, pool *pgxpool.Pool, log *slog.Logger) (*metrics.Server, error) {
+	if err := metrics.RegisterPool(pool); err != nil {
+		return nil, fmt.Errorf("metrics: %w", err)
+	}
+	if err := metrics.GaugeFunc("outbox_pending", "Outbox rows not yet relayed to Kafka (status pending).",
+		func(ctx context.Context) (float64, error) {
+			n, err := outbox.CountPending(ctx, pool)
+			return float64(n), err
+		}, log); err != nil {
+		return nil, fmt.Errorf("metrics: %w", err)
+	}
+	ms, err := metrics.Start(addr, log)
+	if err != nil {
+		return nil, fmt.Errorf("YT_METRICS_ADDR: %w", err)
+	}
+	return ms, nil
 }

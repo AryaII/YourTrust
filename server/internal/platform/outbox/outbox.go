@@ -93,3 +93,9 @@ func (w Writer) Write(ctx context.Context, db outboxdb.DBTX, e Event) (uuid.UUID
 	}
 	return id, nil
 }
+
+// CountPending returns the number of outbox rows not yet relayed (status pending): the outbox_pending gauge of the
+// worker (platform/metrics, CI-O-010), read at scrape time.
+func CountPending(ctx context.Context, db outboxdb.DBTX) (int64, error) {
+	return outboxdb.New(db).CountPendingOutboxEvents(ctx)
+}

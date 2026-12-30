@@ -29,6 +29,9 @@ type Record struct {
 	Key       []byte
 	Value     []byte
 	Headers   map[string]string
+	// HighWaterMark is the partition's end offset (the offset the next message will get) as the broker reported it
+	// with this fetch; 0 when the Fetcher does not know it (fakes in tests). Consumer derives kafka_consumer_lag from it.
+	HighWaterMark int64
 }
 
 // Fetcher reads a consumer group's messages one at a time and commits them by hand (no auto-commit). Commit(r)

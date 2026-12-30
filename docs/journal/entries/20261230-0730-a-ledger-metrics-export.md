@@ -1,0 +1,9 @@
+# 指标导出：只有闭集标签，计数只算真正的状态错误 / Metrics export: closed-set labels only, and only real wrong-state refusals are counted
+- agent: a-ledger
+- feature: CI-O-010 (no FR; serves NFR-PERF), CI-A-033
+- type: trade-off, bug found in review, performance measured
+- context: 中文：`platform/metrics` 用一个 registry，`/metrics` 挂在独立监听 `YT_METRICS_ADDR` 上；HTTP 两个指标来自写请求日志的那个中间件。English: `platform/metrics` holds one registry, with `/metrics` on its own listener at `YT_METRICS_ADDR`; the two HTTP metrics come from the middleware that writes the request line.
+- problem / decision: 中文：`to` 标签从哪来？lag 怎么算？自审发现 E6（重复申请仲裁）先在悬赏机里被计数，之后才被改写成 `ARBITRATION_ALREADY_REQUESTED`。English: where does the `to` label come from, and how is lag computed? The review found that E6 (a second arbitration request) was counted by the bounty machine before arbitration rewrote it to `ARBITRATION_ALREADY_REQUESTED`.
+- fix / choice: 中文：每个触发只有一个目标状态（有测试守住），所以 `to` 取触发的目标；lag = 高水位 − offset，记在进程级的表里，每批新建 Consumer 也能正确相加；`outbox_pending` 在 scrape 时走部分索引计数；E6 不计数；仲裁机的标签写进 CI-A-033。English: every trigger has exactly one target (a test guards it), so `to` is the trigger's target. Lag = high watermark − offset, kept in a process-wide table so a Consumer built per batch still adds up. `outbox_pending` is counted at scrape time on the partial index. E6 is not counted; the arbitration machine's labels are logged as CI-A-033.
+- result: 中文：本次 S1 对比中位数差 ≤1 %，同提交对照也是 ≤1 %，没有可测成本。测试在 `-count=2` 下通过：全局 registry 只允许比较前后差值。English: on S1 the medians moved ≤1 %, the same as the same-commit control, so there is no measurable cost. Tests pass with `-count=2`: with a global registry, tests may only compare before and after.
+- follow-up: 中文：等负责人决定 CI-A-033；telemetry 批量快路径不经过 Consumer，lag 由 D 补；a2 在自己的模块里调用 `CacheResult` 和 `StateTransitionFailure`。English: CI-A-033 awaits the owner. The telemetry batch fast path bypasses Consumer, so D sets its lag. a2 calls `CacheResult` and `StateTransitionFailure` in its own modules.

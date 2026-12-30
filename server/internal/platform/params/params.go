@@ -11,11 +11,16 @@ import (
 	"time"
 
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	"github.com/AryaII/yourtrust/server/internal/platform/metrics"
 	"github.com/AryaII/yourtrust/server/internal/platform/params/paramsdb"
 )
 
 // TTL is how long a value is served from memory before it is read again.
 const TTL = 30 * time.Second
+
+// CacheName is the cache label of cache_requests_total for this cache (platform/metrics, CI-O-010): one hit or miss
+// per value read, whatever the key.
+const CacheName = "config_params"
 
 // Reader returns config_params values. Safe for concurrent use.
 type Reader struct {
@@ -79,7 +84,9 @@ func (r *Reader) raw(ctx context.Context, key string) ([]byte, error) {
 	r.mu.Lock()
 	e, ok := r.cache[key]
 	r.mu.Unlock()
-	if ok && now.Sub(e.at) < TTL && !now.Before(e.at) {
+	hit := ok && now.Sub(e.at) < TTL && !now.Before(e.at)
+	metrics.CacheResult(CacheName, hit)
+	if hit {
 		return e.raw, nil
 	}
 	raw, err := r.q.GetParam(ctx, key)

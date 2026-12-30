@@ -104,7 +104,7 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Tri
 	from := Status(b.Status)
 	rule, ok := Lookup(from, t)
 	if !ok {
-		return bountydb.Bounty{}, yterr.ErrIllegalState
+		return bountydb.Bounty{}, illegal(from, t)
 	}
 
 	postings, holdState, err := postingsFor(b, rule, eff)
@@ -124,12 +124,12 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Tri
 		taker = actorID
 	case TrigPrecheckFailed:
 		if b.PreCheckCount >= PrecheckReturns {
-			return bountydb.Bounty{}, yterr.ErrIllegalState
+			return bountydb.Bounty{}, illegal(from, t)
 		}
 	case TrigPrecheckFailedFinal:
 		// B8b replaces B8 on an AI bounty: a reopen would wait for a taker nobody may be (FR-BT-11).
 		if b.PreCheckCount < PrecheckReturns || b.Mode == ModeAI {
-			return bountydb.Bounty{}, yterr.ErrIllegalState
+			return bountydb.Bounty{}, illegal(from, t)
 		}
 		if b.TakerID == nil {
 			return bountydb.Bounty{}, fmt.Errorf("transition %s %s: reopen without a taker", rule.ID, b.ID)
@@ -137,7 +137,7 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, b bountydb.Bounty, t Tri
 		taker = nil
 	case TrigAIFailed: // B3b, B8b: mode=ai only; B8b only on the third failure, as B8
 		if b.Mode != ModeAI || (from == StatusAIPrecheck && b.PreCheckCount < PrecheckReturns) {
-			return bountydb.Bounty{}, yterr.ErrIllegalState
+			return bountydb.Bounty{}, illegal(from, t)
 		}
 	}
 
