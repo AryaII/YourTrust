@@ -71,7 +71,10 @@ paths:
       tags:
       - auth
       summary: 注册
+      description: 'With the header X-YT-Client: web the refresh token is set as the cookie yt_rt and refresh_token in the body is the empty string; otherwise it is in the body (CI-O-012 (2), docs/conventions.md §7).'
       security: []
+      parameters:
+      - $ref: '#/components/parameters/ClientKind'
       requestBody:
         required: true
         content:
@@ -110,7 +113,10 @@ paths:
       tags:
       - auth
       summary: 登录
+      description: 'With the header X-YT-Client: web the refresh token is set as the cookie yt_rt and refresh_token in the body is the empty string; otherwise it is in the body (CI-O-012 (2), docs/conventions.md §7).'
       security: []
+      parameters:
+      - $ref: '#/components/parameters/ClientKind'
       requestBody:
         required: true
         content:
@@ -150,8 +156,10 @@ paths:
       tags:
       - auth
       summary: 刷新访问令牌
-      description: 'Refresh tokens rotate: the old one is revoked on use (Redis denylist).'
+      description: 'Refresh tokens rotate: the old one is revoked on use (Redis denylist). Body mode: a non-empty refresh_token in the body is used and the new one comes back in the body. Cookie mode: an empty refresh_token (or no body) with the header X-YT-Client: web reads the cookie yt_rt, rotates it and returns refresh_token as the empty string; without the header 401 UNAUTHENTICATED (CI-O-012 (2)).'
       security: []
+      parameters:
+      - $ref: '#/components/parameters/ClientKind'
       requestBody:
         required: true
         content:
@@ -191,8 +199,11 @@ paths:
       tags:
       - auth
       summary: 退出登录
+      description: 'Revokes the refresh token: the one in the body when it is non-empty, else the one in the cookie yt_rt (the header X-YT-Client: web is then required), and clears the cookie. Not under the per-user rate limit (CI-O-012 (1), (2)).'
       security:
       - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/ClientKind'
       requestBody:
         required: false
         content:
@@ -4383,6 +4394,16 @@ components:
       bearerFormat: JWT
       description: access token, 15 min; aud=user or admin
   parameters:
+    ClientKind:
+      name: X-YT-Client
+      in: header
+      required: false
+      schema:
+        type: string
+        enum:
+        - web
+        - plugin
+      description: 'Which client asks. web = the refresh token travels in the HttpOnly cookie yt_rt; absent or plugin = in the body; the same two values as RegisterRequest.channel (CI-O-012 (2)).'
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -4604,6 +4625,7 @@ components:
       properties:
         refresh_token:
           type: string
+          description: 'Body mode: the refresh token. Empty string: use the cookie yt_rt (cookie mode, CI-O-012 (2)).'
       required:
       - refresh_token
     Reputation:
@@ -4697,6 +4719,7 @@ components:
           type: string
         refresh_token:
           type: string
+          description: 'Body mode: the refresh token. Cookie mode: the empty string; the token is in the cookie yt_rt (CI-O-012 (2)).'
         expires_in:
           type: integer
           description: seconds, 900

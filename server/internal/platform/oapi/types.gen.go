@@ -662,6 +662,12 @@ const (
 	VoteRequestValuePartlyCredible VoteRequestValue = "partly_credible"
 )
 
+// Defines values for ClientKind.
+const (
+	ClientKindPlugin ClientKind = "plugin"
+	ClientKindWeb    ClientKind = "web"
+)
+
 // Defines values for AdminListBountiesParamsStatus.
 const (
 	AdminListBountiesParamsStatusAiPrecheck        AdminListBountiesParamsStatus = "ai_precheck"
@@ -679,6 +685,30 @@ const (
 const (
 	AdminListClaimsParamsStatusFolded AdminListClaimsParamsStatus = "folded"
 	AdminListClaimsParamsStatusNormal AdminListClaimsParamsStatus = "normal"
+)
+
+// Defines values for LoginParamsXYTClient.
+const (
+	LoginParamsXYTClientPlugin LoginParamsXYTClient = "plugin"
+	LoginParamsXYTClientWeb    LoginParamsXYTClient = "web"
+)
+
+// Defines values for LogoutParamsXYTClient.
+const (
+	LogoutParamsXYTClientPlugin LogoutParamsXYTClient = "plugin"
+	LogoutParamsXYTClientWeb    LogoutParamsXYTClient = "web"
+)
+
+// Defines values for RefreshTokenParamsXYTClient.
+const (
+	RefreshTokenParamsXYTClientPlugin RefreshTokenParamsXYTClient = "plugin"
+	RefreshTokenParamsXYTClientWeb    RefreshTokenParamsXYTClient = "web"
+)
+
+// Defines values for RegisterParamsXYTClient.
+const (
+	Plugin RegisterParamsXYTClient = "plugin"
+	Web    RegisterParamsXYTClient = "web"
 )
 
 // Defines values for ListBountiesParamsStatus.
@@ -2056,6 +2086,7 @@ type RecuseRequest struct {
 
 // RefreshRequest defines model for RefreshRequest.
 type RefreshRequest struct {
+	// RefreshToken Body mode: the refresh token. Empty string: use the cookie yt_rt (cookie mode, CI-O-012 (2)).
 	RefreshToken string `json:"refresh_token"`
 }
 
@@ -2461,7 +2492,9 @@ type TokenPair struct {
 	AccessToken string `json:"access_token"`
 
 	// ExpiresIn seconds, 900
-	ExpiresIn    int    `json:"expires_in"`
+	ExpiresIn int `json:"expires_in"`
+
+	// RefreshToken Body mode: the refresh token. Cookie mode: the empty string; the token is in the cookie yt_rt (CI-O-012 (2)).
 	RefreshToken string `json:"refresh_token"`
 	User         UserMe `json:"user"`
 }
@@ -2584,6 +2617,9 @@ type Wallet struct {
 	Frozen    Points    `json:"frozen"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
+
+// ClientKind defines model for ClientKind.
+type ClientKind string
 
 // IdempotencyKey defines model for IdempotencyKey.
 type IdempotencyKey = string
@@ -2762,6 +2798,42 @@ type VoteArbitrationParams struct {
 	// IdempotencyKey Client-generated UUID per user action. Same key + same body -> original response replayed with header `Idempotent-Replayed: true`; same key + different body -> 422 IDEMPOTENCY_KEY_REUSED; same key while running -> 409 REQUEST_IN_PROGRESS.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
+
+// LoginParams defines parameters for Login.
+type LoginParams struct {
+	// XYTClient Which client asks. web = the refresh token travels in the HttpOnly cookie yt_rt; absent or plugin = in the body; the same two values as RegisterRequest.channel (CI-O-012 (2)).
+	XYTClient *LoginParamsXYTClient `json:"X-YT-Client,omitempty"`
+}
+
+// LoginParamsXYTClient defines parameters for Login.
+type LoginParamsXYTClient string
+
+// LogoutParams defines parameters for Logout.
+type LogoutParams struct {
+	// XYTClient Which client asks. web = the refresh token travels in the HttpOnly cookie yt_rt; absent or plugin = in the body; the same two values as RegisterRequest.channel (CI-O-012 (2)).
+	XYTClient *LogoutParamsXYTClient `json:"X-YT-Client,omitempty"`
+}
+
+// LogoutParamsXYTClient defines parameters for Logout.
+type LogoutParamsXYTClient string
+
+// RefreshTokenParams defines parameters for RefreshToken.
+type RefreshTokenParams struct {
+	// XYTClient Which client asks. web = the refresh token travels in the HttpOnly cookie yt_rt; absent or plugin = in the body; the same two values as RegisterRequest.channel (CI-O-012 (2)).
+	XYTClient *RefreshTokenParamsXYTClient `json:"X-YT-Client,omitempty"`
+}
+
+// RefreshTokenParamsXYTClient defines parameters for RefreshToken.
+type RefreshTokenParamsXYTClient string
+
+// RegisterParams defines parameters for Register.
+type RegisterParams struct {
+	// XYTClient Which client asks. web = the refresh token travels in the HttpOnly cookie yt_rt; absent or plugin = in the body; the same two values as RegisterRequest.channel (CI-O-012 (2)).
+	XYTClient *RegisterParamsXYTClient `json:"X-YT-Client,omitempty"`
+}
+
+// RegisterParamsXYTClient defines parameters for Register.
+type RegisterParamsXYTClient string
 
 // ListBountiesParams defines parameters for ListBounties.
 type ListBountiesParams struct {

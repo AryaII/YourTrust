@@ -13,7 +13,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 注册 */
+        /**
+         * 注册
+         * @description With the header X-YT-Client: web the refresh token is set as the cookie yt_rt and refresh_token in the body is the empty string; otherwise it is in the body (CI-O-012 (2), docs/conventions.md §7).
+         */
         post: operations["register"];
         delete?: never;
         options?: never;
@@ -30,7 +33,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 登录 */
+        /**
+         * 登录
+         * @description With the header X-YT-Client: web the refresh token is set as the cookie yt_rt and refresh_token in the body is the empty string; otherwise it is in the body (CI-O-012 (2), docs/conventions.md §7).
+         */
         post: operations["login"];
         delete?: never;
         options?: never;
@@ -49,7 +55,7 @@ export interface paths {
         put?: never;
         /**
          * 刷新访问令牌
-         * @description Refresh tokens rotate: the old one is revoked on use (Redis denylist).
+         * @description Refresh tokens rotate: the old one is revoked on use (Redis denylist). Body mode: a non-empty refresh_token in the body is used and the new one comes back in the body. Cookie mode: an empty refresh_token (or no body) with the header X-YT-Client: web reads the cookie yt_rt, rotates it and returns refresh_token as the empty string; without the header 401 UNAUTHENTICATED (CI-O-012 (2)).
          */
         post: operations["refreshToken"];
         delete?: never;
@@ -67,7 +73,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 退出登录 */
+        /**
+         * 退出登录
+         * @description Revokes the refresh token: the one in the body when it is non-empty, else the one in the cookie yt_rt (the header X-YT-Client: web is then required), and clears the cookie. Not under the per-user rate limit (CI-O-012 (1), (2)).
+         */
         post: operations["logout"];
         delete?: never;
         options?: never;
@@ -1811,6 +1820,7 @@ export interface components {
             password: string;
         };
         RefreshRequest: {
+            /** @description Body mode: the refresh token. Empty string: use the cookie yt_rt (cookie mode, CI-O-012 (2)). */
             refresh_token: string;
         };
         Reputation: {
@@ -1845,6 +1855,7 @@ export interface components {
         };
         TokenPair: {
             access_token: string;
+            /** @description Body mode: the refresh token. Cookie mode: the empty string; the token is in the cookie yt_rt (CI-O-012 (2)). */
             refresh_token: string;
             /** @description seconds, 900 */
             expires_in: number;
@@ -3115,6 +3126,8 @@ export interface components {
         };
     };
     parameters: {
+        /** @description Which client asks. web = the refresh token travels in the HttpOnly cookie yt_rt; absent or plugin = in the body; the same two values as RegisterRequest.channel (CI-O-012 (2)). */
+        ClientKind: "web" | "plugin";
         /** @description Client-generated UUID per user action. Same key + same body -> original response replayed with header `Idempotent-Replayed: true`; same key + different body -> 422 IDEMPOTENCY_KEY_REUSED; same key while running -> 409 REQUEST_IN_PROGRESS. */
         IdempotencyKey: string;
         Page: number;
@@ -3129,7 +3142,10 @@ export interface operations {
     register: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Which client asks. web = the refresh token travels in the HttpOnly cookie yt_rt; absent or plugin = in the body; the same two values as RegisterRequest.channel (CI-O-012 (2)). */
+                "X-YT-Client"?: components["parameters"]["ClientKind"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -3156,7 +3172,10 @@ export interface operations {
     login: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Which client asks. web = the refresh token travels in the HttpOnly cookie yt_rt; absent or plugin = in the body; the same two values as RegisterRequest.channel (CI-O-012 (2)). */
+                "X-YT-Client"?: components["parameters"]["ClientKind"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -3184,7 +3203,10 @@ export interface operations {
     refreshToken: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Which client asks. web = the refresh token travels in the HttpOnly cookie yt_rt; absent or plugin = in the body; the same two values as RegisterRequest.channel (CI-O-012 (2)). */
+                "X-YT-Client"?: components["parameters"]["ClientKind"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -3213,7 +3235,10 @@ export interface operations {
     logout: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Which client asks. web = the refresh token travels in the HttpOnly cookie yt_rt; absent or plugin = in the body; the same two values as RegisterRequest.channel (CI-O-012 (2)). */
+                "X-YT-Client"?: components["parameters"]["ClientKind"];
+            };
             path?: never;
             cookie?: never;
         };
