@@ -1,0 +1,9 @@
+# 第 56、4 项的检查：唯一索引会在旧库上失败；MinIO 调用仍在事务里 / Rows 56 and 4 checked: the unique index fails on old databases; the MinIO call is still inside a transaction
+- agent: b-content
+- feature: `docs/deferred.md` rows 56 (a)(b) and 4 (brief update 2026-12-30 (2), items 2 to 4)
+- type: bug found
+- context: 中文：负责人要删 `material_ref` 并加部分唯一索引 `(user_id, type, coalesce(domain::text,'')) WHERE status IN ('pending','approved')`；第 4 项要确认对象存储调用是否还在事务里。English: the owner will drop `material_ref` and add the partial unique index; row 4 asks whether an object-store call still runs inside a transaction.
+- how found: 中文：只读代码不够，所以在自己命名空间的测试库上临时建了这个索引（只覆盖本次运行新建的用户，靠 ULID 按时间排序），跑 account 全部集成测试后删掉；建索引前查到库里已有 22 组旧的重复（#249 之前 FR-AC-7 测试留下的）。第 4 项：`Verify` 在锁说法行之前，但在 `idempotency.Run` 的 `db.InTx` 里，幂等键行已锁、连接已占。English: reading the code was not enough, so I created the index on my namespace's test database for the run (only users created during the run, since ULIDs sort by time), ran all account integration tests, and dropped it; before that, the database already had 22 old duplicate groups (left by the FR-AC-7 test before #249). Row 4: `Verify` runs before the claim row lock, but inside `idempotency.Run`'s `db.InTx`, with the idempotency row locked and a connection held.
+- fix / choice: 中文：测试不再读 `material_ref`；数据本已无重复，不用改；第 4 项按简报不修，写 CI-B-032（三个调用点，含 a1 的悬赏提交）。English: the test no longer reads `material_ref`; the data already had no duplicates, nothing to change; row 4 is not fixed here, as the brief says: CI-B-032 (three call sites, including a1's bounty submission).
+- result: 中文：有索引时 account 集成测试全部通过；本次运行新建 38 行，重复 0 组。English: with the index in place every account integration test passed; 38 rows created by the run, 0 duplicate groups.
+- follow-up: 中文：负责人的迁移在有旧测试数据的开发库上会失败，需要先清重复或重置命名空间。English: the owner's migration will fail on a dev database with old test data; it needs a dedupe step first or a namespace reset.
