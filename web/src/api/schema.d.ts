@@ -1013,7 +1013,10 @@ export interface paths {
          */
         get: operations["listShopOrders"];
         put?: never;
-        /** 兑换商品 */
+        /**
+         * 兑换商品
+         * @description An item_id that does not exist or is not active is 400 VALIDATION_FAILED, field item_id, rule exists. The 422 is the common IDEMPOTENCY_KEY_REUSED (CI-A-032).
+         */
         post: operations["createShopOrder"];
         delete?: never;
         options?: never;
@@ -2041,7 +2044,7 @@ export interface components {
             /** @enum {string} */
             mime: "image/jpeg" | "image/png" | "image/webp" | "application/pdf";
             size_bytes: number;
-            /** @description What the object is for: evidence (the default when absent) or certification (CI-B-030 (5)). It decides the prefix of object_key, evidence/<user_id>/<ulid> or certification/<user_id>/<ulid>; evidence accepts evidence keys only and a certification request certification keys only. Any other value is 400 VALIDATION_FAILED. */
+            /** @description What the object is for: evidence (the default when absent) or certification (CI-B-030 (5)). It decides the prefix of object_key, evidence/<user_id>/<ulid> or certification/<user_id>/<ulid>; evidence accepts evidence keys only and a certification request certification keys only. Any other value is 400 VALIDATION_FAILED. Bounty submission materials use evidence (CI-B-031 (1)). */
             purpose?: string;
         };
         PresignResponse: {
@@ -2633,7 +2636,7 @@ export interface components {
             /** @enum {string} */
             type: "real_name" | "domain" | "media";
             domain?: components["schemas"]["Domain"];
-            /** @description Object keys from presignUpload with purpose certification, 1 to 5 (CI-B-030 (1), (5)). Visible to moderators only; never returned. */
+            /** @description Object keys from presignUpload with purpose certification, 1 to 5 (CI-B-030 (1), (5)). No key twice in one request (400); a key the same user uploaded before may be used again in a later request, for example after a rejection (CI-B-031 (2)). Visible to moderators only; never returned. */
             material_keys: string[];
             /** @description Free text for the reviewer, for example the real name or the employer. Encrypted at rest (CI-B-030 (2)); never returned and never logged. */
             detail?: string;

@@ -51,6 +51,9 @@ Body for every non-2xx (spec §8 says `{code, message}`; `request_id` and `detai
 - `code`: `UPPER_SNAKE`, stable, machine-readable; the frontend branches on it. `message`: Chinese, user-presentable (wording from the spec where the spec gives it).
 - Status mapping: 400 validation (`VALIDATION_FAILED`, `details.fields[]`) · 401 not authenticated/expired · 403 forbidden (`FORBIDDEN`, `ACCOUNT_BANNED`, `REPUTATION_TOO_LOW`…) · 404 · 409 conflict/illegal transition/version conflict · 422 idempotency key reused with a different body · 429 rate limited (+ `Retry-After`) · 500 `INTERNAL` · 503 dependency down (rare; prefer degrading).
 - The full code list is the `ErrorCode` enum in `api/openapi.yaml`. Adding a code = contract change.
+- `x-errors` of an operation lists only the codes special to that operation. The common codes are fixed by status and are not repeated there: 400 `VALIDATION_FAILED`, 401 `UNAUTHENTICATED`, 422 `IDEMPOTENCY_KEY_REUSED`, 429 `RATE_LIMITED`, and 409 `REQUEST_IN_PROGRESS` on every operation that takes `Idempotency-Key` (CI-A-032 (1)). So a declared 409 or 422 without a code of that status in `x-errors` is not a gap.
+- A reference in the request body to something that does not exist (or can no longer be used) is 400 `VALIDATION_FAILED` with rule `exists` on that field; an id in the path that does not exist is 404 (CI-A-032 (2)).
+- A new code needs a line in both clients' fallback lists (`FALLBACK_MESSAGE` of the website and of the extension) in the same PR; `make contract-check` compares them with the enum.
 - Never leak stack traces, SQL, or whether an email exists beyond what the spec shows (E37 does show "already registered").
 
 ## 5. Pagination, sorting, filtering

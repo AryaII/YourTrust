@@ -78,6 +78,8 @@ Items marked ◇ were the architect's proposals and **were confirmed by the owne
 
 **Infrastructure**: PostgreSQL 16 · Redis 7 · Elasticsearch 8 + IK · Kafka (KRaft, single node) · MinIO · Nginx · Docker Compose · GitHub Actions · Prometheus/Grafana/Loki (observability, P1+).
 
+**Licences of new dependencies** (CI-O-011 (2)): a PR that adds a dependency lists every package it brings in, with the licence its metadata states. Permissive licences (MIT, BSD, Apache-2.0, ISC, PSF, Unlicense) need nothing more. Weak copyleft (MPL-2.0, LGPL, EPL) may be used when the package is not modified: name the package and say so in the PR. Strong copyleft (GPL, AGPL, SSPL), a licence that forbids commercial use, or a package with no licence: stop and log a contract issue before you use it.
+
 ## 5. Commands (provided by phase-0 skeleton; keep them working)
 
 ```

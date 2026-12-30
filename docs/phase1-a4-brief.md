@@ -8,6 +8,31 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-30, 2): your next batch — browser tests of five fixed user paths (Playwright), and the extension test setup (CI-O-011 (4))
+**Why.** Every feature of this version except the load test passes, but nobody has yet walked through the pages in a browser against the whole system; the owner does that by hand today. Write the fixed paths as tests so that a person only has to judge how the pages look.
+
+**How they run.** `web/playwright.config.ts` exists: with `E2E_BASE_URL` set, the tests run against that address and start no preview server. The owner runs them on the host in the official Playwright image (the version of `@playwright/test`), against the system of `make up`, with `E2E_BASE_URL` pointing at Nginx. Your container has no browser (row 23 of `docs/deferred.md`), so you cannot run them. Write them so that a failure on the first host run can be read without you: one `test.step` per user action, titled in Chinese with what the user does; `trace: 'retain-on-failure'` stays.
+
+**1. Five spec files in `web/e2e/`**, each independent of the others:
+- **account**: register, log in, the profile shows the nickname, log out, a protected page then asks for the login.
+- **claim**: start a verification with a source URL, land on the claim page, vote, comment, then reach the same claim again from another page the site offers (the home list, the user's own pages or the search).
+- **search**: create a claim whose text holds a token unique to the run, search for the token and find it (indexing is asynchronous: wait with `expect.poll`, up to 30 s), then a query that matches nothing shows the empty state.
+- **bounty** (two users, two browser contexts): the poster gets points the way the pages offer it in dev, publishes a bounty; the second user accepts it and submits evidence; the AI pre-check passes (the fake model answers `pass` in dev; it is asynchronous, so poll); the poster accepts the result; both rate each other.
+- **shop and certification**: exchange one shop item and see the order in the list; send a certification request with one uploaded image; a second identical request shows 「你已有相同的认证申请或认证」.
+
+**Rules.**
+- Every run makes its own users and data, with a suffix from the time and a random part; nothing depends on seed data or on what another spec left behind. Steps inside one file may be serial.
+- Only the pages: no call to `/internal/`, no direct database or Redis access. A helper may register and log in through the public API to save time, except in the account spec, which uses the forms.
+- No fixed waits (`waitForTimeout`); wait for what the user would see.
+- Find elements the way a user does: role, label, visible text. Add a `data-testid` to a page only where that is not possible, and list each one in the PR.
+- These specs need the backend. Skip them when `E2E_BASE_URL` is not set (`test.skip`), so `npm run e2e` without it behaves as today. They are not part of CI yet (row 60).
+- If a step cannot be done through the pages in dev (for example, a new user has no way to get points), stop at that step, mark the rest of that spec `test.fixme` with the reason, and say so in the PR. Do not work around it through an internal route.
+
+**2. Small, same PR: row 17 of `docs/deferred.md`**: port the test setup of #68 from `web/src/test/setup.ts` to `extension/src/test/setup.ts`, with the time of `App.test.tsx` before and after.
+
+**In the PR:** the list of specs and their steps, which steps of the owner's manual checklist each replaces, every `data-testid` added, and what you could not check without a browser. `npm run lint`, `npm run typecheck` and `npm test` stay green; the specs must at least compile.
+**Next batch (not now):** the fixes from the first host run; then the arbitration flow, the extension side panel and the telemetry path (row 60).
+
 ## Update (owner, 2026-12-30): the certification page follows CI-B-030 (FR-AC-2, with a2)
 a2 builds `createCertification` now. One small PR on your side, against the contract of this patch (fixtures; you do not wait for a2):
 1. The upload of a certification material asks `presignUpload` with `purpose: "certification"`; evidence uploads stay without it.
