@@ -5,6 +5,7 @@ import {
   needsBackend,
   newBrowserContext,
   registerByApi,
+  reloadSignedIn,
   runToken,
   signIn,
   userMenu,
@@ -53,8 +54,7 @@ test.describe('说法：发起、投票、评论、从我的主页再找到它',
     try {
       const voterPage = await other.newPage();
       await test.step('另一位用户登录，打开这条说法的链接', async () => {
-        await signIn(voterPage, voter);
-        await voterPage.goto(claimPath);
+        await signIn(voterPage, voter, claimPath);
         await expect(voterPage.getByRole('heading', { level: 1, name: title })).toBeVisible();
       });
 
@@ -90,7 +90,7 @@ test.describe('说法：发起、投票、评论、从我的主页再找到它',
 
     await test.step('刷新说法页，看到另一位用户的评论，「喜欢」仍是按下的', async () => {
       // The comment list of the first visit is still cached (30 s): a reload reads it again, as a user would.
-      await page.reload();
+      await reloadSignedIn(page);
       await page.getByRole('tab', { name: /^观点/ }).click();
       await expect(page.getByTestId('comment-section').getByText(comment)).toBeVisible();
       await expect(

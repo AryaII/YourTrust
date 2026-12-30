@@ -7,6 +7,7 @@ import {
   needsBackend,
   newBrowserContext,
   registerByApi,
+  reloadSignedIn,
   runToken,
   signIn,
   topUpThroughPages,
@@ -56,7 +57,7 @@ test.describe('悬赏：充值、发布、接单、提交证据、AI 初审、�
     browser,
     request,
   }) => {
-    test.setTimeout(180_000);
+    test.setTimeout(300_000);
     const token = runToken();
     const title = `悬赏测试 ${token} 某地自来水检出超标`;
     const criteria = `需要供水单位的公告或检测报告，附原始链接（端到端测试 ${token}）`;
@@ -122,21 +123,23 @@ test.describe('悬赏：充值、发布、接单、提交证据、AI 初审、�
         await expect(takerPage.getByTestId('action-alert')).toContainText('证据已提交，等待 AI 初审');
       });
 
-      await test.step('等 AI 初审（异步）：刷新页面，直到状态变为「待验收」（最多 60 秒）', async () => {
+      await test.step('等 AI 初审（异步）：刷新页面，直到状态变为「待验收」（最多 90 秒）', async () => {
+        // Every reload costs one refresh from the rate-limited zone (10 a minute for the whole run), so the page is
+        // loaded every 8 s at most; 90 s gives the AI pre-check the 60 s of the first version plus room for back-offs.
         await expect
           .poll(
             async () => {
-              await takerPage.reload();
+              await reloadSignedIn(takerPage);
               return (await bountyStatus(takerPage).textContent()) ?? '';
             },
-            { timeout: 60_000, intervals: [2_000, 3_000, 5_000] },
+            { timeout: 90_000, intervals: [8_000] },
           )
           .toBe('待验收');
         await expect(takerPage.getByTestId('submission').first()).toContainText('供水单位已发布检测公告');
       });
 
       await test.step('发起人刷新悬赏页，看到提交的证据，点「验收通过」并确认', async () => {
-        await page.reload();
+        await reloadSignedIn(page);
         await expect(bountyStatus(page)).toHaveText('待验收');
         await expect(page.getByTestId('submission').first()).toContainText('供水单位已发布检测公告');
         await confirmAction(page, '验收通过');
@@ -152,7 +155,7 @@ test.describe('悬赏：充值、发布、接单、提交证据、AI 初审、�
       });
 
       await test.step('接单人刷新，评价发起人 4 星，然后看到发起人的评价', async () => {
-        await takerPage.reload();
+        await reloadSignedIn(takerPage);
         await expect(bountyStatus(takerPage)).toHaveText('已完成');
         await rate(takerPage, 4, `验收及时（端到端测试 ${token}）`);
         await expect(takerPage.getByTestId('rating-theirs')).toContainText('对方的评价：5 星');
@@ -162,7 +165,7 @@ test.describe('悬赏：充值、发布、接单、提交证据、AI 初审、�
     }
 
     await test.step('发起人刷新，看到接单人的评价', async () => {
-      await page.reload();
+      await reloadSignedIn(page);
       await expect(page.getByTestId('rating-theirs')).toContainText('对方的评价：4 星');
     });
   });

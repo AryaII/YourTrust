@@ -1,5 +1,14 @@
 import { expect, test, type Page } from '@playwright/test';
-import { createClaimThroughPage, nav, needsBackend, registerByApi, runToken, signIn } from './support';
+import {
+  createClaimThroughPage,
+  nav,
+  needsBackend,
+  newBrowserContext,
+  registerByApi,
+  reloadSignedIn,
+  runToken,
+  signIn,
+} from './support';
 
 /** The heading of a finished search (「匹配到 N 条说法」, 「和“q”相关的说法」 or 「没有找到和“q”相关的说法」). */
 function resultHeading(page: Page) {
@@ -20,7 +29,11 @@ async function searchFromBox(page: Page, q: string): Promise<void> {
 test.describe('搜索：找到新发起的说法，查不到时显示空状态', () => {
   needsBackend();
 
-  test('用本次运行的标记搜到刚发起的说法；一个什么都匹配不到的词显示空状态', async ({ page, request }) => {
+  test('用本次运行的标记搜到刚发起的说法；一个什么都匹配不到的词显示空状态', async ({
+    browser,
+    page,
+    request,
+  }) => {
     const token = runToken();
     const title = `端到端搜索测试 ${token} 某品牌奶粉全国召回`;
     const user = await registerByApi(request, 'searcher');
@@ -34,17 +47,31 @@ test.describe('搜索：找到新发起的说法，查不到时显示空状态',
       await expect(page).toHaveURL(new RegExp(`[?&]q=${token}`));
     });
 
-    await test.step('等索引完成：刷新结果，直到列表里出现刚发起的说法（最多 30 秒）', async () => {
-      await expect
-        .poll(
-          async () => {
-            await page.goto(`/?q=${token}`);
-            await expect(resultHeading(page)).toBeVisible();
-            return page.getByTestId('claim-card').getByRole('link', { name: title }).count();
-          },
-          { timeout: 30_000, intervals: [1_000, 2_000, 3_000] },
-        )
-        .toBeGreaterThan(0);
+    await test.step('等索引完成：访客页反复打开这个搜索，直到出现刚发起的说法（最多 30 秒）', async () => {
+      // A visitor's page: a guest load calls no refresh, so polling here does not use up the rate-limited zone
+      // (yt_login) that every load of the signed-in page needs. Search results are public.
+      const visitor = await newBrowserContext(browser);
+      try {
+        const guestPage = await visitor.newPage();
+        await expect
+          .poll(
+            async () => {
+              await guestPage.goto(`/?q=${token}`);
+              await expect(resultHeading(guestPage)).toBeVisible();
+              return guestPage.getByTestId('claim-card').getByRole('link', { name: title }).count();
+            },
+            { timeout: 30_000, intervals: [1_000, 2_000, 3_000] },
+          )
+          .toBeGreaterThan(0);
+      } finally {
+        await visitor.close();
+      }
+    });
+
+    await test.step('用户刷新自己的搜索结果，看到这条说法', async () => {
+      await reloadSignedIn(page);
+      await expect(resultHeading(page)).toBeVisible();
+      await expect(page.getByTestId('claim-card').getByRole('link', { name: title })).toBeVisible();
     });
 
     await test.step('点结果里的标题，打开这条说法', async () => {
