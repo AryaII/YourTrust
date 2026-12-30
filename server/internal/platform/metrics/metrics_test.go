@@ -143,6 +143,18 @@ func TestMetrics_NamedMetricsAppear(t *testing.T) {
 	require.Contains(t, body, "ledger_reconcile_diff 0")
 }
 
+// docs/deferred.md row 24: yt_kafka_dead_letters_total is served with exactly the labels group and topic (closed
+// sets: the consumer group and the source topic of events/topics.yaml), counting one per call.
+func TestMetrics_DeadLettersCounter(t *testing.T) {
+	const series = `yt_kafka_dead_letters_total{group="test-group",topic="claim.events"}`
+	before := sample(t, scrape(t), series)
+	metrics.DeadLetter("test-group", "claim.events")
+	metrics.DeadLetter("test-group", "claim.events")
+	body := scrape(t)
+	require.Equal(t, before+2, sample(t, body, series))
+	require.Contains(t, body, "# TYPE yt_kafka_dead_letters_total counter")
+}
+
 // The test gauge and the test pool are registered once per test binary (a name, and the pool, are registered once
 // per process), so the tests that use them pass with -count=2.
 var (

@@ -46,7 +46,11 @@ D) once a1's `NextVerifyAttempt` is on main (not wired yet).
   `x-group`, `x-original-topic`, `x-original-partition`, `x-original-offset` (the header names
   ai-service uses too). Its offset is committed only after the dead-letter topic acknowledged it; a failed
   dead-letter publish is retried every 30 s without a commit. It is logged at ERROR with its position, never its
-  value. Without `DLQ` (tests, tools) the consumer keeps the pre-M5 behaviour: retry every 30 s, log and skip
+  value, and counted in `yt_kafka_dead_letters_total{group,topic}` (`platform/metrics`; `topic` is the source
+  topic as consumed, the same label value as `kafka_consumer_lag`), one per acknowledged dead-letter publish: a
+  refused publish is not counted, while a failed commit after it can bring the message back and count it again,
+  matching the second copy in `.dlq`. Without `DLQ` (tests, tools) the consumer keeps the pre-M5 behaviour: retry
+  every 30 s, log and skip
   `Permanent`. A shutdown never commits a message it did not finish.
 - **Dead letters and replay.** `make dlq-replay TOPIC=<topic>.dlq` runs `worker dlq-replay` (`cmd/worker/dlq_job.go`):
   group `dlq-replay.<topic>` reads the dead-letter topic, and each message goes back to `<topic>` with its key, value
@@ -128,8 +132,10 @@ D) once a1's `NextVerifyAttempt` is on main (not wired yet).
 - A single row over 900 KiB is never claimed (ERROR log, left pending); a row whose headers do not decode fails
   alone. Neither stalls the other rows. A metadata error for one topic still fails the whole batch.
 - `outbox_events` rows marked `sent` are never deleted yet (index `idx_outbox_sent_cleanup` is ready for a cleanup job).
-- No Prometheus metrics yet (`outbox_pending`, `kafka_consumer_lag`, DLQ size); the relay logs counts and every
-  dead letter is an ERROR line `kafka message dead-lettered`, which is the alert until observability (P1+) exists.
+- Metrics (CI-O-010): `outbox_pending`, `kafka_consumer_lag` and `yt_kafka_dead_letters_total` are exported by
+  `platform/metrics`; the alert rule on dead letters is the owner's (`docs/deferred.md` row 24). Every dead letter
+  is still an ERROR line `kafka message dead-lettered`. ai-service dead-letters `ai.tasks` itself
+  (`ai-service/yt_ai/engine.py`, agent D) and is not counted here (its metrics are row 54).
 
 ## Tests
 
