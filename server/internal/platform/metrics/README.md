@@ -15,6 +15,7 @@ reaches it; bind it to `127.0.0.1` or the compose network. Unlike pprof (`platfo
 | `db_pool_connections` | gauge | `state` = `acquired`, `idle`, `constructing`, `max` | `RegisterPool`, read from `pool.Stat()` at scrape time (no query); API server and worker |
 | `outbox_pending` | gauge | — | worker only (`cmd/worker/main.go`): `outbox.CountPending` at scrape time on the partial index of pending rows, within 3 s; absent from a scrape whose read failed |
 | `kafka_consumer_lag` | gauge | `group`, `topic` | `kafka.Consumer` (worker), see `platform/kafka/README.md` |
+| `yt_kafka_dead_letters_total` | counter | `group`, `topic` | `kafka.Consumer` (worker), once per message the `<topic>.dlq` topic acknowledged; `group` is the plain consumer group of `events/topics.yaml`, `topic` the source topic as consumed (same value as `kafka_consumer_lag`: plain in CI and production, with the process's `YT_NS` prefix in dev). ai-service's own dead letters are not counted here (row 54 of `docs/deferred.md`) |
 | `state_transition_failures_total` | counter | `machine`, `from`, `to` | the module of the machine: `bounty` (`internal/bounty/README.md`) and `topup_order` (`internal/ledger`, a callback on a closed or expired order) today; arbitration waits for CI-A-033 |
 | `cache_requests_total` | counter | `cache`, `result` = `hit`, `miss` | `CacheResult`, called by the module that reads the cache |
 | `ledger_reconcile_diff` | gauge | — | worker, after each reconciliation run (differences found; a failed run keeps the last value); registered at the first run, so it is absent before (never a 0 that reads as consistent) |
@@ -36,7 +37,8 @@ Each module that reads a cache picks a fixed name and lists it in its own README
 
 - `metrics.CacheResult(cache string, hit bool)`
 - `metrics.StateTransitionFailure(machine, from, to string)` — state names of `docs/state-machines.md`
-- `metrics.SetConsumerLag(group, topic string, lag int64)`, `metrics.SetReconcileDiff(n int)` (platform and worker)
+- `metrics.SetConsumerLag(group, topic string, lag int64)`, `metrics.DeadLetter(group, topic string)`,
+  `metrics.SetReconcileDiff(n int)` (platform and worker)
 - `metrics.GaugeFunc(name, help, read, log)` — a gauge computed at scrape time; register a name once per process
 - `metrics.RegisterPool(pool)` — once per process
 - `metrics.Value(name string, labels map[string]string) float64` — **for tests**: the current value of one counter
@@ -49,6 +51,6 @@ A module that needs a metric of its own names it in its README and in the PR (§
 
 `go test ./internal/platform/metrics/` (listener off when empty, listen error at start, route template and never the
 raw id after a request, closed labels for an unmatched path and an unknown method, not on the API engine, only
-`/metrics` on the listener, every named metric, scrape-time gauges absent on error, pool states).
+`/metrics` on the listener, every named metric, the dead-letter counter, scrape-time gauges absent on error, pool states).
 `cmd/worker/metrics_integration_test.go` scrapes the worker's listener with a real pool (`outbox_pending`,
 `db_pool_connections`).
