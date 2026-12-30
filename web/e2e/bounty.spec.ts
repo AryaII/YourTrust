@@ -106,7 +106,9 @@ test.describe('悬赏：充值、发布、接单、提交证据、AI 初审、�
           .getByRole('tooltip')
           .getByRole('button', { name: buttonName('确定') })
           .click();
-        await row.getByRole('button', { name: '去提交证据' }).click();
+        // The hall lists 待接单 by default and reads the list again after taking, so the row goes away and
+        // 「去提交证据」 moves to the note above the list: look for it on the whole page.
+        await takerPage.getByRole('main').getByRole('button', { name: '去提交证据' }).click();
         await expect(takerPage).toHaveURL(new RegExp(`${bountyPath}$`));
         await expect(bountyStatus(takerPage)).toHaveText('进行中');
       });

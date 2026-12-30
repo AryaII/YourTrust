@@ -64,7 +64,7 @@ test.describe('说法：发起、投票、评论、从我的主页再找到它',
         await credible.click();
         await expect(credible).toHaveAttribute('aria-pressed', 'true');
         await expect(voterPage.getByTestId('vote-stats')).toBeVisible();
-        await expect(voterPage.getByTestId('credibility-bar')).toContainText('可信');
+        await expect(voterPage.getByTestId('credibility-bar')).toContainText('可信度 · 1 人');
       });
 
       await test.step('另一位用户打开「观点」，写一条评论并发表', async () => {
@@ -88,7 +88,9 @@ test.describe('说法：发起、投票、评论、从我的主页再找到它',
       await expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible();
     });
 
-    await test.step('说法页上能看到另一位用户的评论，「喜欢」仍是按下的', async () => {
+    await test.step('刷新说法页，看到另一位用户的评论，「喜欢」仍是按下的', async () => {
+      // The comment list of the first visit is still cached (30 s): a reload reads it again, as a user would.
+      await page.reload();
       await page.getByRole('tab', { name: /^观点/ }).click();
       await expect(page.getByTestId('comment-section').getByText(comment)).toBeVisible();
       await expect(

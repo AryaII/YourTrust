@@ -577,7 +577,8 @@ E2E_BASE_URL=https://<nginx address> npm run e2e
 ```
 
 Without `E2E_BASE_URL` they are skipped and `npm run e2e` runs the smoke spec against `vite preview` as before. Each
-run registers its own users (7 in all; the server allows 10 registrations a minute from one address) and makes its
+run registers its own users (8 in all; the server allows 10 registrations a minute from one address, so wait a
+minute between two runs, and a retry within that minute can fail with 429) and makes its
 own data, with a token from the time and a random part; nothing depends on seed data or on another spec. Helpers
 (`e2e/support.ts`) register through the public `register` route and restore the session from local storage, as a
 reload does; the account spec uses the forms. No `/internal/` route, no database or Redis. Each user action is one

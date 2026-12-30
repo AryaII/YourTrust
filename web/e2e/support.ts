@@ -78,7 +78,7 @@ export interface TestUser extends Identity {
 /**
  * Registers through the public API (`register`), to save the form steps in every spec but the account spec.
  * The server allows 10 registrations per minute from one address (`auth.ip_per_minute`); one run of all five specs
- * registers 7 users.
+ * registers 8 users (7 here, 1 through the account spec's form), so wait a minute before running them again.
  */
 export async function registerByApi(request: APIRequestContext, role: string): Promise<TestUser> {
   const id = newIdentity(role);
