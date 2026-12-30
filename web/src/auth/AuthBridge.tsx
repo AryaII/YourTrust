@@ -35,7 +35,14 @@ export function AuthBridge() {
 
   useEffect(() => {
     if (state.status === 'loading') return;
-    if (lastUser.current !== undefined && lastUser.current !== userId) void queryClient.resetQueries();
+    if (lastUser.current !== undefined && lastUser.current !== userId) {
+      // After the other effects of this commit: this bridge sits above the pages, so its effect runs before theirs,
+      // and React Query switches a query off (`enabled: false` for a guest) only in the page's own effect. Reset
+      // here directly and the own-user queries of the page still on screen (`getMe`, the arbitration probe) were
+      // fetched again without a token: 401 LOGIN_REQUIRED opened the login prompt right after the user's own
+      // logout (first host run of web/e2e, 2026-12-31).
+      queueMicrotask(() => void queryClient.resetQueries());
+    }
     lastUser.current = userId;
   }, [state.status, userId, queryClient]);
 
