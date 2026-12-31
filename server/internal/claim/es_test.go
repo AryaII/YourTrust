@@ -11,10 +11,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
+	"github.com/AryaII/yourtrust/server/internal/claim/claimdb"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/kafka"
+	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
 
 // TestNfrEs_BreakerSkipsPrimaryDuringCooldown: after ES failed once, searches go straight to PostgreSQL until the
@@ -63,7 +68,8 @@ func TestNfrEs_NotApplicableDoesNotTrip(t *testing.T) {
 }
 
 // TestNfrEs_CancelAndDatabaseErrorDoNotTrip: a caller that went away, and a PostgreSQL error while reading the rows of
-// the hits, do not turn ES off for everyone (review finding 2).
+// the hits, do not turn ES off for everyone (review finding 2). Since CI-O-016 the database error does not go to
+// pg_trgm either: it is returned (pg_trgm would ask the failing database for more).
 func TestNfrEs_CancelAndDatabaseErrorDoNotTrip(t *testing.T) {
 	clk := clock.NewFake(time.Now())
 	pg := &fakeSearcher{res: SearchResult{Total: 3}}
@@ -78,15 +84,154 @@ func TestNfrEs_CancelAndDatabaseErrorDoNotTrip(t *testing.T) {
 	require.Equal(t, 0, pg.calls, "nobody waits for a fallback")
 
 	es.err = fmt.Errorf("%w: read claims: boom", ErrSearchDatabase)
-	r, err := f.Search(context.Background(), q)
-	require.NoError(t, err)
-	require.EqualValues(t, 3, r.Total, "pg_trgm still tried")
+	_, err = f.Search(context.Background(), q)
+	require.ErrorIs(t, err, ErrSearchDatabase)
+	require.Equal(t, 0, pg.calls, "pg_trgm not tried: the database is what failed")
 
 	es.err, es.res = nil, SearchResult{Total: 9}
-	r, err = f.Search(context.Background(), q)
+	r, err := f.Search(context.Background(), q)
 	require.NoError(t, err)
 	require.EqualValues(t, 9, r.Total, "breaker still closed")
 	require.Equal(t, 3, es.calls)
+}
+
+// blockingSearcher holds every search until release is closed or its context ends; entered receives one value per
+// search that started.
+type blockingSearcher struct {
+	release chan struct{}
+	entered chan struct{}
+	calls   atomic.Int32
+}
+
+func (b *blockingSearcher) Search(ctx context.Context, _ SearchQuery) (SearchResult, error) {
+	b.calls.Add(1)
+	b.entered <- struct{}{}
+	select {
+	case <-b.release:
+		return SearchResult{Total: 1}, nil
+	case <-ctx.Done():
+		return SearchResult{}, ctx.Err()
+	}
+}
+
+// requireBusy checks that err is the 429 RATE_LIMITED of a full or timed-out fallback, with Retry-After.
+func requireBusy(t *testing.T, err error) {
+	t.Helper()
+	var e *yterr.Error
+	require.ErrorAs(t, err, &e)
+	require.Equal(t, http.StatusTooManyRequests, e.Status)
+	require.Equal(t, oapi.RATELIMITED, e.Code)
+	require.Equal(t, "1", e.Headers["Retry-After"])
+}
+
+// TestNfrPerf_SearchFallbackGate (CI-O-016): at most cap(Gate) keyword searches are in the fallback at one time; the
+// next one gets 429 at once instead of waiting for a connection, and the newest-claims list (no keyword) passes. A
+// freed place is used again.
+func TestNfrPerf_SearchFallbackGate(t *testing.T) {
+	pg := &blockingSearcher{release: make(chan struct{}), entered: make(chan struct{}, 8)}
+	f := FallbackSearcher{Primary: &fakeSearcher{err: errors.New("es down")}, Fallback: pg,
+		Breaker: &Breaker{Clock: clock.NewFake(time.Now())}, Gate: NewFallbackGate(2), Timeout: time.Minute}
+	q := SearchQuery{Q: "疫苗", Page: 1, PageSize: 20}
+
+	done := make(chan error, 2)
+	for range 2 {
+		go func() { _, err := f.Search(context.Background(), q); done <- err }()
+	}
+	<-pg.entered
+	<-pg.entered
+
+	start := time.Now()
+	_, err := f.Search(context.Background(), q)
+	requireBusy(t, err)
+	require.Less(t, time.Since(start), 100*time.Millisecond, "a full fallback answers at once")
+	require.EqualValues(t, 2, pg.calls.Load())
+
+	go func() { _, _ = f.Search(context.Background(), SearchQuery{Page: 1, PageSize: 20}) }()
+	select {
+	case <-pg.entered: // the newest claims are not the fallback: no gate
+	case <-time.After(5 * time.Second):
+		t.Fatal("the list without a keyword waited for the gate")
+	}
+
+	close(pg.release)
+	require.NoError(t, <-done)
+	require.NoError(t, <-done)
+	r, err := f.Search(context.Background(), q)
+	require.NoError(t, err, "the places are free again")
+	require.EqualValues(t, 1, r.Total)
+	<-pg.entered
+}
+
+// TestNfrPerf_SearchFallbackTimeout (CI-O-016): a fallback search that runs out of its time, or whose statement
+// PostgreSQL cancelled (statement_timeout, 57014), is 429; a caller that went away gets its own context error.
+func TestNfrPerf_SearchFallbackTimeout(t *testing.T) {
+	pg := &blockingSearcher{release: make(chan struct{}), entered: make(chan struct{}, 8)}
+	f := FallbackSearcher{Fallback: pg, Gate: NewFallbackGate(1), Timeout: 50 * time.Millisecond}
+	q := SearchQuery{Q: "疫苗", Page: 1, PageSize: 20}
+
+	start := time.Now()
+	_, err := f.Search(context.Background(), q)
+	requireBusy(t, err)
+	require.ErrorIs(t, err, context.DeadlineExceeded, "the cause stays for the log")
+	require.Less(t, time.Since(start), time.Second)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-pg.entered; <-pg.entered; cancel() }() // the second search is the cancelled one
+	f.Timeout = time.Minute
+	_, err = f.Search(ctx, q)
+	require.ErrorIs(t, err, context.Canceled)
+	var e *yterr.Error
+	require.False(t, errors.As(err, &e), "not 429: nobody waits for the answer")
+
+	f.Fallback = &fakeSearcher{err: fmt.Errorf("search: %w", &pgconn.PgError{Code: "57014"})}
+	_, err = f.Search(context.Background(), q)
+	requireBusy(t, err)
+
+	f.Fallback = &fakeSearcher{err: errors.New("search: boom")}
+	_, err = f.Search(context.Background(), q)
+	require.False(t, errors.As(err, &e), "another failure stays a 500")
+}
+
+// slowDB is a claimdb.DBTX whose Query takes delay (or ends with its context) and then fails with errSlowDBDone.
+type slowDB struct {
+	claimdb.DBTX
+	delay time.Duration
+}
+
+var errSlowDBDone = errors.New("slow db: answered")
+
+func (s slowDB) Query(ctx context.Context, _ string, _ ...interface{}) (pgx.Rows, error) {
+	select {
+	case <-time.After(s.delay):
+		return nil, errSlowDBDone
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// TestNfrPerf_HydrateHasItsOwnTime (CI-O-016): reading the rows of the hits does not use the time of the ES request.
+// ES answers after 150 ms of its 250 ms; the row read then takes 200 ms and still reaches the database's answer
+// (here an error, which is ErrSearchDatabase). With one shared budget it was cut off at 250 ms.
+func TestNfrPerf_HydrateHasItsOwnTime(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"hits":{"total":{"value":1},"hits":[{"_id":"01JDOC0000000000000000000A"}]}}`))
+	}))
+	t.Cleanup(srv.Close)
+	es, err := NewESClient(srv.URL)
+	require.NoError(t, err)
+	s := ESSearcher{ES: es, Alias: "yt_claims", Pool: slowDB{delay: 200 * time.Millisecond}, Timeout: 250 * time.Millisecond,
+		HydrateTimeout: time.Second}
+	_, err = s.Search(context.Background(), SearchQuery{Q: "疫苗", Page: 1, PageSize: 20})
+	require.ErrorIs(t, err, ErrSearchDatabase)
+	require.ErrorIs(t, err, errSlowDBDone, "the row read had its own time")
+
+	s.HydrateTimeout = 50 * time.Millisecond
+	_, err = s.Search(context.Background(), SearchQuery{Q: "疫苗", Page: 1, PageSize: 20})
+	require.ErrorIs(t, err, ErrSearchDatabase, "a row read that runs out of time is the database's failure")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
 // TestNfrEs_PermanentErrors: which ES answers can never succeed on a retry.

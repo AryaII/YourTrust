@@ -354,6 +354,7 @@ type CountSearchClaimsParams struct {
 	Q       string
 }
 
+// The total of a SearchClaims page that came back empty at an offset (a page beyond the last match).
 func (q *Queries) CountSearchClaims(ctx context.Context, arg CountSearchClaimsParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countSearchClaims,
 		arg.Domain,
@@ -1611,7 +1612,7 @@ func (q *Queries) ReviewEntryCandidates(ctx context.Context, arg ReviewEntryCand
 
 const searchClaims = `-- name: SearchClaims :many
 SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count, comment_count,
-       hot_score, last_activity_at, created_at
+       hot_score, last_activity_at, created_at, count(*) OVER () AS total
 FROM claims
 WHERE status = 'normal'
   AND ($1::text IS NULL OR domain::text = $1::text)
@@ -1644,6 +1645,7 @@ type SearchClaimsRow struct {
 	HotScore       float64
 	LastActivityAt time.Time
 	CreatedAt      time.Time
+	Total          int64
 }
 
 // Keyword search (E36: the PostgreSQL path). A title matches when it contains the keyword (pattern is the keyword
@@ -1651,6 +1653,9 @@ type SearchClaimsRow struct {
 // keyword has no trigram in common with a title that contains it; the substring test covers that case.
 // Order: containing titles first, then similarity, then hot_score, then newest (spec 13.2: relevance, ties by heat).
 // @states (nil = every state) is verdict_filter (CI-C-010 (1)), the same condition as the term filter of ESSearcher.
+// total is the number of every match (count(*) OVER (), computed before LIMIT): one scan answers the page and its
+// count (CI-O-016; a keyword of two Chinese characters has no trigram, so that scan reads every claim). A page beyond
+// the last match has no row to carry total: PGSearcher then asks CountSearchClaims.
 func (q *Queries) SearchClaims(ctx context.Context, arg SearchClaimsParams) ([]SearchClaimsRow, error) {
 	rows, err := q.db.Query(ctx, searchClaims,
 		arg.Domain,
@@ -1680,6 +1685,7 @@ func (q *Queries) SearchClaims(ctx context.Context, arg SearchClaimsParams) ([]S
 			&i.HotScore,
 			&i.LastActivityAt,
 			&i.CreatedAt,
+			&i.Total,
 		); err != nil {
 			return nil, err
 		}
@@ -1699,6 +1705,16 @@ SELECT set_config('pg_trgm.similarity_threshold', $1::text, true)
 // lookup.similarity_threshold instead of the server default.
 func (q *Queries) SetSimilarityThreshold(ctx context.Context, threshold string) error {
 	_, err := q.db.Exec(ctx, setSimilarityThreshold, threshold)
+	return err
+}
+
+const setStatementTimeout = `-- name: SetStatementTimeout :exec
+SELECT set_config('statement_timeout', $1::text, true)
+`
+
+// Transaction-local statement_timeout in milliseconds: PGSearcher bounds each fallback statement (CI-O-016).
+func (q *Queries) SetStatementTimeout(ctx context.Context, ms string) error {
+	_, err := q.db.Exec(ctx, setStatementTimeout, ms)
 	return err
 }
 

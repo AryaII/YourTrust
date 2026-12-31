@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AryaII/yourtrust/server/internal/claim/claimdb"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
 
@@ -71,36 +73,94 @@ type Searcher interface {
 // sorted by similarity, the page still answers). Primary answering ErrSearchNotApplicable goes to Fallback silently.
 // With a Breaker, a failure of Primary sends the next requests straight to Fallback for Breaker.Cooldown, so an ES
 // that hangs costs one timeout per cooldown instead of one per request.
+//
+// The fallback must not be able to take the pool (CI-O-016): with a keyword, Fallback runs at most cap(Gate) at a
+// time (a request that finds the gate full gets ErrSearchBusy at once, it does not queue), and each run has Timeout
+// for waiting for a connection and its statements together (PGSearcher also bounds each statement in PostgreSQL).
+// Only a failure of Elasticsearch itself opens the breaker or falls back: a failed reading of the rows of the hits
+// (ErrSearchDatabase) is the database failing, and pg_trgm would only ask that database for more; it is returned.
+// The newest claims (no keyword) are an index scan, not the fallback, and pass without the gate.
 type FallbackSearcher struct {
 	Primary  Searcher // nil: PostgreSQL only
 	Fallback Searcher
 	Log      *slog.Logger
-	Breaker  *Breaker // optional
+	Breaker  *Breaker      // optional
+	Gate     chan struct{} // optional (NewFallbackGate); nil = no bound
+	Timeout  time.Duration // one keyword search in Fallback; 0 = DefaultFallbackTimeout
 }
+
+// MaxFallbackSearches is how many keyword searches of one process may run in PostgreSQL at one time (CI-O-016): far
+// below the pool (24 connections in the load test), so the other routes still find a connection while every search
+// goes to pg_trgm. A pg_trgm search of a two-character word reads every claim (about 0.4 s at 170 000 claims).
+const MaxFallbackSearches = 4
+
+// DefaultFallbackTimeout bounds one keyword search in the fallback: waiting for a connection and its statements.
+const DefaultFallbackTimeout = 2 * time.Second
+
+// ErrSearchBusy: the fallback is at its bound, or a fallback search ran out of time (CI-O-016). 429 RATE_LIMITED with
+// Retry-After, the answer api/openapi.yaml gives searchClaims for "not now" (CI-B-035).
+var ErrSearchBusy = yterr.ErrRateLimited.WithHeader("Retry-After", "1")
+
+// NewFallbackGate returns the gate of FallbackSearcher with room for n searches.
+func NewFallbackGate(n int) chan struct{} { return make(chan struct{}, n) }
 
 // Search implements Searcher.
 func (f FallbackSearcher) Search(ctx context.Context, q SearchQuery) (SearchResult, error) {
 	if f.Primary != nil && f.Breaker.allow() {
 		r, err := f.Primary.Search(ctx, q)
-		if err == nil {
+		switch {
+		case err == nil:
 			return r, nil
-		}
-		if ctx.Err() != nil {
+		case ctx.Err() != nil:
 			// the caller went away (a cancelled request): not ES's fault, and nobody waits for a fallback
 			return SearchResult{}, ctx.Err()
-		}
-		if errors.Is(err, ErrSearchDatabase) {
+		case errors.Is(err, ErrSearchDatabase):
+			// ES answered; PostgreSQL did not. Neither the breaker nor pg_trgm (more work for the same database).
 			if f.Log != nil {
-				f.Log.WarnContext(ctx, "claim search: reading the rows failed, trying pg_trgm", "err", err.Error())
+				f.Log.WarnContext(ctx, "claim search: reading the rows of the hits failed", "err", err.Error())
 			}
-		} else if !errors.Is(err, ErrSearchNotApplicable) {
+			return SearchResult{}, err
+		case errors.Is(err, ErrSearchNotApplicable):
+		default:
 			f.Breaker.trip()
 			if f.Log != nil {
 				f.Log.WarnContext(ctx, "claim search: primary failed, using PostgreSQL", "err", err.Error())
 			}
 		}
 	}
-	return f.Fallback.Search(ctx, q)
+	if q.Q == "" {
+		return f.Fallback.Search(ctx, q)
+	}
+	return f.fallback(ctx, q)
+}
+
+// fallback runs one keyword search in Fallback inside the gate and the timeout.
+func (f FallbackSearcher) fallback(ctx context.Context, q SearchQuery) (SearchResult, error) {
+	if f.Gate != nil {
+		select {
+		case f.Gate <- struct{}{}:
+			defer func() { <-f.Gate }()
+		default:
+			return SearchResult{}, ErrSearchBusy
+		}
+	}
+	to := f.Timeout
+	if to <= 0 {
+		to = DefaultFallbackTimeout
+	}
+	fctx, cancel := context.WithTimeout(ctx, to)
+	defer cancel()
+	r, err := f.Fallback.Search(fctx, q)
+	if err != nil && ctx.Err() == nil && (fctx.Err() != nil || queryCanceled(err)) {
+		return SearchResult{}, ErrSearchBusy.Wrap(err)
+	}
+	return r, err
+}
+
+// queryCanceled reports whether PostgreSQL cancelled the statement (57014 query_canceled: statement_timeout).
+func queryCanceled(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == "57014"
 }
 
 // DefaultSearchCooldown is how long searches skip Elasticsearch after it failed.
@@ -132,14 +192,23 @@ func (b *Breaker) trip() {
 // PGSearcher searches the claims table with pg_trgm (idx_claims_title_trgm).
 type PGSearcher struct {
 	Pool *pgxpool.Pool
+	// StatementTimeout bounds each statement of a keyword search in PostgreSQL (statement_timeout, transaction-local);
+	// 0 = DefaultFallbackStatementTimeout.
+	StatementTimeout time.Duration
+	// beforeSearch, when set, runs on the search's transaction before SearchClaims (tests: a slow statement).
+	beforeSearch func(ctx context.Context, tx pgx.Tx) error
 }
+
+// DefaultFallbackStatementTimeout bounds one statement of a keyword search in PostgreSQL (CI-O-016).
+const DefaultFallbackStatementTimeout = time.Second
 
 // likeEscaper escapes the LIKE metacharacters of a keyword (backslash is PostgreSQL's default LIKE escape).
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
-// Search implements Searcher. It runs in one read-only transaction on one connection: the similarity threshold is
-// set transaction-locally, so it cannot leak to another request that later uses the same pooled connection.
-// Total counts every match, also beyond MaxSearchDepth.
+// Search implements Searcher. It runs in one read-only transaction on one connection: the similarity threshold and
+// the statement timeout are set transaction-locally, so they cannot leak to another request that later uses the same
+// pooled connection. Total counts every match, also beyond MaxSearchDepth; with a keyword it comes with the page
+// (SearchClaims' count(*) OVER ()), and only a page beyond the last match asks CountSearchClaims.
 func (s PGSearcher) Search(ctx context.Context, q SearchQuery) (SearchResult, error) {
 	var res SearchResult
 	if q.Page < 1 || q.PageSize < 1 || q.PageSize > MaxPageSize || q.Page*q.PageSize > MaxSearchDepth {
@@ -169,8 +238,20 @@ func (s PGSearcher) Search(ctx context.Context, q SearchQuery) (SearchResult, er
 		return res, nil
 	}
 
+	st := s.StatementTimeout
+	if st <= 0 {
+		st = DefaultFallbackStatementTimeout
+	}
+	if err := db.SetStatementTimeout(ctx, strconv.FormatInt(max(st.Milliseconds(), 1), 10)); err != nil {
+		return res, fmt.Errorf("search: statement timeout: %w", err)
+	}
 	if err := db.SetSimilarityThreshold(ctx, strconv.FormatFloat(q.Threshold, 'f', -1, 64)); err != nil {
 		return res, fmt.Errorf("search: threshold: %w", err)
+	}
+	if s.beforeSearch != nil {
+		if err := s.beforeSearch(ctx, tx); err != nil {
+			return res, fmt.Errorf("search: %w", err)
+		}
 	}
 	pattern := likeEscaper.Replace(q.Q)
 	rows, err := db.SearchClaims(ctx, claimdb.SearchClaimsParams{Domain: q.Domain, States: q.States, Pattern: pattern, Q: q.Q, Off: off, Lim: lim})
@@ -178,12 +259,24 @@ func (s PGSearcher) Search(ctx context.Context, q SearchQuery) (SearchResult, er
 		return res, fmt.Errorf("search: %w", err)
 	}
 	for _, r := range rows {
-		res.Items = append(res.Items, summary(claimdb.InsertClaimRow(r)))
+		res.Items = append(res.Items, summary(searchRow(r)))
+		res.Total = r.Total
 	}
-	if res.Total, err = db.CountSearchClaims(ctx, claimdb.CountSearchClaimsParams{Domain: q.Domain, States: q.States, Pattern: pattern, Q: q.Q}); err != nil {
-		return res, fmt.Errorf("search: count: %w", err)
+	if len(rows) == 0 && off > 0 { // beyond the last match: no row carries the count
+		if res.Total, err = db.CountSearchClaims(ctx, claimdb.CountSearchClaimsParams{Domain: q.Domain, States: q.States, Pattern: pattern, Q: q.Q}); err != nil {
+			return res, fmt.Errorf("search: count: %w", err)
+		}
 	}
 	return res, nil
+}
+
+// searchRow is a SearchClaims row without its total.
+func searchRow(r claimdb.SearchClaimsRow) claimdb.InsertClaimRow {
+	return claimdb.InsertClaimRow{
+		ID: r.ID, Title: r.Title, Domain: r.Domain, Status: r.Status, VerdictState: r.VerdictState, Verdict: r.Verdict,
+		VoteCount: r.VoteCount, EvidenceCount: r.EvidenceCount, CommentCount: r.CommentCount, HotScore: r.HotScore,
+		LastActivityAt: r.LastActivityAt, CreatedAt: r.CreatedAt,
+	}
 }
 
 // summary maps a claims row to the API ClaimSummary.

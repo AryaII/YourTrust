@@ -16,6 +16,10 @@ ON CONFLICT ON CONSTRAINT uq_claim_sources DO NOTHING;
 -- bindClaimSource: a confirm of an existing pair is answered without using quota (E27; uq_claim_sources index).
 SELECT EXISTS (SELECT 1 FROM claim_sources WHERE url_hash = @url_hash AND claim_id = @claim_id);
 
+-- name: SetStatementTimeout :exec
+-- Transaction-local statement_timeout in milliseconds: PGSearcher bounds each fallback statement (CI-O-016).
+SELECT set_config('statement_timeout', @ms::text, true);
+
 -- name: SetSimilarityThreshold :exec
 -- Transaction-local, so the `%` operator below (which can use idx_claims_title_trgm) uses config_params
 -- lookup.similarity_threshold instead of the server default.
@@ -27,8 +31,11 @@ SELECT set_config('pg_trgm.similarity_threshold', @threshold::text, true);
 -- keyword has no trigram in common with a title that contains it; the substring test covers that case.
 -- Order: containing titles first, then similarity, then hot_score, then newest (spec 13.2: relevance, ties by heat).
 -- @states (nil = every state) is verdict_filter (CI-C-010 (1)), the same condition as the term filter of ESSearcher.
+-- total is the number of every match (count(*) OVER (), computed before LIMIT): one scan answers the page and its
+-- count (CI-O-016; a keyword of two Chinese characters has no trigram, so that scan reads every claim). A page beyond
+-- the last match has no row to carry total: PGSearcher then asks CountSearchClaims.
 SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count, comment_count,
-       hot_score, last_activity_at, created_at
+       hot_score, last_activity_at, created_at, count(*) OVER () AS total
 FROM claims
 WHERE status = 'normal'
   AND (sqlc.narg('domain')::text IS NULL OR domain::text = sqlc.narg('domain')::text)
@@ -39,6 +46,7 @@ ORDER BY (title ILIKE '%' || @pattern::text || '%') DESC, similarity(title, @q::
 LIMIT @lim OFFSET @off;
 
 -- name: CountSearchClaims :one
+-- The total of a SearchClaims page that came back empty at an offset (a page beyond the last match).
 SELECT count(*)
 FROM claims
 WHERE status = 'normal'
