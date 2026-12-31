@@ -310,7 +310,9 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
      released at the end; if the unlock fails, the connection is closed instead of going back to the pool;
   2. lists `evidence/` and `certification/` (at most `CleanupScanPerPrefix` = 5 000 each; the next run of the same
      process resumes after the last listed key, and starts again from the first key after the end) and keeps the
-     objects whose last modification is older than `UnusedUploadAge` = 24 h;
+     objects whose last modification is older than `UnusedUploadAge` = 24 h. The cursor lives in the process: a
+     worker restarted more often than once per walk of a prefix starts at the first key each time, and objects
+     beyond the first 5 000 keys of that prefix wait until it runs longer;
   3. asks every `Referencer` which old keys a record refers to: `ReferencedEvidenceMaterialKeys`
      (`evidence_materials.object_key`, any evidence status, by `uq_evidence_materials_object_key`),
      `account.ReferencedCertificationKeys` (`certifications.material_keys`, any status) and

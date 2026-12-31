@@ -38,6 +38,8 @@ type fakeMaterials struct {
 	// not answer. Each waiting call first sends on entered (CI-B-032 (a) tests).
 	hang    chan struct{}
 	entered chan struct{}
+	// verified, when set, gets one value each time Verify returns (buffered by the test).
+	verified chan struct{}
 }
 
 // setHang makes every later Verify wait until release is closed; entered gets one value per call that starts waiting
@@ -66,8 +68,11 @@ func (f *fakeMaterials) put(owner, mime string, size int64) string {
 func (f *fakeMaterials) Verify(ctx context.Context, userID string, keys []string) ([]Material, error) {
 	f.calls.Add(1)
 	f.mu.Lock()
-	hang, entered := f.hang, f.entered
+	hang, entered, verified := f.hang, f.entered, f.verified
 	f.mu.Unlock()
+	if verified != nil {
+		defer func() { verified <- struct{}{} }()
+	}
 	if hang != nil { // wait outside the lock, as a slow network call would
 		entered <- struct{}{}
 		select {

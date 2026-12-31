@@ -22,10 +22,11 @@ import (
 // switchCertMaterials is fakeCertMaterials whose store can be made to hang or fail while the harness runs: after
 // hangNow, every call sends on entered and waits until release is closed or the request's context ends.
 type switchCertMaterials struct {
-	mu      sync.Mutex
-	down    bool
-	hang    chan struct{}
-	entered chan struct{}
+	mu       sync.Mutex
+	down     bool
+	hang     chan struct{}
+	entered  chan struct{}
+	verified chan struct{} // when set, one value each time VerifyCertification returns
 }
 
 func (s *switchCertMaterials) hangNow(n int) (release, entered chan struct{}) {
@@ -43,8 +44,11 @@ func (s *switchCertMaterials) setDown(down bool) {
 
 func (s *switchCertMaterials) VerifyCertification(ctx context.Context, userID string, keys []string) error {
 	s.mu.Lock()
-	down, hang, entered := s.down, s.hang, s.entered
+	down, hang, entered, verified := s.down, s.hang, s.entered, s.verified
 	s.mu.Unlock()
+	if verified != nil {
+		defer func() { verified <- struct{}{} }()
+	}
 	if hang != nil { // wait outside the lock, as a slow network call would
 		entered <- struct{}{}
 		select {
@@ -138,8 +142,9 @@ func TestFR_AC_2_CertificationStoreHangPool_Integration(t *testing.T) {
 
 // TestFR_AC_2_CertificationRetryRacesFirst_Integration (CI-B-032 (a)): a retry that raced its own first request.
 // Lookup runs before the first request commits ("not seen"); the object store is down by then, so the material check
-// refuses. That refusal is decided inside idempotency.Run, which waits on the first request's key and replays its
-// stored 201, as before the change, instead of a 400 that would tell the client nothing was stored.
+// refuses. That refusal is decided inside idempotency.Run, which waits on the first request's key (or finds it done)
+// and replays its stored 201, as before the change, instead of a 400 that would tell the client nothing was stored.
+// The first request commits only after the store has answered the retry, so the retry's Lookup came first.
 func TestFR_AC_2_CertificationRetryRacesFirst_Integration(t *testing.T) {
 	ctx := context.Background()
 	store := &switchCertMaterials{}
@@ -159,9 +164,17 @@ func TestFR_AC_2_CertificationRetryRacesFirst_Integration(t *testing.T) {
 	require.NoError(t, err)
 
 	store.setDown(true)
+	verified := make(chan struct{}, 1)
+	store.mu.Lock()
+	store.verified = verified
+	store.mu.Unlock()
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() { done <- h.postCert(tok, key, body) }()
-	time.Sleep(300 * time.Millisecond) // the retry passes Lookup, is refused by the store, then waits in Run
+	select { // the retry has passed Lookup ("not seen") and the store has refused it; it now enters Run
+	case <-verified:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the retry never asked the object store")
+	}
 	stored := `{"id":"` + ids.NewULID() + `","type":"media","status":"pending"}`
 	_, err = first.Exec(ctx, `UPDATE idempotency_keys SET state = 'done', response_status = 201, response_body = $3::jsonb
 		WHERE user_id = $1 AND key = $2`, me, key, stored)

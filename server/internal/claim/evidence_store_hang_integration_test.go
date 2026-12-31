@@ -84,8 +84,10 @@ func TestFR_CL_5_EvidenceStoreHangPool_Integration(t *testing.T) {
 
 // TestFR_CL_5_EvidenceRetryRacesFirst_Integration (CI-B-032 (a)): a retry that raced its own first request. Lookup
 // runs before the first request commits ("not seen"); the object store is down by then, so the material check
-// refuses. That refusal is still decided inside idempotency.Run, which waits on the first request's key and replays
-// its stored 201, as before the change, instead of a 400 that would tell the client its evidence was not stored.
+// refuses. That refusal is still decided inside idempotency.Run, which waits on the first request's key (or finds it
+// done) and replays its stored 201, as before the change, instead of a 400 that would tell the client its evidence
+// was not stored. The first request commits only after the store has answered the retry, so the retry's Lookup is
+// certain to have come first.
 func TestFR_CL_5_EvidenceRetryRacesFirst_Integration(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t, 0, nil)
@@ -105,9 +107,17 @@ func TestFR_CL_5_EvidenceRetryRacesFirst_Integration(t *testing.T) {
 	require.NoError(t, err)
 
 	h.mats.setDown(true)
+	verified := make(chan struct{}, 1)
+	h.mats.mu.Lock()
+	h.mats.verified = verified
+	h.mats.mu.Unlock()
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() { done <- h.evidence(u, c, key, body) }()
-	time.Sleep(300 * time.Millisecond) // the retry passes Lookup, is refused by the store, then waits in Run
+	select { // the retry has passed Lookup ("not seen") and the store has refused it; it now enters Run
+	case <-verified:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the retry never asked the object store")
+	}
 	stored := `{"id":"` + ids.NewULID() + `","claim_id":"` + c + `","stance":"refute","body":"截图","materials":[]}`
 	_, err = first.Exec(ctx, `UPDATE idempotency_keys SET state = 'done', response_status = 201, response_body = $3::jsonb
 		WHERE user_id = $1 AND key = $2`, u, key, stored)

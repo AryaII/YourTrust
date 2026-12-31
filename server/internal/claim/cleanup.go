@@ -136,6 +136,9 @@ var errCleanupRefs = errors.New("upload clean-up: a reference query failed, noth
 // RunOnce runs the job once (see UploadCleanup).
 func (c *UploadCleanup) RunOnce(ctx context.Context) (CleanupResult, error) {
 	var res CleanupResult
+	if c.Log == nil {
+		c.Log = slog.Default()
+	}
 	conn, err := c.Pool.Acquire(ctx)
 	if err != nil {
 		return res, fmt.Errorf("upload clean-up: %w", err)
@@ -199,11 +202,15 @@ func (c *UploadCleanup) RunOnce(ctx context.Context) (CleanupResult, error) {
 		}
 	}
 
+	for _, k := range all { // counted before the deletes, so a capped run logs the whole window (review nit)
+		if referenced[k] {
+			res.Referenced++
+		}
+	}
 	for _, l := range lists {
 		deleted, capped := 0, false
 		for _, k := range l.old {
 			if referenced[k] {
-				res.Referenced++
 				continue
 			}
 			if deleted == CleanupDeletePerPrefix {
