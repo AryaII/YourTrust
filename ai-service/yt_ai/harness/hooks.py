@@ -25,6 +25,7 @@ class Rejected:
     no: int  # 1-based position of the item in the model's finish call
     reason: str  # a fixed code
     key: str = ""  # what the rejection is about (for the verifier: the source URL), for `process`, never sent back
+    detail: str = ""  # a fixed code that says what to correct (sent back with `reason`); never published
 
 
 @dataclass(frozen=True)
@@ -33,11 +34,14 @@ class FinishVerdict:
     rejected: Sequence[Rejected] = ()
 
     def feedback(self) -> dict[str, Any]:
-        """The step result that sends the model back: counts and reasons, nothing the model wrote."""
+        """The step result that sends the model back: counts, reasons and what to correct (`detail`), nothing the model
+        wrote."""
         return {
             "error": "finish_rejected",
             "accepted": len(self.accepted),
-            "rejected": [{"no": r.no, "reason": r.reason} for r in self.rejected],
+            "rejected": [
+                {"no": r.no, "reason": r.reason, **({"detail": r.detail} if r.detail else {})} for r in self.rejected
+            ],
         }
 
 

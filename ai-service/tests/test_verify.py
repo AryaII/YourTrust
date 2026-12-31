@@ -22,7 +22,18 @@ from yt_ai.providers import CompletionRequest, CompletionResult, FakeProvider, f
 from yt_ai.providers.fake import Reply
 from yt_ai.search import FakeSearchProvider, SearchHit, SearchRouter
 from yt_ai.tasks import precheck, verify
-from yt_ai.tasks.verify import Item, VerifyHandler, ground, norm_url
+from yt_ai.tasks.verify import (
+    BODY_NOT_NEAR_QUOTE,
+    DROP_REASONS,
+    GROUNDING_DETAILS,
+    QUOTE_NOT_IN_PAGE,
+    SOURCE_NOT_READ,
+    Item,
+    VerifyHandler,
+    ground,
+    ground_detail,
+    norm_url,
+)
 
 from . import engines
 from .conftest import SCHEMAS
@@ -238,6 +249,41 @@ def test_fr_bt_11_grounding_unit() -> None:
     assert ground(Item("refute", body_number, URL_A, QUOTE_A), shown) == "not_grounded"
     invented = "据悉该市领导已经被撤职，相关企业负责人被警方带走调查，此事引发广泛关注。"
     assert ground(Item("refute", invented, URL_A, QUOTE_A), shown) == "not_grounded"  # body not covered by the page
+
+
+def test_fr_bt_11_grounding_detail_names_what_to_correct() -> None:
+    """Owner brief 2026-12-31 (3) item 4: a `not_grounded` item also says which case it is, in check order."""
+    shown = {norm_url(URL_A): TEXT_A}
+    assert ground_detail(Item("refute", BODY_A, URL_A, QUOTE_A), shown) is None
+    assert ground_detail(Item("refute", BODY_A, URL_B, QUOTE_A), shown) == SOURCE_NOT_READ
+    assert (
+        ground_detail(Item("refute", BODY_A, URL_B, "不在任何网页上的一句话啊"), shown) == SOURCE_NOT_READ
+    )  # first wins
+    assert ground_detail(Item("refute", BODY_A, URL_A, "全市所有监测点都检出了致癌物"), shown) == QUOTE_NOT_IN_PAGE
+    assert ground_detail(Item("refute", BODY_A, URL_A, "全市42个"), shown) == QUOTE_NOT_IN_PAGE  # too short
+    body_number = "报告显示全市58个监测点的出厂水全部符合国家标准。"
+    assert ground_detail(Item("refute", body_number, URL_A, QUOTE_A), shown) == BODY_NOT_NEAR_QUOTE  # number
+    invented = "据悉该市领导已经被撤职，相关企业负责人被警方带走调查，此事引发广泛关注。"
+    assert ground_detail(Item("refute", invented, URL_A, QUOTE_A), shown) == BODY_NOT_NEAR_QUOTE  # words
+    assert set(GROUNDING_DETAILS) == {SOURCE_NOT_READ, QUOTE_NOT_IN_PAGE, BODY_NOT_NEAR_QUOTE}
+    assert not set(GROUNDING_DETAILS) & set(DROP_REASONS)  # never a published drop reason
+
+
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
+def test_fr_bt_11_rejection_feedback_carries_the_detail_but_process_does_not(v: EventValidator) -> None:
+    """The model is told what to correct; the published `sources_dropped` keeps the contract's reasons only."""
+    unread = item(url=URL_B)
+    kit = Kit([act(action="read_page", url=URL_A), finish(unread), finish(item())], verify_max_steps=3)
+    res = kit.run()
+    fb = kit.requests()[2].data["history"][1]["result"]
+    assert fb == {
+        "error": "finish_rejected",
+        "accepted": 0,
+        "rejected": [{"no": 1, "reason": "not_grounded", "detail": "source_not_read"}],
+    }
+    assert all(d["reason"] in DROP_REASONS for d in res.payload["process"]["sources_dropped"])
+    assert "source_not_read" not in json.dumps(res.payload)
+    assert v.errors(envelope(res)) == []
 
 
 @pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)

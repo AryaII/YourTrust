@@ -29,12 +29,14 @@ Grounding is checked by code, never by the prompt (`ground`). An item is kept on
    folded; both masked by `providers.masking.mask_text`, because the model saw the masked page),
 3. every number in its `body` and at least `MIN_COVERAGE` of its tokens occur in the quote's window, and
 4. quote and body agree on negation.
-Otherwise it is `not_grounded`; the same page and quote twice, or a URL the claim already has as evidence, is
-`duplicate`, and so is an item that would publish unchanged (same stance, body and source URL after trimming) one of
-the items the pre-check returned last (`VerifyInput.previous_items`, CI-D-015 (2)). While steps remain, a rejected
-item sends the model back with the reasons; on the last step it is dropped. With no item left the result is
-`status=failed` (B3b refunds). The published body is the model's body plus the quote. What code cannot check:
-whether the stance is right; the pre-check and the poster decide.
+Otherwise it is `not_grounded`, and the feedback to the model also names which case (`detail`, owner brief 2026-12-31
+(3) item 4): `source_not_read` (1), `quote_not_in_page` (2) or `body_not_near_quote` (3 or 4); the detail is never
+published (`DROP_REASONS` and `process` are unchanged). The same page and quote twice, or a URL the claim already has as
+evidence, is `duplicate`, and so is an item that would publish unchanged (same stance, body and source URL after
+trimming) one of the items the pre-check returned last (`VerifyInput.previous_items`, CI-D-015 (2)). While steps remain,
+a rejected item sends the model back with the reasons; on the last step it is dropped. With no item left the result is
+`status=failed` (B3b refunds). The published body is the model's body plus the quote. What code cannot check: whether
+the stance is right; the pre-check and the poster decide.
 """
 
 from __future__ import annotations
@@ -90,6 +92,13 @@ MIN_COVERAGE = 0.6
 MAX_DROPPED = 20  # process.sources_dropped maxItems
 QUOTE_LABEL = "\n原文摘录：「{}」"
 DROP_REASONS = ("unreachable", "irrelevant", "not_grounded", "duplicate", "low_quality")
+# What a `not_grounded` rejection asks the model to correct (feedback only, never published; `ground_detail`).
+SOURCE_NOT_READ = "source_not_read"  # source_url is not a page read successfully in this run
+QUOTE_NOT_IN_PAGE = "quote_not_in_page"  # the quote is not in that page's text
+BODY_NOT_NEAR_QUOTE = (
+    "body_not_near_quote"  # the body's numbers, words or negation do not match the text near the quote
+)
+GROUNDING_DETAILS = (SOURCE_NOT_READ, QUOTE_NOT_IN_PAGE, BODY_NOT_NEAR_QUOTE)
 
 INSTRUCTIONS = """\
 你是事实核查平台的 UTrust AI 核实员。一位发起人悬赏核实一条说法，你要在网上查找资料，提交有来源的证据。\
@@ -256,7 +265,12 @@ def negated(s: str) -> bool:
 
 def ground(item: Item, pages: Mapping[str, str]) -> str | None:
     """None when the item is grounded in a page read in this run, else the reason (`not_grounded`). `pages` maps
-    `norm_url` of every successfully read URL (requested and final) to the text the model was shown.
+    `norm_url` of every successfully read URL (requested and final) to the text the model was shown."""
+    return None if ground_detail(item, pages) is None else "not_grounded"
+
+
+def ground_detail(item: Item, pages: Mapping[str, str]) -> str | None:
+    """None when the item is grounded, else which check failed (`GROUNDING_DETAILS`), in the order they run.
 
     The body is tied to the quote (review finding 4): its numbers and ≥ MIN_COVERAGE of its tokens must be in the
     quote's window (the quote plus WINDOW_CHARS on each side), not anywhere on a long page, and quote and body must
@@ -265,7 +279,7 @@ def ground(item: Item, pages: Mapping[str, str]) -> str | None:
     (三百万) are not compared."""
     text = pages.get(norm_url(item.source_url))
     if text is None:
-        return "not_grounded"
+        return SOURCE_NOT_READ
     # Like with like: the model was shown the page through `MaskingProvider`, so its quote holds `[手机号]` where the
     # page holds a number. The page is masked here the same way; the quote is tried as written and masked (a quote
     # that starts inside a longer digit run is not masked on its own), and the body's numbers are taken after masking.
@@ -277,14 +291,14 @@ def ground(item: Item, pages: Mapping[str, str]) -> str | None:
             quote = q
             break
     if at < 0:
-        return "not_grounded"
+        return QUOTE_NOT_IN_PAGE
     window = page[max(0, at - WINDOW_CHARS) : at + len(quote) + WINDOW_CHARS]
     if not numbers(mask_text(item.body)) <= numbers(window):
-        return "not_grounded"
+        return BODY_NOT_NEAR_QUOTE
     if coverage(mask_text(item.body), tokens(window)) < MIN_COVERAGE:
-        return "not_grounded"
+        return BODY_NOT_NEAR_QUOTE
     if negated(item.body) != negated(item.quote):
-        return "not_grounded"
+        return BODY_NOT_NEAR_QUOTE
     return None
 
 
@@ -331,7 +345,8 @@ class Grounding:
         rejected: list[Rejected] = []
         seen: set[tuple[str, str]] = set()
         for no, item in enumerate(proposed, start=1):
-            reason = ground(item, self.run.shown)
+            detail = ground_detail(item, self.run.shown)
+            reason = None if detail is None else "not_grounded"
             url = self.run.canon.get(norm_url(item.source_url), item.source_url)
             finals = {k for k, v in self.run.canon.items() if v == url}
             key = (url, norm_text(mask_text(item.quote)))  # a raw and a masked quote of one passage are one
@@ -343,7 +358,7 @@ class Grounding:
             ):
                 reason = "duplicate"
             if reason is not None:
-                rejected.append(Rejected(no, reason, url))
+                rejected.append(Rejected(no, reason, url, detail or ""))
                 continue
             seen.add(key)
             accepted.append(replace(item, source_url=url))

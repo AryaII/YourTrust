@@ -54,7 +54,7 @@ from ..config import Settings
 from ..content import FakeContentSource, VerifyInput
 from ..engine import Sleep, Task, TaskContext, utc_now
 from ..errors import TaskFailed
-from ..harness import LoopOutcome, Trace
+from ..harness import LoopOutcome, Rejected, Trace
 from ..pages import FakePageReader, Page
 from ..providers import Provider
 from ..providers.masking import mask_text
@@ -220,6 +220,10 @@ def _collect(into: list[tuple[Trace, LoopOutcome]]) -> Observe:
     return lambda trace, out: into.append((trace, out))
 
 
+def _why(r: Rejected) -> str:
+    return f"{r.reason}/{r.detail}" if r.detail else r.reason
+
+
 def _majority(stances: list[str]) -> str | None:
     if not stances:
         return None
@@ -277,8 +281,8 @@ async def run_verify(
         if rec is not None:
             step_lines = verify_steps(s.id, *seen[0], rec.outputs) if seen else partial_steps(s.id, rec.outputs)
             out = seen[0][1] if seen else None
-            rejected = [r.reason for r in out.rejected] if out else []
-            last = [r.reason for r in out.verdict.rejected] if out and out.verdict else []
+            rejected = [_why(r) for r in out.rejected] if out else []
+            last = [_why(r) for r in out.verdict.rejected] if out and out.verdict else []
             report.steps[s.id] = step_lines
             report.why[s.id] = why_stopped(stopped, status, step_lines, rejected, code, last)
         if s.label == "none":
