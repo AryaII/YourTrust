@@ -580,8 +580,10 @@ Two switches, every task (owner brief 2026-12-31 (2), `yt_ai/evals/explain.py`):
   carries `reasons` (the model's reasons; empty when the task failed). Verify: before each case's sample line, one
   `{"step": {...}}` line per step with `id`, `n`, `tool`, `asked` (the query, the URL, the finish items as stance and
   URL, or the raw output when it was not a valid action), `outcome` (`ok` or the step's error code, `not_run`,
-  `finish_rejected`) and `got` (what came back: hit titles and URLs, page length and title, the rejection reasons);
-  the sample line carries `why_stopped`, and the summary the run `limits` (steps, searches, pages). Each field is
+  `finish_rejected`) and `got` (what came back: hit titles and URLs, page length and title, the rejection reasons;
+  for the accepted finish `accepted N` and the items dropped on the last step); the sample line carries
+  `why_stopped`, and the summary the run `limits` (steps, searches, pages). When the task fails mid-run
+  (`MODEL_UNAVAILABLE`, ...) the steps before it show only what the model asked for (`outcome` `unknown`). Each field is
   one line of at most 160 characters; output stays one JSON object per line.
 - **`--explain` is for synthetic files only**, because it prints sample and model text, which the rule "never sample
   text or reasons" forbids for anything else. A file counts as synthetic when one of its leading comment lines

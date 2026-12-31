@@ -217,21 +217,24 @@ def test_fr_bt_11_eval_explain_step_limit(engine: str) -> None:
 def test_fr_bt_11_eval_explain_accepted_and_rejected_on_last_step() -> None:
     ok = _run([Reply({"action": "read_page", "url": "https://a.example/p"}), finish(ITEM)])
     assert ok[-2]["sample"]["why_stopped"].startswith("finished: the model submitted evidence")
-    assert ok[1]["step"]["got"] == "accepted"
-    last = _run(
-        [
-            Reply({"action": "read_page", "url": "https://a.example/p"}),
-            finish({**ITEM, "source_url": "https://x.example/"}),
-        ],
-        verify_max_steps=2,
-    )
+    assert ok[1]["step"]["got"] == "accepted 1"
+    bad = {**ITEM, "source_url": "https://x.example/"}
+    read = Reply({"action": "read_page", "url": "https://a.example/p"})
+    last = _run([read, finish(bad, bad), finish(bad)], verify_max_steps=3)  # the earlier rejections are not the last's
+    assert last[2]["step"]["got"] == "accepted 0; rejected #1 not_grounded"  # review 1: not "accepted"
     assert last[-2]["sample"]["why_stopped"] == "finished on the last step, but code rejected every item: not_grounded"
+    partial = _run([read, finish(ITEM, bad)], verify_max_steps=2)
+    assert partial[1]["step"]["got"] == "accepted 1; rejected #2 not_grounded"
 
 
 def test_fr_bt_11_eval_explain_task_failure() -> None:
     lines = _run([Fail()] * 10)
     assert lines[-2]["sample"]["why_stopped"] == "task failed: MODEL_UNAVAILABLE"
     assert not [x for x in lines if "step" in x]
+    # a failure mid-run still shows what the model asked for before it (review 3)
+    lines = _run([Reply({"action": "search", "query": "早先的检索"}), *[Fail()] * 10])
+    steps = [x["step"] for x in lines if "step" in x]
+    assert [(s["n"], s["tool"], s["asked"], s["outcome"]) for s in steps] == [(1, "search", "早先的检索", "unknown")]
 
 
 def test_fr_bt_11_eval_explain_off_prints_nothing_more() -> None:

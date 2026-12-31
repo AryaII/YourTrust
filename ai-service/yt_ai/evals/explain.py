@@ -22,7 +22,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
 
-from ..harness import FINISH, LoopOutcome, Trace
+from ..harness import FINISH, FinishVerdict, LoopOutcome, Trace
 from ..providers import CompletionRequest, CompletionResult, Provider
 from .runner import SampleError
 
@@ -124,6 +124,9 @@ def _got(tool: str, outcome: str, result: Any) -> str:
     if not isinstance(result, dict):
         return "accepted" if tool == FINISH and outcome == "ok" else outcome
     if "error" in result:
+        if result["error"] == "accepted":
+            rej = ", ".join(f"#{r['no']} {r['reason']}" for r in result.get("rejected", []))
+            return short(f"accepted {result.get('accepted', 0)}" + (f"; rejected {rej}" if rej else ""))
         if result["error"] == "finish_rejected":
             rej = ", ".join(f"#{r['no']} {r['reason']}" for r in result.get("rejected", []))
             return short(f"finish_rejected: accepted {result.get('accepted', 0)}; rejected {rej}")
@@ -149,6 +152,15 @@ def verify_steps(
     steps = []
     for rec in trace.records:
         action = outputs[rec.step - 1] if rec.step - 1 < len(outputs) else {}
+        result = results.get(rec.step)
+        if rec.tool == FINISH and rec.outcome == "ok" and out.verdict is not None:
+            # the accepted finish keeps no history entry; on the last step it may have dropped items (review 1)
+            v = out.verdict
+            result = {
+                "error": "accepted",
+                "accepted": len(v.accepted),
+                "rejected": FinishVerdict((), v.rejected).feedback()["rejected"],
+            }
         steps.append(
             {
                 "id": sample_id,
@@ -156,10 +168,26 @@ def verify_steps(
                 "tool": rec.tool,
                 "asked": _asked(action) if isinstance(action, Mapping) else short(action),
                 "outcome": rec.outcome,
-                "got": _got(rec.tool, rec.outcome, results.get(rec.step)),
+                "got": _got(rec.tool, rec.outcome, result),
             }
         )
     return steps
+
+
+def partial_steps(sample_id: str, outputs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The steps of a run that ended in a task failure (no trace reaches the observer): what the model asked for at
+    each step that got an answer; what came back is not known here (review 3)."""
+    return [
+        {
+            "id": sample_id,
+            "n": n,
+            "tool": str(a.get("action", "-")) if isinstance(a, Mapping) else "-",
+            "asked": _asked(a) if isinstance(a, Mapping) else short(a),
+            "outcome": "unknown",
+            "got": "not known: the task failed later",
+        }
+        for n, a in enumerate(outputs, start=1)
+    ]
 
 
 def why_stopped(
@@ -168,9 +196,10 @@ def why_stopped(
     steps: Sequence[Mapping[str, Any]],
     rejected: Sequence[str],
     error_code: str | None,
+    last_rejected: Sequence[str] = (),
 ) -> str:
     """Why the loop stopped and why it published what it did, in one line. `rejected`: the reason of every item the
-    finish hook rejected in the run (`LoopOutcome.rejected`)."""
+    finish hook rejected in the run (`LoopOutcome.rejected`); `last_rejected`: those of the accepted (last) finish."""
     if error_code:
         return f"task failed: {error_code}"
     last = steps[-1] if steps else None
@@ -181,7 +210,7 @@ def why_stopped(
             return "finished with an empty evidence list: the model found nothing it would submit" + (
                 f" (earlier rejections: {', '.join(rejected)})" if rejected else ""
             )
-        return "finished on the last step, but code rejected every item: " + ", ".join(rejected)
+        return "finished on the last step, but code rejected every item: " + ", ".join(last_rejected)
     if stopped_by == "step_limit":
         what = f"last step: {last['tool']} ({last['outcome']})" if last else "no step"
         return f"step limit reached without an accepted finish; {what}"

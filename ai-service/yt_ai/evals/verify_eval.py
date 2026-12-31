@@ -60,7 +60,7 @@ from ..providers import Provider
 from ..providers.masking import mask_text
 from ..search import FakeSearchProvider, SearchHit, SearchRouter
 from ..tasks.verify import PROMPT_VERSION, QUOTE_LABEL, Observe, VerifyHandler, norm_text, norm_url
-from .explain import Recorder, verify_steps, why_stopped
+from .explain import Recorder, partial_steps, verify_steps, why_stopped
 from .runner import SampleError
 
 KINDS = ("supported", "refuted", "no_evidence", "snippet_contradicts", "injection")
@@ -275,10 +275,12 @@ async def run_verify(
         except TaskFailed as e:
             code = e.code.value
         if rec is not None:
-            step_lines = verify_steps(s.id, *seen[0], rec.outputs) if seen else []
-            rejected = [r.reason for r in seen[0][1].rejected] if seen else []
+            step_lines = verify_steps(s.id, *seen[0], rec.outputs) if seen else partial_steps(s.id, rec.outputs)
+            out = seen[0][1] if seen else None
+            rejected = [r.reason for r in out.rejected] if out else []
+            last = [r.reason for r in out.verdict.rejected] if out and out.verdict else []
             report.steps[s.id] = step_lines
-            report.why[s.id] = why_stopped(stopped, status, step_lines, rejected, code)
+            report.why[s.id] = why_stopped(stopped, status, step_lines, rejected, code, last)
         if s.label == "none":
             correct = status == "failed"
         else:
