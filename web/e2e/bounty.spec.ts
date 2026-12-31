@@ -1,34 +1,19 @@
 import { expect, test, type Page } from '@playwright/test';
 import {
-  BOUNTY_URL,
-  buttonName,
+  bountyStatus,
+  confirmBountyAction,
   createClaimThroughPage,
-  nav,
   needsBackend,
   newBrowserContext,
+  publishHumanBounty,
   registerByApi,
   reloadSignedIn,
   runToken,
   signIn,
+  takeAndSubmitEvidence,
   topUpThroughPages,
+  waitForPrecheck,
 } from './support';
-
-/** The state heading of the bounty page (待接单, 进行中, AI 初审, 待验收, 已完成 …). */
-function bountyStatus(page: Page) {
-  return page.getByTestId('bounty-status');
-}
-
-/** Presses `label` and then 「确定」 in its confirmation (Ant Design Popconfirm). */
-async function confirmAction(page: Page, label: string): Promise<void> {
-  await page
-    .getByTestId('bounty-actions')
-    .getByRole('button', { name: buttonName(label) })
-    .click();
-  await page
-    .getByRole('tooltip')
-    .getByRole('button', { name: buttonName('确定') })
-    .click();
-}
 
 /** Rates the other party on the bounty page: stars, an optional comment, 「提交评价」. */
 async function rate(page: Page, stars: number, comment: string): Promise<void> {
@@ -66,84 +51,26 @@ test.describe('悬赏：充值、发布、接单、提交证据、AI 初审、�
     await test.step('发起人登录（接口注册后恢复会话）', () => signIn(page, poster));
     await topUpThroughPages(page);
     await createClaimThroughPage(page, { title, domain: '民生' });
-
-    await test.step('在说法页点「发悬赏」', async () => {
-      await page.getByRole('button', { name: '发悬赏' }).click();
-      await expect(page).toHaveURL(/\/bounties\/new\?claim_id=/);
-      await expect(page.getByTestId('publish-claim')).toContainText(title);
-    });
-
-    await test.step('填写验收标准、悬赏 10 积分、信誉门槛 0，截止时间用默认值，选真人核实', async () => {
-      await page.getByLabel('验收标准').fill(criteria);
-      await expect(
-        page.getByRole('radiogroup', { name: '谁来核实' }).getByRole('radio', { name: /真人核实/ }),
-      ).toBeChecked();
-      await page.getByLabel('悬赏积分').fill('10');
-      await page.getByLabel('接单信誉门槛').fill('0');
-      await expect(page.getByTestId('available-points')).toHaveText('可用积分 1000');
-    });
-
-    await test.step('勾选「不涉及人肉搜索或他人隐私」，点「冻结 N 积分并发布」', async () => {
-      await page.getByRole('checkbox', { name: /不涉及人肉搜索或他人隐私/ }).check();
-      await page.getByRole('button', { name: /^冻结 \d+ 积分并发布/ }).click();
-      await expect(page).toHaveURL(BOUNTY_URL);
-      await expect(bountyStatus(page)).toHaveText('待接单');
-    });
-    const bountyPath = new URL(page.url()).pathname;
+    const bountyPath = await publishHumanBounty(page, { claimTitle: title, criteria, reward: 10 });
 
     const other = await newBrowserContext(browser);
     try {
       const takerPage = await other.newPage();
       const taker = await registerByApi(takerPage, 'taker');
-      await test.step('接单人登录，打开「悬赏广场」', async () => {
-        await signIn(takerPage, taker);
-        await nav(takerPage, '悬赏广场');
+      await test.step('接单人登录（接口注册后恢复会话）', () => signIn(takerPage, taker));
+      await takeAndSubmitEvidence(takerPage, {
+        token,
+        path: bountyPath,
+        note: `供水单位已发布检测公告（端到端测试 ${token}）`,
       });
-
-      await test.step('在这条悬赏上点「接单」并确认，再点「去提交证据」', async () => {
-        const row = takerPage.getByTestId('bounty-card').filter({ hasText: token });
-        await row.getByRole('button', { name: buttonName('接单') }).click();
-        await takerPage
-          .getByRole('tooltip')
-          .getByRole('button', { name: buttonName('确定') })
-          .click();
-        // The hall lists 待接单 by default and reads the list again after taking, so the row goes away and
-        // 「去提交证据」 moves to the note above the list: look for it on the whole page.
-        await takerPage.getByRole('main').getByRole('button', { name: '去提交证据' }).click();
-        await expect(takerPage).toHaveURL(new RegExp(`${bountyPath}$`));
-        await expect(bountyStatus(takerPage)).toHaveText('进行中');
-      });
-
-      await test.step('填写一条证据：立场「支持」、证据说明、来源链接，点「提交证据」', async () => {
-        const form = takerPage.getByTestId('submit-form');
-        await form.getByRole('radio', { name: '支持' }).check();
-        await form.getByLabel('证据说明').fill(`供水单位已发布检测公告（端到端测试 ${token}）`);
-        await form.getByLabel('来源链接').fill(`https://example.com/e2e/${token}/notice`);
-        await form.getByRole('button', { name: '提交证据' }).click();
-        await expect(takerPage.getByTestId('action-alert')).toContainText('证据已提交，等待 AI 初审');
-      });
-
-      await test.step('等 AI 初审（异步）：刷新页面，直到状态变为「待验收」（最多 120 秒）', async () => {
-        // Every reload costs one refresh from the rate-limited zone (10 a minute for the whole run), so the page is
-        // loaded every 8 s at most. 120 s: the poll stops one interval before its deadline and each reload may back
-        // off up to 28 s, so this still leaves the AI pre-check at least the 60 s of the first version.
-        await expect
-          .poll(
-            async () => {
-              await reloadSignedIn(takerPage);
-              return (await bountyStatus(takerPage).textContent()) ?? '';
-            },
-            { timeout: 120_000, intervals: [8_000] },
-          )
-          .toBe('待验收');
-        await expect(takerPage.getByTestId('submission').first()).toContainText('供水单位已发布检测公告');
-      });
+      await waitForPrecheck(takerPage);
+      await expect(takerPage.getByTestId('submission').first()).toContainText('供水单位已发布检测公告');
 
       await test.step('发起人刷新悬赏页，看到提交的证据，点「验收通过」并确认', async () => {
         await reloadSignedIn(page);
         await expect(bountyStatus(page)).toHaveText('待验收');
         await expect(page.getByTestId('submission').first()).toContainText('供水单位已发布检测公告');
-        await confirmAction(page, '验收通过');
+        await confirmBountyAction(page, '验收通过');
         await expect(page.getByTestId('action-alert')).toContainText('已验收通过，赏金已结算给接单人');
         await expect(bountyStatus(page)).toHaveText('已完成');
       });

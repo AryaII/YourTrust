@@ -9,6 +9,8 @@ const backend = Boolean(process.env.E2E_BASE_URL);
 
 export default defineConfig({
   testDir: 'e2e',
+  // Only the browser specs: `e2e/*.test.ts` are Vitest unit tests of the helpers (`npm test`).
+  testMatch: '**/*.spec.ts',
   fullyParallel: true,
   // Against the whole system every test user comes from one address, and login, register and refresh share the
   // Nginx zone yt_login (10 a minute, burst 5). Parallel workers would all meet it at once and back off together, so

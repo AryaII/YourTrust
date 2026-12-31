@@ -596,12 +596,29 @@ every load of a signed-in page calls refresh. So these runs use one worker and a
 absent) and tries again, at most 4 times;
 and every reload of a signed-in page goes through `reloadSignedIn`, which loads again after 7 s, at most 4 times,
 while the header still shows the guest. The search spec polls the index from a visitor's page, which calls no
-refresh. Waiting a minute between two runs still helps. Each run registers its own users (8 in all) and makes its
-own data, with a token from the time and a random part; nothing depends on seed data or on another spec. Helpers
+refresh. Waiting a minute between two runs still helps. Each run registers its own users (11 in all) and makes its
+own data, with a token from the time and a random part; nothing but the arbitration spec (below) depends on seed data, and nothing on another spec. Helpers
 (`e2e/support.ts`) register through the public `register` route and restore the session from local storage, as a
 reload does; the account spec uses the forms. No `/internal/` route, no database or Redis. Each user action is one
 `test.step` titled in Chinese, and a failure keeps its trace (`trace: 'retain-on-failure'`): open it with
 `npx playwright show-trace test-results/<test>/trace.zip`. Not in CI yet (`docs/deferred.md` row 60).
+
+**Arbitration** (`e2e/arbitration.spec.ts`, FR-AR-1, -2, -3, -5): the poster rejects a bounty whose evidence passed
+the pre-check, the taker requests arbitration, the worker assigns 3 arbitrators (once a minute; the spec reloads up
+to 150 s), both parties submit a statement and reject the three mediation proposals (70 %, 60 %, 50 %), two
+arbitrators vote 支持接单人 with a reason, and both parties see the result with each signed reason; the bounty is
+已完成. It needs users who may arbitrate: those of `make seed-reviewers`, whose passwords nobody copies. Before the
+spec, at the root of the clone on the host (the output goes into a git-ignored file, not the terminal):
+
+```
+mkdir -p web/e2e/.data && (umask 077; make -s seed-reviewers > web/e2e/.data/seed-reviewers.txt)
+```
+
+`e2e/seedFile.ts` reads that file (the claim is made in its domain, `technology` by default) and the spec logs two
+of the assigned arbitrators in through the public `login` route (`loginByApi`). Without the file the spec fails and
+names the command; no error message quotes the file. Run the seed again before each run of this spec if anything
+else may have changed those users' passwords. `e2e/*.test.ts` are Vitest unit tests of such helpers (`npm test`);
+Playwright runs only `e2e/*.spec.ts`.
 
 ## Against the real backend (status 2026-12-23)
 
