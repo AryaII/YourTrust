@@ -77,7 +77,11 @@ async function arbitratorVotes(
       const list = page.getByTestId('profile-arbitrations-arbitrator');
       await expect(list).toContainText('我担任仲裁员的案件');
       const row = list.getByTestId('profile-arbitration').filter({ hasText: claimTitle });
-      await expect(row).toContainText('待你处理');
+      await expect(
+        row,
+        'the case is not on page 1 of the list: earlier failed runs may have left this arbitrator many open cases ' +
+          '(make infra-reset clears them), or the case was not assigned to this user',
+      ).toContainText('待你处理');
       await row.getByRole('link', { name: claimTitle }).click();
       await expect(page).toHaveURL(ARBITRATION_URL);
       await expect(page.getByTestId('arb-meta')).toContainText('你的身份：仲裁员');

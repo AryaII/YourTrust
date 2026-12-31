@@ -400,8 +400,8 @@ export async function takeAndSubmitEvidence(
  */
 export async function waitForPrecheck(page: Page): Promise<void> {
   await test.step('等 AI 初审（异步）：刷新页面，直到状态变为「待验收」（最多 120 秒）', async () => {
-    // Every reload costs one refresh from the rate-limited zone (10 a minute for the whole run), so the page is
-    // loaded every 8 s at most. 120 s: the poll stops one interval before its deadline and each reload may back
+    // Every reload costs one refresh, which is rate limited per address (the guest zone, shared by the whole run),
+    // so the page is loaded every 8 s at most. 120 s: the poll stops one interval before its deadline and each reload may back
     // off up to 28 s, so this still leaves the AI pre-check at least the 60 s of the first version.
     await expect
       .poll(

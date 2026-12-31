@@ -64,7 +64,9 @@ test.describe('悬赏：充值、发布、接单、提交证据、AI 初审、�
         note: `供水单位已发布检测公告（端到端测试 ${token}）`,
       });
       await waitForPrecheck(takerPage);
-      await expect(takerPage.getByTestId('submission').first()).toContainText('供水单位已发布检测公告');
+      await test.step('接单人看到自己提交的证据', async () => {
+        await expect(takerPage.getByTestId('submission').first()).toContainText('供水单位已发布检测公告');
+      });
 
       await test.step('发起人刷新悬赏页，看到提交的证据，点「验收通过」并确认', async () => {
         await reloadSignedIn(page);

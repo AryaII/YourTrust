@@ -30,7 +30,7 @@ test.describe('埋点：访客搜索一次，事件批次发出并被服务器�
   test('访客在首页搜索，页面把 search_submitted 发到 /api/v1/events，服务器回 202 且没有丢弃', async ({
     page,
   }) => {
-    // Letters only, unique to the run: no claim matches it, so the result count is 0.
+    // Letters only, unique to the run: usually no claim matches it (the count is checked as an integer ≥ 0).
     const keyword = `maidian${runToken()}`;
 
     await test.step('访客打开首页', async () => {
@@ -47,8 +47,9 @@ test.describe('埋点：访客搜索一次，事件批次发出并被服务器�
       );
       await page.getByLabel('按说法关键词搜索').fill(keyword);
       await page.getByLabel('按说法关键词搜索').press('Enter');
+      // Usually 「没有找到…」; the database fallback of search (E36) may find a title with similar letters.
       await expect(
-        page.getByRole('heading', { level: 2, name: `没有找到和“${keyword}”相关的说法` }),
+        page.getByRole('heading', { level: 2, name: /匹配到 \d+ 条说法|相关的说法/ }),
       ).toBeVisible();
       return answer;
     });
@@ -59,7 +60,10 @@ test.describe('埋点：访客搜索一次，事件批次发出并被服务器�
       expect(event, 'the batch has a search_submitted event').toBeDefined();
       test.info().annotations.push({ type: 'event_id', description: event!.event_id });
       expect(event!.client).toBe('web');
-      expect(event!.props).toEqual({ keyword_length: keyword.length, result_count: 0 });
+      expect(Object.keys(event!.props).sort()).toEqual(['keyword_length', 'result_count']);
+      expect(event!.props.keyword_length).toBe(keyword.length);
+      expect(Number.isInteger(event!.props.result_count)).toBe(true);
+      expect(event!.props.result_count as number).toBeGreaterThanOrEqual(0);
       expect(event!.anon_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
       expect(event!.user_id).toBeUndefined();
       expect(raw, 'the keyword itself is never sent (spec 12.4)').not.toContain(keyword);

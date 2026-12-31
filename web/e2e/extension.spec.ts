@@ -59,7 +59,7 @@ async function launchWithExtension(): Promise<BrowserContext> {
  * click (a user gesture). So the panel's own page, `chrome-extension://<id>/sidepanel.html`, is opened in a second tab
  * of the same window, the site's tab is brought to the front, and the panel page is loaded again: on load the panel
  * reads the active tab of its window, as it does in the side panel. Its first load, while it is the active tab
- * itself, shows 「当前页面不支持查询」, which the spec checks too (E23).
+ * itself, sends no lookup and says it cannot read the page (「当前页面不支持查询」 or the read error).
  *
  * Needs the build above: `extension/dist` built with `VITE_API_BASE_URL=https://localhost:8443`, and the browser must
  * reach that address (the Playwright container on the host network).
@@ -104,16 +104,52 @@ test.describe('插件侧边栏：加载未打包的插件，打开侧边栏，�
       });
 
       const panel = await ctx.newPage();
-      await test.step('打开插件侧边栏的页面；它自己是当前标签页时显示「当前页面不支持查询」', async () => {
+      await test.step('打开插件侧边栏的页面；它自己是当前标签页时不查询，显示读不了当前页面', async () => {
         await panel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
-        await expect(panel.getByText('当前页面不支持查询')).toBeVisible();
+        // Which of the two depends on whether Chrome shows the extension its own tab's address (no `tabs`
+        // permission): 「当前页面不支持查询」 (E23) when it does, the read error when the injection is refused.
+        await expect(
+          panel
+            .getByText('当前页面不支持查询')
+            .or(panel.getByText(/^无法读取当前页面/))
+            .first(),
+        ).toBeVisible();
       });
 
       await test.step('切回本站网页，侧边栏重新加载：读这个网页并查询，显示「已匹配说法」和这条说法', async () => {
+        await site.bringToFront();
+        // Make sure Chrome agrees before the reload: both tabs in one window and the site's tab active (from the
+        // panel page, which has the `chrome.tabs` API), so a failure says why instead of timing out.
+        const tabs = await panel.evaluate(async (siteUrl) => {
+          type Tab = { id?: number; windowId: number; active: boolean; url?: string };
+          const api = (
+            globalThis as unknown as {
+              chrome: {
+                tabs: {
+                  query(q: object): Promise<Tab[]>;
+                  update(id: number, p: object): Promise<unknown>;
+                };
+              };
+            }
+          ).chrome.tabs;
+          const all = await api.query({});
+          const siteTab = all.find((t) => t.url === siteUrl);
+          if (siteTab?.id !== undefined && !siteTab.active) await api.update(siteTab.id, { active: true });
+          const now = await api.query({});
+          return {
+            windows: new Set(now.map((t) => t.windowId)).size,
+            siteFound: siteTab !== undefined,
+            siteActive: now.some((t) => t.url === siteUrl && t.active),
+          };
+        }, site.url());
+        expect(tabs, 'the site tab and the panel tab: one window, the site tab found and active').toEqual({
+          windows: 1,
+          siteFound: true,
+          siteActive: true,
+        });
         const lookup = panel.waitForResponse(
           (r: Response) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/claims/lookup'),
         );
-        await site.bringToFront();
         await panel.reload();
         const res = await lookup;
         expect(
