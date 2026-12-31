@@ -284,21 +284,57 @@ func materialError(i int, err error) error {
 	return fmt.Errorf("verify materials of item %d: %w", i, err)
 }
 
-// submitAllowed is steps 2–5 of Submit on row b.
+// submitAllowed is steps 2–5 of Submit on row b. A refused transition is counted (refuse).
 func submitAllowed(b bountydb.Bounty, cfg SubmitConfig, callerID string, now time.Time) error {
-	if b.TakerID == nil || *b.TakerID != callerID {
-		return yterr.ErrForbidden
-	}
-	if Status(b.Status) != StatusInProgress {
-		return illegal(Status(b.Status), TrigSubmit)
-	}
-	if now.After(b.Deadline) { // B5: now ≤ deadline (both ends inclusive)
-		return errDeadlinePassed
-	}
-	if int64(b.SubmissionCount) >= cfg.maxSubmissions {
-		return illegal(Status(b.Status), TrigSubmit)
+	if r := submitCheck(b, cfg, callerID, now); r != nil {
+		return r.decide()
 	}
 	return nil
+}
+
+// submitCheck is steps 2–5 without counting anything: the refusal is counted only when decide is called.
+func submitCheck(b bountydb.Bounty, cfg SubmitConfig, callerID string, now time.Time) *earlyRefusal {
+	switch {
+	case b.TakerID == nil || *b.TakerID != callerID:
+		return &earlyRefusal{err: yterr.ErrForbidden}
+	case Status(b.Status) != StatusInProgress:
+		return &earlyRefusal{err: yterr.ErrIllegalState, from: Status(b.Status), transition: true}
+	case now.After(b.Deadline): // B5: now ≤ deadline (both ends inclusive)
+		return &earlyRefusal{err: errDeadlinePassed}
+	case int64(b.SubmissionCount) >= cfg.maxSubmissions:
+		return &earlyRefusal{err: yterr.ErrIllegalState, from: Status(b.Status), transition: true}
+	}
+	return nil
+}
+
+// earlyRefusal is a refusal of PrepareSubmit, found before the idempotency run. The handler lets idempotency.Run
+// decide it (decideRefusal): a retry that raced its own first request is then replayed, or gets 409
+// REQUEST_IN_PROGRESS, as before CI-B-032, instead of a 409 that looks final; and a refused transition is counted in
+// state_transition_failures_total only when Run really answers with it.
+type earlyRefusal struct {
+	err        error
+	from       Status
+	transition bool // a 409 ILLEGAL_STATE_TRANSITION of trigger submit
+}
+
+func (r *earlyRefusal) Error() string { return r.err.Error() }
+func (r *earlyRefusal) Unwrap() error { return r.err }
+
+// decide returns the error to answer with, counting a refused transition.
+func (r *earlyRefusal) decide() error {
+	if r.transition {
+		return refuse(r.from, TrigSubmit, r.err)
+	}
+	return r.err
+}
+
+// decideRefusal turns an error of PrepareSubmit into the answer, inside idempotency.Run (see earlyRefusal).
+func decideRefusal(err error) error {
+	var r *earlyRefusal
+	if errors.As(err, &r) {
+		return r.decide()
+	}
+	return err
 }
 
 // PreparedSubmit is a submission whose material keys the object store has accepted: the evidence_refs to store
@@ -317,7 +353,8 @@ type PreparedSubmit struct {
 //     VALIDATION_FAILED (E52), nothing written.
 //
 // in has been validated by ParseSubmit (E52). Submit checks steps 1–5 again under the row lock: the row may have
-// moved while the store answered.
+// moved while the store answered. A refusal of step 1 is an *earlyRefusal and is not counted here: the caller passes
+// every error of PrepareSubmit through decideRefusal inside idempotency.Run.
 func (s *Service) PrepareSubmit(ctx context.Context, q bountydb.DBTX, cfg SubmitConfig, callerID, bountyID string, in SubmitInput, now time.Time) (PreparedSubmit, error) {
 	if !ids.ValidULID(bountyID) {
 		return PreparedSubmit{}, yterr.ErrNotFound
@@ -329,8 +366,8 @@ func (s *Service) PrepareSubmit(ctx context.Context, q bountydb.DBTX, cfg Submit
 	if err != nil {
 		return PreparedSubmit{}, fmt.Errorf("get bounty: %w", err)
 	}
-	if err := submitAllowed(peek, cfg, callerID, now); err != nil {
-		return PreparedSubmit{}, err
+	if r := submitCheck(peek, cfg, callerID, now); r != nil {
+		return PreparedSubmit{}, r // not counted yet: decideRefusal inside the idempotency run
 	}
 	stored, err := s.verifyMaterials(ctx, callerID, in.Evidence)
 	if err != nil {

@@ -285,7 +285,9 @@ claim's hourly clean-up job wires it in `cmd/` and deletes nothing when it retur
 whole list: a sequential scan of `bounty_submissions` that expands the stored keys and compares them with the list
 (`= ANY`); there is no index on the JSON. Measured once in sandbox a1 (not a §15 case: hourly job): 501 keys against
 34 929 submissions, about 108 ms; a join on `unnest(keys)` took about 220 ms (the hash is rebuilt per row), so it was
-not taken. Items whose `material_keys` is absent, null or not an array refer to nothing.
+not taken. Items whose `material_keys` is absent, null or not an array refer to nothing. The answer is a snapshot of
+committed submissions: one that is between `PrepareSubmit` and its commit is not in it, which is why the job deletes
+only objects older than 24 hours.
 
 Tests: `TestFR_BT_8_*` (once each, replay, 409 on a second key with the first rating unchanged; 403 for a stranger and
 UTrust AI; 409 before completion and on a refunded bounty; 404; the window's last second and its end; 400 per field;

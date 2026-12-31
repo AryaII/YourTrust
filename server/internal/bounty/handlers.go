@@ -215,7 +215,9 @@ func (h *handlers) rejectBountyResult(c *gin.Context) {
 //  3. the body (400 E52), then PrepareSubmit: the unlocked checks (404, 403, 409) and the material keys against the
 //     object store, holding no pool connection while the store answers;
 //  4. idempotency.Run: under the row lock Submit checks the bounty again and writes. Run still decides races: a
-//     second first-attempt with the same key that got past step 2 is replayed or refused there.
+//     second first-attempt with the same key that got past step 2 is replayed or refused there. A refusal of step 3
+//     is answered from inside Run as well (it costs a short transaction, never an object-store call), so a retry
+//     that raced its own first request is replayed, as before CI-B-032.
 func (h *handlers) submitBountyEvidence(c *gin.Context) {
 	ctx := c.Request.Context()
 	body, err := idempotency.ReadBody(c, maxSubmitBody)
@@ -247,12 +249,13 @@ func (h *handlers) submitBountyEvidence(c *gin.Context) {
 		httpx.WriteError(c, err)
 		return
 	}
-	prep, err := h.svc.PrepareSubmit(ctx, h.pool, cfg, p.UserID, id, in, h.svc.Clock.Now())
-	if err != nil {
-		httpx.WriteError(c, err)
-		return
-	}
+	prep, perr := h.svc.PrepareSubmit(ctx, h.pool, cfg, p.UserID, id, in, h.svc.Clock.Now())
 	resp, err := h.idem.Run(ctx, req, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+		if perr != nil {
+			// Run decides the refusal too: a retry whose first request committed after our Lookup is replayed
+			// (or gets 409 REQUEST_IN_PROGRESS) instead of a final-looking 409; nothing is stored for an error.
+			return 0, nil, decideRefusal(perr)
+		}
 		r, err := h.svc.Submit(ctx, tx, cfg, p.UserID, id, prep, h.svc.Clock.Now())
 		if err != nil {
 			return 0, nil, err
