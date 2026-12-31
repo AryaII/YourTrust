@@ -2,6 +2,7 @@
 # Host ports are in docker-compose.override.yml (picked up automatically). They must match HOST_PORTS in
 # .devcontainer/init-firewall.sh: 5432 PostgreSQL, 6379 Redis, 9092 Kafka, 9200 Elasticsearch, 9000 MinIO,
 # 4010 Prism, 8443 Nginx (https; 443 as well for https://localhost).
+# Prometheus and Grafana are not in this file: infra/monitoring/ is a compose project of its own (`make monitor-up`).
 name: yourtrust
 
 x-go-env: &go-env
@@ -24,10 +25,17 @@ x-go-env: &go-env
   AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN:?set AI_SERVICE_TOKEN in .env}
   YT_AI_SERVICE_URL: http://ai-service:8000
   YT_MIGRATIONS_DIR: /app/db/migrations
+  # /metrics of the API server and the worker (platform/metrics), inside the compose network only: no host port and no
+  # Nginx route. On by default here so that `make monitor-up` has something to scrape; the measured cost is within
+  # 2 % (docs/perf/entries/20261230-a-ledger-metrics-cost.md). A process started by hand keeps the default: off.
+  YT_METRICS_ADDR: ${YT_METRICS_ADDR:-:9102}
 
 services:
   postgres:
     image: postgres:16
+    # pg_stat_statements counts calls and time per statement (deferred row 49). The module must be loaded at start;
+    # `make monitor-up` creates the extension in the `postgres` database, so the application database is untouched.
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-yt}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
