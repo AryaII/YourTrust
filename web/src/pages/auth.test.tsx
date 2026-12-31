@@ -243,6 +243,43 @@ describe('FR-AC-1 session in the shell', () => {
     await waitFor(() => expect(location()).toBe(`/users/${USER.id}`));
   });
 
+  it('logout from the own profile page opens no login prompt (first host run of web/e2e)', async () => {
+    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+    // As the server does: the signed-in user's own routes answer 401 LOGIN_REQUIRED without a token.
+    const own =
+      (body: unknown): Parameters<typeof mockFetch>[0][string] =>
+      (c) =>
+        c.auth ? json(200, body) : apiError(401, 'LOGIN_REQUIRED', '请先登录');
+    const m = mockFetch({
+      'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
+      'POST /api/v1/auth/logout': () => json(200, { ok: true }),
+      'POST /api/v1/events': () => json(202, { accepted: 1 }),
+      [`GET /api/v1/users/${USER.id}`]: () =>
+        json(200, {
+          id: USER.id,
+          nickname: USER.nickname,
+          reputation: [],
+          claims_count: 0,
+          evidences_count: 0,
+          certifications: [],
+        }),
+      'GET /api/v1/me': own({ ...USER, unread_notifications: 0 }),
+      'GET /api/v1/arbitrations': own({ items: [], page: 1, page_size: 1, total: 0, has_more: false }),
+    });
+    renderApp(`/users/${USER.id}`);
+    expect(await screen.findByRole('heading', { level: 1, name: USER.nickname })).toBeInTheDocument();
+    fireEvent.mouseEnter(screen.getByTestId('user-entry'));
+    fireEvent.click(await screen.findByText('退出登录'));
+    await waitFor(() => expect(location()).toBe('/'));
+    expect(await screen.findByTestId('guest-entry')).toBeInTheDocument();
+    // Let any request the logout started come back before looking for the prompt.
+    await waitFor(() => expect(m.to('POST', '/api/v1/auth/logout')).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 50));
+    const ownCalls = m.calls.filter((c) => c.path === '/api/v1/me' || c.path === '/api/v1/arbitrations');
+    expect(screen.queryByText('完整功能请登录')).toBeNull();
+    expect(ownCalls.filter((c) => !c.auth)).toEqual([]);
+  });
+
   it('a signed-in user who opens /login is sent on to the target', async () => {
     localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
     mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)) });

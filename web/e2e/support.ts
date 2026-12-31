@@ -76,30 +76,86 @@ export interface TestUser extends Identity {
 }
 
 /**
+ * The login-type routes (login, register, refresh) share one Nginx zone, `yt_login`: 10 requests a minute per
+ * address, burst 5 (`infra/nginx/nginx.conf`). All test users of a run come from one address, and every load of a
+ * signed-in page calls refresh, so a run meets that limit. The helpers below wait and try again instead of failing.
+ */
+const RATE_LIMIT_RETRIES = 4;
+/** A little more than one request's worth of the zone (10 a minute = one every 6 s). */
+const RATE_LIMIT_BACKOFF_MS = 7_000;
+
+/**
+ * A back-off before the next request to a rate-limited route. Not a wait for the page: every page condition is
+ * waited for with `expect`.
+ */
+function backOff(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** `Retry-After` in milliseconds, when the answer has it in seconds. */
+function retryAfterMs(value: string | undefined): number | null {
+  if (value === undefined || !/^\d+$/.test(value.trim())) return null;
+  return Number(value.trim()) * 1000;
+}
+
+/**
  * Registers through the public API (`register`), to save the form steps in every spec but the account spec.
- * The server allows 10 registrations per minute from one address (`auth.ip_per_minute`); one run of all five specs
- * registers 8 users (7 here, 1 through the account spec's form), so wait a minute before running them again.
+ * One run of all five specs registers 8 users (7 here, 1 through the account spec's form), against the server's 10 a
+ * minute (`auth.ip_per_minute`) and the Nginx zone above. On 429 it waits (`Retry-After`, else 7 s) and tries again,
+ * at most 4 times; then it fails with the last answer. Nginx's own 429 always says `Retry-After: 60`
+ * (`@yt_rate_limited`), so against the zone one retry costs a minute; the test timeouts in `playwright.config.ts`
+ * leave room for that.
  */
 export async function registerByApi(request: APIRequestContext, role: string): Promise<TestUser> {
   const id = newIdentity(role);
-  const res = await request.post('/api/v1/auth/register', {
-    data: { nickname: id.nickname, email: id.email, password: id.password, channel: 'web' },
-  });
-  if (res.status() !== 201) {
-    // The error body only: a 201 body holds tokens and is never printed.
-    throw new Error(`register ${id.nickname} answered ${res.status()}: ${await res.text()}`);
+  for (let attempt = 0; ; attempt++) {
+    const res = await request.post('/api/v1/auth/register', {
+      data: { nickname: id.nickname, email: id.email, password: id.password, channel: 'web' },
+    });
+    if (res.status() === 201) {
+      const body = (await res.json()) as { refresh_token: string; user: { id: string } };
+      return { ...id, id: body.user.id, refreshToken: body.refresh_token };
+    }
+    if (res.status() !== 429 || attempt === RATE_LIMIT_RETRIES) {
+      // The error body only: a 201 body holds tokens and is never printed.
+      throw new Error(`register ${id.nickname} answered ${res.status()}: ${await res.text()}`);
+    }
+    await backOff(retryAfterMs(res.headers()['retry-after']) ?? RATE_LIMIT_BACKOFF_MS);
   }
-  const body = (await res.json()) as { refresh_token: string; user: { id: string } };
-  return { ...id, id: body.user.id, refreshToken: body.refresh_token };
+}
+
+/**
+ * Loads the page again (or opens `path`) as the signed-in user. The load restores the session through refresh; when
+ * refresh meets the rate limit the site keeps the token and shows the guest header (`src/auth/session.ts`), so this
+ * waits 7 s and loads again, at most 4 times, until the header shows the user. Use it for every reload of a
+ * signed-in page instead of a bare `page.reload()`.
+ */
+export async function reloadSignedIn(page: Page, path?: string): Promise<void> {
+  const user = page.getByTestId('user-entry');
+  const settled = user.or(page.getByTestId('guest-entry'));
+  for (let attempt = 0; attempt < RATE_LIMIT_RETRIES; attempt++) {
+    if (path === undefined) await page.reload();
+    else await page.goto(path);
+    await expect(settled).toBeVisible();
+    if (await user.isVisible()) return;
+    await backOff(RATE_LIMIT_BACKOFF_MS);
+    // A guest that still holds the token tries refresh again on its next API request; if that one got through, the
+    // page is signed in already, and another load would only spend one more refresh.
+    if (await user.isVisible()) return;
+  }
+  if (path === undefined) await page.reload();
+  else await page.goto(path);
+  await expect(user, 'still the guest header after 5 loads (refresh rate limit, yt_login?)').toBeVisible();
 }
 
 /**
  * Signs the page in as `user` the way a reload after login does: the site keeps the refresh token and the user id in
  * local storage (`yt.refresh_token`, `yt.session_user`: `src/auth/session.ts`) and restores the session from them.
- * Set once, then the site rotates the token itself.
+ * Set once, then the site rotates the token itself. Ends on `path` (default the home page), signed in: opening
+ * another page afterwards would cost one more refresh.
  */
-export async function signIn(page: Page, user: TestUser): Promise<void> {
-  await page.goto('/');
+export async function signIn(page: Page, user: TestUser, path = '/'): Promise<void> {
+  await page.goto(path);
   await page.evaluate(
     ([token, userId]) => {
       localStorage.setItem('yt.refresh_token', token);
@@ -107,7 +163,7 @@ export async function signIn(page: Page, user: TestUser): Promise<void> {
     },
     [user.refreshToken, user.id] as const,
   );
-  await page.reload();
+  await reloadSignedIn(page);
   await expect(page.getByTestId('user-entry')).toContainText(user.nickname);
 }
 
