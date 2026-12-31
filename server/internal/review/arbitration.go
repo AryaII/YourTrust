@@ -62,7 +62,7 @@ func (a ArbitrationSide) PauseObservation(ctx context.Context, tx pgx.Tx, claimI
 		return err
 	}
 	if c.VerdictState != claim.VerdictProvisional {
-		return claim.ErrVerdictConflict
+		return refuseClaim(c.VerdictState, claim.VerdictProvisional) // C7
 	}
 	return a.svc.Claims.SetDue(ctx, tx, claimID, claim.VerdictProvisional, c.Version, nil, a.svc.now())
 }
@@ -81,7 +81,7 @@ func (a ArbitrationSide) ResumeObservation(ctx context.Context, tx pgx.Tx, claim
 		return err
 	}
 	if c.VerdictState != claim.VerdictProvisional {
-		return claim.ErrVerdictConflict
+		return refuseClaim(c.VerdictState, claim.VerdictProvisional) // C8
 	}
 	due, err := a.restartDue(ctx, tx, reviewdb.New(tx), claimID, acceptedAt, now, obs)
 	if err != nil {
@@ -147,8 +147,11 @@ func (a ArbitrationSide) FlipVerdict(ctx context.Context, tx pgx.Tx, panelID str
 	if err != nil {
 		return err
 	}
-	if c.VerdictState != claim.VerdictProvisional || latest != panelID {
-		return claim.ErrVerdictConflict
+	if c.VerdictState != claim.VerdictProvisional {
+		return refuseClaim(c.VerdictState, claim.VerdictProvisional) // C9
+	}
+	if latest != panelID {
+		return claim.ErrVerdictConflict // not the newest closed panel: not a wrong claim state, not counted
 	}
 	now = now.Truncate(time.Microsecond)
 	due, err := a.restartDue(ctx, tx, q, p.ClaimID, acceptedAt, now, obs)

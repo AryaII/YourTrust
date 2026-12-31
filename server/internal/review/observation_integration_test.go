@@ -504,6 +504,10 @@ func TestFR_RV_4_ArbitrationPausesAndRestartsObservation_Integration(t *testing.
 	h.clk.Set(restarted.Add(time.Millisecond))
 	require.True(t, h.finalize(d.claim).Finalized)
 
+	refusedFinal := failures(MachineClaim, "final", "provisional")
+	defer func() {
+		assert.Equal(t, refusedFinal+3, failures(MachineClaim, "final", "provisional"), "C7, C8, C9 each counted once (CI-A-033)")
+	}()
 	for name, f := range map[string]func(tx pgx.Tx) error{
 		"pause": func(tx pgx.Tx) error { return side.PauseObservation(context.Background(), tx, d.claim) },
 		"resume": func(tx pgx.Tx) error {
@@ -555,8 +559,10 @@ func TestFR_RV_4_FlipVerdict_SettlesTheDissentersVote_Integration(t *testing.T) 
 	older := h.decidedClaim("provisional", "supported", nil, [3]string{"supported", "refuted", "supported"}, 1)
 	h.exec(`INSERT INTO review_panels (id, claim_id, status, round, created_at, updated_at) VALUES ($1, $2, 'closed', 2, $3, $3)`,
 		ids.NewULID(), older.claim, h.clk.Now())
+	notNewest := failures(MachineClaim, "provisional", "provisional")
 	err := db.InTx(ctx, h.pool, func(tx pgx.Tx) error { return side.FlipVerdict(ctx, tx, older.panel, h.clk.Now(), h.clk.Now()) })
 	assert.ErrorIs(t, err, claim.ErrVerdictConflict, "not the newest closed panel")
+	assert.Equal(t, notNewest, failures(MachineClaim, "provisional", "provisional"), "a panel refusal is not a claim state: not counted")
 	_, v, _ := h.state(older.claim)
 	assert.Equal(t, "supported", *v)
 	assert.Nil(t, h.upheldAt(older.panel), "a refused flip marks nothing")

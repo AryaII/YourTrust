@@ -161,6 +161,16 @@ Contract: `docs/state-machines.md` §3 (C1–C9), §2.1 (R1, R2's facts) and §8
 - **Caches.** After a commit that changed `verdict_state`, the claim page cache is dropped (`claim.PageCache.Forget`);
   ES follows `claim.status_changed` and the `version` bump. Hot list and search read `verdict_state` from PostgreSQL.
 - Parameters are read before any transaction (AGENTS.md §8); `review.panel_size` must be 3 (event contract).
+- **Metric (CI-A-033, `failures.go`).** `state_transition_failures_total{machine,from,to}` counts refused transitions
+  of a2's two machines, with state names only as labels: `machine="review"` (the review task, `review_votes.status`)
+  for a vote on a `recused` task (`from=recused`, `to=voted`); `machine="claim"` (`claims.verdict_state`) for the third
+  vote of a panel whose claim is not `in_review` (`to` = `provisional` for C2 or `no_verdict` for C3, already decided
+  by the votes) and for C7, C8 and C9 on a claim that is not `provisional` (`to=provisional`). Not counted (§8): 0
+  rows under the lock (a lost race), a second vote on a `voted` task ("already done"), C9 on a panel that is not the
+  claim's newest closed one or has no dissenter (not a wrong claim state), and the scans' lost transitions (no 409).
+  Module claim answers no 409 `ILLEGAL_STATE_TRANSITION` of its own (its refusals are `CLAIM_FOLDED` and 404), so all
+  counting sites are here. Tests: `failures_integration_test.go` and the counter checks in the deadline and
+  observation tests.
 
 ## Not built (CI-B-017, CI-B-021)
 
