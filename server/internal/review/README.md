@@ -167,7 +167,10 @@ Contract: `docs/state-machines.md` §3 (C1–C9), §2.1 (R1, R2's facts) and §8
   vote of a panel whose claim is not `in_review` (`to` = `provisional` for C2 or `no_verdict` for C3, already decided
   by the votes) and for C7, C8 and C9 on a claim that is not `provisional` (`to=provisional`). Not counted (§8): 0
   rows under the lock (a lost race), a second vote on a `voted` task ("already done"), C9 on a panel that is not the
-  claim's newest closed one or has no dissenter (not a wrong claim state), and the scans' lost transitions (no 409).
+  claim's newest closed one or has no dissenter (not a wrong claim state), and the scans' lost transitions (no 409). One exception, from the review: C8 is also
+  reached from module arbitration's due scan (`reviewByDefault` → `closeReview`), and this module cannot tell the
+  caller, so a claim that left `provisional` during an open arbitration (an invariant break) is counted on each scan
+  run that retries it. The series then shows the break instead of hiding it.
   Module claim answers no 409 `ILLEGAL_STATE_TRANSITION` of its own (its refusals are `CLAIM_FOLDED` and 404), so all
   counting sites are here. Tests: `failures_integration_test.go` and the counter checks in the deadline and
   observation tests.

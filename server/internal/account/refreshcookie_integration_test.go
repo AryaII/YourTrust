@@ -181,7 +181,7 @@ func TestFR_AC_1_CookieModeRefresh_Integration(t *testing.T) {
 
 		old := h.cookieRefresh(tok)
 		require.Equal(t, http.StatusUnauthorized, old.Code, "%s: the rotated cookie is spent", name)
-		requireCleared(t, old)
+		requireNoCookie(t, old) // a spent token keeps the cookie: it may be another tab's new one (CI-B-033 (4))
 		tok = next
 	}
 
@@ -257,7 +257,7 @@ func TestFR_AC_1_CookieModeLogout_Integration(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, h.do(http.MethodGet, "/api/v1/me", access, nil).Code, "access revoked")
 	w = h.cookieRefresh(ck)
 	assert.Equal(t, http.StatusUnauthorized, w.Code, "the cookie's refresh token is revoked")
-	requireCleared(t, w)
+	requireNoCookie(t, w) // spent: logout has cleared the cookie already
 }
 
 // TestFR_AC_1_CookieModeBanned_Integration: a banned user's cookie-mode refresh is 403 ACCOUNT_BANNED and clears the
@@ -278,7 +278,7 @@ func TestFR_AC_1_CookieModeBanned_Integration(t *testing.T) {
 }
 
 // TestFR_AC_1_CookieModeRedisDown_Integration: without Redis a cookie-mode refresh fails closed (503) and keeps the
-// cookie, so the client can retry.
+// cookie, so the client can retry; a cookie-mode logout that cannot revoke (503) keeps it too, for the retry.
 func TestFR_AC_1_CookieModeRedisDown_Integration(t *testing.T) {
 	h := newHarness(t, opts{brokenRedis: true})
 	email, _, nick := uniq()
@@ -286,14 +286,20 @@ func TestFR_AC_1_CookieModeRedisDown_Integration(t *testing.T) {
 		body: map[string]any{"nickname": nick, "email": email, "password": "secret123", "channel": "web"}})
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	ck := requireSet(t, w, h.refreshMaxAge())
+	access := decodeTo[tokenPair](t, w).AccessToken
 
 	w = h.cookieRefresh(ck)
 	require.Equal(t, http.StatusServiceUnavailable, w.Code)
 	requireNoCookie(t, w)
+
+	w = h.send(creq{method: http.MethodPost, path: "/api/v1/auth/logout", bearer: access, client: "web", cookie: ck})
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	requireNoCookie(t, w)
 }
 
 // TestFR_AC_1_CookieModeConcurrentRefresh_Integration: 12 cookie-mode refreshes with one cookie on a pool of 2: one
-// rotates it, 11 are refused and clear it (AGENTS.md §8: 2 connections, 12 requests).
+// rotates it, 11 are refused and send no Set-Cookie, so whichever answer the browser applies last, the winner's new
+// cookie survives (CI-B-033 (4); AGENTS.md §8: 2 connections, 12 requests).
 func TestFR_AC_1_CookieModeConcurrentRefresh_Integration(t *testing.T) {
 	h := newHarness(t, opts{maxConns: 2})
 	maxAge := h.refreshMaxAge()
@@ -314,7 +320,7 @@ func TestFR_AC_1_CookieModeConcurrentRefresh_Integration(t *testing.T) {
 		if w.Code == http.StatusOK {
 			requireSet(t, w, maxAge)
 		} else {
-			requireCleared(t, w)
+			requireNoCookie(t, w)
 		}
 	}
 	assert.Equal(t, map[int]int{http.StatusOK: 1, http.StatusUnauthorized: 11}, codes)

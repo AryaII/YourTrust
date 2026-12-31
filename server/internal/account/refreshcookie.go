@@ -78,8 +78,9 @@ func cookieToken(c *gin.Context) string {
 }
 
 // refreshCookie is the cookie with exactly the five attributes of CI-O-012 (2): HttpOnly, Secure, SameSite=Strict,
-// Path=/api/v1/auth, Max-Age. Secure stays on in every environment: browsers accept it from https://localhost and
-// treat http://localhost as a secure context, so the dev server needs no exception.
+// Path=/api/v1/auth, Max-Age. Secure stays on in every environment. It works over https://localhost (the Nginx
+// gateway on 443) in every browser; Chrome and Firefox also keep it from http://localhost, Safari does not, and no
+// browser keeps it over plain HTTP from a LAN address or another host name. Development uses the gateway.
 func refreshCookie(value string, maxAge int) *http.Cookie {
 	return &http.Cookie{
 		Name: RefreshCookie, Value: value, Path: RefreshCookiePath, MaxAge: maxAge,
@@ -101,8 +102,13 @@ func setRefreshCookie(c *gin.Context, token string, life time.Duration) error {
 func clearRefreshCookie(c *gin.Context) { http.SetCookie(c.Writer, refreshCookie("", -1)) }
 
 // refused reports whether err refuses the token or the account (401, 403): the cookie is then of no use and is
-// cleared. A 5xx (Redis down → 503) keeps it, so a retry can still use it, and so can a later logout.
+// cleared. A 5xx (Redis down → 503) keeps it, so a retry can still use it, and so can a later logout. A token that is
+// already spent (errRefreshSpent) keeps it too: the loser of two concurrent refreshes with one cookie would otherwise
+// delete the new cookie the winner set, if the browser applies the loser's answer last (CI-B-033 (4)).
 func refused(err error) bool {
+	if errors.Is(err, errRefreshSpent) {
+		return false
+	}
 	var e *yterr.Error
 	return errors.As(err, &e) && (e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden)
 }

@@ -39,12 +39,14 @@ Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module
   cookie is neither read nor set nor cleared, and a new token comes back in the body. An empty one (or no body) is
   cookie mode: `X-YT-Client: web` is required (401 `UNAUTHENTICATED` without it, cookie untouched, so a cross-site
   request cannot clear it), then a cookie (401 and the cookie cleared without one). A refresh rotates the cookie and
-  answers `""`; logout clears it. A refusal (401, 403 `ACCOUNT_BANNED`) clears the cookie; a 5xx (Redis down → 503)
-  keeps it, so a retry or a later logout can still use it (CI-B-033). A token that came by cookie is never written
+  answers `""`; logout clears it. A refusal (401, 403 `ACCOUNT_BANNED`) clears the cookie, except a token that is
+  already spent (rotated by a concurrent refresh, or logged out): the loser of two tabs refreshing with one cookie
+  must not delete the cookie the winner just set. A 5xx (Redis down → 503) keeps it, on refresh and on logout, so a
+  retry or a later logout can still use it (CI-B-033). A token that came by cookie is never written
   into a response body or a log line (`TestFR_AC_1_CookieTokenNeverLogged_Integration`). Rotation, the denylist, bans
-  and the one-winner rule are the same code in both modes. `Secure` is never switched off: browsers keep a `Secure`
-  cookie from `https://localhost` and treat `http://localhost` as a secure context; the tests read the `Set-Cookie`
-  header directly, so they need no TLS.
+  and the one-winner rule are the same code in both modes. `Secure` is never switched off. Every browser keeps it
+  over `https://localhost` (the Nginx gateway); Chrome and Firefox also from `http://localhost`, Safari not, and no
+  browser over plain HTTP from a LAN address. The tests read the `Set-Cookie` header directly, so they need no TLS.
 - **Revocation**: key `NS.RedisKey("jwt","revoked",jti)` (the key `auth.JWT` reads), TTL = remaining token life.
   Refresh uses `SET NX` on that key, so of two requests with the same refresh token exactly one wins.
 - **Login lock, two levels** (`loginguard.go`, E40 as decided in CI-B-011 (2)): one Lua script checks both locks and
