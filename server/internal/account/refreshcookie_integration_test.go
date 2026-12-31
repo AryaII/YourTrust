@@ -284,6 +284,8 @@ func TestFR_AC_1_LogoutWithoutRefreshToken_Integration(t *testing.T) {
 		require.Equal(t, http.StatusOK, w.Code, "%s, header without a cookie: %s", name, w.Body.String())
 		assert.JSONEq(t, `{"ok":true}`, w.Body.String(), name)
 		requireCleared(t, w)
+		_, err := h.verifier.Verify(context.Background(), access)
+		assert.Error(t, err, "%s: the access token is revoked", name)
 		assert.Equal(t, http.StatusUnauthorized, h.do(http.MethodGet, "/api/v1/me", access, nil).Code, "%s: access revoked", name)
 	}
 }
@@ -321,6 +323,11 @@ func TestFR_AC_1_CookieModeRedisDown_Integration(t *testing.T) {
 	requireNoCookie(t, w)
 
 	w = h.send(creq{method: http.MethodPost, path: "/api/v1/auth/logout", bearer: access, client: "web", cookie: ck})
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	requireNoCookie(t, w)
+
+	// the header without a cookie (CI-B-033 (2)): the access token cannot be revoked → 503, no clearing header
+	w = h.send(creq{method: http.MethodPost, path: "/api/v1/auth/logout", bearer: access, client: "web"})
 	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
 	requireNoCookie(t, w)
 }
