@@ -240,10 +240,13 @@ func (s *Service) CreateCertification(ctx context.Context, tx pgx.Tx, userID str
 }
 
 // createCertification: POST /certifications (x-idempotent) → 201 Certification. Active: a banned account gets 403
-// ACCOUNT_BANNED. The body is checked first (400; nothing stored, the object store not asked). Inside the idempotency
-// run the materials are verified first, before the per-user lock, as createEvidence does: a reused key (422) and a
-// replay (the stored 201) are answered without calling the object store. The detail never reaches a log: only the
-// error kinds are logged, never the body.
+// ACCOUNT_BANNED. The order follows "Slow work before the transaction" of the idempotency README (CI-B-032 (a)), as
+// createEvidence does: the body (400; nothing stored, the object store not asked), the key; idempotency.Lookup on the
+// pool answers a replay (the stored 201) and a reused key (422) without calling the object store; then the materials
+// are verified outside any transaction, so no pool connection is held while the store answers; then idempotency.Run
+// takes the per-user lock and writes. A refusal of the material check is answered from inside Run, so a retry that
+// raced its own first request is replayed. The detail never reaches a log: only the error kinds are logged, never the
+// body.
 func (h *handlers) createCertification(c *gin.Context) {
 	p, _ := auth.FromContext(c.Request.Context())
 	body, err := idempotency.ReadBody(c, maxCertBody+1)
@@ -271,23 +274,38 @@ func (h *handlers) createCertification(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	resp, err := h.idem.Run(ctx, idempotency.Request{UserID: p.UserID, Key: key, Hash: hash}, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
-		if err := h.svc.CertMaterials.VerifyCertification(ctx, p.UserID, in.Keys); err != nil {
-			if errors.Is(err, ErrMaterialsUnavailable) && h.svc.Log != nil {
-				// The client sees a 400; keep the store's cause for the operator (no keys, no body).
-				h.svc.Log.WarnContext(ctx, "certification materials: object store unavailable", "err", err.Error())
-			}
-			return 0, nil, certMaterialError(err)
-		}
-		out, err := h.svc.CreateCertification(ctx, tx, p.UserID, in, h.svc.Clock.Now())
-		if err != nil {
-			return 0, nil, err
-		}
-		return http.StatusCreated, out, nil
-	})
+	req := idempotency.Request{UserID: p.UserID, Key: key, Hash: hash}
+	resp, found, err := h.idem.Lookup(ctx, req) // a replay or a reused key never asks the object store
 	if err != nil {
 		httpx.WriteError(c, err)
 		return
+	}
+	if !found {
+		// The object store is asked here, outside any transaction: no pool connection is held while it answers.
+		verr := h.svc.CertMaterials.VerifyCertification(ctx, p.UserID, in.Keys)
+		if verr != nil {
+			if errors.Is(verr, ErrMaterialsUnavailable) && h.svc.Log != nil {
+				// The client sees a 400; keep the store's cause for the operator (no keys, no body).
+				h.svc.Log.WarnContext(ctx, "certification materials: object store unavailable", "err", verr.Error())
+			}
+			verr = certMaterialError(verr)
+		}
+		resp, err = h.idem.Run(ctx, req, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+			if verr != nil {
+				// Run decides the refusal too: a retry whose first request committed after our Lookup is replayed (or
+				// gets 409 REQUEST_IN_PROGRESS) instead of a 400; nothing is stored for an error.
+				return 0, nil, verr
+			}
+			out, err := h.svc.CreateCertification(ctx, tx, p.UserID, in, h.svc.Clock.Now())
+			if err != nil {
+				return 0, nil, err
+			}
+			return http.StatusCreated, out, nil
+		})
+		if err != nil {
+			httpx.WriteError(c, err)
+			return
+		}
 	}
 	if resp.Replayed {
 		c.Header(idempotency.HeaderReplayed, "true")

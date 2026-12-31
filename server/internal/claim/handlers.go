@@ -291,13 +291,17 @@ func (h *handlers) listEvidences(c *gin.Context) {
 }
 
 // createEvidence: POST /claims/{claim_id}/evidences (x-idempotent) → 201 Evidence. Active: a banned account gets 403
-// ACCOUNT_BANNED. The id and the body are checked first (E31, E52: nothing is stored, the object store is not asked).
-// Inside the idempotency run, the materials are verified first, before the claim row is locked: a missing key (400),
-// a reused key (422) and a replay (the stored 201) are answered by idempotency.Run without calling the object store,
-// so a retry of a committed request never turns into a 400 when the store is down. While the store is asked, the only
-// row held is this request's own idempotency key; the price is one pool connection held for that call (the MinIO
-// verifier bounds it with a short timeout, CI-B-006). A replay re-signs the download links, so a stored response
-// never hands out an expired one.
+// ACCOUNT_BANNED. The order follows "Slow work before the transaction" of the idempotency README (CI-B-032 (a)):
+//
+//  1. the id and the body (E31, E52: nothing is stored, the object store is not asked), the key and the fingerprint;
+//  2. idempotency.Lookup on the pool: a replay (the stored 201) and a reused key (422) are answered without calling
+//     the object store, so a retry of a committed request never turns into a 400 when the store is down;
+//  3. the materials against the object store, outside any transaction: no pool connection is held while the store
+//     answers (the MinIO verifier bounds each call with a short timeout, CI-B-006);
+//  4. idempotency.Run: the claim row is locked and the evidence written. A refusal of step 3 is answered from inside
+//     Run, so a retry that raced its own first request is replayed, as before.
+//
+// A replay re-signs the download links, so a stored response never hands out an expired one.
 func (h *handlers) createEvidence(c *gin.Context) {
 	p, _ := auth.FromContext(c.Request.Context())
 	claimID := c.Param("claim_id")
@@ -330,26 +334,41 @@ func (h *handlers) createEvidence(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	resp, err := h.idem.Run(ctx, idempotency.Request{UserID: p.UserID, Key: key, Hash: hash}, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
-		var mats []Material
-		if len(in.Keys) > 0 {
-			if mats, err = h.svc.Materials.Verify(ctx, p.UserID, in.Keys); err != nil {
-				if errors.Is(err, ErrMaterialsUnavailable) && h.svc.Log != nil {
-					// The client sees only a 400; keep the store's cause for the operator (no keys or bodies logged).
-					h.svc.Log.WarnContext(ctx, "materials: object store unavailable", "err", err.Error())
-				}
-				return 0, nil, MaterialError(err)
-			}
-		}
-		ev, err := h.svc.CreateEvidence(ctx, tx, claimID, p.UserID, in, mats, h.svc.Clock.Now())
-		if err != nil {
-			return 0, nil, err
-		}
-		return http.StatusCreated, ev, nil
-	})
+	req := idempotency.Request{UserID: p.UserID, Key: key, Hash: hash}
+	resp, found, err := h.idem.Lookup(ctx, req) // a replay or a reused key never asks the object store
 	if err != nil {
 		httpx.WriteError(c, err)
 		return
+	}
+	if !found {
+		// The object store is asked here, outside any transaction: no pool connection is held while it answers.
+		var mats []Material
+		var verr error
+		if len(in.Keys) > 0 {
+			if mats, verr = h.svc.Materials.Verify(ctx, p.UserID, in.Keys); verr != nil {
+				if errors.Is(verr, ErrMaterialsUnavailable) && h.svc.Log != nil {
+					// The client sees only a 400; keep the store's cause for the operator (no keys or bodies logged).
+					h.svc.Log.WarnContext(ctx, "materials: object store unavailable", "err", verr.Error())
+				}
+				verr = MaterialError(verr)
+			}
+		}
+		resp, err = h.idem.Run(ctx, req, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+			if verr != nil {
+				// Run decides the refusal too: a retry whose first request committed after our Lookup is replayed (or
+				// gets 409 REQUEST_IN_PROGRESS) instead of a 400; nothing is stored for an error.
+				return 0, nil, verr
+			}
+			ev, err := h.svc.CreateEvidence(ctx, tx, claimID, p.UserID, in, mats, h.svc.Clock.Now())
+			if err != nil {
+				return 0, nil, err
+			}
+			return http.StatusCreated, ev, nil
+		})
+		if err != nil {
+			httpx.WriteError(c, err)
+			return
+		}
 	}
 	h.pages().Forget(ctx, claimID) // evidence_count; also on a replay (see createComment)
 	// C1 after the commit, in its own transaction (ReviewEntry); also on a replay, so a first attempt that died

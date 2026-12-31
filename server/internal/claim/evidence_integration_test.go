@@ -34,6 +34,19 @@ type fakeMaterials struct {
 	down    bool
 	calls   atomic.Int32 // Verify calls
 	signed  atomic.Int32 // DownloadURL calls: each link differs, so a re-signed link can be told from a stored one
+	// hang, when set, makes Verify wait until it is closed or the request's context ends: an object store that does
+	// not answer. Each waiting call first sends on entered (CI-B-032 (a) tests).
+	hang    chan struct{}
+	entered chan struct{}
+}
+
+// setHang makes every later Verify wait until release is closed; entered gets one value per call that starts waiting
+// (buffer n).
+func (f *fakeMaterials) setHang(n int) (release, entered chan struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hang, f.entered = make(chan struct{}), make(chan struct{}, n)
+	return f.hang, f.entered
 }
 
 func (f *fakeMaterials) setDown(down bool) {
@@ -50,8 +63,19 @@ func (f *fakeMaterials) put(owner, mime string, size int64) string {
 	return key
 }
 
-func (f *fakeMaterials) Verify(_ context.Context, userID string, keys []string) ([]Material, error) {
+func (f *fakeMaterials) Verify(ctx context.Context, userID string, keys []string) ([]Material, error) {
 	f.calls.Add(1)
+	f.mu.Lock()
+	hang, entered := f.hang, f.entered
+	f.mu.Unlock()
+	if hang != nil { // wait outside the lock, as a slow network call would
+		entered <- struct{}{}
+		select {
+		case <-hang:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("object store: %w", ErrMaterialsUnavailable)
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.down {
@@ -74,13 +98,20 @@ func (f *fakeMaterials) DownloadURL(_ context.Context, key string) (string, erro
 
 // evidence posts createEvidence; key "" = a fresh key, "-" = no header.
 func (h *harness) evidence(token, claimID, key string, body any) *httptest.ResponseRecorder {
+	return h.evidenceCtx(context.Background(), token, claimID, key, body)
+}
+
+// evidenceCtx is evidence with the request context ctx (a deadline for the CI-B-032 (a) tests).
+func (h *harness) evidenceCtx(ctx context.Context, token, claimID, key string, body any) *httptest.ResponseRecorder {
 	raw, ok := body.(string)
 	if !ok {
 		b, err := json.Marshal(body)
-		require.NoError(h.t, err)
+		if err != nil { // not require: concurrent tests call this from their goroutines
+			h.t.Errorf("marshal: %v", err)
+		}
 		raw = string(b)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/claims/"+claimID+"/evidences", bytes.NewReader([]byte(raw)))
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/claims/"+claimID+"/evidences", bytes.NewReader([]byte(raw)))
 	req.Header.Set("Content-Type", "application/json")
 	switch key {
 	case "":
