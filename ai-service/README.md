@@ -161,7 +161,8 @@ messages of the integration tests in the same namespace.
   `data` = `requirements`, `items` (`no`, `stance`, `body`, `source_url`, `material_count`, in the taker's order),
   `note`, `round` (from the task, not the input's `seq`) and `truncated`. Each text is cut to `YT_AI_ITEM_MAX_CHARS`,
   all of them to `YT_AI_INPUT_MAX_CHARS` in this priority: requirements, item bodies, note, source URLs. An item cut
-  to nothing stays in the list. Output cap `YT_AI_PRECHECK_MAX_OUTPUT_TOKENS`. Prompt version `precheck-v2`.
+  to nothing stays in the list. Output cap `YT_AI_PRECHECK_MAX_OUTPUT_TOKENS`. Prompt version `precheck-v3` (v3: a link written in the body counts as
+  a link given; an empty `source_url` alone is no reason to fail, CI-O-015 (1)).
 - Output: `{"result": "pass"|"fail", "reasons": [≤10 strings of 1–300 chars]}`, no other keys; `fail` needs a
   reason, blank reasons are rejected. Invalid → one repair call with the same `data` (the bad output is never sent
   back) → still invalid → `INVALID_OUTPUT`. "Reasons in Chinese" is a prompt rule only, not checked in code (a URL
