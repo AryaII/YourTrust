@@ -144,7 +144,7 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   down. Then `MaterialVerifier` checks the material keys **outside any transaction**: no pool connection is held while
   the store answers, so a hanging store cannot starve other requests (`TestFR_CL_5_EvidenceStoreHangPool_Integration`).
   Then `idempotency.Run`; a refusal of the material check is answered from inside the run, so a retry that raced its
-  own first request is still replayed (`TestFR_CL_5_EvidenceRetryRacesFirst_Integration`). In the run, the claim row
+  own first request is still replayed (`TestFR_CL_5_EvidenceRetryRacesFirst_Integration`); numbers: `docs/perf/entries/20261231-b-content-evidence-cert-store-outside-tx.md`). In the run, the claim row
   is locked, then the evidence row, one `evidence_materials` row per material (type and size
   as the object store reports them, not as the client says) and the `evidence.submitted` outbox row (ids, stance and
   `source_type` only, never the body or link) are written in that transaction, with the claim row `FOR SHARE` as for
