@@ -8,6 +8,11 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-31, 2): a2's server PR is merged (#268), so the cookie item can start; two notes
+1. **Item 2 of the update below (the refresh token by cookie, website side) starts now.** Item 1 is done (#264).
+2. **CI-B-033 is decided:** `logout` always answers 200 and revokes the access token, also when the cookie is already gone; a2 changes the server in a small PR. Until then such a logout answers 401. The website clears its local session after logout whatever the answer, so write it that way and do not wait for a2.
+3. **One host failure to look at while you rework `web/e2e/support.ts`:** on 2026-12-31 `search.spec.ts` failed twice on the host, each time in a different step: once the visitor's result heading did not appear within 5 s (the inner `expect` inside `expect.poll` throws on the first slow or failed load, so the poll never retries: make that check return a value instead of throwing, and say on failure whether the page showed loading or the error box), and once `signIn` ended with the guest header after 5 loads. The cause of the second is not known; the owner will pass you the next host run.
+
 ## Update (owner, 2026-12-31): two things are coming to you; start neither before its input is there
 1. **The fixes from the first host run of the browser tests.** The owner runs `web/e2e` on the host and passes you the failing steps. Fix locators and waits; change a page only where the test shows a real defect, and say which it was.
 2. **The refresh token by cookie, website side** (CI-O-012 (2), row 1 of `docs/deferred.md`). Start only after a2's server PR is merged (the owner tells you). The rules are in `docs/conventions.md` §7. The generated types do not change.
