@@ -192,6 +192,24 @@ func TestNfrPerf_SearchFallbackTimeout(t *testing.T) {
 	require.False(t, errors.As(err, &e), "another failure stays a 500")
 }
 
+// TestNfrPerf_RowReadTimeoutIsBusy (CI-O-016, review finding 1): a row read that ran out of time waiting for the pool
+// answers 429 like a full fallback; another database error stays a 500; neither trips the breaker nor asks pg_trgm.
+func TestNfrPerf_RowReadTimeoutIsBusy(t *testing.T) {
+	pg := &fakeSearcher{res: SearchResult{Total: 3}}
+	es := &fakeSearcher{err: fmt.Errorf("%w: read claims: %w", ErrSearchDatabase, context.DeadlineExceeded)}
+	f := FallbackSearcher{Primary: es, Fallback: pg, Breaker: &Breaker{Clock: clock.NewFake(time.Now())}}
+	q := SearchQuery{Q: "疫苗", Page: 1, PageSize: 20}
+	_, err := f.Search(context.Background(), q)
+	requireBusy(t, err)
+
+	es.err = fmt.Errorf("%w: read claims: boom", ErrSearchDatabase)
+	_, err = f.Search(context.Background(), q)
+	var e *yterr.Error
+	require.False(t, errors.As(err, &e), "a real database error stays a 500")
+	require.Equal(t, 0, pg.calls)
+	require.Equal(t, 2, es.calls, "breaker still closed")
+}
+
 // slowDB is a claimdb.DBTX whose Query takes delay (or ends with its context) and then fails with errSlowDBDone.
 type slowDB struct {
 	claimdb.DBTX

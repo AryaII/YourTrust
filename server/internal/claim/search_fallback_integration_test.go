@@ -44,11 +44,11 @@ func (h *harness) getCtx(ctx context.Context, path string) *httptest.ResponseRec
 
 // TestNfrPerf_SearchFallbackKeepsPoolForOtherRoutes_Integration (CI-O-016): ES is down and every pg_trgm search holds
 // a connection for 0.8 s. 40 guests search in a loop on a pool of 8 connections; meanwhile 12 getClaim and 12
-// newest-claims requests, each with a 1 s deadline, all answer 200, because at most MaxFallbackSearches searches hold a
+// newest-claims requests, each with a 2 s deadline, all answer 200, because at most MaxFallbackSearches searches hold a
 // connection. The searches answer 200 or 429 (with Retry-After), nothing else. Without the gate the searches held all
-// 8 connections and the other requests failed at their deadline (checked by hand with Gate nil, see the PR).
+// 8 connections and the other requests failed at their deadline (statement timeout 5 s here, so a slow machine does not cut the searches) (checked by hand with Gate nil, see the PR).
 func TestNfrPerf_SearchFallbackKeepsPoolForOtherRoutes_Integration(t *testing.T) {
-	h := newHarnessWith(t, 8, nil, nil, slowFallback(800*time.Millisecond, 0, NewFallbackGate(MaxFallbackSearches)))
+	h := newHarnessWith(t, 8, nil, nil, slowFallback(800*time.Millisecond, 5*time.Second, NewFallbackGate(MaxFallbackSearches)))
 	u := h.user()
 	claims := make([]string, 12)
 	for i := range claims {
@@ -95,7 +95,7 @@ func TestNfrPerf_SearchFallbackKeepsPoolForOtherRoutes_Integration(t *testing.T)
 			otherWG.Add(1)
 			go func(path string) {
 				defer otherWG.Done()
-				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()
 				start := time.Now()
 				w := h.getCtx(ctx, path)

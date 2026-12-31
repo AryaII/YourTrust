@@ -57,7 +57,26 @@ WHERE status = 'normal'
 ORDER BY (title ILIKE '%' || $3::text || '%') DESC, similarity(title, $4::text) DESC, hot_score DESC,
          created_at DESC, id DESC
 LIMIT $6 OFFSET $5;
+-- Unchanged statements, measured for comparison (the same in both phases): the count of the newest-claims list (no
+-- keyword, not gated) and the row read of an ES page (ClaimSummariesByIDs with 20 ids), verbatim.
+PREPARE latest_count(text, text[]) AS
+SELECT count(*)
+FROM claims
+WHERE status = 'normal'
+  AND ($1::text IS NULL OR domain::text = $1::text)
+  AND ($2::text[] IS NULL OR verdict_state = ANY($2::text[]));
+PREPARE hydrate(bpchar[], int) AS
+SELECT id, title, domain::text AS domain, status, verdict_state, verdict, vote_count, evidence_count, comment_count,
+       hot_score, last_activity_at, created_at
+FROM claims
+WHERE id = ANY($1::bpchar[]) AND status = 'normal'
+ORDER BY hot_score DESC, created_at DESC, id DESC
+LIMIT $2;
 -- perf: after
+-- perf: query latest_count
+EXECUTE latest_count(NULL, NULL);
+-- perf: query hydrate_page
+EXECUTE hydrate(ARRAY['ZZSS0000000000000000000997', 'ZZSS0000000000000000001994', 'ZZSS0000000000000000002991', 'ZZSS0000000000000000003988', 'ZZSS0000000000000000004985', 'ZZSS0000000000000000005982', 'ZZSS0000000000000000006979', 'ZZSS0000000000000000007976', 'ZZSS0000000000000000008973', 'ZZSS0000000000000000009970', 'ZZSS0000000000000000010967', 'ZZSS0000000000000000011964', 'ZZSS0000000000000000012961', 'ZZSS0000000000000000013958', 'ZZSS0000000000000000014955', 'ZZSS0000000000000000015952', 'ZZSS0000000000000000016949', 'ZZSS0000000000000000017946', 'ZZSS0000000000000000018943', 'ZZSS0000000000000000019940']::bpchar[], 20);
 -- perf: query two_chars_page
 EXECUTE page_new(NULL, NULL, '疫苗', '疫苗', 0, 20);
 -- perf: query three_chars_page
@@ -65,6 +84,10 @@ EXECUTE page_new(NULL, NULL, '自来水', '自来水', 0, 20);
 -- perf: query rare_page
 EXECUTE page_new(NULL, NULL, '核电站', '核电站', 0, 20);
 -- perf: before
+-- perf: query latest_count
+EXECUTE latest_count(NULL, NULL);
+-- perf: query hydrate_page
+EXECUTE hydrate(ARRAY['ZZSS0000000000000000000997', 'ZZSS0000000000000000001994', 'ZZSS0000000000000000002991', 'ZZSS0000000000000000003988', 'ZZSS0000000000000000004985', 'ZZSS0000000000000000005982', 'ZZSS0000000000000000006979', 'ZZSS0000000000000000007976', 'ZZSS0000000000000000008973', 'ZZSS0000000000000000009970', 'ZZSS0000000000000000010967', 'ZZSS0000000000000000011964', 'ZZSS0000000000000000012961', 'ZZSS0000000000000000013958', 'ZZSS0000000000000000014955', 'ZZSS0000000000000000015952', 'ZZSS0000000000000000016949', 'ZZSS0000000000000000017946', 'ZZSS0000000000000000018943', 'ZZSS0000000000000000019940']::bpchar[], 20);
 -- perf: query two_chars_page
 EXECUTE page_old(NULL, NULL, '疫苗', '疫苗', 0, 20);
 -- perf: query two_chars_count

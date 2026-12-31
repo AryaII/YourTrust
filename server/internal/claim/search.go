@@ -119,6 +119,9 @@ func (f FallbackSearcher) Search(ctx context.Context, q SearchQuery) (SearchResu
 			if f.Log != nil {
 				f.Log.WarnContext(ctx, "claim search: reading the rows of the hits failed", "err", err.Error())
 			}
+			if errors.Is(err, context.DeadlineExceeded) { // the pool was busy: the same answer as a full fallback
+				return SearchResult{}, ErrSearchBusy.Wrap(err)
+			}
 			return SearchResult{}, err
 		case errors.Is(err, ErrSearchNotApplicable):
 		default:
@@ -202,6 +205,9 @@ type PGSearcher struct {
 // DefaultFallbackStatementTimeout bounds one statement of a keyword search in PostgreSQL (CI-O-016).
 const DefaultFallbackStatementTimeout = time.Second
 
+// rollbackTimeout bounds the rollback of a search transaction, which runs even after the search's context ended.
+const rollbackTimeout = 500 * time.Millisecond
+
 // likeEscaper escapes the LIKE metacharacters of a keyword (backslash is PostgreSQL's default LIKE escape).
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
@@ -221,7 +227,12 @@ func (s PGSearcher) Search(ctx context.Context, q SearchQuery) (SearchResult, er
 	if err != nil {
 		return res, fmt.Errorf("search: begin: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() {
+		// not on ctx: after a timeout a rollback on the expired ctx fails and the pool drops the connection
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
+		_ = tx.Rollback(rctx)
+	}()
 	db := claimdb.New(tx)
 
 	if q.Q == "" {

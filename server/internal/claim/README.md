@@ -87,14 +87,19 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   a warning is logged; the `Breaker` then sends searches straight to PostgreSQL for 10 s, so a hanging ES costs one
   timeout per 10 s instead of one per request. A cancelled request returns its context error without tripping (a
   client cancelling requests must not turn ES off for everyone), and a PostgreSQL error while reading the hits' rows
-  (`ErrSearchDatabase`) is returned (500) without tripping and without pg_trgm: the database is what failed, and pg_trgm
-  would ask it for more (CI-O-016).
+  (`ErrSearchDatabase`) is returned without tripping and without pg_trgm: the database is what failed, and pg_trgm
+  would ask it for more (CI-O-016). A row read that ran out of its 1 s (a busy pool) answers 429 like a full fallback;
+  any other database error is a 500.
 - **The fallback cannot take the pool** (CI-O-016, NFR-PERF): a keyword search in `PGSearcher` runs inside a gate of
   `MaxFallbackSearches` (4) places per process; a request that finds it full answers at once with 429 `RATE_LIMITED`,
   `Retry-After: 1` (`ErrSearchBusy`; the contract's answer for "not now", CI-B-035), it never queues for a connection.
   Each run has `DefaultFallbackTimeout` (2 s) for its connection wait and statements, and each statement a
-  transaction-local `statement_timeout` of 1 s; running out of either is also 429. The newest-claims list (no
-  keyword) is an index scan and passes without the gate. The page carries its total (`count(*) OVER ()`), so one scan
+  transaction-local `statement_timeout` of 1 s; running out of either is also 429. A one-character keyword goes to
+  `PGSearcher` even when ES is up (`ErrSearchNotApplicable`) and is a full scan too, so it passes the same gate. The
+  newest-claims list (no keyword) passes without the gate and without the timeout: its page is an index scan and its
+  count a sequential scan of 13.5 ms at 172 560 claims (34 times cheaper than one two-character search; a follow-up if
+  it ever matters). The rollback of a search transaction runs on its own short context, so a timed-out search returns
+  its connection to the pool instead of having it closed. The page carries its total (`count(*) OVER ()`), so one scan
   answers both; `CountSearchClaims` runs only for a page beyond the last match. Why it matters: a keyword of two
   Chinese characters (six of the eight S1 words) has no trigram, so `ILIKE '%疫苗%'` cannot use
   `idx_claims_title_trgm` and reads every claim (about 0.4 s at 170 000 claims; `testdata/explain_search_claims.sql`).
