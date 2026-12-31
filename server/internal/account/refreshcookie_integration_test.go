@@ -232,8 +232,7 @@ func TestFR_AC_1_BodyWinsOverCookie_Integration(t *testing.T) {
 }
 
 // TestFR_AC_1_CookieModeLogout_Integration: logout with the header and the cookie revokes the access token and the
-// cookie's refresh token and clears the cookie. Without the header: 401, nothing revoked, cookie untouched. With the
-// header but no cookie: 401, nothing revoked.
+// cookie's refresh token and clears the cookie.
 func TestFR_AC_1_CookieModeLogout_Integration(t *testing.T) {
 	h := newHarness(t, opts{})
 	maxAge := h.refreshMaxAge()
@@ -243,13 +242,6 @@ func TestFR_AC_1_CookieModeLogout_Integration(t *testing.T) {
 	ck := requireSet(t, w, maxAge)
 	access := decodeTo[tokenPair](t, w).AccessToken
 
-	w = h.send(creq{method: http.MethodPost, path: "/api/v1/auth/logout", bearer: access, cookie: ck})
-	require.Equal(t, http.StatusUnauthorized, w.Code, "cookie mode without the header")
-	requireNoCookie(t, w)
-	w = h.send(creq{method: http.MethodPost, path: "/api/v1/auth/logout", bearer: access, client: "web"})
-	require.Equal(t, http.StatusUnauthorized, w.Code, "the header without a cookie")
-	require.Equal(t, http.StatusOK, h.do(http.MethodGet, "/api/v1/me", access, nil).Code, "nothing revoked")
-
 	w = h.send(creq{method: http.MethodPost, path: "/api/v1/auth/logout", bearer: access, client: "web", cookie: ck})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.JSONEq(t, `{"ok":true}`, w.Body.String())
@@ -258,6 +250,42 @@ func TestFR_AC_1_CookieModeLogout_Integration(t *testing.T) {
 	w = h.cookieRefresh(ck)
 	assert.Equal(t, http.StatusUnauthorized, w.Code, "the cookie's refresh token is revoked")
 	requireNoCookie(t, w) // spent: logout has cleared the cookie already
+}
+
+// TestFR_AC_1_LogoutWithoutRefreshToken_Integration (CI-B-033 (1), (3)): logout always revokes the access token and
+// answers 200. Without X-YT-Client: web and with an empty refresh_token (no body, {}, ""): the cookie is neither read
+// nor touched, so its refresh token stays valid. With the header but no cookie: the answer clears the cookie.
+func TestFR_AC_1_LogoutWithoutRefreshToken_Integration(t *testing.T) {
+	h := newHarness(t, opts{})
+	maxAge := h.refreshMaxAge()
+	email, _, nick := uniq()
+	require.Equal(t, http.StatusCreated, h.register(email, "", nick, "secret123").Code)
+
+	for name, body := range map[string]any{"no body": nil, "empty object": `{}`, "empty token": map[string]any{"refresh_token": ""}} {
+		w := h.webLogin(email)
+		ck := requireSet(t, w, maxAge)
+		access := decodeTo[tokenPair](t, w).AccessToken
+
+		w = h.send(creq{method: http.MethodPost, path: "/api/v1/auth/logout", bearer: access, cookie: ck, body: body})
+		require.Equal(t, http.StatusOK, w.Code, "%s: %s", name, w.Body.String())
+		assert.JSONEq(t, `{"ok":true}`, w.Body.String(), name)
+		requireNoCookie(t, w)
+		_, err := h.verifier.Verify(context.Background(), access)
+		assert.Error(t, err, "%s: the access token is revoked", name)
+		assert.Equal(t, http.StatusUnauthorized, h.do(http.MethodGet, "/api/v1/me", access, nil).Code, name)
+		w = h.cookieRefresh(ck)
+		require.Equal(t, http.StatusOK, w.Code, "%s: the cookie was not read, its refresh token stays valid", name)
+		requireSet(t, w, maxAge)
+	}
+
+	for name, body := range map[string]any{"no body": nil, "empty object": `{}`, "empty token": map[string]any{"refresh_token": ""}} {
+		access := decodeTo[tokenPair](t, h.webLogin(email)).AccessToken
+		w := h.send(creq{method: http.MethodPost, path: "/api/v1/auth/logout", bearer: access, client: "web", body: body})
+		require.Equal(t, http.StatusOK, w.Code, "%s, header without a cookie: %s", name, w.Body.String())
+		assert.JSONEq(t, `{"ok":true}`, w.Body.String(), name)
+		requireCleared(t, w)
+		assert.Equal(t, http.StatusUnauthorized, h.do(http.MethodGet, "/api/v1/me", access, nil).Code, "%s: access revoked", name)
+	}
 }
 
 // TestFR_AC_1_CookieModeBanned_Integration: a banned user's cookie-mode refresh is 403 ACCOUNT_BANNED and clears the

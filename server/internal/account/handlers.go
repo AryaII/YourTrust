@@ -166,10 +166,11 @@ func (h *handlers) refresh(c *gin.Context) {
 	h.deliver(c, http.StatusOK, tp, true)
 }
 
-// logout: POST /auth/logout → 200 Ok. Revokes the caller's access token and the refresh token of the request (an
-// invalid or foreign refresh token is ignored): the one in the body when it is non-empty (the cookie is then neither
-// read nor touched), else the one in the cookie, which needs X-YT-Client: web and a cookie (401 UNAUTHENTICATED
-// otherwise, nothing revoked). In cookie mode the cookie is cleared on 200 and on a refusal; a 503 keeps it for a retry.
+// logout: POST /auth/logout → 200 Ok. Always revokes the caller's access token (CI-B-033). It also revokes the refresh
+// token it can find (an invalid or foreign one is ignored): the one in the body when it is non-empty (the cookie is
+// then neither read nor touched), else the cookie's when X-YT-Client: web is sent. A missing refresh token is not an
+// error (CI-043): without the header the cookie is neither read nor touched; with it (and no body token) the answer
+// clears the cookie, on 200 and on a refusal, while a 503 keeps it for a retry.
 func (h *handlers) logout(c *gin.Context) {
 	web, ok := webClient(c)
 	if !ok {
@@ -179,17 +180,9 @@ func (h *handlers) logout(c *gin.Context) {
 	if !ok {
 		return
 	}
-	fromCookie := tok == ""
+	fromCookie := tok == "" && web
 	if fromCookie {
-		if !web {
-			httpx.WriteError(c, yterr.ErrUnauthenticated)
-			return
-		}
-		if tok = cookieToken(c); tok == "" {
-			clearRefreshCookie(c)
-			httpx.WriteError(c, yterr.ErrUnauthenticated)
-			return
-		}
+		tok = cookieToken(c) // "" when there is none: only the access token is revoked
 	}
 	p, _ := auth.FromContext(c.Request.Context())
 	access := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ") // auth.Required has checked the shape
