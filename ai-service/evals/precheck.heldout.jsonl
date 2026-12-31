@@ -1,0 +1,8 @@
+# Held-out pre-check samples (owner brief 2026-12-31 (3), CI-O-015 (5)). Written from the PRD's pre-check rules
+# (completeness, relevance, format) before any prompt change; never tune a prompt on them. Run by the owner only, at the end.
+# yt-eval: synthetic
+# Run: .venv/bin/python -m yt_ai.evals precheck evals/precheck.heldout.jsonl
+{"id": "h-p-01", "requirements": "请提供该政策文件的原文链接，并摘录与说法相关的条款原文。", "submission": "政策原文见来源链接。相关条款第十二条原文：“新建住宅小区应按不低于总车位百分之十的比例配建充电设施。”", "source_url": "https://policy-docs.example/2026/ev-charging", "material_count": 0, "round": 1, "label": "pass"}
+{"id": "h-p-02", "requirements": "给出事件发生的具体日期和地点，并附现场照片或视频截图。", "submission": "这件事发生在 2026 年 10 月 3 日。", "source_url": null, "material_count": 0, "round": 1, "label": "fail"}
+{"id": "h-p-03", "requirements": "请附上两张图片的对比截图，逐项说明差异，并给出原图出处。", "submission": "差异一：原图左上角没有水印；差异二：流传图中的人群是后期拼接的，边缘有明显重影。对比截图两张已上传。原图出处见来源链接。", "source_url": "https://photo-archive.example/item/7781", "material_count": 2, "round": 2, "label": "pass"}
+{"id": "h-p-04", "requirements": "Give the revenue figure from the company's 2025 annual report and a link to the report.", "submission": "The founder said in a podcast that the company is doing great and growing fast.", "source_url": "https://podcasts.example/ep/412", "material_count": 0, "round": 1, "label": "fail"}
