@@ -12,19 +12,21 @@ A handler error is one of three kinds:
 
 `infrastructure_cause()` is the only place that decides which errors are infrastructure. The list is closed: a
 dependency of ai-service (the model provider, the content API, Kafka; Redis once ai-service uses it) could not be
-reached: connection refused or reset, DNS failure, a timeout while connecting, server shutting down, HTTP
-502/503/504. Everything else counts, so a bad message can never hold a partition for ever. In particular a deadline
+reached: connection refused or reset, DNS failure, a timeout while connecting, server shutting down, HTTP 502/503/504;
+from the model provider only (a `ProviderError`) also HTTP 429 and 500, because rate limits and quota are per account,
+so any message would fail the same way right now (CI-D-020 (1)). The same statuses from another dependency (the content
+API) still count. Everything else counts, so a bad message can never hold a partition for ever. In particular a deadline
 that passes after the request was sent counts (CI-D-006 (3)): our own per-call limit (`YT_AI_CALL_TIMEOUT_S`, a bare
-`TimeoutError` from `asyncio.wait_for` or `asyncio.timeout`) and an HTTP read or write timeout (the request was
-sent). An HTTP pool timeout (waiting for a slot in our own connection pool, nothing sent yet) is not on the list
-either, so it counts. The HTTP cases are told apart by the exception type (`httpx.ConnectTimeout` against
-`httpx.ReadTimeout` and the others), never by the message. Kafka's own timeouts stay on the list, a deliberate
-reading of rule 3 that the owner is asked to confirm: `KafkaTimeoutError` (no partition leader, or the send buffer
-does not drain) and `RequestTimedOutError` (an error code from the broker, and also raised by aiokafka itself when its
-`request_timeout` passes after a request was sent). The latter is literally "a deadline after the request was sent",
-but a produce of our small result events does not depend on the message, so any message would fail the same way.
-A model answer that fails validation is not an error of a dependency at all: it takes the repair path and ends as
-`INVALID_OUTPUT` (tasks/common.py).
+`TimeoutError` from `asyncio.wait_for` or `asyncio.timeout`) and an HTTP read or write timeout (the request was sent).
+An HTTP pool timeout (waiting for a slot in our own connection pool, nothing sent yet) is not on the list either, so it
+counts. The HTTP cases are told apart by the exception type (`httpx.ConnectTimeout` against `httpx.ReadTimeout` and the
+others), never by the message. Kafka's own timeouts stay on the list, a deliberate reading of rule 3 that the owner is
+asked to confirm: `KafkaTimeoutError` (no partition leader, or the send buffer does not drain) and
+`RequestTimedOutError` (an error code from the broker, and also raised by aiokafka itself when its `request_timeout`
+passes after a request was sent). The latter is literally "a deadline after the request was sent", but a produce of our
+small result events does not depend on the message, so any message would fail the same way. A model answer that fails
+validation is not an error of a dependency at all: it takes the repair path and ends as `INVALID_OUTPUT`
+(tasks/common.py).
 """
 
 from __future__ import annotations
@@ -40,6 +42,9 @@ from .providers import ProviderError
 from .publisher import PublishError
 
 INFRA_HTTP_STATUSES = frozenset({502, 503, 504})
+# From the model provider only (CI-D-020 (1)): 429 (throttling, quota) and 500. 400, 401, 403 and 404 keep counting,
+# so a wrong key or model name cannot hold a partition for ever.
+MODEL_PROVIDER_INFRA_HTTP_STATUSES = frozenset({429, 500})
 WARN_EVERY_S = 60.0  # one WARN line per minute while a message waits on infrastructure
 
 # Our own wrappers and the client libraries' wrappers: their cause is looked up in the exception chain. Any other
@@ -89,6 +94,8 @@ def infrastructure_cause(exc: BaseException) -> str | None:
         seen.add(id(e))
         status = getattr(e, "status", None)
         if type(status) is int and status in INFRA_HTTP_STATUSES:
+            return f"http_{status}"
+        if type(status) is int and status in MODEL_PROVIDER_INFRA_HTTP_STATUSES and isinstance(e, ProviderError):
             return f"http_{status}"
         for t, cause in _BY_TYPE:
             if isinstance(e, t):

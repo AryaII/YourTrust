@@ -38,7 +38,8 @@ model call, handler run, publish) is retried in place, with one `Retry` per mess
 
 - **Outage of a dependency** (`yt_ai.retry.infrastructure_cause`, a closed list: connection refused or reset, DNS
   failure, a timeout while connecting (`httpx.ConnectTimeout`), Kafka's own timeouts, broker shutting down or moving
-  leadership, HTTP 502/503/504; from the model provider, the content API or Kafka): not counted, retried without limit with `YT_AI_RETRY_DELAYS_S` (1 s, 5 s, 30 s, then every
+  leadership, HTTP 502/503/504; from the model provider, the content API or Kafka; from the model provider only also
+  HTTP 429 and 500, CI-D-020 (1)): not counted, retried without limit with `YT_AI_RETRY_DELAYS_S` (1 s, 5 s, 30 s, then every
   30 s). The message stays uncommitted, so the partition waits; after the outage it catches up by itself and nothing
   is dead-lettered. One WARN line `waiting on infrastructure` per minute per (topic, partition, dependency) with
   group, topic, partition, dependency and cause; the per-try lines are DEBUG.
@@ -54,7 +55,7 @@ model call, handler run, publish) is retried in place, with one `Retry` per mess
 |---|---|---|---|
 | handler result valid | `ai.precheck_completed` or `ai.summary_completed` | no | yes, after the broker ack |
 | model provider down (on the list), any length | nothing until it is back, then the result | no | only after the result |
-| model error that counts (bad key, 4xx, 500, not configured, the call runs past `YT_AI_CALL_TIMEOUT_S`) after 3 retries (E54, E57) | `ai.task_failed` `MODEL_UNAVAILABLE`, retryable | yes, `x-attempts: 4` | yes |
+| model error that counts (400, 401, 403, 404, not configured, the call runs past `YT_AI_CALL_TIMEOUT_S`) after 3 retries (E54, E57) | `ai.task_failed` `MODEL_UNAVAILABLE`, retryable | yes, `x-attempts: 4` | yes |
 | daily budget used up (no model call) | `ai.task_failed` `BUDGET_EXHAUSTED`, retryable | no | yes |
 | content API down (on the list), any length | nothing until it is back, then the result | no | only after the result |
 | content error that counts (400, 401, 500, bad 200, not configured) after 3 retries | `ai.task_failed` `INPUT_UNAVAILABLE`, retryable | yes | yes |
@@ -222,7 +223,7 @@ messages of the integration tests in the same namespace.
   (`retry.deadline_passed`: HTTP read, write or pool timeout; each call's limit is the time left of the total);
   200 `unavailable` when the output is still invalid after the repair; 503 `BUDGET_EXHAUSTED` (daily
   `YT_AI_DAILY_BUDGET_JUDGE` used up, no call); 503 `MODEL_UNAVAILABLE` when the provider cannot be reached
-  (`retry.infrastructure_cause`: refused, reset, DNS, connect timeout, 502/503/504; log `error_class=infrastructure`)
+  (`retry.infrastructure_cause`: refused, reset, DNS, connect timeout, 502/503/504, and 429/500 from the model provider (CI-D-020 (1)); log `error_class=infrastructure`)
   or fails with an error that counts (for example a rejected key; `error_class=counted`). Any exception the provider
   raises is classified, wrapped in `ProviderError` or not. A pool timeout (nothing sent) answers `timeout` without a
   budget charge; a sent call that timed out is charged the ceiling estimate. The Go side maps every
@@ -438,14 +439,14 @@ default). The body is `model`, a `system` message (our instructions) and a `user
 Text that is not one JSON object, empty `content` or `finish_reason` `length` returns `output={}` with the real token
 counts (the repair path). One `httpx.AsyncClient`, closed on shutdown; per-call timeout `YT_AI_CALL_TIMEOUT_S`.
 
-How each documented status is classified today (`yt_ai.retry.infrastructure_cause`, rule 3 of `events/README.md`):
+How each documented status is classified (`yt_ai.retry.infrastructure_cause`, rule 3 of `events/README.md`, CI-D-020 (1)):
 
 | Status, vendor code | Class | What happens to a task |
 |---|---|---|
 | connect timeout, refused, reset, DNS | outage | retried without limit, not counted |
 | 502, 503 `ServiceUnavailable`, 504 | outage | retried without limit, not counted |
-| 400 `InvalidParameter`, 401 `InvalidApiKey`, 403 `AccessDenied`, 404 `ModelNotFound` | counts | 3 retries, then `MODEL_UNAVAILABLE` + DLQ |
-| 429 `Throttling.*` or `insufficient_quota`, 500 `InternalError` | counts (rule 3's closed list has only 502, 503, 504; CI-D-020 (1) asks to add them) | 3 retries, then `MODEL_UNAVAILABLE` + DLQ |
+| 429 `Throttling.*`, `LimitRequests` or `insufficient_quota`; 500 `InternalError` or `RequestTimeOut` | outage, from the model provider only (rate limits and quota are per account, CI-D-020 (1)); the same statuses from the content API count | retried without limit, not counted; with the quota used up the partition waits until the owner acts, and the pre-check meanwhile goes to manual review by its timeout (B9b) |
+| 400 `InvalidParameter`, 401 `InvalidApiKey`, 403 `AccessDenied`, 404 `ModelNotFound` | counts (a wrong key or model name must not hold a partition for ever) | 3 retries, then `MODEL_UNAVAILABLE` + DLQ |
 | read timeout (request sent) | counts (CI-D-006 (3)) | 3 retries, then `MODEL_UNAVAILABLE` + DLQ |
 | 400 or 403 `DataInspectionFailed` (the vendor refuses the text) | permanent for this input | at once `INPUT_REFUSED`, `retryable=false`, no DLQ (CI-D-020 (2)) |
 

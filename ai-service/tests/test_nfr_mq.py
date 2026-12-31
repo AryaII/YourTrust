@@ -21,7 +21,7 @@ from yt_ai.content import ContentUnavailable, FakeContentSource
 from yt_ai.content_http import CONNECT_TIMEOUT_S, TIMEOUT_S, HttpContentSource
 from yt_ai.engine import Result, Task, TaskContext
 from yt_ai.errors import invalid_output
-from yt_ai.providers import FakeProvider, ProviderError
+from yt_ai.providers import FakeProvider, ProviderError, ProviderRefused
 from yt_ai.providers.fake import Fail, Reply, Step, Wait
 from yt_ai.publisher import MemoryPublisher, OutMessage, PublishError
 from yt_ai.retry import Retry, infrastructure_cause
@@ -87,6 +87,9 @@ def in_except(outer: BaseException, inner: BaseException) -> BaseException:
         (ProviderError("x", status=502), "http_502"),
         (ProviderError("x", status=503), "http_503"),
         (ProviderError("x", status=504), "http_504"),
+        # from the model provider only: throttling, quota and 500 are per account (CI-D-020 (1))
+        (ProviderError("quota", status=429), "http_429"),
+        (ProviderError("vendor bug", status=500), "http_500"),
         (chained(ProviderError("x"), httpx.ConnectTimeout("t")), "connect_timeout"),
         (chained(ProviderError("x"), chained(httpx.ConnectError("c"), socket.gaierror())), "dns"),
         (chained(ProviderError("x"), httpx.ConnectError("c")), "connection_refused"),
@@ -111,11 +114,14 @@ def test_nfr_mq_infrastructure_errors_are_on_the_closed_list(exc: BaseException,
     "exc",
     [
         ProviderError("not configured"),
+        ProviderError("bad request", status=400),
         ProviderError("bad key", status=401),
-        ProviderError("quota", status=429),
-        ProviderError("vendor bug", status=500),
+        ProviderError("access denied", status=403),
+        ProviderError("no such model", status=404),
+        ProviderRefused("refused", status=400),
         ContentUnavailable("not configured"),
         ContentUnavailable("x", status=500),
+        ContentUnavailable("x", status=429),  # 429 and 500 are outages from the model provider only (CI-D-020 (1))
         ContentUnavailable("x", status=401),
         in_except(ContentUnavailable("not json"), json.JSONDecodeError("m", "d", 0)),
         chained(PublishError("x"), kafka_errors.MessageSizeTooLargeError()),
@@ -311,7 +317,7 @@ def test_nfr_mq_model_outage_longer_than_36s_waits_then_one_result(caplog: pytes
     assert not any(r.getMessage() == "model call failed" for r in caplog.records)  # per-try lines are DEBUG
 
 
-@pytest.mark.parametrize("status", [502, 503, 504])
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
 def test_nfr_mq_model_gateway_errors_are_waited_out(status: int) -> None:
     rig = make_rig(provider=FakeProvider(script=[Fail(status=status)] * 6 + [Reply(PASS)]))
     rig.kafka.feed(Msg(raw(precheck_task(1)), 0))

@@ -18,10 +18,10 @@ retried, because the user is waiting and can press again:
   timeout, a bare TimeoutError). Each call's limit is the time left of the total.
 - 200 `unavailable`: the output failed the check after one repair call (not an infrastructure error).
 - 503 `BUDGET_EXHAUSTED`: today's `judge_same_claim` budget is used up; no model call is made (E15).
-- 503 `MODEL_UNAVAILABLE`: the provider could not be reached (`retry.infrastructure_cause`: refused, reset, DNS,
-  connect timeout, 502/503/504) or the call failed with an error that counts (for example a rejected key); the two are
-  told apart in the log (`error_class`). Any unexpected error gives the same answer (never a 500 outside the
-  contract); only its type is logged.
+- 503 `MODEL_UNAVAILABLE`: the provider could not be reached (`retry.infrastructure_cause`: refused, reset, DNS, connect
+  timeout, 502/503/504, and 429/500 from the model provider) or the call failed with an error that counts (for example a
+  rejected key); the two are told apart in the log (`error_class`). Any unexpected error gives the same answer (never a
+  500 outside the contract); only its type is logged.
 
 Rules:
 - The model never writes an id. It answers with the candidate's number (`match`, 0 = none) and code maps the number to

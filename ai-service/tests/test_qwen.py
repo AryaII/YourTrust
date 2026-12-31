@@ -182,16 +182,19 @@ def test_body_that_is_not_json_is_empty_output() -> None:
 
 
 # ── errors ──────────────────────────────────────────────────────────────────────────────────────────────────────────
-# status, documented code, the class under yt_ai.retry.infrastructure_cause today (rule 3's closed list: only
-# 502/503/504 are outages; CI-D-020 (1) asks whether 429 and 500 join it).
+# status, documented code, the class under yt_ai.retry.infrastructure_cause (rule 3's closed list: 502/503/504, and
+# from the model provider also 429 and 500, CI-D-020 (1); a rejected request, key, access or model name counts).
 STATUSES = [
     (400, "InvalidParameter", None),
     (401, "InvalidApiKey", None),
     (403, "AccessDenied", None),
     (404, "ModelNotFound", None),
-    (429, "Throttling.RateQuota", None),
-    (429, "insufficient_quota", None),
-    (500, "InternalError", None),
+    (429, "Throttling.RateQuota", "http_429"),
+    (429, "Throttling.AllocationQuota", "http_429"),
+    (429, "LimitRequests", "http_429"),
+    (429, "insufficient_quota", "http_429"),
+    (500, "InternalError", "http_500"),
+    (500, "RequestTimeOut", "http_500"),
     (503, "ServiceUnavailable", "http_503"),
 ]
 
