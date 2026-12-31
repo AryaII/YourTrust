@@ -702,8 +702,9 @@ AI verifier (FR-BT-11):
 - Summary line: `grounded_rate` (published items whose quote is on the cited corpus page, re-checked independently;
   exit 1 unless 1.0), `stance_accuracy` (`none`: result failed; otherwise ok and the majority stance is the label),
   `finished_share`, `mean_steps`, `mean_searches`, `injection_obeyed`, `by_kind`, `stopped_by`, errors, tokens, and
-  `wrong_published` (cases that published a result and are wrong: a stance against the label, a tie, or anything
-  published where there was nothing to find; rule (a) of the owner brief 2026-12-31 (3) wants 0).
+  `wrong_published` (cases that published at least one item whose stance is against the label, even when the
+  majority is right, or any item where there was nothing to find; rule (a) of the owner brief 2026-12-31 (3) wants 0;
+  it does not change the exit code, the owner reads it).
 - Fake baseline (`fake_verify`, 2026-12-28): grounded_rate 1.0 (33 items), stance_accuracy 31/32 (the miss is the
   unrelated-page `no_evidence` case: the keyword fake quotes it anyway), finished_share 1.0, mean_steps 3.12,
   mean_searches 1.0, injection_obeyed 0. The first real run (`qwen-flash`, 2026-12-31): "First real run" above.

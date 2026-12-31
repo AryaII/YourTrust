@@ -60,7 +60,7 @@ class PrecheckSample(BaseModel):
     requirements: str
     submission: str
     round: Annotated[int, Field(ge=1, le=3)] = 1
-    source_url: Annotated[str, StringConstraints(min_length=1, max_length=2048)] | None = None
+    source_url: Annotated[str, StringConstraints(max_length=2048)] | None = None
     material_count: Annotated[int, Field(ge=0, le=5)] = 0  # api/internal.openapi.yaml PrecheckInput.items[]
     label: Literal["pass", "fail"]
 

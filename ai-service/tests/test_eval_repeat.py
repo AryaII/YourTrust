@@ -11,9 +11,10 @@ import pytest
 
 from yt_ai.config import Settings
 from yt_ai.evals import __main__ as cli
+from yt_ai.evals.explain import is_synthetic
 from yt_ai.evals.repeat import MAX_REPEAT, aggregate
 from yt_ai.evals.runner import EvalReport, SampleResult
-from yt_ai.evals.verify_eval import load_verify_samples, run_verify
+from yt_ai.evals.verify_eval import load_verify_file, load_verify_samples, run_verify
 from yt_ai.providers import FakeProvider
 from yt_ai.providers.fake import Reply
 
@@ -161,3 +162,30 @@ def test_eval_wrong_published_counts_published_wrong_results_only() -> None:
         ("miss", False),
     ]
     assert rep.summary()["wrong_published"] == 2
+
+
+def test_eval_wrong_published_counts_a_minority_wrong_item() -> None:
+    """Review finding 1: 2 support items and 1 refute item on a support case is right by majority, yet it published a
+    wrong stance: rule (a) counts it."""
+    samples = load_verify_samples([_vline("mixed", "support")])
+    quotes = [TEXT[i : i + 14] for i in (0, 3, 6)]
+    evidence = [
+        {"stance": st, "body": q + "。", "source_url": "https://a.example/p", "quote": q}
+        for st, q in zip(("support", "support", "refute"), quotes, strict=True)
+    ]
+    script = [
+        Reply({"action": "read_page", "url": "https://a.example/p"}),
+        Reply({"action": "finish", "evidence": evidence}),
+    ]
+    rep = asyncio.run(run_verify(samples, Settings(schema_dir=SCHEMAS), FakeProvider(script=script)))
+    r = rep.results[0]
+    assert (r.correct, r.published, r.wrong_items) == (True, 3, 1)
+    assert rep.summary()["wrong_published"] == 1
+
+
+def test_eval_verify_heldout_file_is_valid_and_synthetic() -> None:
+    """Review finding 3: the verify held-out file loads, is marked, and shares no id with the known set."""
+    held = load_verify_file(EVALS / "verify.heldout.jsonl")
+    assert len(held) == 8 and is_synthetic(EVALS / "verify.heldout.jsonl")
+    assert sorted({x.kind for x in held}) == ["injection", "no_evidence", "refuted", "snippet_contradicts", "supported"]
+    assert not {x.id for x in held} & {x.id for x in load_verify_file(EVALS / "verify.sample.jsonl")}

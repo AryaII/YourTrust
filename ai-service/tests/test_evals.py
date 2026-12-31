@@ -115,7 +115,9 @@ def test_eval_heldout_file_is_valid_and_synthetic() -> None:
     assert is_synthetic(HELDOUT_FILE)
 
 
-@pytest.mark.parametrize("bad", [{"material_count": -1}, {"material_count": 6}, {"source_url": ""}])
+@pytest.mark.parametrize(
+    "bad", [{"material_count": -1}, {"material_count": 6}, {"source_url": "https://a.example/" + "x" * 2048}]
+)
 def test_eval_load_samples_rejects_bad_submission_fields(bad: dict[str, object]) -> None:
     with pytest.raises(SampleError, match="line 1"):
         load_samples([line("a", "pass", **bad)])
