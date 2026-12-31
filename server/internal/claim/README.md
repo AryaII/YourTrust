@@ -138,11 +138,14 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
 - **Evidence** (`evidence.go`, FR-CL-5): `ParseEvidence` checks the body first (stance; body 1–1000 characters;
   `source_url` `^https?://` with a host, at most 2048 characters, never fetched (E32); at most 5 distinct, well-formed
   material keys; a link or a material is required (E31, E52)): a refused body stores nothing and never reaches the
-  object store. The handler calls `idempotency.Run` itself (not `Handle`): a missing key (400), a reused key (422) and
-  a replay (the stored 201) are answered without asking the object store, so a retry of a committed request still
-  gets its 201 when the store is down. Inside the run, material keys are verified by `MaterialVerifier` first, before
-  the claim row is locked (only this request's own key row is held; the cost is one pool connection during the call,
-  bounded by the verifier's timeout). Then the evidence row, one `evidence_materials` row per material (type and size
+  object store. The handler follows "Slow work before the transaction" of `platform/idempotency/README.md`
+  (CI-B-032 (a)): `idempotency.Lookup` on the pool answers a missing key (400), a reused key (422) and a replay (the
+  stored 201) without asking the object store, so a retry of a committed request still gets its 201 when the store is
+  down. Then `MaterialVerifier` checks the material keys **outside any transaction**: no pool connection is held while
+  the store answers, so a hanging store cannot starve other requests (`TestFR_CL_5_EvidenceStoreHangPool_Integration`).
+  Then `idempotency.Run`; a refusal of the material check is answered from inside the run, so a retry that raced its
+  own first request is still replayed (`TestFR_CL_5_EvidenceRetryRacesFirst_Integration`); numbers: `docs/perf/entries/20261231-b-content-evidence-cert-store-outside-tx.md`). In the run, the claim row
+  is locked, then the evidence row, one `evidence_materials` row per material (type and size
   as the object store reports them, not as the client says) and the `evidence.submitted` outbox row (ids, stance and
   `source_type` only, never the body or link) are written in that transaction, with the claim row `FOR SHARE` as for
   comments (E34: author 409, others 404). A replay re-signs its download links (`ResignMaterials`, one pool read after
@@ -298,6 +301,36 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
 
   Vote stats have no cache of their own (they are part of `claim_page`); modules vote, account and review read no
   cache, so they count nothing. `TestNfrCache_MetricsClaimPage_Integration`, `…ClaimCounts…`, `…HotList…`.
+- **Clean-up of unused uploads** (`cleanup.go`, CI-O-012 (3), `docs/deferred.md` row 5). `UploadCleanup.RunOnce`, run
+  by the worker at start and then every hour (`cmd/worker/upload_cleanup_job.go`, job `upload-cleanup`; idle without a
+  configured object store; one run is bounded by 10 minutes). One run:
+  1. takes the session advisory lock `pg_try_advisory_lock` (key "yt-clnup") on **one** pool connection; when another
+     instance holds it, the run is skipped. The run opens no transaction and takes no other connection: the
+     reference queries run on that same connection, so nothing in PostgreSQL waits on the object store. The lock is
+     released at the end; if the unlock fails, the connection is closed instead of going back to the pool;
+  2. lists `evidence/` and `certification/` (at most `CleanupScanPerPrefix` = 5 000 each; the next run of the same
+     process resumes after the last listed key, and starts again from the first key after the end) and keeps the
+     objects whose last modification is older than `UnusedUploadAge` = 24 h. The cursor lives in the process: a
+     worker restarted more often than once per walk of a prefix starts at the first key each time, and objects
+     beyond the first 5 000 keys of that prefix wait until it runs longer;
+  3. asks every `Referencer` which old keys a record refers to: `ReferencedEvidenceMaterialKeys`
+     (`evidence_materials.object_key`, any evidence status, by `uq_evidence_materials_object_key`),
+     `account.ReferencedCertificationKeys` (`certifications.material_keys`, any status) and
+     `bounty.ReferencedMaterialKeys` (submission materials, a1), in chunks of 1 000 keys. **If any of them fails, the
+     run deletes nothing**;
+  4. deletes the old keys no one named, at most `CleanupDeletePerPrefix` = 500 per prefix (when the cap stops it, the
+     next run looks at the same window again). A refused delete is counted, the run goes on.
+
+  Both limits and the age are constants. Metric of this module (`docs/conventions.md` §8):
+  `yt_unused_uploads_deleted_total{prefix}`, `prefix` = `evidence` or `certification`, registered at the first run
+  (the API server never exports it). The log has one line per run with counts (`listed`, `old`, `referenced`,
+  `deleted`, `failed`), never a key. A module that starts storing upload keys must be added to `uploadRefs` in
+  `cmd/worker`, or the job deletes its objects. Known limit: a request that uses an upload more than 24 h old and
+  commits between the reference query and the delete refers to a deleted object (a window of milliseconds; the
+  presigned link lives 15 minutes). No before-and-after numbers: the job runs hourly and changes no index
+  (`docs/conventions.md` §15 (b)). Tests: `TestUploadCleanup_Integration` (referenced old stays, unreferenced old goes,
+  young stays, counter, no key in the log), `…_ReferenceQueryFails_…`, `…_OneInstanceAtATime_…` (pool of 2),
+  `…_CapAndCursor_…`, `…_MinIOListAndRemove_…` (real MinIO), `cmd/worker` `TestUploadCleanup_Wiring_Integration`.
 - **Evidence snapshot for the AI summary** (`snapshot.go`, FR-PL-3 server side, CI-D-001, contract
   `api/internal.openapi.yaml` `getClaimEvidenceSnapshot`). `GET /internal/ai/evidence/{claim_id}?evidence_hash=`:
   read-only, one REPEATABLE READ transaction (`ClaimExists`, then `ListEvidenceSnapshot`: active evidence, `ORDER BY

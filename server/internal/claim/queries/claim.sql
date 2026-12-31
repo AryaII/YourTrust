@@ -454,3 +454,8 @@ LIMIT @lim;
 -- version read under the lock are in WHERE; version + 1.
 UPDATE claims SET due_at = sqlc.narg('due_at'), version = version + 1, updated_at = @now
 WHERE id = @id AND verdict_state = @state AND version = @version;
+
+-- name: ReferencedEvidenceMaterialKeys :many
+-- Which of keys an evidence material refers to (any evidence status, folded included), for the clean-up job of unused
+-- uploads (CI-O-012 (3)). One statement for the whole list, read by the unique index uq_evidence_materials_object_key.
+SELECT object_key FROM evidence_materials WHERE object_key = ANY(@keys::text[]);

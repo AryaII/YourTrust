@@ -1,0 +1,9 @@
+# 未使用上传的清理任务 / Clean-up job for unused uploads
+- agent: b-content
+- feature: CI-O-012 (3)（`docs/deferred.md` 第 5 行 / row 5）
+- type: design trade-off
+- context: 中文：每小时删除 `evidence/`、`certification/` 下超过 24 小时且无记录引用的对象；三处引用查询任一失败就整轮不删；同一时间一个实例。English: hourly, delete objects under `evidence/` and `certification/` older than 24 h that no record refers to; any failing reference query means the run deletes nothing; one instance at a time.
+- problem / decision: 中文：单实例用什么锁？Redis 锁会过期，事务级 advisory 锁要把事务开着等对象存储。选会话级 `pg_try_advisory_lock`，加在从池里取的一个连接上，不开事务；引用查询也在这个连接上跑，所以不会再取第二个连接（AGENTS.md §8）。解锁失败就关闭这个连接，不放回池里。English: which lock for one instance? A Redis lock can expire; a transaction-scoped advisory lock would keep a transaction open while the store answers. Chose a session `pg_try_advisory_lock` on one pooled connection, no transaction; the reference queries run on that same connection, so no second connection is taken (AGENTS.md §8). If the unlock fails, the connection is closed instead of returned.
+- fix / choice: 中文：每个前缀每轮最多列 5 000 个对象，下一轮从上次最后一个键之后继续；否则排在前面的、被引用的旧对象会让后面的永远轮不到（有测试）。删除每个前缀每轮最多 500 个。English: at most 5 000 objects listed per prefix and run, and the next run resumes after the last key; otherwise referenced old objects early in key order would hide later ones for ever (tested). At most 500 deletes per prefix and run.
+- result: 中文：5 个集成测试（含真实 MinIO、池为 2）加 worker 接线测试全部通过。English: 5 integration tests (real MinIO, pool of 2 included) and the worker wiring test pass.
+- follow-up: 中文：已知窗口：一个请求用超过 24 小时的上传、并恰好在引用查询和删除之间提交，会引用一个已删除的对象（毫秒级），写在 claim README 里，PR 里交给负责人决定。English: a known window: a request that uses an upload older than 24 h and commits between the reference query and the delete refers to a deleted object (milliseconds); written in claim's README and left to the owner in the PR.

@@ -57,11 +57,16 @@ func certMatsOr(m CertMaterials) CertMaterials {
 
 // postCert sends createCertification with the Idempotency-Key key ("" = none).
 func (h *harness) postCert(tok, key string, body any) *httptest.ResponseRecorder {
+	return h.postCertCtx(context.Background(), tok, key, body)
+}
+
+// postCertCtx is postCert with the request context ctx (a deadline for the CI-B-032 (a) tests).
+func (h *harness) postCertCtx(ctx context.Context, tok, key string, body any) *httptest.ResponseRecorder {
 	raw, err := json.Marshal(body)
 	if err != nil { // t.Errorf: concurrent tests call it from their goroutines
 		h.t.Errorf("marshal: %v", err)
 	}
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/certifications", bytes.NewReader(raw))
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/certifications", bytes.NewReader(raw))
 	r.Header.Set("Content-Type", "application/json")
 	if tok != "" {
 		r.Header.Set("Authorization", "Bearer "+tok)

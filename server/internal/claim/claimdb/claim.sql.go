@@ -1412,6 +1412,32 @@ func (q *Queries) RecentEvidenceCounts(ctx context.Context, arg RecentEvidenceCo
 	return items, nil
 }
 
+const referencedEvidenceMaterialKeys = `-- name: ReferencedEvidenceMaterialKeys :many
+SELECT object_key FROM evidence_materials WHERE object_key = ANY($1::text[])
+`
+
+// Which of keys an evidence material refers to (any evidence status, folded included), for the clean-up job of unused
+// uploads (CI-O-012 (3)). One statement for the whole list, read by the unique index uq_evidence_materials_object_key.
+func (q *Queries) ReferencedEvidenceMaterialKeys(ctx context.Context, keys []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, referencedEvidenceMaterialKeys, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var object_key string
+		if err := rows.Scan(&object_key); err != nil {
+			return nil, err
+		}
+		items = append(items, object_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const reopenFinal = `-- name: ReopenFinal :many
 SELECT c.id, c.due_at::timestamptz AS due_at
 FROM claims c

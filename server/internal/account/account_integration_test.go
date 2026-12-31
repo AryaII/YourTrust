@@ -26,6 +26,7 @@ import (
 
 	"github.com/AryaII/yourtrust/server/internal/platform/auth"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	"github.com/AryaII/yourtrust/server/internal/platform/db"
 	"github.com/AryaII/yourtrust/server/internal/platform/httpx"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
@@ -77,6 +78,7 @@ func newHarness(t *testing.T, o opts) *harness {
 	cfg, err := pgxpool.ParseConfig(os.Getenv("YT_TEST_PG_DSN"))
 	require.NoError(t, err)
 	cfg.MaxConns = o.maxConns
+	cfg.ConnConfig.Tracer = db.Tracer{} // as db.Open: testenv.Statements counts on this pool
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
