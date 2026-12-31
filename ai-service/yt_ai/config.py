@@ -14,12 +14,14 @@ _DEFAULT_SCHEMAS = Path(__file__).resolve().parent.parent.parent / "events" / "s
 
 
 # `CompletionRequest.task` -> the variable that sets its own model (CI-D-020 (3)); empty means YT_AI_MODEL.
-TASK_MODEL_VARS: dict[str, str] = {
-    "precheck": "YT_AI_MODEL_PRECHECK",
-    "summary": "YT_AI_MODEL_SUMMARY",
-    "judge_same_claim": "YT_AI_MODEL_JUDGE",
-    "verify": "YT_AI_MODEL_VERIFY",
-}
+# One table: task, its variable, its Settings field.
+_TASK_MODELS: tuple[tuple[str, str, str], ...] = (
+    ("precheck", "YT_AI_MODEL_PRECHECK", "model_precheck"),
+    ("summary", "YT_AI_MODEL_SUMMARY", "model_summary"),
+    ("judge_same_claim", "YT_AI_MODEL_JUDGE", "model_judge"),
+    ("verify", "YT_AI_MODEL_VERIFY", "model_verify"),
+)
+TASK_MODEL_VARS: dict[str, str] = {task: var for task, var, _ in _TASK_MODELS}
 
 
 class Settings(BaseModel):
@@ -138,13 +140,8 @@ class Settings(BaseModel):
 
     def task_models(self) -> dict[str, str]:
         """`CompletionRequest.task` -> the model set for that task alone (non-empty overrides only)."""
-        own = {
-            "precheck": self.model_precheck,
-            "summary": self.model_summary,
-            "judge_same_claim": self.model_judge,
-            "verify": self.model_verify,
-        }
-        return {task: m for task, m in own.items() if m}
+        own = {task: getattr(self, field) for task, _, field in _TASK_MODELS}
+        return {task: str(m) for task, m in own.items() if m}
 
     def model_for(self, task: str) -> str:
         """The model a call of `task` uses: its own variable, else YT_AI_MODEL."""

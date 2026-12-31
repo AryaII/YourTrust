@@ -16,7 +16,11 @@ class AnthropicProvider(Provider):
     def __init__(self, model: str, api_key: str, *, task_models: Mapping[str, str] | None = None) -> None:
         self._model = model
         self._api_key = api_key
-        self._task_models = {t: m for t, m in (task_models or {}).items() if m}  # CI-D-020 (3), used once implemented
+        self._task_models = {t: m for t, m in (task_models or {}).items() if m}  # CI-D-020 (3)
+
+    def model_for(self, task: str) -> str:
+        """The model a call of `task` will send (CI-D-020 (3)): the task's own, else YT_AI_MODEL."""
+        return self._task_models.get(task) or self._model
 
     def ready(self) -> bool:
         return bool(self._model and self._api_key)
