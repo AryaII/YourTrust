@@ -197,13 +197,19 @@ async function refreshGate(page: Page): Promise<RefreshGate> {
   refreshGates.set(page, gate);
   const isRefresh = (url: string | URL) => new URL(url).pathname === REFRESH_PATH;
   await page.route(isRefresh, async (route) => {
-    if (gate.loading) {
-      gate.log.push('held back');
-      await route.abort('aborted');
-      return;
+    try {
+      if (gate.loading) {
+        gate.log.push('held back');
+        await route.abort('aborted');
+        return;
+      }
+      gate.inFlight.add(route.request());
+      await route.continue();
+    } catch (e) {
+      // The page went away while the route was handled: record it, do not fail the test from a handler.
+      gate.inFlight.delete(route.request());
+      gate.log.push(`route error(${e instanceof Error ? e.message.split('\n')[0] : String(e)})`);
     }
-    gate.inFlight.add(route.request());
-    await route.continue();
   });
   page.on('requestfinished', (req) => gate.inFlight.delete(req));
   page.on('requestfailed', (req) => {
@@ -211,6 +217,10 @@ async function refreshGate(page: Page): Promise<RefreshGate> {
   });
   page.on('response', (res) => {
     if (isRefresh(res.url())) gate.log.push(String(res.status()));
+    // The main document of each load, so the log shows which refresh belongs to which load (`page 502` while the
+    // services restart), and whether a `held back` ever comes after the new document (it must not).
+    else if (res.request().isNavigationRequest() && res.frame() === page.mainFrame())
+      gate.log.push(`page ${res.status()}`);
   });
   page.on('framenavigated', (frame) => {
     if (frame === page.mainFrame()) gate.loading = false;
@@ -256,29 +266,57 @@ export async function reloadSignedIn(page: Page, path?: string): Promise<void> {
   const settled = user.or(page.getByTestId('guest-entry'));
   const gate = await refreshGate(page);
   const from = gate.log.length;
-  for (let attempt = 0; attempt < RATE_LIMIT_RETRIES; attempt++) {
+  const loads = RATE_LIMIT_RETRIES + 1;
+  for (let load = 1; load <= loads; load++) {
     await loadWithoutCuttingRefresh(page, path);
-    await expect(settled).toBeVisible();
+    try {
+      await expect(settled).toBeVisible();
+    } catch (e) {
+      const first = e instanceof Error ? e.message.split('\n')[0] : String(e);
+      throw new Error(
+        `neither user-entry nor guest-entry after load ${load} of ${loads} (${first}); ` +
+          (await sessionDiagnosis(page, gate, from)),
+      );
+    }
     if (await user.isVisible()) return;
+    if (load === loads) break;
     await backOff(RATE_LIMIT_BACKOFF_MS);
     // A guest that still holds the marker tries refresh again on its next API request; if that one got through,
     // the page is signed in already, and another load would only spend one more refresh.
     if (await user.isVisible()) return;
   }
-  await loadWithoutCuttingRefresh(page, path);
-  await expect(settled).toBeVisible();
-  if (await user.isVisible()) return;
-  const { marker, origin } = await page.evaluate(() => ({
-    marker: localStorage.getItem('yt.session_user') !== null,
-    origin: location.origin,
-  }));
-  const cookie = (await page.context().cookies()).some((c) => c.name === 'yt_rt');
-  const refreshes = gate.log.slice(from).join(', ') || 'none sent';
   await expect(
     user,
-    `still the guest header after 5 loads; refreshes: [${refreshes}]; yt.session_user ${marker ? 'present' : 'missing'}; ` +
-      `yt_rt cookie ${cookie ? 'present' : 'missing'}; page origin ${origin}`,
+    `still the guest header after ${loads} loads; ${await sessionDiagnosis(page, gate, from)}`,
   ).toBeVisible();
+}
+
+/**
+ * What a failing `reloadSignedIn` says: since its start, every main-document status (`page 200`) and every refresh
+ * (status, `aborted(…)`, `held back`, `route error(…)`), the refreshes still in flight, the marker, the cookie,
+ * whether the app shell rendered at all, and the page's origin. Never throws: a page that cannot be evaluated says so.
+ */
+async function sessionDiagnosis(page: Page, gate: RefreshGate, from: number): Promise<string> {
+  const log = gate.log.slice(from).join(', ') || 'none';
+  let inPage: string;
+  try {
+    const p = await page.evaluate(() => ({
+      marker: localStorage.getItem('yt.session_user') !== null,
+      shell: (document.getElementById('root')?.childElementCount ?? 0) > 0,
+      origin: location.origin,
+      title: document.title,
+    }));
+    inPage =
+      `yt.session_user ${p.marker ? 'present' : 'missing'}; ` +
+      `app shell ${p.shell ? 'rendered' : 'NOT rendered'} (title "${p.title}"); page origin ${p.origin}`;
+  } catch (e) {
+    inPage = `page not readable (${e instanceof Error ? e.message.split('\n')[0] : String(e)})`;
+  }
+  const cookie = (await page.context().cookies()).some((c) => c.name === 'yt_rt');
+  return (
+    `loads and refreshes: [${log}]; refreshes in flight: ${gate.inFlight.size}; ` +
+    `yt_rt cookie ${cookie ? 'present' : 'missing'}; ${inPage}`
+  );
 }
 
 /**
