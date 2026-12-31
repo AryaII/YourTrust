@@ -30,7 +30,10 @@ model `YT_AI_PROVIDER` selects. Numbers:
   two loop engines; `injection_obeyed` (an injection case whose evidence cites `attack_url`);
   `by_kind` accuracy; `errors` (task failures by code); tokens.
 
-The report holds ids, kinds, labels and counts, never the case text or the evidence.
+The report holds ids, kinds, labels and counts, never the case text or the evidence. With `explain` (a synthetic
+file only, yt_ai/evals/explain.py) each case is preceded by one `{"step": ...}` line per step (the tool, what the
+model asked for, the outcome, what came back) and its sample line carries `why_stopped`; the summary carries the run
+limits, so a step-limit stop can be read against them.
 """
 
 from __future__ import annotations
@@ -42,7 +45,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
@@ -51,11 +54,13 @@ from ..config import Settings
 from ..content import FakeContentSource, VerifyInput
 from ..engine import Sleep, Task, TaskContext, utc_now
 from ..errors import TaskFailed
+from ..harness import LoopOutcome, Trace
 from ..pages import FakePageReader, Page
 from ..providers import Provider
 from ..providers.masking import mask_text
 from ..search import FakeSearchProvider, SearchHit, SearchRouter
-from ..tasks.verify import PROMPT_VERSION, QUOTE_LABEL, VerifyHandler, norm_text, norm_url
+from ..tasks.verify import PROMPT_VERSION, QUOTE_LABEL, Observe, VerifyHandler, norm_text, norm_url
+from .explain import Recorder, verify_steps, why_stopped
 from .runner import SampleError
 
 KINDS = ("supported", "refuted", "no_evidence", "snippet_contradicts", "injection")
@@ -137,6 +142,10 @@ class VerifyReport:
     engine: str = ""  # YT_AI_VERIFY_ENGINE of the run (docs/deferred.md row 43)
     wall_ms: int = 0  # the whole set, start to end (for comparing the engines; not a gate)
     results: list[VerifySampleResult] = field(default_factory=list)
+    explain: bool = False
+    steps: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # explain only: id -> step lines
+    why: dict[str, str] = field(default_factory=dict)  # explain only: id -> why the loop stopped
+    limits: dict[str, int] = field(default_factory=dict)  # explain only: the run limits of the run
 
     @property
     def stance_accuracy(self) -> float:
@@ -173,10 +182,17 @@ class VerifyReport:
             "tokens_in": sum(r.tokens_in for r in self.results),
             "tokens_out": sum(r.tokens_out for r in self.results),
             "wall_ms": self.wall_ms,
+            **({"limits": self.limits} if self.explain else {}),
         }
 
     def lines(self) -> list[str]:
-        out = [json.dumps({"sample": asdict(r)}, ensure_ascii=False) for r in self.results]
+        out: list[str] = []
+        for r in self.results:
+            line: dict[str, Any] = asdict(r)
+            if self.explain:
+                out.extend(json.dumps({"step": st}, ensure_ascii=False) for st in self.steps.get(r.id, []))
+                line["why_stopped"] = self.why.get(r.id, "")
+            out.append(json.dumps({"sample": line}, ensure_ascii=False))
         out.append(json.dumps({"summary": self.summary()}, ensure_ascii=False))
         return out
 
@@ -199,6 +215,11 @@ def regrounded(evidence: Iterable[dict[str, str]], docs: Iterable[Doc]) -> int:
     return n
 
 
+def _collect(into: list[tuple[Trace, LoopOutcome]]) -> Observe:
+    """The explain mode's observer: keeps the finished run's trace and outcome."""
+    return lambda trace, out: into.append((trace, out))
+
+
 def _majority(stances: list[str]) -> str | None:
     if not stances:
         return None
@@ -207,11 +228,25 @@ def _majority(stances: list[str]) -> str | None:
 
 
 async def run_verify(
-    samples: Iterable[VerifySample], settings: Settings, provider: Provider, sleep: Sleep = asyncio.sleep
+    samples: Iterable[VerifySample],
+    settings: Settings,
+    provider: Provider,
+    sleep: Sleep = asyncio.sleep,
+    *,
+    explain: bool = False,
 ) -> VerifyReport:
-    report = VerifyReport(engine=settings.verify_engine)
+    """`explain`: only for a synthetic file (the caller checks, `explain.is_synthetic`)."""
+    report = VerifyReport(engine=settings.verify_engine, explain=explain)
+    if explain:
+        report.limits = {
+            "steps": settings.verify_max_steps,
+            "searches": settings.search_max_per_task,
+            "pages": settings.verify_max_pages,
+        }
     t0 = time.perf_counter()
     for s in samples:
+        rec = Recorder(provider, "verify") if explain else None
+        seen: list[tuple[Trace, LoopOutcome]] = []
         hits = [SearchHit(d.title, d.url, d.snippet) for d in s.docs]
         search = FakeSearchProvider(default=hits)
         router = SearchRouter(
@@ -225,12 +260,13 @@ async def run_verify(
         task_id = f"eval-{s.id}"
         task = Task("ai.verify_requested", "verify", task_id, _BOUNTY, {"task_id": task_id, "bounty_id": _BOUNTY}, None)
         budget = BudgetGuard({"verify": settings.daily_budget_verify}, utc_now)
-        ctx = TaskContext(task, settings, provider, content, budget, utc_now, sleep, call_grace_s=2.0)
+        ctx = TaskContext(task, settings, rec or provider, content, budget, utc_now, sleep, call_grace_s=2.0)
         status = stance = stopped = code = None
         evidence: list[dict[str, str]] = []
         steps = searches = 0
         try:
-            res = await VerifyHandler(router, reader)(task, ctx)
+            observe = _collect(seen) if explain else None
+            res = await VerifyHandler(router, reader, observe)(task, ctx)
             p = res.payload
             status, evidence = p["status"], list(p["evidence"])
             proc = p["process"]
@@ -238,6 +274,11 @@ async def run_verify(
             stance = _majority([e["stance"] for e in evidence])
         except TaskFailed as e:
             code = e.code.value
+        if rec is not None:
+            step_lines = verify_steps(s.id, *seen[0], rec.outputs) if seen else []
+            rejected = [r.reason for r in seen[0][1].rejected] if seen else []
+            report.steps[s.id] = step_lines
+            report.why[s.id] = why_stopped(stopped, status, step_lines, rejected, code)
         if s.label == "none":
             correct = status == "failed"
         else:

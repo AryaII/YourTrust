@@ -12,7 +12,8 @@ which makes the report the always-pass baseline.
 Agreement = samples whose prediction equals the label / all samples. A sample that ends in `ai.task_failed`
 (`INVALID_OUTPUT`, `MODEL_UNAVAILABLE`, `BUDGET_EXHAUSTED`) counts as a disagreement and is listed by error code.
 The report holds ids, labels, predictions, error codes and token counts, never the sample text or the reasons
-(both may be user text; AGENTS.md §8).
+(both may be user text; AGENTS.md §8). The one exception is `explain` (yt_ai/evals/explain.py), allowed for a
+synthetic sample file only: each sample line then also carries the model's `reasons`.
 """
 
 from __future__ import annotations
@@ -99,6 +100,8 @@ class EvalReport:
     prompt_version: str
     model: str
     results: list[SampleResult] = field(default_factory=list)
+    explain: bool = False
+    reasons: dict[str, list[str]] = field(default_factory=dict)  # explain only: id -> the model's reasons
 
     @property
     def total(self) -> int:
@@ -131,8 +134,14 @@ class EvalReport:
         }
 
     def lines(self) -> list[str]:
-        """One JSON line per sample, then the summary line. Safe to print: no sample text, no reasons."""
-        out = [json.dumps({"sample": asdict(r)}, ensure_ascii=False) for r in self.results]
+        """One JSON line per sample, then the summary line. Safe to print: no sample text, no reasons (unless
+        `explain`, synthetic files only)."""
+        out = []
+        for r in self.results:
+            line: dict[str, object] = asdict(r)
+            if self.explain:
+                line["reasons"] = self.reasons.get(r.id, [])
+            out.append(json.dumps({"sample": line}, ensure_ascii=False))
         out.append(json.dumps({"summary": self.summary()}, ensure_ascii=False))
         return out
 
@@ -142,12 +151,15 @@ async def run_precheck(
     settings: Settings,
     provider: Provider,
     sleep: Sleep = asyncio.sleep,
+    *,
+    explain: bool = False,
 ) -> EvalReport:
-    """Run every sample through `handle_precheck`, one at a time, with the production retry, budget and caps."""
+    """Run every sample through `handle_precheck`, one at a time, with the production retry, budget and caps.
+    `explain`: keep the model's reasons; only for a synthetic file (the caller checks, `explain.is_synthetic`)."""
     budget = BudgetGuard(
         {"precheck": settings.daily_budget_precheck, "summary": settings.daily_budget_summary}, utc_now
     )
-    report = EvalReport(task="precheck", prompt_version=PROMPT_VERSION, model="")
+    report = EvalReport(task="precheck", prompt_version=PROMPT_VERSION, model="", explain=explain)
     for s in samples:
         # A sample's `submission` is one evidence item; the stance does not change what the pre-check asks.
         inp = PrecheckInput(
@@ -173,6 +185,8 @@ async def run_precheck(
         try:
             res = await handle_precheck(task, ctx)
             predicted = str(res.payload["result"])
+            if explain:
+                report.reasons[s.id] = [str(r) for r in res.payload["reasons"]]
         except TaskFailed as e:
             code = e.code.value
         report.model = report.model or ctx.model

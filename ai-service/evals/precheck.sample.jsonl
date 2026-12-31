@@ -1,4 +1,5 @@
 # Pre-check eval samples (format: yt_ai/evals/runner.py). Synthetic, written by agent D; not the 50-sample set.
+# yt-eval: synthetic
 # Run: .venv/bin/python -m yt_ai.evals precheck evals/precheck.sample.jsonl
 {"id": "p-001", "requirements": "请给出该图片最早的发布来源链接，并说明发布时间。", "submission": "最早来源：https://example.org/post/123 ，发布时间 2026-11-02 08:15（页面显示的时间）。截图见附件说明。", "round": 1, "label": "pass"}
 {"id": "p-002", "requirements": "请给出该图片最早的发布来源链接，并说明发布时间。", "submission": "我觉得这张图是假的，网上很多人都这么说。", "round": 1, "label": "fail"}
