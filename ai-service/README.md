@@ -250,7 +250,7 @@ messages of the integration tests in the same namespace.
 - A tool-calling loop (owner decision 2026-12-28 (1)) built on the agent harness below: each step the model answers
   one JSON action, `search` (`query`), `read_page` (`url`), `claim_evidence` or `finish` (`evidence`: ≤ 10 items of
   `stance`, `body` ≤ 600, `source_url`, `quote` 8–300 chars); the code runs the tool and appends the result to
-  `data.history`. Constant `INSTRUCTIONS`, prompt `verify-v2`; claim, requirements, feedback and every tool result
+  `data.history`. Constant `INSTRUCTIONS`, prompt `verify-v3`; claim, requirements, feedback and every tool result
   are data only.
 - Input: `ContentSource.verify_input(bounty_id)` = `GET /internal/ai/verify-input/{bounty_id}` (CI-D-015 (1)(2))
   → claim id, title and text, acceptance criteria, the claim's current `evidence_hash`, and `previous_items` (the

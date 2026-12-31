@@ -229,11 +229,20 @@ def test_fr_bt_11_first_attempt_defaults() -> None:
 
 def test_fr_bt_11_prompt_snapshot() -> None:
     """A prompt change must change PROMPT_VERSION, this hash and add a journal line (architecture §10.3)."""
-    assert verify.PROMPT_VERSION == "verify-v2"
+    assert verify.PROMPT_VERSION == "verify-v3"  # v3: owner brief 2026-12-31 (3) items 4-6
     assert hashlib.sha256(verify.INSTRUCTIONS.encode()).hexdigest() == VERIFY_HASH
 
 
-VERIFY_HASH = "15dba367c698fdaee48b760153babb487e4b676bccd98f3d0bdeccd5f8a69b2a"
+VERIFY_HASH = "377796bfbe348670a95bb3d440158a97bbd06ac850ea25e18fc304b277ec9b9f"
+
+
+def test_fr_bt_11_prompt_names_every_feedback_code() -> None:
+    """verify-v3 (CI-O-015 (2)-(4)): the model can read every code the loop feeds back, and the two new rules are there:
+    an official source is not required, and a rejected item is corrected before searching again."""
+    for code in (*GROUNDING_DETAILS, "already_searched", "already_read", "finish_rejected", "duplicate"):
+        assert code in verify.INSTRUCTIONS, code
+    assert "官方来源更好，但不是必须的" in verify.INSTRUCTIONS
+    assert "被退回后，先修正这些证据再检索" in verify.INSTRUCTIONS
 
 
 # ── grounding ──────────────────────────────────────────────────────────────────────────────────────────────────────

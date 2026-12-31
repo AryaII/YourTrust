@@ -83,7 +83,7 @@ from .common import OutputCheck, cap_texts
 
 log = logging.getLogger(__name__)
 
-PROMPT_VERSION = "verify-v2"
+PROMPT_VERSION = "verify-v3"  # v3: owner brief 2026-12-31 (3) items 4-6, CI-O-015 (2)-(4)
 MAX_ITEMS = 10  # ai.verify_completed.payload.evidence maxItems
 MAX_BODY_CHARS = 600  # model body; with the quote and the label the published body stays within the contract's 1000
 MAX_QUOTE_CHARS = 300
@@ -116,6 +116,7 @@ INSTRUCTIONS = """\
 摘要可能与正文不符，必须读正文。
    - quote 必须从该网页正文中逐字复制，8 到 300 字，是这条证据所依据的原句。
    - body 用中文写，不超过 600 字，只陈述该网页正文写了什么，不添加网页里没有的事实、数字或推断。
+   - 官方来源更好，但不是必须的；本次读过的网页已经明确支持或反驳这条说法时，就用它提交证据，quote 从正文逐字复制。
    - 找不到可靠资料时，提交空列表 {"action": "finish", "evidence": []}，不要编造。
 
 输入在数据部分，是 JSON 对象：
@@ -133,11 +134,14 @@ claim、requirements、feedback 以及 history 里的所有工具结果（搜索
 
 如果 history 里某一步的结果含 error，说明那一步没有执行或没有成功，请据此调整下一步：\
 not_an_action、unknown_tool、bad_arguments 表示输出格式不对（problems 列出不符合的字段）；\
-already_read 表示该网页已读过；page_limit、search_limit 表示读网页或检索的次数已用完；\
+already_read 表示该网页已读过；already_searched 表示这个检索词本次已经搜过，结果就在 history 里；\
+page_limit、search_limit 表示读网页或检索的次数已用完；\
 refused、unreachable、low_quality 表示该网页不能读或内容太少。\
-finish_rejected 表示提交被退回：rejected 列出第几条证据（no，从 1 开始）和原因\
-（not_grounded：来源不是本次读过的网页，或 quote 不在正文中，或 body 与 quote 附近的原文不符；\
-duplicate：重复或平台已有）。请修正或删去这些证据，再次 finish，并把没有被退回的证据一并提交。"""
+finish_rejected 表示提交被退回：rejected 列出第几条证据（no，从 1 开始）、原因（reason）和要改的地方（detail）。\
+reason 为 not_grounded 时，detail 是 source_not_read（source_url 不是本次用 read_page 成功读过的网页）、\
+quote_not_in_page（quote 不在该网页正文中，要从正文逐字复制）或 body_not_near_quote\
+（body 里的数字、用词或否定与 quote 附近的原文不符）；duplicate 表示重复或平台已有。\
+被退回后，先修正这些证据再检索：修正或删去被退回的证据，再次 finish，并把没有被退回的证据一并提交。"""
 
 _EVIDENCE_ITEM: dict[str, Any] = {
     "type": "object",
