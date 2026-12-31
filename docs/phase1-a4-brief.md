@@ -8,6 +8,18 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2026-12-31): two things are coming to you; start neither before its input is there
+1. **The fixes from the first host run of the browser tests.** The owner runs `web/e2e` on the host and passes you the failing steps. Fix locators and waits; change a page only where the test shows a real defect, and say which it was.
+2. **The refresh token by cookie, website side** (CI-O-012 (2), row 1 of `docs/deferred.md`). Start only after a2's server PR is merged (the owner tells you). The rules are in `docs/conventions.md` §7. The generated types do not change.
+   - Send `X-YT-Client: web` on `login`, `register`, `refreshToken` and `logout`. Send an empty `refresh_token` on refresh and logout (the cookie carries the token) and ignore the empty one in answers. Requests to `/api/v1/auth/` must include cookies (same origin; check the fetch options).
+   - Remove `yt.refresh_token` from `localStorage`: stop writing it, and delete a leftover one at start after one last body-mode refresh has moved the session to the cookie, or simply sign such a user out; say which you chose and why.
+   - The page cannot see the cookie. Keep the non-secret `yt.session_user` and use it to decide at load whether to call refresh; a guest still sends no request. Rebuild the cross-tab rules on it (logout in one tab signs the others out; an account switch refreshes; a plain rotation triggers nothing).
+   - The extension does not change: it keeps body mode and its own storage, which page scripts cannot read.
+   - Update `web/e2e/support.ts`: the helper that restores a session from local storage must work with the cookie (register through the browser context so the cookie lands in it).
+   - Tests: no code path writes a refresh token to web storage (assert on the storage after login, refresh and reload); the session survives a reload; logout clears the marker; the three cross-tab cases.
+   - Update the Session section of `web/README.md`, which still describes `localStorage`.
+One PR per item. No feature flips.
+
 ## Update (owner, 2026-12-30, 2): your next batch — browser tests of five fixed user paths (Playwright), and the extension test setup (CI-O-011 (4))
 **Why.** Every feature of this version except the load test passes, but nobody has yet walked through the pages in a browser against the whole system; the owner does that by hand today. Write the fixed paths as tests so that a person only has to judge how the pages look.
 
