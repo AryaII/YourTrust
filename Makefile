@@ -20,7 +20,7 @@ SQLC         := github.com/sqlc-dev/sqlc/cmd/sqlc@v1.27.0
 GOLANGCI     ?= golangci-lint
 
 .PHONY: help up down migrate migrate-down gen gen-sqlc lint lint-deps test test-int test-fr smoke mock contract-check db-test \
-        dlq-replay es-reindex seed-reviewers perf perf-seed perf-clean perf-tokens perf-queries perf-compare screens infra-up infra-down infra-reset ns-create ns-drop certs deps
+        dlq-replay es-reindex seed-reviewers perf perf-seed perf-clean perf-tokens perf-queries perf-compare screens infra-up infra-down infra-reset ns-create ns-drop certs monitor-up monitor-down pg-stat-reset pg-stat-top deps
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -149,6 +149,26 @@ perf-compare: ## (dev only) route timings of two builds: make perf-compare BASE=
 	@test -n "$(BASE)" || { echo "perf-compare: BASE=<commit> (the before build; perf/README.md)"; exit 1; }
 	cd server && $(GOENV) $(GO) run ./cmd/worker perf-compare -base $(BASE) $(if $(ROUTES),-routes $(ROUTES)) \
 	  $(if $(QPS),-qps $(QPS)) $(if $(SECONDS),-seconds $(SECONDS)) $(if $(RUNS),-runs $(RUNS)) $(if $(NAME),-name $(NAME))
+
+# ── monitoring (docker, owner) ────────────────────────────────────────────────────────────────────────────────────────
+# Prometheus and Grafana are a compose project of their own on the network of the stack (infra/monitoring/README.md):
+# `make up`, `make smoke` and CI neither start nor see them. The stack must be running.
+MONITOR := $(COMPOSE) -f infra/monitoring/docker-compose.yml
+
+monitor-up: ## (docker, owner) Prometheus on 127.0.0.1:9090, Grafana on 127.0.0.1:3000, pg_stat_statements; needs a running stack
+	$(COMPOSE) exec -T postgres sh -c 'psql -X -q -v ON_ERROR_STOP=1 -U "$$POSTGRES_USER" -d postgres -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements"'
+	$(MONITOR) up -d --wait --wait-timeout 120
+	COMPOSE="$(COMPOSE)" bash infra/monitoring/check.sh
+
+monitor-down: ## (docker, owner) stop Prometheus and Grafana (their data is kept)
+	$(MONITOR) stop
+
+pg-stat-reset: ## (docker, owner) set the counters of pg_stat_statements to zero (before a measured run)
+	$(COMPOSE) exec -T postgres sh -c 'psql -X -q -At -v ON_ERROR_STOP=1 -U "$$POSTGRES_USER" -d postgres -c "SELECT pg_stat_statements_reset()"' >/dev/null
+	@echo "pg_stat_statements: counters are zero"
+
+pg-stat-top: ## (docker, owner) the 15 statements of the application database with the most total time since the last reset
+	$(COMPOSE) exec -T postgres sh -c 'psql -X -q -v ON_ERROR_STOP=1 -U "$$POSTGRES_USER" -d postgres -v db="$$POSTGRES_DB"' < infra/monitoring/pg_top.sql
 
 # ── database ──────────────────────────────────────────────────────────────────────
 # With YT_PG_DSN set (agent sandbox, CI) the Go runner is used; otherwise the compose `migrate` service.

@@ -1,0 +1,13 @@
+# Prometheus for the dev stack. `server` and `worker` are the service names of the root docker-compose.yml; both
+# listen on :9102 inside the compose network (YT_METRICS_ADDR). ai-service has no metrics yet (deferred row 54).
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+
+scrape_configs:
+  - job_name: yt-server
+    static_configs:
+      - targets: ["server:9102"]
+  - job_name: yt-worker
+    static_configs:
+      - targets: ["worker:9102"]
