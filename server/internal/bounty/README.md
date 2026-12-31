@@ -277,6 +277,16 @@ is not a transition (no `bounty_events` row, no outbox event).
   the table the round trip halves, at 150 000 it is 7× shorter (`testdata/service_rating_of.sql`,
   `docs/perf/entries/20261229-a-ledger-service-rating-of.md`).
 
+## Material keys in use, for the clean-up job (CI-O-012 (3))
+
+`ReferencedMaterialKeys(ctx, q, keys) (map[string]bool, error)` in `api.go`: which of `keys` some bounty submission
+refers to (`evidence_refs[*].material_keys`; the module keeps material keys nowhere else, arbitration has none). Module
+claim's hourly clean-up job wires it in `cmd/` and deletes nothing when it returns an error. One statement for the
+whole list: a sequential scan of `bounty_submissions` that expands the stored keys and compares them with the list
+(`= ANY`); there is no index on the JSON. Measured once in sandbox a1 (not a §15 case: hourly job): 501 keys against
+34 929 submissions, about 108 ms; a join on `unnest(keys)` took about 220 ms (the hash is rebuilt per row), so it was
+not taken. Items whose `material_keys` is absent, null or not an array refer to nothing.
+
 Tests: `TestFR_BT_8_*` (once each, replay, 409 on a second key with the first rating unchanged; 403 for a stranger and
 UTrust AI; 409 before completion and on a refunded bounty; 404; the window's last second and its end; 400 per field;
 visibility on both sides of "both rated" and of the window; the average while a rating is hidden; a third user and no

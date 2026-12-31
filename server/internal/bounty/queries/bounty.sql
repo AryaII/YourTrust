@@ -363,3 +363,16 @@ ORDER BY b.id;
 -- name: BountyClaimIDs :many
 -- The claim of each bounty among ids (module arbitration: the title of a kind=bounty case). Primary key.
 SELECT id, claim_id FROM bounties WHERE id = ANY(@ids::bpchar[]) ORDER BY id;
+
+-- name: ReferencedMaterialKeys :many
+-- Which of keys a bounty submission refers to (evidence_refs[*].material_keys), for the clean-up job of unused uploads
+-- (CI-O-012 (3), module claim's worker job). One statement for the whole list: one sequential scan of
+-- bounty_submissions that expands the stored keys and matches them against the list; there is no index on the JSON.
+-- An item whose material_keys is absent or not an array refers to nothing.
+SELECT DISTINCT mk.key::text AS object_key
+FROM bounty_submissions s
+CROSS JOIN LATERAL jsonb_array_elements(s.evidence_refs) AS e(item)
+CROSS JOIN LATERAL jsonb_array_elements_text(
+  CASE WHEN jsonb_typeof(e.item -> 'material_keys') = 'array' THEN e.item -> 'material_keys' ELSE '[]'::jsonb END
+) AS mk(key)
+WHERE mk.key = ANY(@keys::text[]);
