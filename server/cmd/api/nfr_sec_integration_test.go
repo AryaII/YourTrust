@@ -164,6 +164,10 @@ func TestNfrSec_AuthMatrix_Integration(t *testing.T) {
 			for who, h := range map[string]string{"no token": "", "valid token": active, "banned user": banned} {
 				w, eb := call(e, r.Method, path, h)
 				check(who, w)
+				if refreshCredential[r.Op.ID] {
+					require.Equal(t, "UNAUTHENTICATED", eb.Code, "%s %s: no refresh token in the body or cookie", r, who)
+					continue
+				}
 				require.False(t, authCodes[eb.Code], "%s %s: guest-callable but answered %s", r, who, eb.Code)
 				require.NotEqual(t, "RATE_LIMITED", eb.Code, "%s %s: the limiter answered, not the handler", r, who)
 			}
