@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { rememberSession } from '../test/users';
 import { BOUNTY_ID, bounty, bountyDetail } from '../test/bounties';
 import { CLAIM_ID, detail } from '../test/claims';
 import { apiError, json, mockFetch, tokenPair, type Handler } from '../test/fetchMock';
@@ -19,7 +19,7 @@ function wallet(available: number, extra: Record<string, unknown> = {}) {
 }
 
 function publishPage(extra: Record<string, Handler | Handler[]> = {}) {
-  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  rememberSession();
   return mockFetch({
     'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
     'POST /api/v1/events': () => json(202, { accepted: 1 }),

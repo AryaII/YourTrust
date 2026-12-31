@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { rememberSession } from '../test/users';
 import { CLAIM_ID, comment, detail, evidence, page } from '../test/claims';
 import { json, mockFetch, tokenPair, type Handler } from '../test/fetchMock';
 import { renderApp } from '../test/renderApp';
@@ -32,7 +32,7 @@ const SUMMARY_BODY = {
 };
 
 function signedIn(d: ReturnType<typeof detail>, extra: Record<string, Handler | Handler[]> = {}) {
-  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  rememberSession();
   return mockFetch({
     'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
     [DETAIL]: () => json(200, d),

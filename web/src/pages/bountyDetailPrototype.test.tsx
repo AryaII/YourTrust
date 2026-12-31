@@ -1,13 +1,12 @@
 import { fireEvent, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { components } from '../api/schema';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
 import { progressPath, stateText, takeCondition, waitText } from '../components/bounty/bountyProgress';
 import { BOUNTY_ID, submission, viewOf } from '../test/bounties';
 import { CLAIM_ID } from '../test/claims';
 import { json, mockFetch, tokenPair, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
-import { USER } from '../test/users';
+import { USER, rememberSession } from '../test/users';
 
 type TimelineItem = components['schemas']['BountyTimelineItem'];
 type BountyDetail = components['schemas']['BountyDetail'];
@@ -19,7 +18,7 @@ const PATH = `/bounties/${BOUNTY_ID}`;
 const DETAIL = `GET /api/v1/bounties/${BOUNTY_ID}`;
 
 function signedIn(handlers: Record<string, Handler | Handler[]>) {
-  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  rememberSession();
   return mockFetch({
     'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
     'POST /api/v1/events': () => json(202, { accepted: 1 }),
@@ -386,7 +385,7 @@ describe('FR-BT-4 FR-BT-6 FR-BT-7 the per-state rules of the bounty page', () =>
 describe('FR-BT-3 接单条件 before taking (CI-D-007 (4), DetailTaker.dc.html)', { timeout: 20_000 }, () => {
   /** The fixture claim is in 健康 (health); the fixture threshold is 20. */
   async function showAs(d: BountyDetail, reputation: Reputation[]) {
-    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+    rememberSession();
     mockFetch({
       'POST /api/v1/auth/refresh': () => json(200, tokenPair(2, { ...USER, reputation })),
       'POST /api/v1/events': () => json(202, { accepted: 1 }),

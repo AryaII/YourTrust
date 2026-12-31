@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { components } from '../api/schema';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { rememberSession } from '../test/users';
 import { SHOP_RULE_TEXT, SHOP_UNKNOWN, UNLIMITED_TEXT, orderLine } from '../lib/shop';
 import { apiError, json, mockFetch, tokenPair, USER, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
@@ -52,7 +52,7 @@ const page = <T,>(items: T[], n = 1, has_more = false) => ({
 const wallet = (available: number) => ({ available, frozen: 0, updated_at: '2026-12-22T09:00:00Z' });
 
 function signedIn(handlers: Record<string, Handler | Handler[]> = {}) {
-  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  rememberSession();
   return mockFetch({
     'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
     'POST /api/v1/events': () => json(202, { accepted: 1 }),
@@ -285,7 +285,7 @@ describe('FR-AC-4', () => {
   });
 
   it('the profile tab 积分商城 is the same shop; its list pages with ?page=', async () => {
-    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+    rememberSession();
     const api = signedIn({
       [`GET /api/v1/users/${USER.id}`]: () =>
         json(200, {

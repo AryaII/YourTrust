@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { rememberSession } from '../test/users';
 import { fieldPath, rejectReasonError, reputationShortfall, submissionsLeft } from '../lib/bountyRules';
 import { BOUNTY_ID, submission, viewOf } from '../test/bounties';
 import { apiError, json, mockFetch, USER, tokenPair, type Handler } from '../test/fetchMock';
@@ -15,7 +15,7 @@ const KEY = /^[0-9a-f-]{36}$/;
 const PRESIGN = 'POST /api/v1/uploads/presign';
 
 function signedIn(handlers: Record<string, Handler | Handler[]>) {
-  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  rememberSession();
   return mockFetch({
     'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
     'POST /api/v1/events': () => json(202, { accepted: 1 }),

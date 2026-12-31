@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { components } from '../api/schema';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { rememberSession } from '../test/users';
 import { ARB_ID, arbitration } from '../test/arbitrations';
 import { CLAIM_ID, claim, comment, detail, evidence, page } from '../test/claims';
 import { apiError, json, mockFetch, tokenPair, type Handler } from '../test/fetchMock';
@@ -104,7 +104,7 @@ describe('FR-RV-2 the claim page shows the closed review panels with signed reas
   });
 
   it('a signed-in reader gets the same list, asked with the token', async () => {
-    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+    rememberSession();
     const m = mockFetch({
       'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
       ...claimPage(() => json(200, { items: [ROUND_2] })),
@@ -195,7 +195,7 @@ describe('FR-RV-8 the claim page offers 申请异议仲裁 when allowed_actions 
   });
 
   function signedIn(details: Handler | Handler[], extra: Record<string, Handler | Handler[]> = {}) {
-    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+    rememberSession();
     return mockFetch({
       'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
       ...claimPage(() => json(200, { items: [ROUND_2] }), { [DETAIL]: details, ...extra }),

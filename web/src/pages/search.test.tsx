@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { rememberSession } from '../test/users';
 import { claim, detail, page } from '../test/claims';
 import { apiError, json, mockFetch, tokenPair, type Call, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
@@ -21,7 +21,7 @@ function events(calls: Call[], name: string) {
 
 /** A stored session that restores as USER (FR-AC-1). */
 function signedIn(handlers: Record<string, Handler | Handler[]>) {
-  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  rememberSession();
   return mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)), ...handlers });
 }
 

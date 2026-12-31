@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { rememberSession } from '../test/users';
 import { defaultMinReputation, fromBeijingInput, publishCost, toBeijingInput } from '../lib/points';
 import { BOUNTY_ID, bounty, bountyDetail } from '../test/bounties';
 import { CLAIM_ID, claim, detail, page } from '../test/claims';
@@ -23,7 +23,7 @@ function events(calls: Call[], name: string) {
 }
 
 function signedIn(handlers: Record<string, Handler | Handler[]>) {
-  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  rememberSession();
   return mockFetch({
     'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
     'POST /api/v1/events': () => json(202, { accepted: 1 }),

@@ -5,7 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppRoutes, Providers } from '../App';
 import { session } from '../api/client';
 import { routerFuture } from '../routes';
-import { REFRESH_TOKEN_KEY, SESSION_USER_KEY } from '../auth/session';
+import { SESSION_USER_KEY } from '../auth/session';
+import { rememberSession } from '../test/users';
 import { ARB_ID, MEMBERS, arbitration, member } from '../test/arbitrations';
 import { BOUNTY_ID, bounty, bountyDetail } from '../test/bounties';
 import { CLAIM_ID, detail } from '../test/claims';
@@ -23,7 +24,7 @@ const STATEMENT_TEXT = '我提交了供水公司公告截图，写明了东区�
 const REASON = '公告截图写明了范围和时间，满足验收标准。';
 
 function signedIn(view: Handler | Handler[], extra: Record<string, Handler | Handler[]> = {}) {
-  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  rememberSession();
   return mockFetch({
     'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
     'POST /api/v1/auth/logout': () => new Response(null, { status: 204 }),

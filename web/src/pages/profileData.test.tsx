@@ -1,13 +1,12 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { components } from '../api/schema';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
 import { ARB_ENTRY_OFF, MY_ARBS_EMPTY, MY_CLAIMS_EMPTY, arbitrationDots, hasMore } from '../lib/myLists';
 import { certificationText, tabParam } from '../lib/profileLabels';
 import { claim, page } from '../test/claims';
 import { json, mockFetch, tokenPair, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
-import { USER } from '../test/users';
+import { USER, rememberSession } from '../test/users';
 
 beforeEach(resetAll);
 
@@ -60,7 +59,7 @@ function arbHandler(byRole: Partial<Record<'arbitrator' | 'party', ArbRow[]>>): 
 }
 
 function signedIn(handlers: Record<string, Handler | Handler[]> = {}, me: Record<string, unknown> = {}) {
-  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  rememberSession();
   return mockFetch({
     'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
     'POST /api/v1/events': () => json(202, { accepted: 1 }),

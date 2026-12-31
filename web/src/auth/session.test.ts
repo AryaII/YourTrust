@@ -3,18 +3,57 @@ import { vi } from 'vitest';
 import createClient from 'openapi-fetch';
 import type { paths } from '../api/schema';
 import { memoryStore, type KeyValueStore } from '../lib/storage';
-import { apiError, json, mockFetch, tokenPair, USER } from '../test/fetchMock';
-import { REFRESH_TOKEN_KEY, Session, type SessionEvent } from './session';
+import { apiError, json, mockFetch, tokenPair, USER, type Call, type Handler } from '../test/fetchMock';
+import { LEGACY_REFRESH_TOKEN_KEY, SESSION_USER_KEY, Session, type SessionEvent } from './session';
 
 const BASE = 'http://yt.test';
 
-function setup(opts: { now?: () => number; storage?: KeyValueStore } = {}) {
+/** A storage that records every write, to prove that no code path writes a refresh token (CI-O-012 (2)). */
+function recordingStore() {
+  const inner = memoryStore();
+  const writes: string[] = [];
+  const storage: KeyValueStore = {
+    getItem: (k) => inner.getItem(k),
+    setItem: (k, v) => {
+      writes.push(`${k}=${v}`);
+      inner.setItem(k, v);
+    },
+    removeItem: (k) => inner.removeItem(k),
+  };
+  return { storage, writes };
+}
+
+function setup(
+  opts: { now?: () => number; storage?: KeyValueStore; locks?: Pick<LockManager, 'request'> } = {},
+) {
   const storage = opts.storage ?? memoryStore();
-  const s = new Session({ storage, baseUrl: BASE, locks: null, now: opts.now });
+  const s = new Session({ storage, baseUrl: BASE, locks: opts.locks ?? null, now: opts.now });
   const events: SessionEvent[] = [];
   s.onEvent((e) => events.push(e));
   const client = createClient<paths>({ baseUrl: BASE, fetch: s.fetch });
   return { s, storage, events, client };
+}
+
+/** Cookie mode as the server sees it: the header and an empty body token, else 401 (conventions §7). */
+const isCookieMode = (c: Call) =>
+  c.headers.get('X-YT-Client') === 'web' &&
+  (c.body as { refresh_token?: string } | undefined)?.refresh_token === '';
+
+/** The refresh endpoint in cookie mode; answers `pair` (whose body token the page must ignore). */
+function cookieRefresh(pair: () => ReturnType<typeof tokenPair>): Handler {
+  return (c) => (isCookieMode(c) ? json(200, pair()) : apiError(401, 'UNAUTHENTICATED', '无刷新凭证'));
+}
+
+/** Web Locks that run the callbacks one after another, as a browser does across tabs. */
+function serialLocks(): Pick<LockManager, 'request'> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return {
+    request: ((_name: string, cb: () => Promise<unknown>) => {
+      const run = tail.then(cb);
+      tail = run.catch(() => undefined);
+      return run;
+    }) as LockManager['request'],
+  };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -25,15 +64,48 @@ describe('FR-AC-1 session: tokens, refresh, logout', () => {
     t = 1_000_000;
   });
 
-  it('keeps the access token in memory and only the refresh token in storage', async () => {
+  it('CI-O-012 keeps the access token in memory and writes only the user id to storage', async () => {
     const m = mockFetch({ 'GET /api/v1/me': () => json(200, USER) });
-    const { s, storage, client } = setup({ now: () => t });
-    s.signIn(tokenPair(1));
-    expect(storage.getItem(REFRESH_TOKEN_KEY)).toBe('refresh-1');
-    expect(JSON.stringify([storage.getItem('access_token')])).not.toContain('access-1');
+    const { storage, writes } = recordingStore();
+    const { s, client } = setup({ now: () => t, storage });
+    s.signIn(tokenPair(1)); // a body token in the answer is ignored
+    expect(writes).toEqual([`${SESSION_USER_KEY}=${USER.id}`]);
     expect(s.getState()).toMatchObject({ status: 'user', user: { nickname: '小明' } });
     await client.GET('/api/v1/me');
     expect(m.to('GET', '/api/v1/me')[0]!.auth).toBe('Bearer access-1');
+  });
+
+  it('CI-O-012 no path writes a refresh token: login, refresh, reload, logout', async () => {
+    let n = 2;
+    mockFetch({
+      'POST /api/v1/auth/refresh': cookieRefresh(() => tokenPair(n++)),
+      'POST /api/v1/auth/logout': () => json(200, { ok: true }),
+    });
+    const { storage, writes } = recordingStore();
+    const tab = setup({ now: () => t, storage });
+    tab.s.signIn(tokenPair(1));
+    await tab.s.refresh();
+    const reloaded = setup({ now: () => t, storage });
+    await reloaded.s.init();
+    expect(reloaded.s.getState().status).toBe('user');
+    await reloaded.s.logout();
+    expect(writes.length).toBeGreaterThan(0);
+    expect(writes.join('\n')).not.toMatch(/refresh-|yt\.refresh_token/);
+    expect(writes.every((w) => w === `${SESSION_USER_KEY}=${USER.id}`)).toBe(true);
+  });
+
+  it('CI-O-012 calls to /api/v1/auth/ send X-YT-Client: web with same-origin credentials; others do not', async () => {
+    const m = mockFetch({
+      'POST /api/v1/auth/login': () => json(200, tokenPair(2)),
+      'GET /api/v1/me': () => json(200, USER),
+    });
+    const { client } = setup({ now: () => t });
+    await client.POST('/api/v1/auth/login', { body: { account: 'a@b.cn', password: 'abc12345' } }); // gitleaks:allow
+    await client.GET('/api/v1/me');
+    const login = m.to('POST', '/api/v1/auth/login')[0]!;
+    expect(login.headers.get('X-YT-Client')).toBe('web');
+    expect(login.credentials).toBe('same-origin');
+    expect(m.to('GET', '/api/v1/me')[0]!.headers.get('X-YT-Client')).toBeNull();
   });
 
   it('never sends a bearer token to login, register or refresh', async () => {
@@ -44,23 +116,22 @@ describe('FR-AC-1 session: tokens, refresh, logout', () => {
     expect(m.to('POST', '/api/v1/auth/login')[0]!.auth).toBeNull();
   });
 
-  it('on 401 UNAUTHENTICATED refreshes once and retries the request with the new token', async () => {
+  it('on 401 UNAUTHENTICATED refreshes once from the cookie and retries the request with the new token', async () => {
     const m = mockFetch({
       'GET /api/v1/me': [
         () => apiError(401, 'UNAUTHENTICATED', '登录已过期'),
         (c) => (c.auth === 'Bearer access-2' ? json(200, USER) : apiError(401, 'UNAUTHENTICATED', 'x')),
       ],
-      'POST /api/v1/auth/refresh': (c) =>
-        (c.body as { refresh_token: string }).refresh_token === 'refresh-1'
-          ? json(200, tokenPair(2))
-          : apiError(401, 'UNAUTHENTICATED', 'x'),
+      'POST /api/v1/auth/refresh': cookieRefresh(() => tokenPair(2)),
     });
-    const { s, storage, client } = setup({ now: () => t });
+    const { s, client } = setup({ now: () => t });
     s.signIn(tokenPair(1));
     const { data } = await client.GET('/api/v1/me');
     expect(data?.nickname).toBe('小明');
-    expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(1);
-    expect(storage.getItem(REFRESH_TOKEN_KEY)).toBe('refresh-2');
+    const refreshes = m.to('POST', '/api/v1/auth/refresh');
+    expect(refreshes).toHaveLength(1);
+    expect(refreshes[0]!.auth).toBeNull();
+    expect(refreshes[0]!.credentials).toBe('same-origin');
   });
 
   it('concurrent 401s share one refresh (rotation would otherwise sign the user out)', async () => {
@@ -71,7 +142,8 @@ describe('FR-AC-1 session: tokens, refresh, logout', () => {
       'POST /api/v1/auth/refresh': async (c) => {
         refreshes++;
         await new Promise((r) => setTimeout(r, 5));
-        return (c.body as { refresh_token: string }).refresh_token === 'refresh-1'
+        // the cookie rotates: only the first refresh finds it valid
+        return refreshes === 1 && isCookieMode(c)
           ? json(200, tokenPair(2))
           : apiError(401, 'UNAUTHENTICATED', '令牌已失效');
       },
@@ -88,7 +160,7 @@ describe('FR-AC-1 session: tokens, refresh, logout', () => {
   it('refreshes before sending when the access token is about to expire (server clock not needed)', async () => {
     const m = mockFetch({
       'GET /api/v1/me': () => json(200, USER),
-      'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
+      'POST /api/v1/auth/refresh': cookieRefresh(() => tokenPair(2)),
     });
     const { s, client } = setup({ now: () => t });
     s.signIn(tokenPair(1));
@@ -98,66 +170,98 @@ describe('FR-AC-1 session: tokens, refresh, logout', () => {
     expect(m.to('GET', '/api/v1/me')[0]!.auth).toBe('Bearer access-2');
   });
 
-  it('a refused refresh signs the user out and clears the stored token', async () => {
-    mockFetch({
+  it('a refused refresh signs the user out and clears the marker (with Web Locks: one try)', async () => {
+    const m = mockFetch({
       'GET /api/v1/me': () => apiError(401, 'UNAUTHENTICATED', 'x'),
       'POST /api/v1/auth/refresh': () => apiError(401, 'UNAUTHENTICATED', '令牌已失效'),
     });
-    const { s, storage, events, client } = setup({ now: () => t });
+    const { s, storage, events, client } = setup({ now: () => t, locks: serialLocks() });
     s.signIn(tokenPair(1));
     const { error } = await client.GET('/api/v1/me');
     expect(error).toMatchObject({ code: 'UNAUTHENTICATED' });
     expect(s.getState().status).toBe('guest');
-    expect(storage.getItem(REFRESH_TOKEN_KEY)).toBeNull();
+    expect(storage.getItem(SESSION_USER_KEY)).toBeNull();
     expect(events).toContainEqual({ type: 'signed-out', reason: 'expired' });
+    expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(1);
   });
 
-  it('retries the refresh with the newer token when another tab rotated it meanwhile', async () => {
-    const storage = memoryStore();
+  it('without Web Locks a refresh that lost the rotation to another tab is tried once more', async () => {
     const m = mockFetch({
-      'POST /api/v1/auth/refresh': (c) => {
-        const rt = (c.body as { refresh_token: string }).refresh_token;
-        if (rt === 'refresh-1') {
-          storage.setItem(REFRESH_TOKEN_KEY, 'refresh-9'); // the other tab won the rotation
-          return apiError(401, 'UNAUTHENTICATED', '令牌已失效');
-        }
-        return rt === 'refresh-9' ? json(200, tokenPair(10)) : apiError(401, 'UNAUTHENTICATED', 'x');
-      },
+      'POST /api/v1/auth/refresh': [
+        () => apiError(401, 'UNAUTHENTICATED', '令牌已失效'), // the other tab spent the cookie first
+        cookieRefresh(() => tokenPair(10)), // its answer set the new cookie
+      ],
     });
-    storage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
+    const storage = memoryStore();
+    storage.setItem(SESSION_USER_KEY, USER.id);
     const { s } = setup({ now: () => t, storage });
     await s.init();
     expect(s.getState().status).toBe('user');
     expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(2);
-    expect(storage.getItem(REFRESH_TOKEN_KEY)).toBe('refresh-10');
   });
 
-  it('init restores the user from a stored refresh token, and is a guest without one (no request)', async () => {
-    const m = mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)) });
+  it('without Web Locks a cookie refused twice signs out after exactly two tries', async () => {
+    const m = mockFetch({ 'POST /api/v1/auth/refresh': () => apiError(401, 'UNAUTHENTICATED', 'x') });
+    const { s, storage, events } = setup({ now: () => t });
+    s.signIn(tokenPair(1));
+    expect(await s.refresh()).toBe(false);
+    expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(2);
+    expect(storage.getItem(SESSION_USER_KEY)).toBeNull();
+    expect(events).toEqual([{ type: 'signed-out', reason: 'expired' }]);
+  });
+
+  it('init restores the user when the marker is there, and is a guest without one (no request)', async () => {
+    const m = mockFetch({ 'POST /api/v1/auth/refresh': cookieRefresh(() => tokenPair(2)) });
     const a = setup({ now: () => t });
     await a.s.init();
     expect(a.s.getState().status).toBe('guest');
     expect(m.calls).toHaveLength(0);
 
     const storage = memoryStore();
-    storage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
+    storage.setItem(SESSION_USER_KEY, USER.id);
     const b = setup({ now: () => t, storage });
     await b.s.init();
     expect(b.s.getState()).toMatchObject({ status: 'user', user: { id: USER.id } });
+    expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(1);
+  });
+
+  it('CI-O-012 a refresh token left by an older version is removed and signs out, without a request', async () => {
+    const m = mockFetch({ 'POST /api/v1/auth/refresh': cookieRefresh(() => tokenPair(2)) });
+    const storage = memoryStore();
+    storage.setItem(LEGACY_REFRESH_TOKEN_KEY, 'refresh-old'); // gitleaks:allow
+    storage.setItem(SESSION_USER_KEY, USER.id);
+    const { s, events } = setup({ now: () => t, storage });
+    await s.init();
+    expect(s.getState().status).toBe('guest');
+    expect(storage.getItem(LEGACY_REFRESH_TOKEN_KEY)).toBeNull();
+    expect(storage.getItem(SESSION_USER_KEY)).toBeNull();
+    expect(events).toEqual([{ type: 'signed-out', reason: 'expired' }]);
+    expect(m.calls).toHaveLength(0);
+  });
+
+  it('CI-O-012 a lone leftover token (no user marker) is removed quietly', async () => {
+    mockFetch({});
+    const storage = memoryStore();
+    storage.setItem(LEGACY_REFRESH_TOKEN_KEY, 'refresh-old'); // gitleaks:allow
+    const { s, events } = setup({ now: () => t, storage });
+    await s.init();
+    expect(storage.getItem(LEGACY_REFRESH_TOKEN_KEY)).toBeNull();
+    expect(s.getState().status).toBe('guest');
+    expect(events).toEqual([]);
   });
 
   it('E41 a banned account is signed out on refresh', async () => {
     mockFetch({ 'POST /api/v1/auth/refresh': () => apiError(403, 'ACCOUNT_BANNED', '账号已被封禁') });
     const storage = memoryStore();
-    storage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
+    storage.setItem(SESSION_USER_KEY, USER.id);
     const { s, events } = setup({ now: () => t, storage });
     await s.init();
     expect(s.getState().status).toBe('guest');
-    expect(storage.getItem(REFRESH_TOKEN_KEY)).toBeNull();
+    expect(storage.getItem(SESSION_USER_KEY)).toBeNull();
     expect(events).toContainEqual({ type: 'signed-out', reason: 'banned' });
   });
 
-  it('a network error on refresh keeps the stored token (no sign-out on a flaky connection)', async () => {
+  it('a network error or a 503 on refresh keeps the marker (no sign-out on a flaky connection)', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => {
@@ -165,24 +269,41 @@ describe('FR-AC-1 session: tokens, refresh, logout', () => {
       }),
     );
     const storage = memoryStore();
-    storage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
+    storage.setItem(SESSION_USER_KEY, USER.id);
     const { s } = setup({ now: () => t, storage });
     await s.init();
     expect(s.getState().status).toBe('guest');
-    expect(storage.getItem(REFRESH_TOKEN_KEY)).toBe('refresh-1');
+    expect(storage.getItem(SESSION_USER_KEY)).toBe(USER.id);
+
+    mockFetch({ 'POST /api/v1/auth/refresh': () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂不可用') });
+    const again = setup({ now: () => t, storage });
+    await again.s.init();
+    expect(storage.getItem(SESSION_USER_KEY)).toBe(USER.id);
   });
 
-  it('logout revokes the refresh token on the server and clears the session', async () => {
+  it('logout revokes on the server in cookie mode and clears the session', async () => {
     const m = mockFetch({ 'POST /api/v1/auth/logout': () => json(200, { ok: true }) });
     const { s, storage, events } = setup({ now: () => t });
     s.signIn(tokenPair(1));
     await s.logout();
     const call = m.to('POST', '/api/v1/auth/logout')[0]!;
     expect(call.auth).toBe('Bearer access-1');
-    expect(call.body).toEqual({ refresh_token: 'refresh-1' });
+    expect(call.body).toEqual({ refresh_token: '' });
+    expect(call.headers.get('X-YT-Client')).toBe('web');
+    expect(call.credentials).toBe('same-origin');
     expect(s.getState().status).toBe('guest');
-    expect(storage.getItem(REFRESH_TOKEN_KEY)).toBeNull();
+    expect(storage.getItem(SESSION_USER_KEY)).toBeNull();
     expect(events).toContainEqual({ type: 'signed-out', reason: 'logout' });
+  });
+
+  it('CI-B-033 logout clears the local session also when the server answers 401 (cookie already gone)', async () => {
+    mockFetch({ 'POST /api/v1/auth/logout': () => apiError(401, 'UNAUTHENTICATED', '无刷新凭证') });
+    const { s, storage, events } = setup({ now: () => t });
+    s.signIn(tokenPair(1));
+    await s.logout();
+    expect(s.getState().status).toBe('guest');
+    expect(storage.getItem(SESSION_USER_KEY)).toBeNull();
+    expect(events).toEqual([{ type: 'signed-out', reason: 'logout' }]);
   });
 
   it('logout clears the local session even when the server cannot be reached', async () => {
@@ -196,12 +317,12 @@ describe('FR-AC-1 session: tokens, refresh, logout', () => {
     s.signIn(tokenPair(1));
     await s.logout();
     expect(s.getState().status).toBe('guest');
-    expect(storage.getItem(REFRESH_TOKEN_KEY)).toBeNull();
+    expect(storage.getItem(SESSION_USER_KEY)).toBeNull();
   });
 
-  it('logout after the access token expired revokes the rotated refresh token, not the old one', async () => {
+  it('logout after the access token expired refreshes first and logs out with the new access token', async () => {
     const m = mockFetch({
-      'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
+      'POST /api/v1/auth/refresh': cookieRefresh(() => tokenPair(2)),
       'POST /api/v1/auth/logout': () => json(200, { ok: true }),
     });
     const { s, storage } = setup({ now: () => t });
@@ -210,8 +331,8 @@ describe('FR-AC-1 session: tokens, refresh, logout', () => {
     await s.logout();
     const call = m.to('POST', '/api/v1/auth/logout')[0]!;
     expect(call.auth).toBe('Bearer access-2');
-    expect(call.body).toEqual({ refresh_token: 'refresh-2' });
-    expect(storage.getItem(REFRESH_TOKEN_KEY)).toBeNull();
+    expect(call.body).toEqual({ refresh_token: '' });
+    expect(storage.getItem(SESSION_USER_KEY)).toBeNull();
   });
 
   it('logout whose refresh is refused says logout, not 登录已过期', async () => {
@@ -225,23 +346,39 @@ describe('FR-AC-1 session: tokens, refresh, logout', () => {
   });
 
   it('a guest tab follows a sign-in in another tab', async () => {
-    mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(3)) });
+    mockFetch({ 'POST /api/v1/auth/refresh': cookieRefresh(() => tokenPair(3)) });
     const { s, storage } = setup({ now: () => t });
     await s.init();
     expect(s.getState().status).toBe('guest');
-    storage.setItem(REFRESH_TOKEN_KEY, 'refresh-2');
-    s.syncFromStorage(REFRESH_TOKEN_KEY);
+    storage.setItem(SESSION_USER_KEY, USER.id);
+    s.syncFromStorage(SESSION_USER_KEY);
     await s.refresh();
     expect(s.getState()).toMatchObject({ status: 'user', user: { id: USER.id } });
   });
 
-  it('follows a logout in another tab', () => {
+  it('follows a logout in another tab, and a cleared storage', () => {
     const { s, storage, events } = setup({ now: () => t });
     s.signIn(tokenPair(1));
-    storage.removeItem(REFRESH_TOKEN_KEY);
-    s.syncFromStorage(REFRESH_TOKEN_KEY);
+    storage.removeItem(SESSION_USER_KEY);
+    s.syncFromStorage(SESSION_USER_KEY);
     expect(s.getState().status).toBe('guest');
     expect(events).toContainEqual({ type: 'signed-out', reason: 'other-tab' });
+
+    const b = setup({ now: () => t });
+    b.s.signIn(tokenPair(1));
+    b.storage.removeItem(SESSION_USER_KEY);
+    b.s.syncFromStorage(null); // localStorage.clear() in another tab
+    expect(b.s.getState().status).toBe('guest');
+  });
+
+  it('ignores a leftover yt.refresh_token written by an old tab (no refresh, no sign-out)', () => {
+    const m = mockFetch({});
+    const { s, storage } = setup({ now: () => t });
+    s.signIn(tokenPair(1));
+    storage.setItem(LEGACY_REFRESH_TOKEN_KEY, 'refresh-9'); // gitleaks:allow
+    s.syncFromStorage(LEGACY_REFRESH_TOKEN_KEY);
+    expect(s.getState().status).toBe('user');
+    expect(m.calls).toHaveLength(0);
   });
 });
 
@@ -261,8 +398,8 @@ describe('FR-AC-8 session: guests', () => {
 });
 
 /**
- * Two tabs: two Session instances on one storage. A write by one tab reaches the other as a `storage` event,
- * delivered later as in a browser (never to the writing tab itself).
+ * Two tabs: two Session instances on one storage (and, implicitly, one cookie jar). A write by one tab reaches the
+ * other as a `storage` event, delivered later as in a browser (never to the writing tab itself).
  */
 function twoTabs() {
   const data = memoryStore();
@@ -283,10 +420,10 @@ function twoTabs() {
   return { a: tabs[0]!, b: tabs[1]! };
 }
 
-/** Refresh server: every call rotates and answers for `who.user`. */
+/** Refresh server: every cookie-mode call rotates and answers for `who.user`. */
 function rotatingServer(who: { user: typeof USER }) {
   let n = 100;
-  return mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(n++, who.user)) });
+  return mockFetch({ 'POST /api/v1/auth/refresh': cookieRefresh(() => tokenPair(n++, who.user)) });
 }
 
 /** Lets queued storage events and the refreshes they cause run for a while. */
@@ -336,7 +473,7 @@ describe('FR-AC-1 session: two tabs do not refresh each other forever', () => {
 
   it('a logout in one tab signs the other out without any refresh', async () => {
     const m = mockFetch({
-      'POST /api/v1/auth/refresh': () => json(200, tokenPair(9)),
+      'POST /api/v1/auth/refresh': cookieRefresh(() => tokenPair(9)),
       'POST /api/v1/auth/logout': () => json(200, { ok: true }),
     });
     const { a, b } = twoTabs();

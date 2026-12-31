@@ -22,3 +22,11 @@ export function tokenPair(n: number, user = USER) {
     user,
   };
 }
+
+/**
+ * A signed-in user as a reload finds it (CI-O-012 (2)): the marker `yt.session_user` in local storage, while the
+ * refresh token is a cookie the page cannot see. The test's refresh handler plays the cookie.
+ */
+export function rememberSession(user: { id: string } = USER): void {
+  localStorage.setItem('yt.session_user', user.id);
+}

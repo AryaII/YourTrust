@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { bounty } from '../test/bounties';
 import { claim, page } from '../test/claims';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { rememberSession } from '../test/users';
 import { apiError, json, mockFetch, tokenPair } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
 
@@ -71,7 +71,7 @@ describe('FR-CL-1 hot list', () => {
   });
 
   it('发起核实 above a full list opens the create form for a signed-in user', async () => {
-    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+    rememberSession();
     mockFetch({
       'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
       [HOT]: () => json(200, page([claim(1), claim(2)])),

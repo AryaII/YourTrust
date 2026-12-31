@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { focusManager } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { rememberSession } from '../test/users';
 import { CLAIM_ID, comment, detail, evidence, page } from '../test/claims';
 import { apiError, json, mockFetch, tokenPair, USER, type Call, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
@@ -48,7 +48,7 @@ function claimPage(d: ReturnType<typeof detail>, extra: Record<string, Handler |
 }
 
 function signedIn(handlers: Record<string, Handler | Handler[]>) {
-  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  rememberSession();
   return mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)), ...handlers });
 }
 
@@ -484,7 +484,7 @@ describe('FR-CL-4 votes on the claim page', { timeout: 20_000 }, () => {
 
   it('while the session is restoring there is no vote button to click and no login prompt', async () => {
     const refresh = deferred<Response>();
-    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+    rememberSession();
     const m = mockFetch({ ...claimPage(NOT_VOTED), 'POST /api/v1/auth/refresh': () => refresh.promise });
     renderApp(PATH);
     await waitFor(() => expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(1));

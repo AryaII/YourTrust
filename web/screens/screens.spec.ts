@@ -75,14 +75,12 @@ async function prepare(page: Page, c: ScreenCase) {
   await page.clock.setFixedTime(NOW);
   if (c.app === 'web') {
     await page.addInitScript(
-      ({ anon, token, user }) => {
+      ({ anon, user }) => {
         localStorage.setItem('yt.anon_id', anon);
-        if (token) {
-          localStorage.setItem('yt.refresh_token', token);
-          localStorage.setItem('yt.session_user', user);
-        }
+        // The website keeps only who is signed in; the refresh token is a cookie, played by the mocked refresh.
+        if (user) localStorage.setItem('yt.session_user', user);
       },
-      { anon: ANON_ID, token: c.signedIn ? REFRESH_TOKEN : null, user: USER.id },
+      { anon: ANON_ID, user: c.signedIn ? USER.id : null },
     );
     return;
   }

@@ -18,15 +18,16 @@ export function AuthBridge() {
   const lastUser = useRef<string | null | undefined>(undefined);
 
   useEffect(() => {
-    void session.init();
-    const onStorage = (e: StorageEvent) => session.syncFromStorage(e.key);
-    window.addEventListener('storage', onStorage);
+    // Listen first: init itself can sign out (a refresh token left in storage by an older version) and says so.
     const off = session.onEvent((e) => {
       if (e.type !== 'signed-out') return;
       if (e.reason === 'banned') void message.error(FALLBACK_MESSAGE.ACCOUNT_BANNED);
       if (e.reason === 'expired') void message.warning(FALLBACK_MESSAGE.UNAUTHENTICATED);
       if (e.reason === 'other-tab') void message.info('你已在其他页面退出登录');
     });
+    void session.init();
+    const onStorage = (e: StorageEvent) => session.syncFromStorage(e.key);
+    window.addEventListener('storage', onStorage);
     return () => {
       window.removeEventListener('storage', onStorage);
       off();

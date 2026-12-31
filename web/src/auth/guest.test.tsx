@@ -6,7 +6,7 @@ import { trackLoginPrompted } from '../lib/telemetry';
 import { memoryStore } from '../lib/storage';
 import { apiError, json, mockFetch, tokenPair, type Call } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
-import { REFRESH_TOKEN_KEY } from './session';
+import { rememberSession } from '../test/users';
 
 const ANON = '3fa91c2e-1b4d-4c8e-9f00-0123456789ab';
 
@@ -118,7 +118,7 @@ describe('FR-AC-8 guest mode', () => {
   });
 
   it('the nav item 发起核实 opens the create form for a signed-in user', async () => {
-    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+    rememberSession();
     mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)) });
     renderApp('/');
     await screen.findByTestId('user-entry');
@@ -141,7 +141,7 @@ describe('FR-AC-8 guest mode', () => {
   });
 
   it('a signed-in user opens the same pages without a prompt', async () => {
-    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
+    rememberSession();
     mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)) });
     renderApp('/settings');
     expect(await screen.findByTestId('user-entry')).toBeInTheDocument();
@@ -149,7 +149,7 @@ describe('FR-AC-8 guest mode', () => {
   });
 
   it('anon_id is never sent with a signed-in event (not merged with the account)', async () => {
-    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
+    rememberSession();
     const m = mockFetch({
       'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
       'POST /api/v1/events': () => json(202, { accepted: 1 }),
@@ -164,7 +164,7 @@ describe('FR-AC-8 guest mode', () => {
   });
 
   it('anon_id never travels with a token, even while a stored session could not be restored', async () => {
-    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
+    rememberSession();
     const m = mockFetch({
       'POST /api/v1/auth/refresh': () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用'),
       'GET /api/v1/claims/hot': () => json(200, { items: [], page: 1, page_size: 20, has_more: false }),
@@ -210,7 +210,7 @@ describe('NFR-EVT postEvents 401 (CI-D-013 (7))', () => {
   const events = (c: Call) => (c.body as { events: Record<string, unknown>[] }).events;
 
   it('a token the server refuses after the refresh: the batch is sent once more without it, unchanged', async () => {
-    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
+    rememberSession();
     const m = mockFetch({
       'POST /api/v1/auth/refresh': [
         () => json(200, tokenPair(2)),
@@ -243,7 +243,7 @@ describe('NFR-EVT postEvents 401 (CI-D-013 (7))', () => {
   });
 
   it('a signed-in batch answered 429 is not sent again', async () => {
-    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
+    rememberSession();
     const m = mockFetch({
       'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
       'POST /api/v1/events': () => apiError(429, 'RATE_LIMITED', '请求过于频繁'),

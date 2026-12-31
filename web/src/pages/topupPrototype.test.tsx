@@ -1,10 +1,9 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
 import { ORDER_ID, topupOrder } from '../test/bounties';
 import { apiError, json, mockFetch, tokenPair, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
-import { USER } from '../test/users';
+import { USER, rememberSession } from '../test/users';
 import { TOPUP_NOTE, TOPUP_TERMS } from './TopupPage';
 
 beforeEach(resetAll);
@@ -15,7 +14,7 @@ const ORDER = `GET /api/v1/topup/${ORDER_ID}`;
 const BALANCE = { available: 520, frozen: 0, updated_at: '2026-12-22T09:00:00Z' };
 
 function signedIn(handlers: Record<string, Handler | Handler[]> = {}) {
-  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  rememberSession();
   return mockFetch({
     'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
     'POST /api/v1/events': () => json(202, { accepted: 1 }),
