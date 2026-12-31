@@ -1,9 +1,11 @@
 """`python -m yt_ai.providers.check [--error-probe]`: one small real call with the configured provider, for the owner
 on the host (CI-O-011 (3)). The sandbox never runs it against the vendor; tests use `httpx.MockTransport`.
 
-Prints one `key: value` line each: provider, model, the host of the base URL, HTTP status, latency, tokens in and
-out, `finish_reason`, whether the output parsed as one JSON object; on an error the status and the vendor's error
-code. Exit 0 only when the call answered 200 and the output parsed.
+Prints one `key: value` line each: provider, model, the model each task would use (`model.<task>`, with the
+variable it comes from, CI-D-020 (3)), the host of the base URL, HTTP status, latency, tokens in and out,
+`finish_reason`, whether the output parsed as one JSON object; on an error the status and the vendor's error code.
+The call itself uses `YT_AI_MODEL` (task `check` has no variable of its own). Exit 0 only when the call answered
+200 and the output parsed.
 
 `--error-probe` sends a model name that cannot exist and prints only the *shape* of the error body (key names and
 value types, never a value) and the names of the response headers, which settles where this interface puts the error
@@ -70,7 +72,9 @@ def _host(base_url: str) -> str:
 def build(s: config.Settings, transport: httpx.AsyncBaseTransport | None) -> Provider:
     if s.provider == "qwen":
         client = httpx.AsyncClient(follow_redirects=False, trust_env=False, transport=transport)
-        return MaskingProvider(QwenProvider(s.model, s.qwen_api_key, s.qwen_base_url, client=client))
+        return MaskingProvider(
+            QwenProvider(s.model, s.qwen_api_key, s.qwen_base_url, task_models=s.task_models(), client=client)
+        )
     from . import from_settings
 
     return from_settings(s)
@@ -86,6 +90,9 @@ async def check(
     p = _printer(out)
     p("provider", s.provider)
     p("model", s.model or "(not set)")
+    for task, var in config.TASK_MODEL_VARS.items():
+        own = s.task_models().get(task)
+        p(f"model.{task}", f"{own} ({var})" if own else f"{s.model or '(not set)'} (YT_AI_MODEL)")
     p("base_url_host", _host(s.qwen_base_url) if s.provider == "qwen" else "")
     if not provider.ready():
         p("error", "not configured (YT_AI_MODEL and the provider's key and base URL)")

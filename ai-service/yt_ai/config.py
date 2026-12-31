@@ -13,6 +13,15 @@ NS_RE = re.compile(r"^[a-z][a-z0-9]{1,15}$")
 _DEFAULT_SCHEMAS = Path(__file__).resolve().parent.parent.parent / "events" / "schemas"
 
 
+# `CompletionRequest.task` -> the variable that sets its own model (CI-D-020 (3)); empty means YT_AI_MODEL.
+TASK_MODEL_VARS: dict[str, str] = {
+    "precheck": "YT_AI_MODEL_PRECHECK",
+    "summary": "YT_AI_MODEL_SUMMARY",
+    "judge_same_claim": "YT_AI_MODEL_JUDGE",
+    "verify": "YT_AI_MODEL_VERIFY",
+}
+
+
 class Settings(BaseModel):
     """Every field maps to one variable in .env.example."""
 
@@ -26,6 +35,11 @@ class Settings(BaseModel):
     # anything else, unset included, keeps the fail-closed fake (INVALID_OUTPUT -> Go B9b), like the Go mock payment.
     deploy_env: str = "prod"
     model: str = ""  # YT_AI_MODEL: model id for the selected provider (owner sets it, CI-016)
+    # A model per task (CI-D-020 (3)); each falls back to YT_AI_MODEL when empty. `ready()` looks at YT_AI_MODEL only.
+    model_precheck: str = ""  # YT_AI_MODEL_PRECHECK
+    model_summary: str = ""  # YT_AI_MODEL_SUMMARY
+    model_judge: str = ""  # YT_AI_MODEL_JUDGE
+    model_verify: str = ""  # YT_AI_MODEL_VERIFY
     qwen_api_key: str = Field(default="", repr=False)  # YT_AI_QWEN_API_KEY
     qwen_base_url: str = ""  # YT_AI_QWEN_BASE_URL
     anthropic_api_key: str = Field(default="", repr=False)  # YT_AI_ANTHROPIC_API_KEY
@@ -122,6 +136,20 @@ class Settings(BaseModel):
             raise ValueError("YT_AI_RETRY_DELAYS_S must be 1 to 10 delays between 0 and 600 seconds")
         return v
 
+    def task_models(self) -> dict[str, str]:
+        """`CompletionRequest.task` -> the model set for that task alone (non-empty overrides only)."""
+        own = {
+            "precheck": self.model_precheck,
+            "summary": self.model_summary,
+            "judge_same_claim": self.model_judge,
+            "verify": self.model_verify,
+        }
+        return {task: m for task, m in own.items() if m}
+
+    def model_for(self, task: str) -> str:
+        """The model a call of `task` uses: its own variable, else YT_AI_MODEL."""
+        return self.task_models().get(task) or self.model
+
     @model_validator(mode="after")
     def _caps(self) -> Settings:
         if self.input_max_chars < self.item_max_chars:
@@ -173,6 +201,10 @@ def load(env: Mapping[str, str] | None = None) -> Settings:
         provider=e.get("YT_AI_PROVIDER", "fake"),
         deploy_env=e.get("YT_ENV", "prod"),
         model=e.get("YT_AI_MODEL", ""),
+        model_precheck=e.get("YT_AI_MODEL_PRECHECK", "").strip(),
+        model_summary=e.get("YT_AI_MODEL_SUMMARY", "").strip(),
+        model_judge=e.get("YT_AI_MODEL_JUDGE", "").strip(),
+        model_verify=e.get("YT_AI_MODEL_VERIFY", "").strip(),
         qwen_api_key=e.get("YT_AI_QWEN_API_KEY", ""),
         qwen_base_url=e.get("YT_AI_QWEN_BASE_URL", ""),
         anthropic_api_key=e.get("YT_AI_ANTHROPIC_API_KEY", ""),

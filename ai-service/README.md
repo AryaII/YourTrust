@@ -439,7 +439,14 @@ default). The body is `model`, a `system` message (our instructions) and a `user
 Text that is not one JSON object, empty `content` or `finish_reason` `length` returns `output={}` with the real token
 counts (the repair path). One `httpx.AsyncClient`, closed on shutdown; per-call timeout `YT_AI_CALL_TIMEOUT_S`.
 
-How each documented status is classified (`yt_ai.retry.infrastructure_cause`, rule 3 of `events/README.md`, CI-D-020 (1)):
+**A model per task** (CI-D-020 (3)): `YT_AI_MODEL_PRECHECK`, `YT_AI_MODEL_SUMMARY`, `YT_AI_MODEL_JUDGE`
+(`judge_same_claim`), `YT_AI_MODEL_VERIFY`, optional; each falls back to `YT_AI_MODEL` when empty. The provider picks
+by `CompletionRequest.task` (a repair call keeps its task's model); `ready()` looks at `YT_AI_MODEL` only. The
+`model` in `ai.precheck_completed`, `ai.summary_completed`, `ai.verify_completed` and the judge answer is the one that
+answered (the answer's `model`, else the model that was sent).
+
+How each documented status is classified (`yt_ai.retry.infrastructure_cause`, rule 3 of `events/README.md`,
+CI-D-020 (1)):
 
 | Status, vendor code | Class | What happens to a task |
 |---|---|---|
@@ -473,7 +480,8 @@ above first (for example from the repository's env file), then in `ai-service`:
 .venv/bin/python -m yt_ai.providers.check --error-probe  # a model name that cannot exist: the error body's shape
 ```
 
-It prints `provider`, `model`, `base_url_host`, `latency_ms`, `http_status`, `answer_model`, `tokens_in`,
+It prints `provider`, `model`, `model.<task>` for each of the four tasks (the model it would use and the variable
+it comes from; the check call itself uses `YT_AI_MODEL`), `base_url_host`, `latency_ms`, `http_status`, `answer_model`, `tokens_in`,
 `tokens_out`, `finish_reason`, `output_parsed`; on an error `http_status`, `error_code`, `error_type`. Exit 0 only when
 the answer was 200 and parsed. `--error-probe` prints `http_status`, `header_names` and `body_shape` (key names and
 value types only), which shows where this interface puts the error code and the request id. Neither prints the key,
