@@ -620,6 +620,11 @@ names the command; no error message quotes the file. Run the seed again before e
 else may have changed those users' passwords. `e2e/*.test.ts` are Vitest unit tests of such helpers (`npm test`);
 Playwright runs only `e2e/*.spec.ts`.
 
+**Telemetry** (`e2e/telemetry.spec.ts`, NFR-EVT): a visitor searches from the home page for a word that matches
+nothing; the spec catches the `postEvents` batch with `search_submitted` (props `keyword_length` and
+`result_count: 0`, a guest `anon_id`, never the keyword) and expects 202 with `dropped: 0`. Whether the row reaches
+`telemetry_events` is for the owner to check on the host; the test's annotation `event_id` names the row.
+
 ## Against the real backend (status 2026-12-23)
 
 Each page and the operations it calls. **Missing** = not registered in `server/` today; the server answers 404
