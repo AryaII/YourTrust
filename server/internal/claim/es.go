@@ -568,16 +568,22 @@ func (x ESIndex) Count(ctx context.Context) (int64, error) {
 // index single characters reliably, pg_trgm's substring test does).
 var ErrSearchNotApplicable = errors.New("search: not an Elasticsearch query")
 
-// DefaultESSearchTimeout bounds one search, ES and hydration together; above it the request falls back (read P99
-// target 200 ms, architecture §1).
+// DefaultESSearchTimeout bounds the Elasticsearch request of one search; above it the request falls back (read P99
+// target 200 ms, architecture §1). It does not include reading the rows (CI-O-016): with a shared budget, a wait for a
+// pool connection used ES's time and looked like ES failing.
 const DefaultESSearchTimeout = 500 * time.Millisecond
+
+// DefaultHydrateTimeout bounds reading the rows of the hits from PostgreSQL (a primary-key read of at most a page,
+// most of it waiting for a connection when the pool is busy). Failing it is ErrSearchDatabase.
+const DefaultHydrateTimeout = time.Second
 
 // ESSearcher answers keyword searches from Elasticsearch, then reads the rows from PostgreSQL.
 type ESSearcher struct {
-	ES      *ESClient
-	Alias   string
-	Pool    claimdb.DBTX
-	Timeout time.Duration // 0 = DefaultESSearchTimeout
+	ES             *ESClient
+	Alias          string
+	Pool           claimdb.DBTX
+	Timeout        time.Duration // the ES request; 0 = DefaultESSearchTimeout
+	HydrateTimeout time.Duration // reading the rows; 0 = DefaultHydrateTimeout
 }
 
 // esQuery builds the search body. Every word of a short query must match; from three words on, 75% must (the "2<75%"
@@ -615,7 +621,7 @@ func (s ESSearcher) Search(ctx context.Context, q SearchQuery) (SearchResult, er
 	if to <= 0 {
 		to = DefaultESSearchTimeout
 	}
-	ctx, cancel := context.WithTimeout(ctx, to)
+	esCtx, cancel := context.WithTimeout(ctx, to)
 	defer cancel()
 
 	var out struct {
@@ -628,15 +634,22 @@ func (s ESSearcher) Search(ctx context.Context, q SearchQuery) (SearchResult, er
 			} `json:"hits"`
 		} `json:"hits"`
 	}
-	if err := s.ES.doJSON(ctx, http.MethodPost, "/"+s.Alias+"/_search", esQuery(q), &out); err != nil {
+	if err := s.ES.doJSON(esCtx, http.MethodPost, "/"+s.Alias+"/_search", esQuery(q), &out); err != nil {
 		return res, err
 	}
+	cancel()
 	res.Total = out.Hits.Total.Value
 	ids := make([]string, 0, len(out.Hits.Hits))
 	for _, h := range out.Hits.Hits {
 		ids = append(ids, h.ID)
 	}
-	items, err := s.hydrate(ctx, ids, q.States)
+	hto := s.HydrateTimeout
+	if hto <= 0 {
+		hto = DefaultHydrateTimeout
+	}
+	hctx, hcancel := context.WithTimeout(ctx, hto)
+	defer hcancel()
+	items, err := s.hydrate(hctx, ids, q.States)
 	if err != nil {
 		return res, err
 	}

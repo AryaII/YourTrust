@@ -1112,6 +1112,14 @@ To add an entry, put it **directly above your own marker line** (`<!-- new entri
 **负责人决定（中文）。** 日期：2026-12-31。改文字，代码不动：只有「带 `X-YT-Client: web` 且请求体里没有令牌」时才清 cookie。请求体里带非空令牌就是体方式，cookie 不读也不动，和「两种方式不混用」一致。
 **Owner decision (English).** 2026-12-31. The texts change, the code stays: the cookie is cleared only when the request carries `X-YT-Client: web` and no token in the body. A non-empty token in the body is body mode, and the cookie is neither read nor touched, as "the two modes are never mixed" says.
 
+### CI-B-035 | open | agent a2 (CI-O-016, brief update 2026-12-31 (3) PR 1; not blocking) | `api/openapi.yaml` (`searchClaims` responses), PRD 13.2 E36, `db/migrations` (`idx_claims_title_trgm`)
+**问题（中文）。** (1) 退路现在有上限（每个进程同时最多 4 条关键词检索走 PostgreSQL，每条最多 2 秒、每个语句最多 1 秒）。到了上限或超时，请求要立刻失败。`searchClaims` 在契约里只有 400、401、429，没有 503。(2) 两个汉字的关键词（S1 的 8 个词里有 6 个）没有三元组，`ILIKE '%疫苗%'` 用不上 `idx_claims_title_trgm`，每次都读全部说法（17 万条约 0.4 秒）。只靠代码，这个成本降不下来。
+**我的做法（中文）。** (1) 用契约已有的 429 `RATE_LIMITED`，带 `Retry-After: 1`，提示用通用的「请求过于频繁，请稍后再试」。(2) 把页面和总数合成一条语句（`count(*) OVER ()`），一次请求从两次全表扫描变成一次（约 785 毫秒 → 417 毫秒）；索引不动。
+**建议（中文）。** (1) 确认 429；或者给 `searchClaims` 加 503 `SERVICE_UNAVAILABLE`（「服务暂时不可用，请稍后重试」），语义更准（不是这个用户请求太多，而是退路满了），我再改一行。(2) 如果要让两个字的检索也走索引，需要负责人决定：例如新的迁移加一个二元组索引（`pg_bigm` 扩展，是新依赖），或者 E36 允许短关键词只做前缀/全文匹配。现在不需要：ES 正常时这条路不走。
+**Problem (English).** (1) The fallback is now bounded (at most 4 keyword searches per process in PostgreSQL at one time, 2 s each, 1 s per statement). At the bound or on a timeout the request must fail at once. The contract gives `searchClaims` 400, 401 and 429; no 503. (2) A keyword of two Chinese characters (six of the eight S1 words) has no trigram, so `ILIKE '%疫苗%'` cannot use `idx_claims_title_trgm` and reads every claim (about 0.4 s at 170 000 claims). Code alone cannot lower that cost.
+**What I did (English).** (1) The contract's 429 `RATE_LIMITED` with `Retry-After: 1` and the common message "请求过于频繁，请稍后再试". (2) The page and its total are one statement (`count(*) OVER ()`): one full scan per request instead of two (about 785 ms → 417 ms); the index is unchanged.
+**Proposal (English).** (1) Confirm 429; or give `searchClaims` a 503 `SERVICE_UNAVAILABLE` ("服务暂时不可用，请稍后重试"), which says it better (not this user asking too often, but the fallback being full), and I change one line. (2) To let two-character searches use an index, the owner decides: for example a new migration with a bigram index (the `pg_bigm` extension, a new dependency), or E36 allowing short keywords a prefix or full-text match only. Not needed now: with ES up, this path is not taken.
+
 <!-- new entries of agent B go above this line -->
 
 ## Entries - agent D, a3 (CI-D-nnn)

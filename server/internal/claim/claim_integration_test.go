@@ -58,6 +58,12 @@ func newHarness(t *testing.T, maxConns int32, search Searcher) *harness {
 // with no Uploader (presignUpload 503).
 func newHarnessStore(t *testing.T, maxConns int32, search Searcher, store *MinIOMaterials) *harness {
 	t.Helper()
+	return newHarnessWith(t, maxConns, search, store, nil)
+}
+
+// newHarnessWith is newHarnessStore; mod, when set, changes the service before it is mounted (its pool is s.Pool).
+func newHarnessWith(t *testing.T, maxConns int32, search Searcher, store *MinIOMaterials, mod func(s *Service)) *harness {
+	t.Helper()
 	pool := testenv.PG(t) // skips without YT_TEST_PG_DSN, migrates up once
 	if maxConns > 0 {
 		cfg, err := pgxpool.ParseConfig(os.Getenv("YT_TEST_PG_DSN"))
@@ -79,8 +85,12 @@ func newHarnessStore(t *testing.T, maxConns int32, search Searcher, store *MinIO
 	if store != nil {
 		d.Materials, d.Uploads = store, store
 	}
+	svc := NewService(d)
+	if mod != nil {
+		mod(svc)
+	}
 	e := httpx.NewEngine(log)
-	httpx.Mount(e, []httpx.Module{Module(d)})
+	httpx.Mount(e, []httpx.Module{module(d, svc)})
 	return &harness{t: t, pool: pool, clk: clk, e: e, accts: accts, mats: mats, pages: PageCache{Redis: rdb, NS: n}}
 }
 
