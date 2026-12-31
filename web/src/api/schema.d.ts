@@ -55,7 +55,7 @@ export interface paths {
         put?: never;
         /**
          * 刷新访问令牌
-         * @description Refresh tokens rotate: the old one is revoked on use (Redis denylist). Body mode: a non-empty refresh_token in the body is used and the new one comes back in the body. Cookie mode: an empty refresh_token (or no body) with the header X-YT-Client: web reads the cookie yt_rt, rotates it and returns refresh_token as the empty string; without the header 401 UNAUTHENTICATED (CI-O-012 (2)).
+         * @description Refresh tokens rotate: the old one is revoked on use (Redis denylist). Body mode: a non-empty refresh_token in the body is used and the new one comes back in the body. Cookie mode: an empty refresh_token (or no body) with the header X-YT-Client: web reads the cookie yt_rt, rotates it and returns refresh_token as the empty string; without the header 401 UNAUTHENTICATED (CI-O-012 (2)). Grace: a token presented again within 10 seconds after a refresh first used it is accepted and gets a new pair; later it is 401. A token revoked by logout has no grace (CI-O-014).
          */
         post: operations["refreshToken"];
         delete?: never;
@@ -75,7 +75,7 @@ export interface paths {
         put?: never;
         /**
          * 退出登录
-         * @description Always revokes the access token of the request and answers 200. Also revokes a refresh token when one can be found: the one in the body when it is non-empty, else the one in the cookie yt_rt when the header X-YT-Client: web is sent. With that header the answer clears the cookie; without it the cookie is neither read nor touched. A missing refresh token is not an error (CI-043, CI-B-033). Not under the per-user rate limit (CI-O-012 (1), (2)).
+         * @description Always revokes the access token of the request and answers 200. Also revokes a refresh token when one can be found: the one in the body when it is non-empty, else the one in the cookie yt_rt when the header X-YT-Client: web is sent. With that header and no token in the body the answer clears the cookie; in every other case the cookie is neither read nor touched (CI-B-034). A missing refresh token is not an error (CI-043, CI-B-033). Not under the per-user rate limit (CI-O-012 (1), (2)).
          */
         post: operations["logout"];
         delete?: never;
