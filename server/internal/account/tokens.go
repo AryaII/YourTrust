@@ -69,6 +69,8 @@ type TokenInfo struct {
 	UserID string
 	JTI    string
 	Exp    time.Time
+	// Lifetime is exp − iat: the life the token was issued with (0 without iat). The refresh cookie's Max-Age.
+	Lifetime time.Duration
 }
 
 var errBadToken = errors.New("invalid token")
@@ -85,7 +87,11 @@ func (t *Tokens) parse(token, aud string) (TokenInfo, error) {
 	if err != nil || !ids.ValidULID(cl.Subject) || cl.ID == "" {
 		return TokenInfo{}, errBadToken
 	}
-	return TokenInfo{UserID: cl.Subject, JTI: cl.ID, Exp: cl.ExpiresAt.UTC()}, nil
+	info := TokenInfo{UserID: cl.Subject, JTI: cl.ID, Exp: cl.ExpiresAt.UTC()}
+	if cl.IssuedAt != nil {
+		info.Lifetime = cl.ExpiresAt.Sub(cl.IssuedAt.Time)
+	}
+	return info, nil
 }
 
 // ParseRefresh verifies a refresh token. It does not check revocation (see Revocations.Consume).

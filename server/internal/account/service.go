@@ -302,10 +302,15 @@ func (s *Service) Refresh(ctx context.Context, token string) (oapi.TokenPair, er
 		return oapi.TokenPair{}, yterr.ErrUnavailable.Wrap(err)
 	}
 	if !won {
-		return oapi.TokenPair{}, yterr.ErrUnauthenticated // already used or logged out
+		return oapi.TokenPair{}, yterr.ErrUnauthenticated.Wrap(errRefreshSpent) // already used or logged out
 	}
 	return s.issue(ctx, u, cfg)
 }
+
+// errRefreshSpent is the cause of the 401 for a refresh token that is already on the denylist (rotated by a
+// concurrent refresh, or logged out). Cookie mode keeps the cookie on it: when two tabs refresh with one cookie, the
+// loser's answer must not delete the cookie the winner just set (review of CI-O-012 (2), CI-B-033 (4)).
+var errRefreshSpent = errors.New("refresh token already used")
 
 // Logout revokes the access token it was called with and, when it is a valid refresh token of the same user, the
 // refresh token. An invalid or foreign refresh token is ignored (logout always ends the caller's session).

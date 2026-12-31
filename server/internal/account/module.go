@@ -20,21 +20,24 @@ import (
 
 // Deps are the handles the account module needs; cmd/api builds them.
 type Deps struct {
-	Pool      *pgxpool.Pool
-	Redis     *goredis.Client // revocation list (required for refresh/logout), login lock (falls back to memory)
-	NS        ns.NS
-	Clock     clock.Clock
-	Verifier  auth.Verifier // checks access tokens on logout and getMe
-	Gates     auth.Gates    // getSettings: Required; updateSettings: Active (banned → 403 ACCOUNT_BANNED)
-	Log       *slog.Logger
-	JWTSecret []byte              // YT_JWT_SECRET, the same key auth.JWT verifies with
-	Hasher    *Hasher             // nil: DefaultHashParams with GOMAXPROCS parallel hashes; tests pass TestHashParams
-	IPLimit   RateLimiter         // register and login: auth.ip_per_minute per client address, each (NFR-SEC); nil: no limit (module tests)
-	Reviews   ReviewCounts        // switchArbitrator: completed reviews (module review through cmd/api); nil: NoReviewCounts
-	Authors   AuthorCounts        // getUserProfile: claims_count, evidences_count (module claim through cmd/api); nil: NoAuthorCounts
-	Pending   PendingArbitrations // UserMe.pending_as_arbitrator, pending_as_party and their sum (module arbitration via cmd/api); nil: absent
-	Unread    UnreadNotifications // UserMe.unread_notifications (module notification through cmd/api); nil: absent
-	Ratings   ServiceRatings      // PublicProfile.service_rating (module bounty through cmd/api); nil: absent
+	Pool     *pgxpool.Pool
+	Redis    *goredis.Client // revocation list (required for refresh/logout), login lock (falls back to memory)
+	NS       ns.NS
+	Clock    clock.Clock
+	Verifier auth.Verifier // checks access tokens on getMe
+	// LogoutVerifier checks the access token of logout: the same checks as Verifier without the per-user request limit
+	// (CI-O-012 (1)); nil: Verifier.
+	LogoutVerifier auth.Verifier
+	Gates          auth.Gates // getSettings: Required; updateSettings: Active (banned → 403 ACCOUNT_BANNED)
+	Log            *slog.Logger
+	JWTSecret      []byte              // YT_JWT_SECRET, the same key auth.JWT verifies with
+	Hasher         *Hasher             // nil: DefaultHashParams with GOMAXPROCS parallel hashes; tests pass TestHashParams
+	IPLimit        RateLimiter         // register and login: auth.ip_per_minute per client address, each (NFR-SEC); nil: no limit (module tests)
+	Reviews        ReviewCounts        // switchArbitrator: completed reviews (module review through cmd/api); nil: NoReviewCounts
+	Authors        AuthorCounts        // getUserProfile: claims_count, evidences_count (module claim through cmd/api); nil: NoAuthorCounts
+	Pending        PendingArbitrations // UserMe.pending_as_arbitrator, pending_as_party and their sum (module arbitration via cmd/api); nil: absent
+	Unread         UnreadNotifications // UserMe.unread_notifications (module notification through cmd/api); nil: absent
+	Ratings        ServiceRatings      // PublicProfile.service_rating (module bounty through cmd/api); nil: absent
 	// CertDetailKey is the 32-byte key of certifications.detail_enc (config.Config.CertDetailKeyBytes, CI-B-030 (2));
 	// another length: createCertification answers 503 (cmd/api refuses to start first).
 	CertDetailKey []byte
@@ -66,6 +69,13 @@ func detailSealer(key []byte) *DetailSealer {
 		return nil
 	}
 	return s
+}
+
+func logoutVerifier(d Deps) auth.Verifier {
+	if d.LogoutVerifier == nil {
+		return d.Verifier
+	}
+	return d.LogoutVerifier
 }
 
 func certMaterials(m CertMaterials) CertMaterials {
@@ -109,5 +119,5 @@ func Module(d Deps) httpx.Module {
 	svc := NewService(d)
 	h := &handlers{svc: svc, ipLimit: d.IPLimit, params: svc.Params,
 		idem: &idempotency.Service{Pool: d.Pool, Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log}}
-	return httpx.Module{Name: "account", Register: func(r *httpx.Routes) { h.routes(r, d.Verifier, d.Gates) }}
+	return httpx.Module{Name: "account", Register: func(r *httpx.Routes) { h.routes(r, d.Verifier, logoutVerifier(d), d.Gates) }}
 }

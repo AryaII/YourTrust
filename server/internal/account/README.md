@@ -15,8 +15,8 @@ Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module
 |---|---|---|
 | `register` | `POST /api/v1/auth/register` | 201 `TokenPair` (registration logs in). E39 → 400 with `details.fields`; E37 → 409 `EMAIL_TAKEN` / `PHONE_TAKEN`; E38 → 409 `NICKNAME_TAKEN` (case-insensitive) |
 | `login` | `POST /api/v1/auth/login` | `account` = email (case-insensitive) or phone. Wrong or unknown → 401 `INVALID_CREDENTIALS`; E40 → 429 `LOGIN_LOCKED` + `Retry-After`; E41 → 403 `ACCOUNT_BANNED` (only after a correct password) |
-| `refreshToken` | `POST /api/v1/auth/refresh` | rotation: the presented token is revoked, a new pair issued. Reused/revoked → 401; banned → 403; Redis down → 503 (fail closed) |
-| `logout` | `POST /api/v1/auth/logout` | `auth.Required`; revokes the access token's `jti`; the body is optional (CI-043): with a `refresh_token` that is the caller's, that token is revoked too (an invalid or foreign one is ignored); no body or no `refresh_token` → 200, access token only; a body that is not a JSON object → 400. Redis down → 503 |
+| `refreshToken` | `POST /api/v1/auth/refresh` | rotation: the presented token is revoked, a new pair issued. Reused/revoked → 401; banned → 403; Redis down → 503 (fail closed). Body mode or cookie mode, see "Where the refresh token travels" |
+| `logout` | `POST /api/v1/auth/logout` | `auth.Required` on `Deps.LogoutVerifier`: every check of the access token stays, but not the per-user request limit (CI-O-012 (1); `cmd/api` passes the bare `auth.JWT`, `TestNfrSec_LogoutNotLimited_Integration`), so a user whose bucket is full can still leave; no ban check (conventions §7). Revokes the access token's `jti` and the request's refresh token when it is the caller's (an invalid or foreign one is ignored): the body's when non-empty, else the cookie's (see below). Since CI-O-012 (2) an empty or absent `refresh_token` is cookie mode: without `X-YT-Client: web` or without a cookie → 401, nothing revoked (CI-043's "no body → access token only" is gone, CI-B-033). A body that is not a JSON object → 400. Redis down → 503 |
 | `getMe` | `GET /api/v1/me` | status and roles read from the DB; banned → 403. Contact data masked; reputation for all 9 domains (missing row = 0) |
 | `getSettings` | `GET /api/v1/settings` | `Gates.Required()` (a banned user may read). No `user_settings` row → the column defaults (`full_url_lookup` and `auto_hint` true, empty list); reading writes no row. `is_reviewer` / `is_arbitrator` come from `users` |
 | `getRoleEligibility` | `GET /api/v1/settings/eligibility` | FR-AC-6, CI-O-005. `Gates.Required()`. 200 `RoleEligibility`: per role every condition the switch checks (`reviewer`: reputation; `arbitrator`: reviewer, reputation, reviews) with `met`, `required`, `current`, `domain` (the best domain, for reputation). Read-only, no lock. AI account: both `eligible=false` |
@@ -31,6 +31,22 @@ Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module
   Unknown accounts are verified against a dummy hash so timing does not reveal whether an account exists.
 - **Tokens** (`tokens.go`): HS256 with `YT_JWT_SECRET`. Access: `aud=user`, `kind`, `sub`, `jti`, `exp` ≤ 15 min (clamped
   whatever `auth.access_ttl_minutes` says). Refresh: `aud=refresh`, 7 days (`auth.refresh_ttl_days`), own `jti`.
+- **Where the refresh token travels** (`refreshcookie.go`, CI-O-012 (2), conventions §7). The header `X-YT-Client`
+  picks the mode of `login` and `register`: `web` = cookie mode, absent or `plugin` = body mode, any other value → 400
+  `VALIDATION_FAILED` before any work. Cookie mode sets `yt_rt` with exactly `Path=/api/v1/auth`, `Max-Age` (the
+  token's `exp − iat`, i.e. `auth.refresh_ttl_days`), `HttpOnly`, `Secure`, `SameSite=Strict`, and answers
+  `refresh_token: ""`. For `refreshToken` and `logout` the body decides: a non-empty `refresh_token` is body mode, the
+  cookie is neither read nor set nor cleared, and a new token comes back in the body. An empty one (or no body) is
+  cookie mode: `X-YT-Client: web` is required (401 `UNAUTHENTICATED` without it, cookie untouched, so a cross-site
+  request cannot clear it), then a cookie (401 and the cookie cleared without one). A refresh rotates the cookie and
+  answers `""`; logout clears it. A refusal (401, 403 `ACCOUNT_BANNED`) clears the cookie, except a token that is
+  already spent (rotated by a concurrent refresh, or logged out): the loser of two tabs refreshing with one cookie
+  must not delete the cookie the winner just set. A 5xx (Redis down → 503) keeps it, on refresh and on logout, so a
+  retry or a later logout can still use it (CI-B-033). A token that came by cookie is never written
+  into a response body or a log line (`TestFR_AC_1_CookieTokenNeverLogged_Integration`). Rotation, the denylist, bans
+  and the one-winner rule are the same code in both modes. `Secure` is never switched off. Every browser keeps it
+  over `https://localhost` (the Nginx gateway); Chrome and Firefox also from `http://localhost`, Safari not, and no
+  browser over plain HTTP from a LAN address. The tests read the `Set-Cookie` header directly, so they need no TLS.
 - **Revocation**: key `NS.RedisKey("jwt","revoked",jti)` (the key `auth.JWT` reads), TTL = remaining token life.
   Refresh uses `SET NX` on that key, so of two requests with the same refresh token exactly one wins.
 - **Login lock, two levels** (`loginguard.go`, E40 as decided in CI-B-011 (2)): one Lua script checks both locks and

@@ -583,8 +583,12 @@ func TestFR_AC_1_RefreshRotates_Integration(t *testing.T) {
 	h.clk.Advance(7*24*time.Hour + time.Second)
 	assert.Equal(t, http.StatusUnauthorized, h.refresh(tp2.RefreshToken).Code, "expired after 7 days")
 
+	// an empty refresh_token is cookie mode (CI-O-012 (2)), which needs X-YT-Client: web
 	w = h.do(http.MethodPost, "/api/v1/auth/refresh", "", `{}`)
-	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
+	assert.Equal(t, "UNAUTHENTICATED", errCode(t, w))
+	w = h.do(http.MethodPost, "/api/v1/auth/refresh", "", `[1]`)
+	assert.Equal(t, http.StatusBadRequest, w.Code, "a body that is not a JSON object")
 }
 
 // Racing refreshes with one token: exactly one new pair.
@@ -660,13 +664,14 @@ func TestFR_AC_1_Logout_Integration(t *testing.T) {
 	w = h.do(http.MethodPost, "/api/v1/auth/logout", "", map[string]any{"refresh_token": "x"})
 	assert.Equal(t, "LOGIN_REQUIRED", errCode(t, w))
 
-	// CI-043: the body is optional. Without a body, or without refresh_token, only the access token is revoked.
+	// CI-O-012 (2) replaces CI-043's "no body → only the access token": without a body, or with an empty
+	// refresh_token, logout is cookie mode and needs X-YT-Client: web; without it 401 and nothing is revoked (CI-B-033).
 	for name, body := range map[string]any{"no body": nil, "empty object": `{}`, "empty token": map[string]any{"refresh_token": ""}} {
 		tp4 := decodeTo[tokenPair](t, h.login(email, "secret123"))
 		w = h.do(http.MethodPost, "/api/v1/auth/logout", tp4.AccessToken, body)
-		require.Equal(t, http.StatusOK, w.Code, "%s: %s", name, w.Body.String())
-		assert.JSONEq(t, `{"ok":true}`, w.Body.String(), name)
-		assert.Equal(t, http.StatusUnauthorized, h.do(http.MethodGet, "/api/v1/me", tp4.AccessToken, nil).Code, "%s: access revoked", name)
+		require.Equal(t, http.StatusUnauthorized, w.Code, "%s: %s", name, w.Body.String())
+		assert.Equal(t, "UNAUTHENTICATED", errCode(t, w), name)
+		assert.Equal(t, http.StatusOK, h.do(http.MethodGet, "/api/v1/me", tp4.AccessToken, nil).Code, "%s: not revoked", name)
 		assert.Equal(t, http.StatusOK, h.refresh(tp4.RefreshToken).Code, "%s: the refresh token stays valid", name)
 	}
 	// a body that is not a JSON object is still refused, and nothing is revoked

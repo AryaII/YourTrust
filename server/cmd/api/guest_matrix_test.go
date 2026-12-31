@@ -150,7 +150,13 @@ func randomAddr() string {
 func call(e http.Handler, method, path, authz string) (*httptest.ResponseRecorder, errBody) {
 	var body io.Reader
 	if method != http.MethodGet && method != http.MethodDelete {
-		body = bytes.NewReader([]byte(`{}`))
+		raw := `{}`
+		if path == "/api/v1/auth/logout" {
+			// body mode with a refresh token that Logout ignores, so the bearer alone decides: an empty one would be
+			// cookie mode, 401 without X-YT-Client: web and a cookie (CI-O-012 (2))
+			raw = `{"refresh_token":"not-a-token"}`
+		}
+		body = bytes.NewReader([]byte(raw))
 	}
 	req := httptest.NewRequest(method, path, body).WithContext(context.Background())
 	req.Header.Set("Content-Type", "application/json")
@@ -182,6 +188,11 @@ func checkErrorBody(t *testing.T, c *contract, r mountedRoute, w *httptest.Respo
 // token with 401 LOGIN_REQUIRED "完整功能请登录" (E14: the client opens the login prompt) and a bad or wrong-audience
 // token with 401 UNAUTHENTICATED. Guest-callable operations never answer LOGIN_REQUIRED. No database or Redis is
 // configured: a login-only route that reached its handler would panic or answer something else.
+// refreshCredential are guest-callable operations that authenticate by a refresh token in the body or the cookie
+// (CI-O-012 (2)). The walkers send none (`{}` is cookie mode without X-YT-Client: web), so their 401
+// UNAUTHENTICATED refuses that credential, never a bearer token; the cookie tests are in internal/account.
+var refreshCredential = map[string]bool{"refreshToken": true}
+
 func TestFR_AC_8_E14_GuestWritesNeedLogin(t *testing.T) {
 	c := loadContract(t)
 	clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
@@ -207,6 +218,10 @@ func TestFR_AC_8_E14_GuestWritesNeedLogin(t *testing.T) {
 			// 500 through Recovery). The integration test checks that guest routes answer below 500.
 			w, eb := call(e, r.Method, path, "")
 			require.NotEqual(t, "LOGIN_REQUIRED", eb.Code, "%s is guest-callable in the contract but asked for login", r)
+			if refreshCredential[r.Op.ID] {
+				require.Equal(t, "UNAUTHENTICATED", eb.Code, "%s: no refresh token in the body or cookie", r)
+				continue
+			}
 			require.NotEqual(t, http.StatusUnauthorized, w.Code, "%s: a guest without a token got 401 (%s)", r, eb.Code)
 			continue
 		}

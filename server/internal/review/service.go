@@ -534,8 +534,11 @@ func (s *Service) Vote(ctx context.Context, tx pgx.Tx, cfg Config, reviewID, use
 	if row.ReviewerID != userID {
 		return VoteResult{}, errForbidden // not your task
 	}
+	if row.Status == "recused" { // replaced at the deadline: a wrong state (failures.go)
+		return VoteResult{}, refuse(MachineReview, row.Status, "voted", errIllegal)
+	}
 	if row.PanelStatus != "open" || row.Status != "assigned" {
-		return VoteResult{}, errIllegal
+		return VoteResult{}, errIllegal // already voted: an "already done" answer, not counted
 	}
 	n, err := q.CastVote(ctx, reviewdb.CastVoteParams{Decision: in.Decision, Reason: in.Reason, Now: now, ID: reviewID})
 	if err != nil {
@@ -572,8 +575,12 @@ func (s *Service) Vote(ctx context.Context, tx pgx.Tx, cfg Config, reviewID, use
 	if err != nil {
 		return VoteResult{}, err
 	}
-	if c.VerdictState != claim.VerdictInReview {
-		return VoteResult{}, errIllegal // an open panel always has an in_review claim (C1); refuse rather than guess
+	if c.VerdictState != claim.VerdictInReview { // an open panel always has an in_review claim (C1); refuse rather than guess
+		to := claim.VerdictProvisional // C2
+		if out.Result == claim.VerdictNone {
+			to = claim.VerdictNone // C3
+		}
+		return VoteResult{}, refuse(MachineClaim, c.VerdictState, to, errIllegal)
 	}
 	var until *time.Time
 	if out.DissentReviewer != nil {

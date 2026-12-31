@@ -1,8 +1,8 @@
 package account
 
 import (
-	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -29,7 +29,7 @@ type handlers struct {
 	idem    *idempotency.Service
 }
 
-func (h *handlers) routes(r *httpx.Routes, v auth.Verifier, g auth.Gates) {
+func (h *handlers) routes(r *httpx.Routes, v, logoutV auth.Verifier, g auth.Gates) {
 	r.API.GET("/settings", g.Required(), h.getSettings)
 	r.API.PUT("/settings", g.Active(), h.updateSettings)
 	r.API.GET("/settings/eligibility", g.Required(), h.getRoleEligibility)                // FR-AC-6, CI-O-005
@@ -38,7 +38,7 @@ func (h *handlers) routes(r *httpx.Routes, v auth.Verifier, g auth.Gates) {
 	r.API.POST("/auth/register", ipLimit(h.ipLimit, h.params, "register_ip"), h.register) // security: []; auth.ip_per_minute per address
 	r.API.POST("/auth/login", ipLimit(h.ipLimit, h.params, "login_ip"), h.login)          // security: []; counted apart from register
 	r.API.POST("/auth/refresh", h.refresh)                                                // security: [] — the refresh token is the credential
-	r.API.POST("/auth/logout", auth.Required(v), h.logout)
+	r.API.POST("/auth/logout", auth.Required(logoutV), h.logout)                          // no per-user limit (CI-O-012 (1)); no ban check (§7)
 	r.API.GET("/me", auth.Required(v), h.getMe)
 	r.API.GET("/users/:user_id", g.Optional(), h.getUserProfile)       // FR-AC-7; security [{}, bearerAuth]
 	r.API.GET("/certifications", g.Required(), h.listMyCertifications) // FR-AC-2, CI-C-016 (6)
@@ -67,8 +67,13 @@ type registerBody struct {
 	Channel  string  `json:"channel"`
 }
 
-// register: POST /auth/register → 201 TokenPair. E37/E38 → 409, E39 → 400.
+// register: POST /auth/register → 201 TokenPair. E37/E38 → 409, E39 → 400. X-YT-Client: web → cookie mode
+// (deliver).
 func (h *handlers) register(c *gin.Context) {
+	web, ok := webClient(c)
+	if !ok {
+		return
+	}
 	var b registerBody
 	if !decode(c, &b) {
 		return
@@ -80,11 +85,16 @@ func (h *handlers) register(c *gin.Context) {
 		httpx.WriteError(c, err)
 		return
 	}
-	c.JSON(http.StatusCreated, tp)
+	h.deliver(c, http.StatusCreated, tp, web)
 }
 
-// login: POST /auth/login → 200 TokenPair. E40 → 429 LOGIN_LOCKED, E41 → 403 ACCOUNT_BANNED.
+// login: POST /auth/login → 200 TokenPair. E40 → 429 LOGIN_LOCKED, E41 → 403 ACCOUNT_BANNED. X-YT-Client: web →
+// cookie mode (deliver).
 func (h *handlers) login(c *gin.Context) {
+	web, ok := webClient(c)
+	if !ok {
+		return
+	}
 	var b oapi.LoginRequest
 	if !decode(c, &b) {
 		return
@@ -94,67 +104,104 @@ func (h *handlers) login(c *gin.Context) {
 		httpx.WriteError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, tp)
+	h.deliver(c, http.StatusOK, tp, web)
 }
 
-func refreshField(c *gin.Context) (string, bool) {
-	var b oapi.RefreshRequest
-	if !decode(c, &b) {
-		return "", false
+// deliver answers status with tp. In cookie mode the refresh token goes into the cookie for its issued life and the
+// body holds refresh_token "" (CI-O-012 (2)); in body mode tp is written as it is.
+func (h *handlers) deliver(c *gin.Context, status int, tp oapi.TokenPair, cookie bool) {
+	if cookie {
+		info, err := h.svc.Tokens.ParseRefresh(tp.RefreshToken)
+		if err == nil {
+			err = setRefreshCookie(c, tp.RefreshToken, info.Lifetime)
+		}
+		if err != nil {
+			httpx.WriteError(c, fmt.Errorf("refresh cookie: %w", err))
+			return
+		}
+		tp.RefreshToken = ""
 	}
-	if b.RefreshToken == "" {
-		httpx.WriteError(c, yterr.Validation("缺少刷新令牌",
-			yterr.FieldError{Field: "refresh_token", Rule: "required", Message: "缺少刷新令牌"}))
-		return "", false
-	}
-	return b.RefreshToken, true
+	c.JSON(status, tp)
 }
 
-// refresh: POST /auth/refresh → 200 TokenPair (rotation).
+// refresh: POST /auth/refresh → 200 TokenPair (rotation). A non-empty refresh_token in the body is body mode: the
+// new pair comes back in the body and the cookie is neither read nor touched. Otherwise cookie mode: X-YT-Client: web
+// is required and the cookie must hold a token (401 UNAUTHENTICATED otherwise); success rotates the cookie, a refusal
+// (401, 403) clears it, a 503 keeps it.
 func (h *handlers) refresh(c *gin.Context) {
-	tok, ok := refreshField(c)
+	web, ok := webClient(c)
 	if !ok {
+		return
+	}
+	tok, ok := optionalRefresh(c)
+	if !ok {
+		return
+	}
+	if tok != "" {
+		tp, err := h.svc.Refresh(c.Request.Context(), tok)
+		if err != nil {
+			httpx.WriteError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, tp)
+		return
+	}
+	if !web {
+		httpx.WriteError(c, yterr.ErrUnauthenticated) // cookie mode needs the header; the cookie is not touched
+		return
+	}
+	if tok = cookieToken(c); tok == "" {
+		clearRefreshCookie(c)
+		httpx.WriteError(c, yterr.ErrUnauthenticated)
 		return
 	}
 	tp, err := h.svc.Refresh(c.Request.Context(), tok)
 	if err != nil {
+		if refused(err) {
+			clearRefreshCookie(c)
+		}
 		httpx.WriteError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, tp)
+	h.deliver(c, http.StatusOK, tp, true)
 }
 
-// logoutRefresh reads the optional logout body (CI-043): no body, or a body without refresh_token, gives "" (only
-// the access token is revoked). A body that is not a JSON object is still 400 VALIDATION_FAILED.
-func logoutRefresh(c *gin.Context) (string, bool) {
-	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxBody))
-	if err != nil {
-		httpx.WriteError(c, badJSON())
-		return "", false
-	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return "", true
-	}
-	var b oapi.RefreshRequest
-	if err := json.Unmarshal(raw, &b); err != nil {
-		httpx.WriteError(c, badJSON())
-		return "", false
-	}
-	return b.RefreshToken, true
-}
-
-// logout: POST /auth/logout → 200 Ok. Revokes the caller's access token and, when the body has one, the refresh
-// token (an invalid or foreign refresh token is ignored).
+// logout: POST /auth/logout → 200 Ok. Revokes the caller's access token and the refresh token of the request (an
+// invalid or foreign refresh token is ignored): the one in the body when it is non-empty (the cookie is then neither
+// read nor touched), else the one in the cookie, which needs X-YT-Client: web and a cookie (401 UNAUTHENTICATED
+// otherwise, nothing revoked). In cookie mode the cookie is cleared on 200 and on a refusal; a 503 keeps it for a retry.
 func (h *handlers) logout(c *gin.Context) {
-	tok, ok := logoutRefresh(c)
+	web, ok := webClient(c)
 	if !ok {
 		return
+	}
+	tok, ok := optionalRefresh(c)
+	if !ok {
+		return
+	}
+	fromCookie := tok == ""
+	if fromCookie {
+		if !web {
+			httpx.WriteError(c, yterr.ErrUnauthenticated)
+			return
+		}
+		if tok = cookieToken(c); tok == "" {
+			clearRefreshCookie(c)
+			httpx.WriteError(c, yterr.ErrUnauthenticated)
+			return
+		}
 	}
 	p, _ := auth.FromContext(c.Request.Context())
 	access := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ") // auth.Required has checked the shape
 	if err := h.svc.Logout(c.Request.Context(), p.UserID, access, tok); err != nil {
+		if fromCookie && refused(err) {
+			clearRefreshCookie(c)
+		}
 		httpx.WriteError(c, err)
 		return
+	}
+	if fromCookie {
+		clearRefreshCookie(c)
 	}
 	c.JSON(http.StatusOK, oapi.Ok{Ok: true})
 }

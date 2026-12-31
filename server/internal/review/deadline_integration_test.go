@@ -159,6 +159,11 @@ func TestFR_RV_1_VoteDeadline_BeforeAndAfter_TwoLate_Integration(t *testing.T) {
 	vs, _, _ := h.state(c)
 	assert.Equal(t, "in_review", vs)
 
+	recusedVotes := failures(MachineReview, "recused", "voted")
+	defer func() {
+		assert.Equal(t, recusedVotes+float64(len(late)), failures(MachineReview, "recused", "voted"),
+			"each refused vote of a recused reviewer is counted (CI-A-033)")
+	}()
 	for _, r := range late {
 		assert.Equal(t, http.StatusConflict, h.vote(r, tasks[r], "supported", "").Code, "recused reviewer votes")
 		for _, it := range h.list(r, "open").Items {

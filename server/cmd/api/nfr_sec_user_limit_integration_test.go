@@ -103,8 +103,12 @@ func TestNfrSec_UserLimit_EveryAuthenticatedRoute_Integration(t *testing.T) {
 	limit := int(param(t, pool, auth.UserPerMinuteKey))
 	require.Equal(t, limit, meBurst(t, e, u, limit+1))
 
-	var limited, open int
+	var limited, open, exempt int
 	for _, r := range mountedRoutes(t, e, c) {
+		if notUserLimited[r.Op.ID] {
+			exempt++ // its own test; calling it here would revoke u for the routes after it
+			continue
+		}
 		w, eb := call(e, r.Method, concretePath(r.Path), "Bearer "+u)
 		switch {
 		case r.Admin():
@@ -126,8 +130,13 @@ func TestNfrSec_UserLimit_EveryAuthenticatedRoute_Integration(t *testing.T) {
 	}
 	require.Positive(t, limited)
 	require.Positive(t, open)
+	require.Equal(t, len(notUserLimited), exempt, "every exempt operation is mounted")
 	t.Logf("%d authenticated routes refused, %d guest-only routes not limited", limited, open)
 }
+
+// notUserLimited are the operations that authenticate but are exempt from the per-user limit: logout, so that a user
+// whose bucket is full can still leave (CI-O-012 (1), TestNfrSec_LogoutNotLimited_Integration).
+var notUserLimited = map[string]bool{"logout": true}
 
 // acceptsBearer reports whether the operation's security (or the global one) lists a non-empty requirement.
 func acceptsBearer(c *contract, op contractOp) bool {
