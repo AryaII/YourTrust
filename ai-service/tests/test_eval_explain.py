@@ -194,7 +194,7 @@ def test_fr_bt_11_eval_explain_steps_and_why_finished_empty(engine: str) -> None
     assert steps[0]["asked"] == "测试 检索词" and steps[0]["got"].startswith("1 hits: 页面标题 <https://a.example/p>")
     assert steps[1]["asked"] == "https://a.example/p" and steps[1]["got"].endswith("页面标题")
     assert steps[3]["asked"] == '{"action": "nonsense"}'
-    assert steps[4]["got"] == "finish_rejected: accepted 0; rejected #1 not_grounded"
+    assert steps[4]["got"] == "finish_rejected: accepted 0; rejected #1 not_grounded/quote_not_in_page"
     assert steps[5]["asked"] == "0 items"
     sample = lines[-2]["sample"]
     assert sample["status"] == "failed" and sample["stopped_by"] == "finished"
@@ -221,10 +221,11 @@ def test_fr_bt_11_eval_explain_accepted_and_rejected_on_last_step() -> None:
     bad = {**ITEM, "source_url": "https://x.example/"}
     read = Reply({"action": "read_page", "url": "https://a.example/p"})
     last = _run([read, finish(bad, bad), finish(bad)], verify_max_steps=3)  # the earlier rejections are not the last's
-    assert last[2]["step"]["got"] == "accepted 0; rejected #1 not_grounded"  # review 1: not "accepted"
-    assert last[-2]["sample"]["why_stopped"] == "finished on the last step, but code rejected every item: not_grounded"
+    assert last[2]["step"]["got"] == "accepted 0; rejected #1 not_grounded/source_not_read"  # review 1: not "accepted"
+    why = last[-2]["sample"]["why_stopped"]
+    assert why == "finished on the last step, but code rejected every item: not_grounded/source_not_read"
     partial = _run([read, finish(ITEM, bad)], verify_max_steps=2)
-    assert partial[1]["step"]["got"] == "accepted 1; rejected #2 not_grounded"
+    assert partial[1]["step"]["got"] == "accepted 1; rejected #2 not_grounded/source_not_read"
 
 
 def test_fr_bt_11_eval_explain_task_failure() -> None:

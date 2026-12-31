@@ -13,6 +13,9 @@ Two switches for every task (owner brief 2026-12-31 (2), yt_ai/evals/explain.py)
 `--ids p-001,p-003` runs only those samples (file order; an id not in the file is exit 2);
 `--explain` (precheck and verify) prints why the model answered as it did: the pre-check's reasons, the verifier's
 steps and why it stopped. It is refused (exit 2) unless the file is marked synthetic (`# yt-eval: synthetic`).
+`--repeat 3` (precheck and verify) runs the set 3 times; every line carries `"run": k`, and a closing `{"runs": ...}`
+line gives the minimum, maximum and median of each figure and how often each sample was right
+(yt_ai/evals/repeat.py). The exit code is the worst of the runs.
 With the fake provider every pre-check answer is "pass" (the always-pass baseline) and every summary cites each
 shown item once (the dev/ci fake, `providers.fake_summary`); the judge answers "same" only for equal titles, otherwise
 "unsure" (`providers.fake_judge`).
@@ -22,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import sys
 from collections.abc import Awaitable, Callable
@@ -34,6 +38,7 @@ from ..providers import FakeProvider, MaskingProvider, Provider, fake_judge, fak
 from ..providers.fake import Canned
 from .explain import SYNTHETIC_MARK, is_synthetic, parse_ids, select_ids
 from .judge_eval import load_judge_file, run_judge
+from .repeat import MAX_REPEAT, aggregate
 from .runner import load_file, run_precheck
 from .summary_eval import load_summary_file, run_summary
 from .verify_eval import load_verify_file, run_verify
@@ -91,11 +96,21 @@ def main(argv: list[str] | None = None) -> int:
         help="run only these sample ids, comma-separated (for example p-001,p-003); an unknown id is an error",
     )
     ap.add_argument(
+        "--repeat",
+        type=int,
+        default=1,
+        help=f"precheck, verify: run the set this many times (1..{MAX_REPEAT}) and close with min, max and median",
+    )
+    ap.add_argument(
         "--explain",
         action="store_true",
         help=f"precheck, verify: print the model's reasons (verify: each step); file marked '{SYNTHETIC_MARK}' only",
     )
     args = ap.parse_args(argv)
+    if not 1 <= args.repeat <= MAX_REPEAT:
+        ap.error(f"--repeat must be between 1 and {MAX_REPEAT}")
+    if args.repeat > 1 and args.task not in ("precheck", "verify"):
+        ap.error("--repeat applies to precheck and verify only")
     if args.explain and args.task not in ("precheck", "verify"):
         ap.error("--explain applies to precheck and verify only")
     if args.min_agreement is not None and not 0 <= args.min_agreement <= 1:
@@ -145,19 +160,34 @@ def main(argv: list[str] | None = None) -> int:
         too_low = args.min_agreement is not None and jreport.agreement < args.min_agreement
         too_many = args.max_false_same is not None and jreport.false_same > args.max_false_same
         return 1 if too_low or too_many else 0
-    if args.task == "verify":
-        vreport = asyncio.run(_closing(partial(run_verify, explain=args.explain), verify_samples, settings))
-        for line in vreport.lines():
-            print(line)
-        too_low = args.min_agreement is not None and vreport.stance_accuracy < args.min_agreement
-        # Gate (owner decision 2026-12-28 (3)): after the code check every published item is grounded.
-        return 1 if vreport.grounded_rate not in (None, 1.0) or too_low else 0
-    report = asyncio.run(_closing(partial(run_precheck, explain=args.explain), samples, settings))
-    for line in report.lines():
-        print(line)
-    if args.min_agreement is not None and report.agreement < args.min_agreement:
-        return 1
-    return 0
+    repeat = args.repeat
+    worst = 0
+    summaries: list[dict[str, object]] = []
+    right: list[dict[str, bool]] = []
+    for k in range(1, repeat + 1):
+        tag = k if repeat > 1 else None
+        if args.task == "verify":
+            vreport = asyncio.run(_closing(partial(run_verify, explain=args.explain), verify_samples, settings))
+            vreport.run = tag
+            for line in vreport.lines():
+                print(line, flush=True)
+            too_low = args.min_agreement is not None and vreport.stance_accuracy < args.min_agreement
+            # Gate (owner decision 2026-12-28 (3)): after the code check every published item is grounded.
+            code = 1 if vreport.grounded_rate not in (None, 1.0) or too_low else 0
+            summaries.append(vreport.summary())
+            right.append({r.id: r.correct for r in vreport.results})
+        else:
+            report = asyncio.run(_closing(partial(run_precheck, explain=args.explain), samples, settings))
+            report.run = tag
+            for line in report.lines():
+                print(line, flush=True)
+            code = 1 if args.min_agreement is not None and report.agreement < args.min_agreement else 0
+            summaries.append(report.summary())
+            right.append({r.id: r.agree for r in report.results})
+        worst = max(worst, code)  # with --repeat: 1 when any run fails its gate
+    if repeat > 1:
+        print(json.dumps({"runs": aggregate(args.task, summaries, right)}, ensure_ascii=False))
+    return worst
 
 
 if __name__ == "__main__":

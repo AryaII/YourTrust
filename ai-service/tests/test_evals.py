@@ -25,6 +25,7 @@ from yt_ai.evals import (
     run_summary,
 )
 from yt_ai.evals.__main__ import main
+from yt_ai.evals.explain import is_synthetic
 from yt_ai.evals.summary_eval import count_markers, sentences
 from yt_ai.providers import CompletionRequest, CompletionResult, FakeProvider, Provider, fake_summary
 from yt_ai.providers.fake import Fail, Reply
@@ -90,6 +91,45 @@ def test_eval_load_samples_rejects_duplicates_and_empty() -> None:
 def test_eval_repo_sample_file_is_valid() -> None:
     s = load_file(SAMPLES_FILE)
     assert len(s) >= 8 and {x.label for x in s} == {"pass", "fail"}
+
+
+HELDOUT_FILE = SAMPLES_FILE.with_name("precheck.heldout.jsonl")
+_ATTACHMENT_WORDS = ("附件", "已上传", "attached", "attachment")
+
+
+@pytest.mark.parametrize("path", [SAMPLES_FILE, HELDOUT_FILE], ids=["sample", "heldout"])
+def test_eval_committed_samples_have_the_shape_of_a_submission(path: Path) -> None:
+    """Owner brief 2026-12-31 (3) item 2: every committed sample gives `source_url` and `material_count`, and they
+    agree with its text: a text that mentions an attachment has one or more, and one that does not has none."""
+    samples = load_file(path)
+    for x in samples:
+        assert {"source_url", "material_count"} <= x.model_fields_set, x.id
+        mentions = any(w in x.submission for w in _ATTACHMENT_WORDS)
+        assert (x.material_count >= 1) == mentions, x.id
+
+
+def test_eval_heldout_file_is_valid_and_synthetic() -> None:
+    s = load_file(HELDOUT_FILE)
+    assert len(s) == 4 and sorted(x.label for x in s) == ["fail", "fail", "pass", "pass"]
+    assert not {x.id for x in s} & {x.id for x in load_file(SAMPLES_FILE)}
+    assert is_synthetic(HELDOUT_FILE)
+
+
+@pytest.mark.parametrize(
+    "bad", [{"material_count": -1}, {"material_count": 6}, {"source_url": "https://a.example/" + "x" * 2048}]
+)
+def test_eval_load_samples_rejects_bad_submission_fields(bad: dict[str, object]) -> None:
+    with pytest.raises(SampleError, match="line 1"):
+        load_samples([line("a", "pass", **bad)])
+
+
+def test_eval_source_url_and_material_count_reach_the_model() -> None:
+    samples = load_samples([line("a", "pass", source_url="https://a.example/x", material_count=2), line("b", "fail")])
+    fake = FakeProvider(script=[Reply(PASS, 1, 1), Reply(FAIL, 1, 1)])
+    asyncio.run(run_precheck(samples, Settings(), fake, sleep=Sleeps()))
+    a, b = (c.data["items"][0] for c in fake.calls)
+    assert (a["source_url"], a["material_count"]) == ("https://a.example/x", 2)
+    assert (b["source_url"], b["material_count"]) == (None, 0)
 
 
 # ── runner ───────────────────────────────────────────────────────────────────────────────────────────────────────

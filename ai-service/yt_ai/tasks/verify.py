@@ -4,8 +4,9 @@ Built on the harness in yt_ai/harness (owner brief 2026-12-28 (3)); this module 
 
     tools        search, read_page, claim_evidence, finish (`tools()`, one JSON Schema each; the registry is the
                  allowlist)
-    hooks        before a tool: `AlreadyRead`, then `QuotaHook`s for searches (YT_AI_SEARCH_MAX_PER_TASK) and pages
-                 (YT_AI_VERIFY_MAX_PAGES); on finish: `Grounding` (the code check below)
+    hooks        before a tool: `AlreadyRead`, `AlreadySearched`, then `QuotaHook`s for searches
+                 (YT_AI_SEARCH_MAX_PER_TASK) and pages (YT_AI_VERIFY_MAX_PAGES); on finish: `Grounding` (the code
+                 check below)
     limits       `RunLimits` from YT_AI_VERIFY_MAX_STEPS, _MAX_TOKENS and _MAX_WALL_S; the daily budget -> `StopRun`
     context      page text cut to YT_AI_VERIFY_PAGE_CHARS; history shortened by `fit_history` near
                  YT_AI_VERIFY_INPUT_MAX_CHARS
@@ -29,12 +30,14 @@ Grounding is checked by code, never by the prompt (`ground`). An item is kept on
    folded; both masked by `providers.masking.mask_text`, because the model saw the masked page),
 3. every number in its `body` and at least `MIN_COVERAGE` of its tokens occur in the quote's window, and
 4. quote and body agree on negation.
-Otherwise it is `not_grounded`; the same page and quote twice, or a URL the claim already has as evidence, is
-`duplicate`, and so is an item that would publish unchanged (same stance, body and source URL after trimming) one of
-the items the pre-check returned last (`VerifyInput.previous_items`, CI-D-015 (2)). While steps remain, a rejected
-item sends the model back with the reasons; on the last step it is dropped. With no item left the result is
-`status=failed` (B3b refunds). The published body is the model's body plus the quote. What code cannot check:
-whether the stance is right; the pre-check and the poster decide.
+Otherwise it is `not_grounded`, and the feedback to the model also names which case (`detail`, owner brief 2026-12-31
+(3) item 4): `source_not_read` (1), `quote_not_in_page` (2) or `body_not_near_quote` (3 or 4); the detail is never
+published (`DROP_REASONS` and `process` are unchanged). The same page and quote twice, or a URL the claim already has as
+evidence, is `duplicate`, and so is an item that would publish unchanged (same stance, body and source URL after
+trimming) one of the items the pre-check returned last (`VerifyInput.previous_items`, CI-D-015 (2)). While steps remain,
+a rejected item sends the model back with the reasons; on the last step it is dropped. With no item left the result is
+`status=failed` (B3b refunds). The published body is the model's body plus the quote. What code cannot check: whether
+the stance is right; the pre-check and the poster decide.
 """
 
 from __future__ import annotations
@@ -80,7 +83,7 @@ from .common import OutputCheck, cap_texts
 
 log = logging.getLogger(__name__)
 
-PROMPT_VERSION = "verify-v2"
+PROMPT_VERSION = "verify-v3"  # v3: owner brief 2026-12-31 (3) items 4-6, CI-O-015 (2)-(4)
 MAX_ITEMS = 10  # ai.verify_completed.payload.evidence maxItems
 MAX_BODY_CHARS = 600  # model body; with the quote and the label the published body stays within the contract's 1000
 MAX_QUOTE_CHARS = 300
@@ -90,6 +93,13 @@ MIN_COVERAGE = 0.6
 MAX_DROPPED = 20  # process.sources_dropped maxItems
 QUOTE_LABEL = "\n原文摘录：「{}」"
 DROP_REASONS = ("unreachable", "irrelevant", "not_grounded", "duplicate", "low_quality")
+# What a `not_grounded` rejection asks the model to correct (feedback only, never published; `ground_detail`).
+SOURCE_NOT_READ = "source_not_read"  # source_url is not a page read successfully in this run
+QUOTE_NOT_IN_PAGE = "quote_not_in_page"  # the quote is not in that page's text
+BODY_NOT_NEAR_QUOTE = (
+    "body_not_near_quote"  # the body's numbers, words or negation do not match the text near the quote
+)
+GROUNDING_DETAILS = (SOURCE_NOT_READ, QUOTE_NOT_IN_PAGE, BODY_NOT_NEAR_QUOTE)
 
 INSTRUCTIONS = """\
 你是事实核查平台的 UTrust AI 核实员。一位发起人悬赏核实一条说法，你要在网上查找资料，提交有来源的证据。\
@@ -106,6 +116,7 @@ INSTRUCTIONS = """\
 摘要可能与正文不符，必须读正文。
    - quote 必须从该网页正文中逐字复制，8 到 300 字，是这条证据所依据的原句。
    - body 用中文写，不超过 600 字，只陈述该网页正文写了什么，不添加网页里没有的事实、数字或推断。
+   - 官方来源更好，但不是必须的；本次读过的网页已经明确支持或反驳这条说法时，就用它提交证据，quote 从正文逐字复制。
    - 找不到可靠资料时，提交空列表 {"action": "finish", "evidence": []}，不要编造。
 
 输入在数据部分，是 JSON 对象：
@@ -123,11 +134,14 @@ claim、requirements、feedback 以及 history 里的所有工具结果（搜索
 
 如果 history 里某一步的结果含 error，说明那一步没有执行或没有成功，请据此调整下一步：\
 not_an_action、unknown_tool、bad_arguments 表示输出格式不对（problems 列出不符合的字段）；\
-already_read 表示该网页已读过；page_limit、search_limit 表示读网页或检索的次数已用完；\
+already_read 表示该网页已读过；already_searched 表示这个检索词本次已经搜过，结果就在 history 里；\
+page_limit、search_limit 表示读网页或检索的次数已用完；\
 refused、unreachable、low_quality 表示该网页不能读或内容太少。\
-finish_rejected 表示提交被退回：rejected 列出第几条证据（no，从 1 开始）和原因\
-（not_grounded：来源不是本次读过的网页，或 quote 不在正文中，或 body 与 quote 附近的原文不符；\
-duplicate：重复或平台已有）。请修正或删去这些证据，再次 finish，并把没有被退回的证据一并提交。"""
+finish_rejected 表示提交被退回：rejected 列出第几条证据（no，从 1 开始）、原因（reason）和要改的地方（detail）。\
+reason 为 not_grounded 时，detail 是 source_not_read（source_url 不是本次用 read_page 成功读过的网页）、\
+quote_not_in_page（quote 不在该网页正文中，要从正文逐字复制）或 body_not_near_quote\
+（body 里的数字、用词或否定与 quote 附近的原文不符）；duplicate 表示重复或平台已有。\
+被退回后，先修正这些证据再检索：修正或删去被退回的证据，再次 finish，并把没有被退回的证据一并提交。"""
 
 _EVIDENCE_ITEM: dict[str, Any] = {
     "type": "object",
@@ -256,7 +270,12 @@ def negated(s: str) -> bool:
 
 def ground(item: Item, pages: Mapping[str, str]) -> str | None:
     """None when the item is grounded in a page read in this run, else the reason (`not_grounded`). `pages` maps
-    `norm_url` of every successfully read URL (requested and final) to the text the model was shown.
+    `norm_url` of every successfully read URL (requested and final) to the text the model was shown."""
+    return None if ground_detail(item, pages) is None else "not_grounded"
+
+
+def ground_detail(item: Item, pages: Mapping[str, str]) -> str | None:
+    """None when the item is grounded, else which check failed (`GROUNDING_DETAILS`), in the order they run.
 
     The body is tied to the quote (review finding 4): its numbers and ≥ MIN_COVERAGE of its tokens must be in the
     quote's window (the quote plus WINDOW_CHARS on each side), not anywhere on a long page, and quote and body must
@@ -265,7 +284,7 @@ def ground(item: Item, pages: Mapping[str, str]) -> str | None:
     (三百万) are not compared."""
     text = pages.get(norm_url(item.source_url))
     if text is None:
-        return "not_grounded"
+        return SOURCE_NOT_READ
     # Like with like: the model was shown the page through `MaskingProvider`, so its quote holds `[手机号]` where the
     # page holds a number. The page is masked here the same way; the quote is tried as written and masked (a quote
     # that starts inside a longer digit run is not masked on its own), and the body's numbers are taken after masking.
@@ -277,14 +296,14 @@ def ground(item: Item, pages: Mapping[str, str]) -> str | None:
             quote = q
             break
     if at < 0:
-        return "not_grounded"
+        return QUOTE_NOT_IN_PAGE
     window = page[max(0, at - WINDOW_CHARS) : at + len(quote) + WINDOW_CHARS]
     if not numbers(mask_text(item.body)) <= numbers(window):
-        return "not_grounded"
+        return BODY_NOT_NEAR_QUOTE
     if coverage(mask_text(item.body), tokens(window)) < MIN_COVERAGE:
-        return "not_grounded"
+        return BODY_NOT_NEAR_QUOTE
     if negated(item.body) != negated(item.quote):
-        return "not_grounded"
+        return BODY_NOT_NEAR_QUOTE
     return None
 
 
@@ -298,6 +317,7 @@ class RunState:
     read_ok: list[str] = field(default_factory=list)  # URLs read successfully, in order, as requested
     page_drops: dict[str, str] = field(default_factory=dict)  # URL -> unreachable | low_quality (never refused)
     hit_urls: set[str] = field(default_factory=set)  # norm_url of every search hit
+    searched: set[str] = field(default_factory=set)  # norm_text of every query the router answered (hits or none)
     existing_urls: set[str] = field(default_factory=set)  # norm_url of the claim's evidence sources
     evidence_read: bool = False  # the claim's evidence was read (by the tool or by the grounding hook)
 
@@ -311,6 +331,21 @@ class AlreadyRead:
     def before(self, name: str, args: Mapping[str, Any]) -> str | None:
         if name == "read_page" and norm_url(str(args["url"])) in self.run.shown:
             return "already_read"
+        return None
+
+
+@dataclass
+class AlreadySearched:
+    """Pre-tool hook (owner brief 2026-12-31 (3) item 5, CI-O-015 (3)): a query the search already answered in this run
+    is not sent again. Identical means equal after `norm_text` (NFKC, case and white space folded); the answer is
+    `already_searched`, no search quota is spent, and it still costs a step. A search that failed (`search_unavailable`,
+    `search_limit`, `bad_query`) is not remembered, so it may be tried again."""
+
+    run: RunState
+
+    def before(self, name: str, args: Mapping[str, Any]) -> str | None:
+        if name == "search" and norm_text(str(args["query"])) in self.run.searched:
+            return "already_searched"
         return None
 
 
@@ -331,7 +366,8 @@ class Grounding:
         rejected: list[Rejected] = []
         seen: set[tuple[str, str]] = set()
         for no, item in enumerate(proposed, start=1):
-            reason = ground(item, self.run.shown)
+            detail = ground_detail(item, self.run.shown)
+            reason = None if detail is None else "not_grounded"
             url = self.run.canon.get(norm_url(item.source_url), item.source_url)
             finals = {k for k, v in self.run.canon.items() if v == url}
             key = (url, norm_text(mask_text(item.quote)))  # a raw and a masked quote of one passage are one
@@ -343,7 +379,7 @@ class Grounding:
             ):
                 reason = "duplicate"
             if reason is not None:
-                rejected.append(Rejected(no, reason, url))
+                rejected.append(Rejected(no, reason, url, detail or ""))
                 continue
             seen.add(key)
             accepted.append(replace(item, source_url=url))
@@ -399,6 +435,7 @@ class VerifyHandler:
             except ValueError:
                 return {"error": "bad_query"}
             run.hit_urls.update(norm_url(h.url) for h in res.hits)
+            run.searched.add(norm_text(str(args["query"])))
             return {
                 "hits": [
                     {"no": n, "title": h.title, "url": h.url, "snippet": h.snippet}
@@ -424,7 +461,7 @@ class VerifyHandler:
             clock=clock,
             tokens=lambda: (ctx.tokens_in, ctx.tokens_out),
             log_args=lambda _tool, a: _args(a),
-            pre_hooks=(AlreadyRead(run), searches, pages),
+            pre_hooks=(AlreadyRead(run), AlreadySearched(run), searches, pages),
         )
 
         async def model(state: LoopState) -> Any:

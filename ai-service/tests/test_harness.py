@@ -267,7 +267,8 @@ def test_fr_bt_11_harness_grounding_hook_drops_an_ungrounded_item() -> None:
         [act(action="read_page", url=URL_A), finish(item(), made_up), finish(item(), made_up)], verify_max_steps=3
     )
     p = kit.run().payload
-    assert kit.requests()[2].data["history"][1]["result"]["rejected"] == [{"no": 2, "reason": "not_grounded"}]
+    rejected = kit.requests()[2].data["history"][1]["result"]["rejected"]
+    assert rejected == [{"no": 2, "reason": "not_grounded", "detail": "quote_not_in_page"}]
     assert [e["source_url"] for e in p["evidence"]] == [URL_A] and len(p["evidence"]) == 1
     assert p["process"]["stopped_by"] == "finished" and p["process"]["steps"] == 3
 
