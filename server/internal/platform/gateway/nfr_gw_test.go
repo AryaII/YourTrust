@@ -29,7 +29,15 @@ import (
 
 const sampleID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 
+// loginPaths are the password attempts: under the strict zone yt_login.
 var loginPaths = map[string]bool{
+	"/api/v1/auth/login": true, "/api/v1/auth/register": true,
+	"/admin/api/v1/auth/login": true, "/admin/api/v1/auth/verify-2fa": true,
+}
+
+// tokenPaths are the paths whose answer carries tokens: Nginx must not compress them. refreshToken is one of them
+// without being a password attempt, so it is under the guest zone and not under yt_login (owner, 2026-12-31).
+var tokenPaths = map[string]bool{
 	"/api/v1/auth/login": true, "/api/v1/auth/register": true, "/api/v1/auth/refresh": true,
 	"/admin/api/v1/auth/login": true, "/admin/api/v1/auth/verify-2fa": true,
 }
@@ -488,9 +496,11 @@ func TestNfrGw_ProxyHeadersTimeoutsGzip(t *testing.T) {
 	for _, ty := range []string{"application/json", "application/javascript", "text/css"} {
 		require.Contains(t, types[0], ty)
 	}
-	for p := range loginPaths {
+	for p := range tokenPaths {
 		require.Equal(t, [][]string{{"off"}}, args1(g.resolve(t, p), "gzip"), "%s returns tokens: no compression", p)
 	}
+	// refreshToken: the guest zone (keyed by address when no Authorization header is sent), never the login zone
+	require.Equal(t, []string{"yt_guest", "yt_ip"}, zones(g.resolve(t, "/api/v1/auth/refresh")))
 }
 
 // TestNfrGw_MaintenancePage: when `web` is down, the site routes answer 503 with a static HTML page, not JSON.
