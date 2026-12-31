@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AryaII/yourtrust/server/internal/platform/auth"
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
@@ -85,7 +86,7 @@ const (
 type handlers struct {
 	svc  *Service
 	idem *idempotency.Service
-	pool db.Beginner // read transactions of the bounty hall
+	pool *pgxpool.Pool // read transactions of the bounty hall, and pooled reads before a write transaction opens
 }
 
 // routes mounts the handlers. Every write uses g.Active(): a banned account gets 403 ACCOUNT_BANNED before any
@@ -205,33 +206,64 @@ func (h *handlers) rejectBountyResult(c *gin.Context) {
 	})
 }
 
-// submitBountyEvidence: POST /bounties/{bounty_id}/submit (x-idempotent), B5. The submission limit is read before the
-// transaction opens (AGENTS.md §8); the body is validated inside the idempotency run, so a replay returns the stored
-// result.
+// submitBountyEvidence: POST /bounties/{bounty_id}/submit (x-idempotent), B5. The object store is asked outside any
+// transaction (CI-B-032 (a)), in the order of the idempotency README ("Slow work before the transaction"):
+//
+//  1. key and fingerprint (400), then the submission limit (AGENTS.md §8: before the transaction);
+//  2. idempotency.Lookup on the pool: a finished key replays its stored answer and a key bound to another body gets
+//     422, both without asking the object store;
+//  3. the body (400 E52), then PrepareSubmit: the unlocked checks (404, 403, 409) and the material keys against the
+//     object store, holding no pool connection while the store answers;
+//  4. idempotency.Run: under the row lock Submit checks the bounty again and writes. Run still decides races: a
+//     second first-attempt with the same key that got past step 2 is replayed or refused there.
 func (h *handlers) submitBountyEvidence(c *gin.Context) {
+	ctx := c.Request.Context()
 	body, err := idempotency.ReadBody(c, maxSubmitBody)
 	if err != nil {
 		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON"}))
 		return
 	}
-	p, _ := auth.FromContext(c.Request.Context())
-	cfg, err := h.svc.SubmitConfig(c.Request.Context())
+	p, _ := auth.FromContext(ctx)
+	req, err := idempotency.Prepare(c, p.UserID, body)
 	if err != nil {
 		httpx.WriteError(c, err)
 		return
 	}
+	cfg, err := h.svc.SubmitConfig(ctx)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	if prev, found, err := h.idem.Lookup(ctx, req); err != nil {
+		httpx.WriteError(c, err)
+		return
+	} else if found {
+		idempotency.Write(c, prev)
+		return
+	}
 	id := c.Param("bounty_id")
-	h.idem.Handle(c, p.UserID, body, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
-		in, err := ParseSubmit(body)
-		if err != nil {
-			return 0, nil, err
-		}
-		r, err := h.svc.Submit(ctx, tx, cfg, p.UserID, id, in, h.svc.Clock.Now())
+	in, err := ParseSubmit(body)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	prep, err := h.svc.PrepareSubmit(ctx, h.pool, cfg, p.UserID, id, in, h.svc.Clock.Now())
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	resp, err := h.idem.Run(ctx, req, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
+		r, err := h.svc.Submit(ctx, tx, cfg, p.UserID, id, prep, h.svc.Clock.Now())
 		if err != nil {
 			return 0, nil, err
 		}
 		return http.StatusOK, r, nil
 	})
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	idempotency.Write(c, resp)
 }
 
 // takeBounty: POST /bounties/{bounty_id}/take (x-idempotent), B2. The E51 limit is read before the transaction opens

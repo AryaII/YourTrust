@@ -24,9 +24,26 @@ type fakeMaterials struct {
 	mu    sync.Mutex
 	err   error
 	calls []string // userID of each Verify call
+	// hang, when set, makes Verify wait until it is closed or the caller's context ends (a store that does not
+	// answer); entered, when set, receives one value per waiting call.
+	hang    chan struct{}
+	entered chan struct{}
 }
 
-func (f *fakeMaterials) Verify(_ context.Context, userID string, keys []string) ([]Material, error) {
+func (f *fakeMaterials) Verify(ctx context.Context, userID string, keys []string) ([]Material, error) {
+	f.mu.Lock()
+	hang, entered := f.hang, f.entered
+	f.mu.Unlock()
+	if hang != nil {
+		if entered != nil {
+			entered <- struct{}{}
+		}
+		select {
+		case <-hang:
+		case <-ctx.Done():
+			return nil, ErrMaterialsUnavailable
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, userID)
