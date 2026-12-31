@@ -110,6 +110,7 @@ class EvalReport:
     results: list[SampleResult] = field(default_factory=list)
     explain: bool = False
     reasons: dict[str, list[str]] = field(default_factory=dict)  # explain only: id -> the model's reasons
+    run: int | None = None  # --repeat: which run (1..N) these lines belong to; None for a single run
 
     @property
     def total(self) -> int:
@@ -149,9 +150,12 @@ class EvalReport:
             line: dict[str, object] = asdict(r)
             if self.explain:
                 line["reasons"] = self.reasons.get(r.id, [])
-            out.append(json.dumps({"sample": line}, ensure_ascii=False))
-        out.append(json.dumps({"summary": self.summary()}, ensure_ascii=False))
+            out.append(self._dump("sample", line))
+        out.append(self._dump("summary", self.summary()))
         return out
+
+    def _dump(self, key: str, value: object) -> str:
+        return json.dumps({key: value, **({"run": self.run} if self.run is not None else {})}, ensure_ascii=False)
 
 
 async def run_precheck(

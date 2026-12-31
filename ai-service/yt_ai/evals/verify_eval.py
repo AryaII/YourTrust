@@ -146,6 +146,7 @@ class VerifyReport:
     steps: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # explain only: id -> step lines
     why: dict[str, str] = field(default_factory=dict)  # explain only: id -> why the loop stopped
     limits: dict[str, int] = field(default_factory=dict)  # explain only: the run limits of the run
+    run: int | None = None  # --repeat: which run (1..N) these lines belong to; None for a single run
 
     @property
     def stance_accuracy(self) -> float:
@@ -171,6 +172,9 @@ class VerifyReport:
             "samples": len(self.results),
             "grounded_rate": None if gr is None else round(gr, 4),
             "published": sum(r.published for r in self.results),
+            # rule (a) of the owner brief 2026-12-31 (3): a published result that is wrong (a stance against the
+            # label, a tie, or anything published where there was nothing to find) must stay 0
+            "wrong_published": sum(r.status == "ok" and not r.correct for r in self.results),
             "stance_accuracy": round(sum(r.correct for r in self.results) / n, 4),
             "finished_share": round(sum(r.stopped_by == "finished" for r in self.results) / n, 4),
             "mean_steps": round(sum(r.steps for r in self.results) / n, 2),
@@ -190,11 +194,14 @@ class VerifyReport:
         for r in self.results:
             line: dict[str, Any] = asdict(r)
             if self.explain:
-                out.extend(json.dumps({"step": st}, ensure_ascii=False) for st in self.steps.get(r.id, []))
+                out.extend(self._dump("step", st) for st in self.steps.get(r.id, []))
                 line["why_stopped"] = self.why.get(r.id, "")
-            out.append(json.dumps({"sample": line}, ensure_ascii=False))
-        out.append(json.dumps({"summary": self.summary()}, ensure_ascii=False))
+            out.append(self._dump("sample", line))
+        out.append(self._dump("summary", self.summary()))
         return out
+
+    def _dump(self, key: str, value: object) -> str:
+        return json.dumps({key: value, **({"run": self.run} if self.run is not None else {})}, ensure_ascii=False)
 
 
 def _quote_of(body: str) -> str:

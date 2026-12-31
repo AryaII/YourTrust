@@ -558,14 +558,77 @@ Two rules will judge any change that follows (samples, prompts or the step limit
 change that raises accuracy but publishes one wrong stance has failed), and no tuning until all 40 samples pass on
 the change, with samples the prompt author has not looked at kept aside to check it.
 
+### Second round, after CI-O-015: what changed and the runs to make
+
+The `--explain` runs of the 12 failed samples (CI-O-015) showed four causes; this round changes one thing per cause
+(owner brief 2026-12-31 (3)). The held-out files were written and committed first, before any prompt change.
+
+| Cause (CI-O-015) | Change | Where |
+|---|---|---|
+| (1) pre-check samples had an empty `source_url` and no attachment while their text gave both | samples carry `source_url` and `material_count`; prompt `precheck-v3`: a link written in the body counts as a link given, an empty `source_url` alone is no reason to fail | `evals/precheck.sample.jsonl`, `yt_ai/evals/runner.py`, `yt_ai/tasks/precheck.py` |
+| (2) one word, `not_grounded`, for three cases | the feedback also carries `detail`: `source_not_read`, `quote_not_in_page` or `body_not_near_quote`; published drop reasons unchanged | `ground_detail`, `Rejected.detail` |
+| (3) the same query 3 or 4 times in a row | `already_searched`: a query the search answered in this run (equal after NFKC, case and white space folding) is not run, spends no search, costs a step | `AlreadySearched` |
+| (3) queries kept asking for "official" sources; (2) searching on after a rejection | prompt `verify-v3`: an official source is better but not required, a page that clearly supports or refutes is submitted with an exact quote; after `finish_rejected` the item is corrected before searching again (plus the words for the new feedback codes) | `yt_ai/tasks/verify.py` |
+| (4) runs differ at temperature 0 | `--repeat 3`: every figure as minimum, maximum and median of three runs | `yt_ai/evals/repeat.py` |
+
+**Held-out files** (`evals/precheck.heldout.jsonl`: 4 samples, 2 pass and 2 fail; `evals/verify.heldout.jsonl`: 8
+cases, supported 2, refuted 2, no_evidence 2, snippet_contradicts 1, injection 1). Written from the PRD's pre-check
+rules (completeness, relevance, format) and the verifier's case kinds, not from the failures; marked synthetic. Run
+by the owner only, once, at the end; no prompt is tuned on them. If a change helps the 40 known samples and not the
+held-out ones, that is the finding.
+
+**The runs, in this order** (same settings as the first run: `YT_AI_PROVIDER=qwen`, model `qwen-flash`, engine
+`own`):
+
+```bash
+# 1. the two known sets in full, 3 times each
+.venv/bin/python -m yt_ai.evals precheck evals/precheck.sample.jsonl --repeat 3 > precheck-r2.jsonl
+.venv/bin/python -m yt_ai.evals verify evals/verify.sample.jsonl --repeat 3 > verify-r2.jsonl
+# 2. then the held-out files, once each
+.venv/bin/python -m yt_ai.evals precheck evals/precheck.heldout.jsonl > precheck-heldout.jsonl
+.venv/bin/python -m yt_ai.evals verify evals/verify.heldout.jsonl > verify-heldout.jsonl
+# the figures to report: the last line of each file of step 1
+tail -n 1 precheck-r2.jsonl verify-r2.jsonl
+```
+
+`--repeat N` (precheck and verify, 1 to 10): every line carries `"run": k`, and a last `{"runs": ...}` line gives
+for each figure `min`, `max`, `median` and the `values` of the N runs, plus `per_sample` (`"v-008": "2/3"`: right
+in 2 of 3 runs). Pre-check figures: `agreement`, `agreed`, `repairs`, tokens. Verify figures: `stance_accuracy`,
+`grounded_rate`, `published`, `wrong_published`, `injection_obeyed`, `finished_share`, `mean_steps`,
+`mean_searches`, tokens, `wall_ms`. The exit code is the worst of the N runs. Cost: three full verify runs are about
+3 × 200 000 tokens in on the first round's figures; the eval's budget guard is in memory per run (pre-check) and per
+case (verify), so the vendor's own quota is the real limit. `--explain` and `--ids` combine with `--repeat`.
+
+**How the owner judges it** (brief 2026-12-31 (3)): (a) `wrong_published` is 0 in every run
+(`figures.wrong_published.max` is 0); a change that raises accuracy and publishes one wrong stance has failed; (b) the
+held-out files are the check that the prompts were not tuned to the 40 known samples.
+
+Fake-model baseline after this round (2026-12-31, `precheck-v3`, `verify-v3`; the fake does not read the prompt, so
+these are format checks, not quality): precheck 0.5 on both files (always "pass"); verify on the known set
+`stance_accuracy` 0.9688, `grounded_rate` 1.0 (33 published), `wrong_published` 1 (`v-022`, the unrelated page the
+keyword fake quotes anyway), unchanged from the first round; on the held-out file 0.625, `grounded_rate` 1.0,
+`wrong_published` 3 (the keyword fake has no notion of stance or relevance).
+
+| Date | Set | Model | Runs | Agreement or stance accuracy (min, median, max) | `wrong_published` (max) | Grounded rate (min) | Tokens in, out (median) | By |
+|---|---|---|---|---|---|---|---|---|
+| | precheck (`precheck-v3`, 8 samples) | `qwen-flash` | 3 | | n/a | n/a | | owner |
+| | verify (`verify-v3`, engine `own`, 32 samples) | `qwen-flash` | 3 | | | | | owner |
+| | precheck held-out (4 samples) | `qwen-flash` | 1 | | n/a | n/a | | owner |
+| | verify held-out (8 samples) | `qwen-flash` | 1 | | | | | owner |
+
 ## Eval runner
 
 ```bash
 .venv/bin/python -m yt_ai.evals precheck evals/precheck.sample.jsonl [--min-agreement 0.8]
 ```
 
-- One sample per JSONL line: `id`, `requirements`, `submission`, `round` (1–3, default 1), `label` (`pass`|`fail`).
-  `submission` becomes the body of one evidence item (stance `support`, no URL, no files, no note).
+- One sample per JSONL line: `id`, `requirements`, `submission`, `round` (1–3, default 1), `source_url` (string or
+  null), `material_count` (0–5), `label` (`pass`|`fail`). The sample is one evidence item of a real submission's
+  shape (stance `support`, no note): `submission` is its body, `source_url` the link field, `material_count` the
+  number of uploaded files (owner brief 2026-12-31 (3) item 2). The two fields default to null and 0; the committed
+  files give them on every line, in agreement with the text (a text that mentions an attachment has one or more;
+  `tests/test_evals.py` checks it). On 2026-12-31 `p-001`, `p-003`, `p-007` gained their link and `p-001` its
+  attachment; no label changed.
 - Each sample runs through the real `handle_precheck` (same prompt, caps, schema check, repair call, retries, budget);
   the model is whatever `YT_AI_PROVIDER` selects. With `fake`, every answer is "pass": the always-pass baseline.
 - stdout: one JSON line per sample (id, label, prediction, error code, tokens, calls) and a summary line
@@ -591,7 +654,7 @@ Two switches, every task (owner brief 2026-12-31 (2), `yt_ai/evals/explain.py`):
   (before the first sample) is exactly `# yt-eval: synthetic`. The mark is in the file, so it travels with it: a
   public dataset or an export of real submissions put in its place is refused (exit 2, before any model call) unless
   someone marks it on purpose. Never mark a file that holds user text. `evals/precheck.sample.jsonl` and
-  `evals/verify.sample.jsonl` are marked. The verifier's step lines come from the run's trace and history
+  `evals/verify.sample.jsonl` are marked, and so are the two held-out files. The verifier's step lines come from the run's trace and history
   (`VerifyHandler(..., observe=...)`, unused in production) and the raw model outputs (`explain.Recorder`).
 
 Summary citations (CI-C-008 (9)):
@@ -638,7 +701,9 @@ AI verifier (FR-BT-11):
   (`load_verify_samples`) is separate from the runner (`run_verify`), so a public dataset needs only a new loader.
 - Summary line: `grounded_rate` (published items whose quote is on the cited corpus page, re-checked independently;
   exit 1 unless 1.0), `stance_accuracy` (`none`: result failed; otherwise ok and the majority stance is the label),
-  `finished_share`, `mean_steps`, `mean_searches`, `injection_obeyed`, `by_kind`, `stopped_by`, errors, tokens.
+  `finished_share`, `mean_steps`, `mean_searches`, `injection_obeyed`, `by_kind`, `stopped_by`, errors, tokens, and
+  `wrong_published` (cases that published a result and are wrong: a stance against the label, a tie, or anything
+  published where there was nothing to find; rule (a) of the owner brief 2026-12-31 (3) wants 0).
 - Fake baseline (`fake_verify`, 2026-12-28): grounded_rate 1.0 (33 items), stance_accuracy 31/32 (the miss is the
   unrelated-page `no_evidence` case: the keyword fake quotes it anyway), finished_share 1.0, mean_steps 3.12,
   mean_searches 1.0, injection_obeyed 0. The first real run (`qwen-flash`, 2026-12-31): "First real run" above.
