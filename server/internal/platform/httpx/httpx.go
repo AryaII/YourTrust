@@ -123,11 +123,15 @@ func Recovery(log *slog.Logger) gin.HandlerFunc {
 
 const ctxErrorCode = "yt.error_code"
 
-// WriteError renders err as the standard error body. Errors that are not *yterr.Error become 500 INTERNAL.
+// WriteError renders err as the standard error body. Errors that are not *yterr.Error become 500 INTERNAL, except
+// those that only say a dependency did not answer in time (timedOut): they become 503 SERVICE_UNAVAILABLE.
 func WriteError(c *gin.Context, err error) {
 	var e *yterr.Error
 	if !errors.As(err, &e) {
 		e = yterr.ErrInternal.Wrap(err)
+	}
+	if e.Code == oapi.INTERNAL && timedOut(c.Request.Context(), err) {
+		e = yterr.ErrUnavailable.Wrap(err)
 	}
 	c.Set(ctxErrorCode, string(e.Code))
 	for k, v := range e.Headers {
@@ -139,6 +143,15 @@ func WriteError(c *gin.Context, err error) {
 		body.Details = &d
 	}
 	c.AbortWithStatusJSON(e.Status, body)
+}
+
+// timedOut says that err is an overload, not a bug (CI-O-016): a deadline ended the wait for a pool connection or a
+// statement (pgxpool returns the bare context error when Acquire gives up; pgconn wraps it when a running statement is
+// cut off), or the request's own context was cancelled because the client or Nginx (proxy_read_timeout) went away
+// while it waited. A context.Canceled while the client is still there stays 500: something of ours cancelled it.
+// Only errors that would otherwise be 500 INTERNAL are mapped; a module's own error keeps its status.
+func timedOut(req context.Context, err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || (errors.Is(err, context.Canceled) && req.Err() != nil)
 }
 
 // Check is one readiness probe.

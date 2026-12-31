@@ -1,0 +1,35 @@
+# platform/httpx
+
+The Gin engine every module mounts on (`NewEngine`, `Mount`): request id, the JSON access log (route template,
+status, `latency_ms`, `db_queries`, `db_ms`), panic recovery, the standard error body and the health endpoints.
+
+## Errors (`WriteError`)
+
+| What the handler passes | Status and code |
+|---|---|
+| a `*yterr.Error` (module or platform error, wrapped or not) | its own status and code |
+| any other error | 500 `INTERNAL` |
+| an error that would be 500 `INTERNAL` and is a timeout (below) | 503 `SERVICE_UNAVAILABLE` "服务暂时不可用，请稍后重试" |
+
+A timeout (CI-O-016) is an overload, not a bug, so it must not look like one in the status, the access log or
+`http_requests_total`:
+- `context.DeadlineExceeded` anywhere in the chain: a deadline ended the wait for a pool connection (pgxpool returns
+  the bare context error when `Acquire` gives up) or cut off a running statement (pgconn wraps the context error);
+- `context.Canceled` while the request's own context is done: the client, or Nginx at `proxy_read_timeout` (30 s),
+  went away while the request waited. A `context.Canceled` while the client is still there stays 500: something of
+  ours cancelled it.
+
+A module's own error (404, 409, …) keeps its status even when its cause is a deadline. Nothing else is mapped:
+`statement_timeout` (SQLSTATE 57014) is not set anywhere today and would stay 500.
+
+Tests: `TestCI_O_016_WriteErrorMapsTimeouts`, `TestCI_O_016_ClientGoneIsNot500` (unit) and
+`TestCI_O_016_PoolWaitIs503_Integration` (a pool of 2 with both connections held, 12 concurrent reads: all 503, then
+200 once the connections are back).
+
+## Health
+
+- `GET /healthz`: the process is alive; checks nothing.
+- `GET /readyz`: every check of `cmd/api` (`postgres`: `SELECT 1` through the pool; `redis`: `PING`; `kafka`: a
+  broker dial) passes, each within `YT_READY_TIMEOUT` (default 2 s), run one after the other. Any failure is 503
+  `SERVICE_UNAVAILABLE` with `details.failed.<name> = "unreachable"`. The `postgres` check takes a pool connection,
+  so with the pool full for longer than the timeout `/readyz` answers 503 although PostgreSQL is up (CI-A-034).
