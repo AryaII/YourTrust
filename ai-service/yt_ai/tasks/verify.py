@@ -57,6 +57,7 @@ from ..harness import (
     FINISH,
     FinishVerdict,
     Handoff,
+    LoopOutcome,
     LoopState,
     QuotaHook,
     Rejected,
@@ -361,13 +362,17 @@ def repeat_key(stance: str, body: str, source_url: str | None) -> tuple[str, str
     return (stance, mask_text(body).strip(), (source_url or "").strip())
 
 
+Observe = Callable[[Trace, LoopOutcome], None]  # sees a finished run's trace and its full history (tool results too)
+
+
 class VerifyHandler:
     """The handler for `ai.verify_requested`. Holds the two outside tools; the third (claim evidence) and the model
     come through the task context, so the engine's retry, timeout and budget rules apply to them."""
 
-    def __init__(self, search: SearchRouter, pages: PageReader) -> None:
+    def __init__(self, search: SearchRouter, pages: PageReader, observe: Observe | None = None) -> None:
         self._search = search
         self._pages = pages
+        self._observe = observe  # the evaluation's explain mode only (yt_ai/evals/explain.py); production: None
 
     async def __call__(self, task: Task, ctx: TaskContext) -> Result:
         p = task.payload
@@ -433,6 +438,8 @@ class VerifyHandler:
             return res.output
 
         out = await loop.run(model)
+        if self._observe is not None:
+            self._observe(trace, out)
         kept: list[Item] = list(out.verdict.accepted) if out.verdict else []
         process = self._process(trace, run, kept, out.rejected, out.stopped_by, clock() - started)
         status = "ok" if kept else "failed"

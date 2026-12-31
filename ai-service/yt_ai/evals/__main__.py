@@ -8,6 +8,11 @@ agreement at or above `--min-agreement` when given; summary: every published mar
 1 below that (judge: agreement below `--min-agreement` or more than `--max-false-same` samples with a wrong
 proposed candidate), 2 bad arguments or sample file. The provider comes from config (`YT_AI_PROVIDER`,
 `YT_AI_MODEL`, ...).
+
+Two switches for every task (owner brief 2026-12-31 (2), yt_ai/evals/explain.py):
+`--ids p-001,p-003` runs only those samples (file order; an id not in the file is exit 2);
+`--explain` (precheck and verify) prints why the model answered as it did: the pre-check's reasons, the verifier's
+steps and why it stopped. It is refused (exit 2) unless the file is marked synthetic (`# yt-eval: synthetic`).
 With the fake provider every pre-check answer is "pass" (the always-pass baseline) and every summary cites each
 shown item once (the dev/ci fake, `providers.fake_summary`); the judge answers "same" only for equal titles, otherwise
 "unsure" (`providers.fake_judge`).
@@ -20,12 +25,14 @@ import asyncio
 import logging
 import sys
 from collections.abc import Awaitable, Callable
+from functools import partial
 from pathlib import Path
 
 from .. import config
 from ..jsonlog import JSONFormatter
 from ..providers import FakeProvider, MaskingProvider, Provider, fake_judge, fake_summary, fake_verify, from_settings
 from ..providers.fake import Canned
+from .explain import SYNTHETIC_MARK, is_synthetic, parse_ids, select_ids
 from .judge_eval import load_judge_file, run_judge
 from .runner import load_file, run_precheck
 from .summary_eval import load_summary_file, run_summary
@@ -78,7 +85,19 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="judge: exit 1 when more samples than this got a wrong proposed candidate",
     )
+    ap.add_argument(
+        "--ids",
+        default=None,
+        help="run only these sample ids, comma-separated (for example p-001,p-003); an unknown id is an error",
+    )
+    ap.add_argument(
+        "--explain",
+        action="store_true",
+        help=f"precheck, verify: print the model's reasons (verify: each step); file marked '{SYNTHETIC_MARK}' only",
+    )
     args = ap.parse_args(argv)
+    if args.explain and args.task not in ("precheck", "verify"):
+        ap.error("--explain applies to precheck and verify only")
     if args.min_agreement is not None and not 0 <= args.min_agreement <= 1:
         ap.error("--min-agreement must be between 0 and 1")
 
@@ -97,6 +116,19 @@ def main(argv: list[str] | None = None) -> int:
             verify_samples = load_verify_file(args.samples)
         else:
             samples = load_file(args.samples)
+        if args.ids is not None:
+            ids = parse_ids(args.ids)
+            if args.task == "summary":
+                summary_samples = select_ids(summary_samples, ids)
+            elif args.task == "judge":
+                judge_samples = select_ids(judge_samples, ids)
+            elif args.task == "verify":
+                verify_samples = select_ids(verify_samples, ids)
+            else:
+                samples = select_ids(samples, ids)
+        if args.explain and not is_synthetic(args.samples):
+            print(f"error: --explain needs a sample file marked '{SYNTHETIC_MARK}'", file=sys.stderr)
+            return 2
     except (OSError, ValueError) as e:  # SampleError and pydantic's ValidationError are ValueErrors
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -114,13 +146,13 @@ def main(argv: list[str] | None = None) -> int:
         too_many = args.max_false_same is not None and jreport.false_same > args.max_false_same
         return 1 if too_low or too_many else 0
     if args.task == "verify":
-        vreport = asyncio.run(_closing(run_verify, verify_samples, settings))
+        vreport = asyncio.run(_closing(partial(run_verify, explain=args.explain), verify_samples, settings))
         for line in vreport.lines():
             print(line)
         too_low = args.min_agreement is not None and vreport.stance_accuracy < args.min_agreement
         # Gate (owner decision 2026-12-28 (3)): after the code check every published item is grounded.
         return 1 if vreport.grounded_rate not in (None, 1.0) or too_low else 0
-    report = asyncio.run(_closing(run_precheck, samples, settings))
+    report = asyncio.run(_closing(partial(run_precheck, explain=args.explain), samples, settings))
     for line in report.lines():
         print(line)
     if args.min_agreement is not None and report.agreement < args.min_agreement:
