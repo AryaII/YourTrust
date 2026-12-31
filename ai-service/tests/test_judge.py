@@ -403,11 +403,13 @@ def test_fr_pl_6_e15_model_down_is_503_model_unavailable_without_retry(rig: Any)
         (Fail(status=502), "infrastructure", "http_502"),
         (Fail(status=503), "infrastructure", "http_503"),
         (Fail(status=504), "infrastructure", "http_504"),
+        (Fail(status=429), "infrastructure", "http_429"),  # from the model provider (CI-D-020 (1))
+        (Fail(status=500), "infrastructure", "http_500"),
         (Fail(status=401), "counted", ""),
-        (Fail(status=429), "counted", ""),
+        (Fail(status=404), "counted", ""),
         (Fail(), "counted", ""),
     ],
-    ids=["refused", "reset", "dns", "connect-timeout", "502", "503", "504", "401", "429", "plain"],
+    ids=["refused", "reset", "dns", "connect-timeout", "502", "503", "504", "429", "500", "401", "404", "plain"],
 )
 def test_fr_pl_6_e15_rule_3_errors_are_503_model_unavailable_by_class(
     rig: Any, caplog: pytest.LogCaptureFixture, step: Fail, error_class: str, cause: str

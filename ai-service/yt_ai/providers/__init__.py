@@ -160,9 +160,11 @@ def from_settings(s: Settings) -> Provider:
 
 def _unmasked(s: Settings) -> Provider:
     if s.provider == "qwen":
-        return QwenProvider(model=s.model, api_key=s.qwen_api_key, base_url=s.qwen_base_url)
+        return QwenProvider(
+            model=s.model, api_key=s.qwen_api_key, base_url=s.qwen_base_url, task_models=s.task_models()
+        )
     if s.provider == "anthropic":
-        return AnthropicProvider(model=s.model, api_key=s.anthropic_api_key)
+        return AnthropicProvider(model=s.model, api_key=s.anthropic_api_key, task_models=s.task_models())
     if s.deploy_env in FAKE_ANSWER_ENVS:
         log.warning("fake model in use: canned answers, no model reads any text (YT_AI_PROVIDER=fake, YT_ENV=dev|ci)")
         return FakeProvider(canned=FAKE_ANSWERS, record_calls=False)

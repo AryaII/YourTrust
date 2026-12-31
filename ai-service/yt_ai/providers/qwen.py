@@ -4,8 +4,9 @@ Built from the vendor documentation the owner read on 2026-12-30 (docs/phase1-a3
 from memory. The container cannot reach the vendor: every test uses recorded answers (`httpx.MockTransport`).
 
 Request: `POST {base_url}/chat/completions` with `Authorization: Bearer <key>`. The base URL (it ends in
-`/compatible-mode/v1`, differs by region and may hold a workspace id) and the model name are configuration only.
-Body: `model`; one `system` message with the instructions (ours) and one `user` message with `data` as one JSON
+`/compatible-mode/v1`, differs by region and may hold a workspace id) and the model names are configuration only.
+Body: `model` (the task's own model, `YT_AI_MODEL_<TASK>`, else `YT_AI_MODEL`; picked by `CompletionRequest.task`,
+CI-D-020 (3)); one `system` message with the instructions (ours) and one `user` message with `data` as one JSON
 string, so untrusted text never reaches the system message; `max_completion_tokens`; `temperature` 0; `stream` false;
 `response_format` `json_object` (the vendor answers 400 when the prompt lacks the word JSON: every instruction
 constant has it, tests/test_qwen.py checks); `enable_thinking` false (its default differs by model family, and
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 import httpx
@@ -121,19 +123,33 @@ def _count(v: object) -> int:
 class QwenProvider(Provider):
     name = "qwen"
 
-    def __init__(self, model: str, api_key: str, base_url: str, *, client: httpx.AsyncClient | None = None) -> None:
+    def __init__(
+        self,
+        model: str,
+        api_key: str,
+        base_url: str,
+        *,
+        task_models: Mapping[str, str] | None = None,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
         self._model = model
+        self._task_models = {t: m for t, m in (task_models or {}).items() if m}  # CI-D-020 (3)
         self._api_key = api_key
         self._base_url = base_url.rstrip("/")
         self._client = client  # one shared client, created on first use and closed by `aclose`
         self.last_finish_reason = ""  # for the check command; never content
 
     def ready(self) -> bool:
+        """YT_AI_MODEL only (CI-D-020 (3)): a task without its own model must always have one to fall back to."""
         return bool(self._model and self._api_key and self._base_url)
 
     @property
     def model(self) -> str:
         return self._model
+
+    def model_for(self, task: str) -> str:
+        """The model a call of `task` sends: the task's own, else YT_AI_MODEL."""
+        return self._task_models.get(task) or self._model
 
     @property
     def base_url(self) -> str:
@@ -152,10 +168,11 @@ class QwenProvider(Provider):
     async def complete(self, req: CompletionRequest) -> CompletionResult:
         if not self.ready():
             raise ProviderError("qwen provider is not configured: YT_AI_MODEL, YT_AI_QWEN_API_KEY, YT_AI_QWEN_BASE_URL")
+        sent_model = self.model_for(req.task)
         try:
             resp = await self._http().post(
                 self._base_url + "/chat/completions",
-                json=request_body(self._model, req),
+                json=request_body(sent_model, req),
                 headers={"Authorization": "Bearer " + self._api_key},
                 timeout=req.timeout_s,
             )
@@ -179,7 +196,7 @@ class QwenProvider(Provider):
             log.warning("qwen answer is not one JSON object", extra={"finish_reason": finish, "tokens_out": tokens_out})
         return CompletionResult(
             output=output,
-            model=model or self._model,
+            model=model or sent_model,  # the model that answered; the one we asked for when the answer does not say
             tokens_in=tokens_in,
             tokens_out=tokens_out,
             raw=resp.text,

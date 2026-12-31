@@ -30,8 +30,9 @@ class Reply:
 
 @dataclass(frozen=True)
 class Fail:
-    """Raises ProviderError. Plain = an error that counts (for example a rejected key); with `status` 502/503/504 or a
-    `cause` such as ConnectionRefusedError it is an outage (`yt_ai.retry.infrastructure_cause`)."""
+    """Raises ProviderError. Plain = an error that counts (for example a rejected key); with `status` 502/503/504, or
+    429/500 (from the model provider, CI-D-020 (1)), or a `cause` such as ConnectionRefusedError it is an outage
+    (`yt_ai.retry.infrastructure_cause`)."""
 
     message: str = "fake provider failure"
     status: int | None = None

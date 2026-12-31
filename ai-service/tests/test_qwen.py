@@ -7,18 +7,27 @@ import asyncio
 import io
 import json
 import logging
+import re
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
-from yt_ai import judge
+from yt_ai import config, judge
 from yt_ai.config import Settings
 from yt_ai.content import FakeContentSource
 from yt_ai.events import EventValidator
 from yt_ai.jsonlog import JSONFormatter
-from yt_ai.providers import CompletionRequest, FakeProvider, ProviderError, ProviderRefused, QwenProvider
+from yt_ai.providers import (
+    CompletionRequest,
+    FakeProvider,
+    ProviderError,
+    ProviderRefused,
+    QwenProvider,
+    from_settings,
+)
 from yt_ai.providers.check import PROBE_MODEL, check, error_probe, shape
 from yt_ai.providers.masking import MaskingProvider
 from yt_ai.retry import deadline_passed, infrastructure_cause
@@ -182,16 +191,19 @@ def test_body_that_is_not_json_is_empty_output() -> None:
 
 
 # ── errors ──────────────────────────────────────────────────────────────────────────────────────────────────────────
-# status, documented code, the class under yt_ai.retry.infrastructure_cause today (rule 3's closed list: only
-# 502/503/504 are outages; CI-D-020 (1) asks whether 429 and 500 join it).
+# status, documented code, the class under yt_ai.retry.infrastructure_cause (rule 3's closed list: 502/503/504, and
+# from the model provider also 429 and 500, CI-D-020 (1); a rejected request, key, access or model name counts).
 STATUSES = [
     (400, "InvalidParameter", None),
     (401, "InvalidApiKey", None),
     (403, "AccessDenied", None),
     (404, "ModelNotFound", None),
-    (429, "Throttling.RateQuota", None),
-    (429, "insufficient_quota", None),
-    (500, "InternalError", None),
+    (429, "Throttling.RateQuota", "http_429"),
+    (429, "Throttling.AllocationQuota", "http_429"),
+    (429, "LimitRequests", "http_429"),
+    (429, "insufficient_quota", "http_429"),
+    (500, "InternalError", "http_500"),
+    (500, "RequestTimeOut", "http_500"),
     (503, "ServiceUnavailable", "http_503"),
 ]
 
@@ -367,6 +379,10 @@ def test_check_success_prints_the_facts_and_exits_0() -> None:
     assert lines(out) == {
         "provider": "qwen",
         "model": MODEL,
+        "model.precheck": f"{MODEL} (YT_AI_MODEL)",
+        "model.summary": f"{MODEL} (YT_AI_MODEL)",
+        "model.judge_same_claim": f"{MODEL} (YT_AI_MODEL)",
+        "model.verify": f"{MODEL} (YT_AI_MODEL)",
         "base_url_host": "model.example.test",
         "latency_ms": "250",
         "http_status": "200",
@@ -449,4 +465,130 @@ def test_refused_input_is_input_refused_without_retry_or_dlq() -> None:
     assert ev["event_type"] == "ai.task_failed"
     assert ev["payload"]["error_code"] == "INPUT_REFUSED" and ev["payload"]["retryable"] is False
     assert len(provider.calls) == 1 and rig.dlq() == [] and rig.sleep.delays == []
+    assert EventValidator(SCHEMAS).errors(ev) == []
+
+
+# ── a model per task (CI-D-020 (3)) ─────────────────────────────────────────────────────────────────────────────────
+TASK_MODELS = {"precheck": "model-precheck", "summary": "model-summary", "judge_same_claim": "", "verify": "model-v"}
+
+
+def sent_model(task: str, answer: dict[str, Any] | None = None) -> tuple[str, Any]:
+    rec = Recorder(lambda _r: httpx.Response(200, json=answer or ok_body("{}")))
+    client = httpx.AsyncClient(transport=httpx.MockTransport(rec))
+    p = QwenProvider(MODEL, KEY, BASE, task_models=TASK_MODELS, client=client)
+
+    async def go() -> Any:
+        try:
+            return await p.complete(CompletionRequest(task=task, instructions="JSON", data={}))
+        finally:
+            await p.aclose()
+
+    res = run(go())
+    return json.loads(rec.requests[0].content)["model"], res
+
+
+@pytest.mark.parametrize(
+    ("task", "model"),
+    [
+        ("precheck", "model-precheck"),
+        ("summary", "model-summary"),
+        ("verify", "model-v"),
+        ("judge_same_claim", MODEL),  # its variable is empty: YT_AI_MODEL
+        ("check", MODEL),  # no variable of its own
+        ("unknown", MODEL),
+    ],
+)
+def test_ci_d_020_model_per_task_is_picked_by_the_request_task(task: str, model: str) -> None:
+    assert sent_model(task)[0] == model
+
+
+def test_ci_d_020_result_carries_the_model_that_answered() -> None:
+    """The answer's `model` when it names one; else the model we sent, never YT_AI_MODEL for an overridden task."""
+    assert sent_model("precheck")[1].model == "answer-model"
+    without = ok_body("{}")
+    del without["model"]
+    assert sent_model("precheck", without)[1].model == "model-precheck"
+    assert sent_model("judge_same_claim", without)[1].model == MODEL
+
+
+def test_ci_d_020_ready_looks_at_yt_ai_model_only() -> None:
+    every = {t: "m-" + t for t in config.TASK_MODEL_VARS}
+    assert not QwenProvider("", KEY, BASE, task_models=every).ready()
+    assert QwenProvider(MODEL, KEY, BASE).ready()
+
+
+def test_ci_d_020_settings_from_variables_and_fallback() -> None:
+    variables = {
+        "YT_AI_MODEL": "base",
+        "YT_AI_MODEL_PRECHECK": " pre ",
+        "YT_AI_MODEL_SUMMARY": "",
+        "YT_AI_MODEL_JUDGE": "judge",
+        "YT_AI_MODEL_VERIFY": "ver",
+    }
+    s = config.load(variables)
+    assert s.task_models() == {"precheck": "pre", "judge_same_claim": "judge", "verify": "ver"}
+    tasks = ("precheck", "summary", "judge_same_claim", "verify", "check")
+    assert [s.model_for(t) for t in tasks] == ["pre", "base", "judge", "ver", "base"]
+    assert config.load({"YT_AI_MODEL": "base"}).task_models() == {}
+
+
+def test_ci_d_020_every_task_name_has_a_model_variable() -> None:
+    """The keys of TASK_MODEL_VARS are the `CompletionRequest.task` strings the code sends: renaming a task without the
+    table would silently send YT_AI_MODEL. `check` is the owner's command and has none."""
+    src = Path(config.__file__).parent
+    sent = {m for f in src.rglob("*.py") for m in re.findall(r'\btask="(\w+)"', f.read_text(encoding="utf-8"))}
+    sent.add(judge.TASK)
+    assert sent - {"check"} == set(config.TASK_MODEL_VARS)
+    every = Settings(model="b", model_precheck="1", model_summary="2", model_judge="3", model_verify="4")
+    assert set(every.task_models()) == set(config.TASK_MODEL_VARS)
+
+
+def test_ci_d_020_from_settings_passes_the_task_models() -> None:
+    p = from_settings(settings(model_verify="model-v"))
+    assert isinstance(p, MaskingProvider) and isinstance(p.inner, QwenProvider)
+    assert p.inner.model_for("verify") == "model-v" and p.inner.model_for("precheck") == MODEL
+
+
+def test_ci_d_020_check_prints_the_model_of_each_task() -> None:
+    _code, out, rec = run_check(
+        lambda _r: httpx.Response(200, json=ok_body('{"ok": true}')), settings(model_precheck="model-precheck")
+    )
+    got = lines(out)
+    assert got["model.precheck"] == "model-precheck (YT_AI_MODEL_PRECHECK)"
+    assert got["model.summary"] == f"{MODEL} (YT_AI_MODEL)"
+    assert got["model.judge_same_claim"] == f"{MODEL} (YT_AI_MODEL)"
+    assert got["model.verify"] == f"{MODEL} (YT_AI_MODEL)"
+    assert json.loads(rec.requests[0].content)["model"] == MODEL  # the check call itself uses YT_AI_MODEL
+
+
+class ViaQwen(FakeProvider):
+    def __init__(self, inner: QwenProvider) -> None:
+        super().__init__()
+        self.inner = inner
+
+    async def complete(self, req: CompletionRequest) -> Any:
+        self.calls.append(req)
+        return await self.inner.complete(req)
+
+
+@pytest.mark.parametrize("answer_names_model", [True, False])
+def test_ci_d_020_precheck_event_carries_the_model_that_answered(answer_names_model: bool) -> None:
+    body = ok_body('{"result": "pass", "reasons": []}')
+    if not answer_names_model:
+        del body["model"]
+    rec = Recorder(lambda _r: httpx.Response(200, json=body))
+    client = httpx.AsyncClient(transport=httpx.MockTransport(rec))
+    s = settings(model_precheck="model-precheck")
+    qwen = QwenProvider(s.model, KEY, BASE, task_models=s.task_models(), client=client)
+    rig = make_rig(
+        handlers={"ai.precheck_requested": precheck.handle_precheck},
+        provider=ViaQwen(qwen),
+        content=FakeContentSource(prechecks={ulid(1): simple_input("要求", "提交")}),
+    )
+    rig.kafka.feed(Msg(raw(precheck_task(1)), offset=0))
+    run(run_until(rig, lambda: len(rig.results()) == 1))
+    (ev,) = rig.results()
+    assert ev["event_type"] == "ai.precheck_completed", ev["payload"]
+    assert json.loads(rec.requests[0].content)["model"] == "model-precheck"
+    assert ev["payload"]["model"] == ("answer-model" if answer_names_model else "model-precheck")
     assert EventValidator(SCHEMAS).errors(ev) == []
