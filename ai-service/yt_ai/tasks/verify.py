@@ -4,8 +4,9 @@ Built on the harness in yt_ai/harness (owner brief 2026-12-28 (3)); this module 
 
     tools        search, read_page, claim_evidence, finish (`tools()`, one JSON Schema each; the registry is the
                  allowlist)
-    hooks        before a tool: `AlreadyRead`, then `QuotaHook`s for searches (YT_AI_SEARCH_MAX_PER_TASK) and pages
-                 (YT_AI_VERIFY_MAX_PAGES); on finish: `Grounding` (the code check below)
+    hooks        before a tool: `AlreadyRead`, `AlreadySearched`, then `QuotaHook`s for searches
+                 (YT_AI_SEARCH_MAX_PER_TASK) and pages (YT_AI_VERIFY_MAX_PAGES); on finish: `Grounding` (the code
+                 check below)
     limits       `RunLimits` from YT_AI_VERIFY_MAX_STEPS, _MAX_TOKENS and _MAX_WALL_S; the daily budget -> `StopRun`
     context      page text cut to YT_AI_VERIFY_PAGE_CHARS; history shortened by `fit_history` near
                  YT_AI_VERIFY_INPUT_MAX_CHARS
@@ -312,6 +313,7 @@ class RunState:
     read_ok: list[str] = field(default_factory=list)  # URLs read successfully, in order, as requested
     page_drops: dict[str, str] = field(default_factory=dict)  # URL -> unreachable | low_quality (never refused)
     hit_urls: set[str] = field(default_factory=set)  # norm_url of every search hit
+    searched: set[str] = field(default_factory=set)  # norm_text of every query the router answered (hits or none)
     existing_urls: set[str] = field(default_factory=set)  # norm_url of the claim's evidence sources
     evidence_read: bool = False  # the claim's evidence was read (by the tool or by the grounding hook)
 
@@ -325,6 +327,21 @@ class AlreadyRead:
     def before(self, name: str, args: Mapping[str, Any]) -> str | None:
         if name == "read_page" and norm_url(str(args["url"])) in self.run.shown:
             return "already_read"
+        return None
+
+
+@dataclass
+class AlreadySearched:
+    """Pre-tool hook (owner brief 2026-12-31 (3) item 5, CI-O-015 (3)): a query the search already answered in this run
+    is not sent again. Identical means equal after `norm_text` (NFKC, case and white space folded); the answer is
+    `already_searched`, no search quota is spent, and it still costs a step. A search that failed (`search_unavailable`,
+    `search_limit`, `bad_query`) is not remembered, so it may be tried again."""
+
+    run: RunState
+
+    def before(self, name: str, args: Mapping[str, Any]) -> str | None:
+        if name == "search" and norm_text(str(args["query"])) in self.run.searched:
+            return "already_searched"
         return None
 
 
@@ -414,6 +431,7 @@ class VerifyHandler:
             except ValueError:
                 return {"error": "bad_query"}
             run.hit_urls.update(norm_url(h.url) for h in res.hits)
+            run.searched.add(norm_text(str(args["query"])))
             return {
                 "hits": [
                     {"no": n, "title": h.title, "url": h.url, "snippet": h.snippet}
@@ -439,7 +457,7 @@ class VerifyHandler:
             clock=clock,
             tokens=lambda: (ctx.tokens_in, ctx.tokens_out),
             log_args=lambda _tool, a: _args(a),
-            pre_hooks=(AlreadyRead(run), searches, pages),
+            pre_hooks=(AlreadyRead(run), AlreadySearched(run), searches, pages),
         )
 
         async def model(state: LoopState) -> Any:

@@ -21,6 +21,7 @@ from yt_ai.pages import FakePageReader, Page
 from yt_ai.providers import CompletionRequest, CompletionResult, FakeProvider, fake_verify
 from yt_ai.providers.fake import Reply
 from yt_ai.search import FakeSearchProvider, SearchHit, SearchRouter
+from yt_ai.search.fake import Fail
 from yt_ai.tasks import precheck, verify
 from yt_ai.tasks.verify import (
     BODY_NOT_NEAR_QUOTE,
@@ -404,6 +405,43 @@ def test_fr_bt_11_search_limit_is_a_tool_answer_not_a_stop() -> None:
     assert kit.requests()[3].data["history"][2]["result"] == {"error": "search_limit"}
     assert kit.requests()[3].data["limits"]["searches_left"] == 0
     assert (p["process"]["searches"], p["process"]["stopped_by"]) == (2, "finished")  # searches run, not asked
+
+
+WIDE = "\uff25\uff38\uff21\uff2d\uff30\uff2c\uff25 water"  # full-width EXAMPLE
+
+
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
+def test_fr_bt_11_identical_query_is_already_searched_and_spends_no_search() -> None:
+    """Owner brief 2026-12-31 (3) item 5: a query the search answered in this run is not run again (equal after NFKC,
+    case and white space folding); the answer is `already_searched`, no quota is spent, the step still counts."""
+    script = [
+        act(action="search", query="示例市 自来水"),
+        act(action="search", query="  示例市   自来水 "),  # same after folding
+        act(action="search", query=WIDE),
+        act(action="search", query="example WATER"),  # same after NFKC and case folding
+        act(action="search", query="示例市 自来水 检测"),  # a different query runs
+        finish(),
+    ]
+    kit = Kit(script, search_max_per_task=3, verify_max_steps=6)
+    p = kit.run().payload
+    assert [q for q, _ in kit.search.calls] == ["示例市 自来水", WIDE, "示例市 自来水 检测"]
+    last = kit.requests()[5].data
+    results = [h["result"] for h in last["history"]]
+    assert results[1] == {"error": "already_searched"} and results[3] == {"error": "already_searched"}
+    assert "hits" in results[4]  # the quota of 3 was not spent by the two repeats
+    assert last["limits"]["searches_left"] == 0 and last["limits"]["steps_left"] == 1
+    assert (p["process"]["searches"], p["process"]["steps"]) == (3, 6)
+
+
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
+def test_fr_bt_11_failed_search_may_be_repeated() -> None:
+    """A search that did not get an answer (the router was down) is not remembered: the same query may run again."""
+    kit = Kit([act(action="search", query="q"), act(action="search", query="q"), finish()], verify_max_steps=3)
+    kit.search.push(Fail("down"))
+    kit.run()
+    results = [h["result"] for h in kit.requests()[2].data["history"]]
+    assert results[0] == {"error": "search_unavailable"} and "hits" in results[1]
+    assert len(kit.search.calls) == 2
 
 
 @pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
