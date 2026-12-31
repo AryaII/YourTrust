@@ -21,6 +21,13 @@ function resultHeading(page: Page) {
  * that claim (not indexed yet). Never throws, so `expect.poll` keeps trying and reports the last state.
  */
 async function searchState(page: Page, q: string, title: string): Promise<string> {
+  // Any throw (a re-render between two reads, a closed page) becomes a state too (review finding 1).
+  return readSearchState(page, q, title).catch(
+    (e: unknown) => `unexpected: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`,
+  );
+}
+
+async function readSearchState(page: Page, q: string, title: string): Promise<string> {
   try {
     await page.goto(`/?q=${encodeURIComponent(q)}`);
   } catch (e) {

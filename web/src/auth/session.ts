@@ -51,8 +51,9 @@ export interface SessionDeps {
   locks?: Pick<LockManager, 'request'> | null;
 }
 
-const AUTH_PUBLIC = /\/api\/v1\/auth\/(login|register|refresh)$/;
-const AUTH_PATH = /\/api\/v1\/auth\//;
+// Anchored: the admin API has its own `/admin/api/v1/auth/…`, which must never get the website's header.
+const AUTH_PUBLIC = /^\/api\/v1\/auth\/(login|register|refresh)$/;
+const AUTH_PATH = /^\/api\/v1\/auth\//;
 
 /**
  * A call to `/api/v1/auth/` selects cookie mode and carries cookies. The cookie is `SameSite=Strict` and the API is
@@ -261,7 +262,11 @@ export class Session {
     // across tabs are serialised and a 401 is final.
     const tries = this.locks ? 1 : 2;
     for (let attempt = 0; attempt < tries; attempt++) {
-      if (!this.storage.getItem(SESSION_USER_KEY)) break; // another tab logged out meanwhile
+      if (!this.storage.getItem(SESSION_USER_KEY)) {
+        // Another tab logged out while this one waited (for the Web Lock, say): say so, not 「登录已过期」.
+        this.clear(this.state.status === 'user' ? 'other-tab' : null);
+        return false;
+      }
       const res = await this.raw
         .POST('/api/v1/auth/refresh', { body: { refresh_token: '' } })
         .catch(() => null);

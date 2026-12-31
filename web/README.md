@@ -37,11 +37,15 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
   `SameSite=Strict`, `Path=/api/v1/auth`; CI-O-012 (2), conventions §7), which page scripts cannot read. Every call
   to `/api/v1/auth/` sends `X-YT-Client: web` with `credentials: 'same-origin'` (`asWebClient` in
   `src/auth/session.ts`); refresh and logout send `refresh_token: ""`, and the token field of answers is ignored.
-  No refresh token is ever written to web storage.
+  No refresh token is ever written to web storage. So `VITE_API_BASE_URL` must be the site's own origin (empty, as
+  behind Nginx and the Vite proxy): with another origin the cookie is never sent and every reload signs the user out.
 - `localStorage` keeps only the non-secret `yt.session_user` (the signed-in user's id). On load it decides whether to
   call refresh; without it the visitor is a guest and no request is sent. A `yt.refresh_token` left by an older
   version is deleted at load and signs the user out with 「登录已过期，请重新登录」, without a request: a body-mode
-  refresh would answer in the body again, so it cannot move the session to the cookie.
+  refresh would answer in the body again, so it cannot move the session to the cookie. One-time costs of the
+  change: a tab of the old version still open after the deploy writes that key again on its next rotation, so the
+  next load of a new tab signs the user out once more (all tabs, then it stops); and the deleted token is not
+  revoked on the server, it expires within its 7 days.
 - `session.fetch` adds `Authorization`, refreshes 30 s before expiry, and on 401 `UNAUTHENTICATED` refreshes once and
   retries once. Refresh is single-flight (plus Web Locks across tabs; without Web Locks a 401 refresh is tried once
   more, since another tab may have just rotated the shared cookie). A refused refresh signs the user out; a network

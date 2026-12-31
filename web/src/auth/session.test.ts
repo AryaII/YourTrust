@@ -380,6 +380,26 @@ describe('FR-AC-1 session: tokens, refresh, logout', () => {
     expect(s.getState().status).toBe('user');
     expect(m.calls).toHaveLength(0);
   });
+
+  it('a refresh that finds the marker gone (logout in another tab while it waited) says other-tab', async () => {
+    const m = mockFetch({ 'POST /api/v1/auth/refresh': cookieRefresh(() => tokenPair(2)) });
+    const { s, storage, events } = setup({ now: () => t });
+    s.signIn(tokenPair(1));
+    storage.removeItem(SESSION_USER_KEY); // the storage event has not arrived yet
+    expect(await s.refresh()).toBe(false);
+    expect(s.getState().status).toBe('guest');
+    expect(events).toEqual([{ type: 'signed-out', reason: 'other-tab' }]);
+    expect(m.calls).toHaveLength(0);
+  });
+
+  it('the admin API auth routes never get the website header', async () => {
+    const m = mockFetch({ 'POST /admin/api/v1/auth/login': () => json(200, {}) });
+    const { client } = setup({ now: () => t });
+    await client.POST('/admin/api/v1/auth/login', {
+      body: { account: 'admin', password: 'abc12345' } as never, // gitleaks:allow
+    });
+    expect(m.calls[0]!.headers.get('X-YT-Client')).toBeNull();
+  });
 });
 
 describe('FR-AC-8 session: guests', () => {
