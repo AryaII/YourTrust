@@ -506,3 +506,60 @@ describe('FR-AC-1 session: two tabs do not refresh each other forever', () => {
     expect(m.to('POST', '/api/v1/auth/logout')).toHaveLength(1);
   });
 });
+
+/**
+ * The refresh token rotates: the server revokes the old one when it answers, and the browser stores the new cookie
+ * only when the answer arrives. `jar` is the cookie the browser holds, `live` the one the server accepts. With
+ * `pageGone` the server rotates but the answer never reaches the page (a reload cut the request off).
+ */
+function rotatingCookieServer() {
+  const st = { jar: 1, live: 1, pageGone: false };
+  const m = mockFetch({
+    'POST /api/v1/auth/refresh': (c) => {
+      if (!isCookieMode(c) || st.jar !== st.live) return apiError(401, 'UNAUTHENTICATED', '刷新凭证无效');
+      st.live += 1;
+      if (st.pageGone) return new Promise<Response>(() => undefined);
+      st.jar = st.live;
+      return json(200, tokenPair(st.live));
+    },
+    'GET /api/v1/claims': () => json(200, { items: [], next_cursor: null }),
+  });
+  return { st, m };
+}
+
+describe('FR-AC-1 session: a reload that cuts off a refresh (e2e signIn race, 2026-12-31)', () => {
+  it('marker written into a loaded guest page: its next request refreshes; a reload mid-flight leaves a spent cookie and signs out', async () => {
+    const { st, m } = rotatingCookieServer();
+    const storage = memoryStore();
+    const guest = setup({ storage });
+    await guest.s.init();
+    expect(guest.s.getState().status).toBe('guest');
+    // What the old e2e helper did: write the marker into the already loaded guest page, then reload.
+    storage.setItem(SESSION_USER_KEY, USER.id);
+    st.pageGone = true; // the reload comes before the answer
+    void guest.client.GET('/api/v1/claims');
+    await settle();
+    expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(1);
+    expect(st.live).not.toBe(st.jar); // the server spent the cookie the browser still holds
+
+    st.pageGone = false;
+    // A browser has Web Locks (one try, a 401 is final); the cut-off page's lock went away with it.
+    const reloaded = setup({ storage, locks: serialLocks() });
+    await reloaded.s.init();
+    expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(2);
+    expect(reloaded.s.getState().status).toBe('guest');
+    // The host run's message: marker missing, cookie still there (the server keeps it on that 401).
+    expect(storage.getItem(SESSION_USER_KEY)).toBeNull();
+  });
+
+  it('marker present before the first script runs: that load is the one that refreshes, once, and is signed in', async () => {
+    const { m } = rotatingCookieServer();
+    const storage = memoryStore();
+    storage.setItem(SESSION_USER_KEY, USER.id); // what the e2e init script does now
+    const page = setup({ storage });
+    await page.s.init();
+    await page.client.GET('/api/v1/claims');
+    expect(page.s.getState()).toMatchObject({ status: 'user', user: { id: USER.id } });
+    expect(m.to('POST', '/api/v1/auth/refresh')).toHaveLength(1);
+  });
+});

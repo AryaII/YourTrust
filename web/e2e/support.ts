@@ -173,25 +173,63 @@ export async function loginByApi(page: Page, user: TestUser): Promise<void> {
     throw new Error(`login ${user.email} answered for a different user id than the seed file`);
 }
 
+const REFRESH_PATH = '/api/v1/auth/refresh';
+/** Refresh requests of each page that have been sent and have not finished or failed yet. */
+const refreshesInFlight = new WeakMap<Page, Set<object>>();
+
+/** Starts counting the page's refresh requests in flight (once per page; `signIn` and `reloadSignedIn` call it). */
+function trackRefreshes(page: Page): Set<object> {
+  let inFlight = refreshesInFlight.get(page);
+  if (inFlight) return inFlight;
+  const set = new Set<object>();
+  const isRefresh = (req: { url(): string }) => new URL(req.url()).pathname === REFRESH_PATH;
+  page.on('request', (req) => {
+    if (isRefresh(req)) set.add(req);
+  });
+  page.on('requestfinished', (req) => set.delete(req));
+  page.on('requestfailed', (req) => set.delete(req));
+  refreshesInFlight.set(page, set);
+  inFlight = set;
+  return inFlight;
+}
+
+/**
+ * Loads the page again, or opens `path`, but only once no refresh of this page is in flight. The refresh token
+ * rotates: the server spends the cookie when it answers, and the browser keeps the new cookie only if the answer
+ * arrives. A load that cuts a refresh off leaves a spent cookie, and the next load's refresh gets 401 and signs the
+ * user out (host run of 2026-12-31; `src/auth/session.test.ts`, "a reload that cuts off a refresh"). Any request of
+ * the page can start a refresh: a guest page that holds the marker, or a signed-in page whose 15-min access token
+ * has run out (the arbitration spec runs 25 min).
+ */
+async function loadWhenNoRefreshInFlight(page: Page, path: string | undefined): Promise<void> {
+  const inFlight = trackRefreshes(page);
+  await expect
+    .poll(() => inFlight.size, { message: 'a refresh of this page is still in flight', timeout: 30_000 })
+    .toBe(0);
+  if (path === undefined) await page.reload();
+  else await page.goto(path);
+}
+
 /**
  * Loads the page again (or opens `path`) as the signed-in user. The load restores the session through refresh (the
  * cookie); when refresh meets the rate limit or a 5xx the site keeps `yt.session_user` and shows the guest header
  * (`src/auth/session.ts`), so this waits 7 s and loads again, at most 4 times, until the header shows the user. Use
- * it for every reload of a signed-in page instead of a bare `page.reload()`. On failure the message lists every
- * refresh answer status of these loads, and whether the marker and the cookie were still there.
+ * it for every reload of a signed-in page instead of a bare `page.reload()`: it never cuts off a refresh in flight
+ * (see `loadWhenNoRefreshInFlight`). On failure the message lists every refresh answer status of these loads, and
+ * whether the marker and the cookie were still there.
  */
 export async function reloadSignedIn(page: Page, path?: string): Promise<void> {
   const user = page.getByTestId('user-entry');
   const settled = user.or(page.getByTestId('guest-entry'));
   const refreshes: number[] = [];
   const onResponse = (res: { url(): string; status(): number }) => {
-    if (new URL(res.url()).pathname === '/api/v1/auth/refresh') refreshes.push(res.status());
+    if (new URL(res.url()).pathname === REFRESH_PATH) refreshes.push(res.status());
   };
+  trackRefreshes(page);
   page.on('response', onResponse);
   try {
     for (let attempt = 0; attempt < RATE_LIMIT_RETRIES; attempt++) {
-      if (path === undefined) await page.reload();
-      else await page.goto(path);
+      await loadWhenNoRefreshInFlight(page, path);
       await expect(settled).toBeVisible();
       if (await user.isVisible()) return;
       await backOff(RATE_LIMIT_BACKOFF_MS);
@@ -199,8 +237,7 @@ export async function reloadSignedIn(page: Page, path?: string): Promise<void> {
       // the page is signed in already, and another load would only spend one more refresh.
       if (await user.isVisible()) return;
     }
-    if (path === undefined) await page.reload();
-    else await page.goto(path);
+    await loadWhenNoRefreshInFlight(page, path);
     await expect(settled).toBeVisible();
     if (await user.isVisible()) return;
     const marker = await page.evaluate(() => localStorage.getItem('yt.session_user') !== null);
@@ -218,14 +255,28 @@ export async function reloadSignedIn(page: Page, path?: string): Promise<void> {
 /**
  * Signs the page in as `user` the way a reload after login does: the refresh token is the `HttpOnly` cookie `yt_rt`
  * that `registerByApi(page, …)` left in this browser context, and the site keeps only the user id `yt.session_user`
- * in local storage (`src/auth/session.ts`, CI-O-012 (2)); a load with that marker restores the session. Set once,
- * then the site rotates the cookie itself. Ends on `path` (default the home page), signed in: opening another page
- * afterwards would cost one more refresh.
+ * in local storage (`src/auth/session.ts`, CI-O-012 (2)); a load with that marker restores the session. Ends on
+ * `path` (default the home page), signed in: opening another page afterwards would cost one more refresh.
+ *
+ * The marker is written by an init script, before the site's first script runs, so the first load is the one that
+ * refreshes. Writing it into a page already loaded as a guest and then reloading raced: any request of that page
+ * started a refresh, the reload cut it off, and the cookie was spent (host run of 2026-12-31). The script writes
+ * the marker once per tab (a flag in session storage, which survives reloads), so a later logout in the same tab
+ * stays logged out. Call it before the page has opened the site.
  */
 export async function signIn(page: Page, user: TestUser, path = '/'): Promise<void> {
-  await page.goto(path);
-  await page.evaluate((userId) => localStorage.setItem('yt.session_user', userId), user.id);
-  await reloadSignedIn(page);
+  const origin = new URL(test.info().project.use.baseURL ?? BACKEND ?? 'http://e2e.invalid').origin;
+  await page.addInitScript(
+    ({ origin, userId }) => {
+      if (location.origin !== origin) return;
+      const flag = `yt.e2e.signed_in.${userId}`;
+      if (sessionStorage.getItem(flag) !== null) return;
+      sessionStorage.setItem(flag, '1');
+      localStorage.setItem('yt.session_user', userId);
+    },
+    { origin, userId: user.id },
+  );
+  await reloadSignedIn(page, path);
   await expect(page.getByTestId('user-entry')).toContainText(user.nickname);
 }
 
