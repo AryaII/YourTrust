@@ -4,6 +4,14 @@ You are **agent a2** (role **B** in `AGENTS.md`). The contracts (OpenAPI, SQL mi
 
 Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §4 dependencies, §6 definition of done, §8, §9, §10), `docs/conventions.md` (§4 errors, §5 pagination, §6 idempotency, §7 authentication, §11 testing, §13 dev namespaces), `docs/journal/README.md`, `db/schema-overview.md`, `events/README.md`, `events/topics.yaml`, `testdata/url_normalize.json` (the URL normalisation rules; CI-035 says B implements against this file), and in `docs/spec/prd-v1.4.md`: 3.1, 3.2, 3.7 (FR-AC-1, FR-AC-8), 8, 9, 11.3, 13.1, 13.2, 13.3. In `docs/spec/architecture.md`: 6 (Redis), 9.6 (page lookup), 11.1 (security), 11.3 (degradation). Also the M2 rows of `docs/spec/milestone-plan.md` (milestone table and interview-points table); its header lists two rules that are stale. Where documents disagree, follow `AGENTS.md` §0; the contract files rank above PRD and plan text.
 
+## Update (owner, 2026-12-31, 2): CI-B-033 is decided; one small PR after PR B
+(2) and (4) are confirmed as you built them. (1) and (3) change, with one rule for both: **`logout` always revokes the access token of the request and answers 200.** The caller is known from the access token, so a missing refresh token is no reason to do nothing.
+1. `logout` without `X-YT-Client: web` and with an empty body or an empty `refresh_token`: 200, the access token is revoked, the cookie is neither read nor touched (CI-043 as before; the extension does not change).
+2. `logout` with the header but without a cookie: 200, the access token is revoked, the answer carries the clearing header.
+3. `logout` with the header and a cookie, or with a non-empty body token: as you built it. A 503 still keeps the cookie.
+4. `refreshToken` does not change: cookie mode without the header or without a cookie answers 401.
+5. Tests for 1 and 2 (the access token is refused afterwards; `TestFR_AC_1_Logout_Integration` goes back to 200), the `logout` comment in `handlers.go`, the account README. The contract text is in `logout`'s description and `docs/conventions.md` §7. One PR after PR B, no feature flips.
+
 ## Update (owner, 2026-12-31): your queue — three items the owner decided to do now (CI-O-012), CI-B-032, and the transition counters
 The cache counters of the update of 2026-12-29 come first if they are not merged yet. Then two PRs.
 
