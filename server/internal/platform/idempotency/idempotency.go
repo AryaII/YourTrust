@@ -230,7 +230,7 @@ func (s *Service) warn(ctx context.Context, msg string, err error) {
 // Handle is the Gin glue: it reads the header and the body, runs fn under the key of userID, and writes either the
 // (possibly replayed) response or the error body. The body is restored on the request so fn's caller can bind it.
 func (s *Service) Handle(c *gin.Context, userID string, body []byte, fn Func) {
-	r, err := Prepare(c, userID, body)
+	r, err := FromRequest(c, userID, body)
 	if err != nil {
 		httpx.WriteError(c, err)
 		return
@@ -243,10 +243,10 @@ func (s *Service) Handle(c *gin.Context, userID string, body []byte, fn Func) {
 	Write(c, resp)
 }
 
-// Prepare reads the Idempotency-Key header and fingerprints the request (method, path, body) for userID:
+// FromRequest reads the Idempotency-Key header and fingerprints the request (method, path, body) for userID:
 // 400 IDEMPOTENCY_KEY_REQUIRED for a missing or malformed key, 400 VALIDATION_FAILED for a body that is not JSON.
 // Handle uses it; a caller of Lookup and Run uses it directly (README, "Slow work before the transaction").
-func Prepare(c *gin.Context, userID string, body []byte) (Request, error) {
+func FromRequest(c *gin.Context, userID string, body []byte) (Request, error) {
 	key := c.GetHeader(HeaderKey)
 	if !ValidKey(key) {
 		return Request{}, ErrKeyRequired

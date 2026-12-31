@@ -224,7 +224,7 @@ func (h *handlers) submitBountyEvidence(c *gin.Context) {
 		return
 	}
 	p, _ := auth.FromContext(ctx)
-	req, err := idempotency.Prepare(c, p.UserID, body)
+	req, err := idempotency.FromRequest(c, p.UserID, body)
 	if err != nil {
 		httpx.WriteError(c, err)
 		return

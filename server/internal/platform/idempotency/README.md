@@ -14,7 +14,7 @@ A request that must ask something slow before it writes — the object store, up
 it inside `fn`: with a small pool, a few such requests that hang hold every connection and starve all other requests.
 Such a handler keeps this order:
 
-1. `req, err := idempotency.Prepare(c, userID, body)` — 400 `IDEMPOTENCY_KEY_REQUIRED` for a missing or malformed key,
+1. `req, err := idempotency.FromRequest(c, userID, body)` — 400 `IDEMPOTENCY_KEY_REQUIRED` for a missing or malformed key,
    400 `VALIDATION_FAILED` for a body that is not JSON.
 2. Read every `config_params` value the operation needs (AGENTS.md §8, as for `Handle`).
 3. `prev, found, err := svc.Lookup(ctx, req)` — one pooled `SELECT`, no transaction:
