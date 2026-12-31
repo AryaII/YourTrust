@@ -43,6 +43,14 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
   `boundedRedis` (200 ms; `ForgetURL` 500 ms), because the platform client ignores context deadlines on the socket
   (before NFR-CACHE a hanging Redis held a lookup for the client's 3 s read timeout, then 503). No single flight here:
   a miss costs one index read (`BoundClaimIDs`) next to the uncached `Summaries`, so sharing it would save little.
+- **Cache counter** (`cache_requests_total{cache,result}`, `platform/metrics`, CI-O-010). One name, `CacheName` in
+  `api.go`:
+
+  | `cache` | What one hit or miss is |
+  |---|---|
+  | `lookup_bindings` | one read of `yt:lookup:<url_hash>` per lookup with a URL whose domain is not unverifiable: hit = the cached list answered; miss = not cached, unreadable, Redis down or not configured (PostgreSQL `BoundClaimIDs` answers) |
+
+  A lookup without a URL, or of an unverifiable domain (answered before the bindings), reads no cache and counts nothing (`TestNfrCache_MetricsLookupBindings_Integration`).
 - **Errors.** 400 `VALIDATION_FAILED` per field (`domain_hash` pattern, `url` over 2048 characters or not http(s),
   `title` over 200, `snippet` over 500 characters). A URL whose normalised form grows past 2048 characters is treated
   as not sent (E24). A database or config error, or the 2 s lookup timeout, is 503 `SERVICE_UNAVAILABLE` (E13).

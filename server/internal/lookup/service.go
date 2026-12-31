@@ -11,6 +11,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
+	"github.com/AryaII/yourtrust/server/internal/platform/metrics"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 	"github.com/AryaII/yourtrust/server/internal/platform/params"
@@ -202,12 +203,14 @@ func (s *Service) boundIDs(ctx context.Context, urlHash string) ([]string, error
 			if raw, ok := vals[0].(string); ok {
 				var ids []string
 				if json.Unmarshal([]byte(raw), &ids) == nil {
+					metrics.CacheResult(CacheName, true)
 					return ids, nil
 				}
 				s.warn(ctx, "lookup cache: unreadable entry, reading PostgreSQL", nil)
 			}
 		}
 	}
+	metrics.CacheResult(CacheName, false) // not cached, unreadable, Redis down or not configured
 	ids, err := s.Claims.BoundClaimIDs(ctx, urlHash)
 	if err != nil {
 		return nil, err

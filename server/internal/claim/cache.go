@@ -23,6 +23,7 @@ import (
 
 	"github.com/AryaII/yourtrust/server/internal/claim/claimdb"
 	"github.com/AryaII/yourtrust/server/internal/platform/ids"
+	"github.com/AryaII/yourtrust/server/internal/platform/metrics"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
@@ -111,6 +112,7 @@ func (s *Service) page(ctx context.Context, claimID string) (pageEntry, error) {
 			if raw, ok := vals[0].(string); ok {
 				if e, ok := decodePage(raw); ok {
 					s.counters.hits.Add(1)
+					metrics.CacheResult(CacheNamePage, true)
 					return e, nil
 				}
 				s.warn(ctx, "claim cache: unreadable entry, reading PostgreSQL", nil)
@@ -118,6 +120,7 @@ func (s *Service) page(ctx context.Context, claimID string) (pageEntry, error) {
 		}
 	}
 	s.counters.misses.Add(1)
+	metrics.CacheResult(CacheNamePage, false) // not cached, unreadable, Redis down or not configured: as PageStats
 	return s.pageFlight.do(ctx, claimID+"|"+gen, func() (pageEntry, error) {
 		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pageLoadTimeout)
 		defer cancel()

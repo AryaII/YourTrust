@@ -1,0 +1,9 @@
+# 缓存命中计数：一次“读”怎么算 / Cache hit counters: what one "read" is
+- agent: b-content
+- feature: CI-O-010 cache counters (brief update 2026-12-29 (6), last paragraph; 2026-12-30 (2) item 5)
+- type: trade-off
+- context: 中文：a1 的 `platform/metrics` 已在 main（#254），我在自己模块的每个缓存读取处调用 `metrics.CacheResult`。找到四个缓存：claim 模块的说法页、列表三项计数、热榜 ZSET，lookup 模块的 URL 绑定列表；vote、account、review 不读缓存。English: a1's `platform/metrics` is on main (#254); I call `metrics.CacheResult` at every cache read of my modules. Four caches: claim page, list counts and hot-list ZSET in claim, URL bindings in lookup; vote, account and review read no cache.
+- problem / decision: 中文：列表计数是一次 `MGET` 读 N 个条目，按请求算还是按条目算？热榜 ZSET 为空（还没建）算不算未命中？Redis 未配置算不算？English: list counts are one `MGET` of N entries: count per request or per entry? Is an empty hot-list ZSET (not built yet) a miss? Is "Redis not configured" a miss?
+- fix / choice: 中文：按去重后的条目算（命中率才有意义，一次部分命中不会被算成整次命中）；凡由 PostgreSQL 回答的都算 miss（空 ZSET、条目不可读、Redis 挂了或没配），和已有的 `PageStats` 口径一致。名字是 `api.go` 里的常量，README 列出。English: per distinct entry, so the hit rate means something and a partial hit is not counted as a whole one; every read PostgreSQL answers is a miss (empty ZSET, unreadable entry, Redis down or absent), the same rule as the existing `PageStats`. Names are constants in `api.go`, listed in the READMEs.
+- result: 中文：每个缓存一个集成测试（一次命中、一次未命中，只比较前后差值），`-count=2` 通过。按简报不做性能前后对比；a1 的记录显示计数器无可测成本。English: one integration test per cache (one hit, one miss, comparing before and after only), passing with `-count=2`. No before-and-after entry, as the brief says; a1's entry shows no measurable cost.
+- follow-up: 中文：`platform/metrics/README.md` 的“Names in use”表是 A 的文件，请 a1 补上这四个名字。English: the "Names in use" table of `platform/metrics/README.md` is A's file; a1 to add the four names.

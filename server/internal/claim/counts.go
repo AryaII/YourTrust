@@ -28,6 +28,7 @@ import (
 
 	"github.com/AryaII/yourtrust/server/internal/claim/claimdb"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	"github.com/AryaII/yourtrust/server/internal/platform/metrics"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
@@ -80,7 +81,9 @@ func (c SummaryCounts) Fill(ctx context.Context, items []oapi.ClaimSummary) erro
 	got, gens, cacheUp := c.cached(ctx, ids)
 	var missing []string
 	for _, id := range ids {
-		if _, ok := got[id]; !ok {
+		_, ok := got[id]
+		metrics.CacheResult(CacheNameCounts, ok) // one per distinct claim: the MGET reads one entry each
+		if !ok {
 			missing = append(missing, id)
 		}
 	}

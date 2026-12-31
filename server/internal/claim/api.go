@@ -121,6 +121,14 @@ type CertificationVerifier interface {
 	VerifyCertification(ctx context.Context, userID string, keys []string) ([]Material, error)
 }
 
+// Names of this module's caches in cache_requests_total{cache} (platform/metrics, docs/conventions.md §8); the
+// module README lists what one hit or miss of each is.
+const (
+	CacheNamePage   = "claim_page"   // yt:claim:<id>: one read per getClaim (PageCache)
+	CacheNameCounts = "claim_counts" // yt:claim:cnt:<id>: one per distinct claim of a list (SummaryCounts.Fill)
+	CacheNameHot    = "hot_list"     // the ZSET yt:hot:claims: one per hot-list request (HotPage)
+)
+
 // PageCacheKey is the Redis key of the cached claim page of claimID (yt:claim:<id>, conventions §9; NFR-CACHE).
 func PageCacheKey(n ns.NS, claimID string) string { return n.RedisKey("claim", claimID) }
 

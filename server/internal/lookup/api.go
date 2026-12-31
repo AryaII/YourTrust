@@ -96,6 +96,10 @@ type Claims interface {
 	Similar(ctx context.Context, q SimilarQuery) ([]Candidate, error)
 }
 
+// CacheName is this module's cache in cache_requests_total{cache} (platform/metrics, docs/conventions.md §8): one
+// read of the claim ids bound to a URL (yt:lookup:<url_hash>) per lookup.
+const CacheName = "lookup_bindings"
+
 // CacheKey is the Redis key of the claim ids bound to urlHash (conventions §9: yt:lookup:<url_hash>).
 func CacheKey(n ns.NS, urlHash string) string { return n.RedisKey("lookup", urlHash) }
 

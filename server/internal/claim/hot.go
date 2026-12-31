@@ -20,6 +20,7 @@ import (
 
 	"github.com/AryaII/yourtrust/server/internal/claim/claimdb"
 	"github.com/AryaII/yourtrust/server/internal/platform/clock"
+	"github.com/AryaII/yourtrust/server/internal/platform/metrics"
 	"github.com/AryaII/yourtrust/server/internal/platform/ns"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 	"github.com/AryaII/yourtrust/server/internal/platform/params"
@@ -325,7 +326,15 @@ type redisPage struct {
 	hasMore bool
 }
 
+// hotFromRedis reads a page of the ZSET and counts the read as one hit of hot_list, or one miss when PostgreSQL has
+// to answer (Redis absent, failed, or no list built).
 func (s *Service) hotFromRedis(ctx context.Context, cfg HotConfig, start, n int) (redisPage, bool) {
+	p, ok := s.readHotZSet(ctx, cfg, start, n)
+	metrics.CacheResult(CacheNameHot, ok)
+	return p, ok
+}
+
+func (s *Service) readHotZSet(ctx context.Context, cfg HotConfig, start, n int) (redisPage, bool) {
 	if s.Redis == nil {
 		return redisPage{}, false
 	}
