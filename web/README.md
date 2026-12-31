@@ -625,6 +625,20 @@ nothing; the spec catches the `postEvents` batch with `search_submitted` (props 
 `result_count: 0`, a guest `anon_id`, never the keyword) and expects 202 with `dropped: 0`. Whether the row reaches
 `telemetry_events` is for the owner to check on the host; the test's annotation `event_id` names the row.
 
+**Extension side panel** (`e2e/extension.spec.ts`, FR-PL-1, FR-PL-2): a user starts a verification on the site
+whose source is a page of the site (`https://localhost:8443/rules?e2e=<token>`); Chromium starts with the unpacked
+build of `extension/` (persistent context, `channel: 'chromium'`, the new headless mode that loads extensions); the
+panel reads that page and shows the claim under 「已匹配说法」. Playwright cannot click the toolbar icon and
+`chrome.sidePanel.open` needs that click, so the panel's page `chrome-extension://<id>/sidepanel.html` opens in a
+second tab (first load: 「当前页面不支持查询」, it is the active tab itself), the site's tab comes to the front and
+the panel page loads again. The panel has no `activeTab` grant this way, so the page it reads must be on its one host
+permission, the Nginx of `make up` at `https://localhost:8443`, and the browser must reach that address. Build the
+extension for that address before the spec, at the root of the clone:
+
+```
+(cd extension && VITE_API_BASE_URL=https://localhost:8443 VITE_WEB_BASE_URL=https://localhost:8443 npm run build)
+```
+
 ## Against the real backend (status 2026-12-23)
 
 Each page and the operations it calls. **Missing** = not registered in `server/` today; the server answers 404

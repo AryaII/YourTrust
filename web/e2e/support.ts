@@ -147,7 +147,7 @@ async function authByApi(
  * will use it: register each user from the page (and context) it signs in with; a user registered in one context
  * cannot sign in from another. Nothing of the answer but the user id is kept.
  *
- * One run of all specs registers 10 users (9 here, 1 through the account spec's form) and logs 2 seeded arbitrators
+ * One run of all specs registers 11 users (10 here, 1 through the account spec's form) and logs 2 seeded arbitrators
  * in (arbitration spec), against the server's 10 a minute (`auth.ip_per_minute`) and the Nginx zone above. Nginx's
  * own 429 always says `Retry-After: 60` (`@yt_rate_limited`), so against the zone one retry costs a minute; the test
  * timeouts in `playwright.config.ts` leave room for that.
