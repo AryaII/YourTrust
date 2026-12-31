@@ -72,13 +72,13 @@ export function newIdentity(role: string): Identity {
 
 export interface TestUser extends Identity {
   id: string;
-  refreshToken: string;
 }
 
 /**
- * The login-type routes (login, register, refresh) share one Nginx zone, `yt_login`: 10 requests a minute per
- * address, burst 5 (`infra/nginx/nginx.conf`). All test users of a run come from one address, and every load of a
- * signed-in page calls refresh, so a run meets that limit. The helpers below wait and try again instead of failing.
+ * Login and register share one Nginx zone, `yt_login`: 10 requests a minute per address, burst 5; refresh is under
+ * the guest limit (`infra/nginx/nginx.conf`, CI-O-013). All test users of a run come from one address, and every
+ * load of a signed-in page calls refresh, so a run can meet a limit. The helpers below wait and try again instead of
+ * failing.
  */
 const RATE_LIMIT_RETRIES = 4;
 /** A little more than one request's worth of the zone (10 a minute = one every 6 s). */
@@ -100,21 +100,41 @@ function retryAfterMs(value: string | undefined): number | null {
 
 /**
  * Registers through the public API (`register`), to save the form steps in every spec but the account spec.
+ *
+ * It registers as the website does (`X-YT-Client: web`, CI-O-012 (2)) through `page.request`, which shares its
+ * cookies with the page's browser context: the refresh-token cookie `yt_rt` lands in the browser that will use it.
+ * So register each user from the page (and context) it signs in with; a user registered in one context cannot sign
+ * in from another. Nothing of the answer but the user id is kept.
+ *
  * One run of all five specs registers 8 users (7 here, 1 through the account spec's form), against the server's 10 a
  * minute (`auth.ip_per_minute`) and the Nginx zone above. On 429 it waits (`Retry-After`, else 7 s) and tries again,
  * at most 4 times; then it fails with the last answer. Nginx's own 429 always says `Retry-After: 60`
  * (`@yt_rate_limited`), so against the zone one retry costs a minute; the test timeouts in `playwright.config.ts`
  * leave room for that.
  */
-export async function registerByApi(request: APIRequestContext, role: string): Promise<TestUser> {
+export async function registerByApi(page: Page, role: string): Promise<TestUser> {
+  const request: APIRequestContext = page.request;
   const id = newIdentity(role);
   for (let attempt = 0; ; attempt++) {
     const res = await request.post('/api/v1/auth/register', {
+      headers: { 'X-YT-Client': 'web' },
       data: { nickname: id.nickname, email: id.email, password: id.password, channel: 'web' },
     });
     if (res.status() === 201) {
       const body = (await res.json()) as { refresh_token: string; user: { id: string } };
-      return { ...id, id: body.user.id, refreshToken: body.refresh_token };
+      if (body.refresh_token !== '') {
+        // Says which mode, never the token.
+        throw new Error(
+          'register answered with a refresh token in the body: the server is not in cookie mode',
+        );
+      }
+      const cookies = await page.context().cookies();
+      if (!cookies.some((c) => c.name === 'yt_rt')) {
+        throw new Error(
+          'register set no yt_rt cookie in the browser context (Secure cookie over plain http?)',
+        );
+      }
+      return { ...id, id: body.user.id };
     }
     if (res.status() !== 429 || attempt === RATE_LIMIT_RETRIES) {
       // The error body only: a 201 body holds tokens and is never printed.
@@ -125,44 +145,57 @@ export async function registerByApi(request: APIRequestContext, role: string): P
 }
 
 /**
- * Loads the page again (or opens `path`) as the signed-in user. The load restores the session through refresh; when
- * refresh meets the rate limit the site keeps the token and shows the guest header (`src/auth/session.ts`), so this
- * waits 7 s and loads again, at most 4 times, until the header shows the user. Use it for every reload of a
- * signed-in page instead of a bare `page.reload()`.
+ * Loads the page again (or opens `path`) as the signed-in user. The load restores the session through refresh (the
+ * cookie); when refresh meets the rate limit or a 5xx the site keeps `yt.session_user` and shows the guest header
+ * (`src/auth/session.ts`), so this waits 7 s and loads again, at most 4 times, until the header shows the user. Use
+ * it for every reload of a signed-in page instead of a bare `page.reload()`. On failure the message lists every
+ * refresh answer status of these loads, and whether the marker and the cookie were still there.
  */
 export async function reloadSignedIn(page: Page, path?: string): Promise<void> {
   const user = page.getByTestId('user-entry');
   const settled = user.or(page.getByTestId('guest-entry'));
-  for (let attempt = 0; attempt < RATE_LIMIT_RETRIES; attempt++) {
+  const refreshes: number[] = [];
+  const onResponse = (res: { url(): string; status(): number }) => {
+    if (new URL(res.url()).pathname === '/api/v1/auth/refresh') refreshes.push(res.status());
+  };
+  page.on('response', onResponse);
+  try {
+    for (let attempt = 0; attempt < RATE_LIMIT_RETRIES; attempt++) {
+      if (path === undefined) await page.reload();
+      else await page.goto(path);
+      await expect(settled).toBeVisible();
+      if (await user.isVisible()) return;
+      await backOff(RATE_LIMIT_BACKOFF_MS);
+      // A guest that still holds the marker tries refresh again on its next API request; if that one got through,
+      // the page is signed in already, and another load would only spend one more refresh.
+      if (await user.isVisible()) return;
+    }
     if (path === undefined) await page.reload();
     else await page.goto(path);
     await expect(settled).toBeVisible();
     if (await user.isVisible()) return;
-    await backOff(RATE_LIMIT_BACKOFF_MS);
-    // A guest that still holds the token tries refresh again on its next API request; if that one got through, the
-    // page is signed in already, and another load would only spend one more refresh.
-    if (await user.isVisible()) return;
+    const marker = await page.evaluate(() => localStorage.getItem('yt.session_user') !== null);
+    const cookie = (await page.context().cookies()).some((c) => c.name === 'yt_rt');
+    await expect(
+      user,
+      `still the guest header after 5 loads; refresh answers: [${refreshes.join(', ') || 'none sent'}]; ` +
+        `yt.session_user ${marker ? 'present' : 'missing'}; yt_rt cookie ${cookie ? 'present' : 'missing'}`,
+    ).toBeVisible();
+  } finally {
+    page.off('response', onResponse);
   }
-  if (path === undefined) await page.reload();
-  else await page.goto(path);
-  await expect(user, 'still the guest header after 5 loads (refresh rate limit, yt_login?)').toBeVisible();
 }
 
 /**
- * Signs the page in as `user` the way a reload after login does: the site keeps the refresh token and the user id in
- * local storage (`yt.refresh_token`, `yt.session_user`: `src/auth/session.ts`) and restores the session from them.
- * Set once, then the site rotates the token itself. Ends on `path` (default the home page), signed in: opening
- * another page afterwards would cost one more refresh.
+ * Signs the page in as `user` the way a reload after login does: the refresh token is the `HttpOnly` cookie `yt_rt`
+ * that `registerByApi(page, …)` left in this browser context, and the site keeps only the user id `yt.session_user`
+ * in local storage (`src/auth/session.ts`, CI-O-012 (2)); a load with that marker restores the session. Set once,
+ * then the site rotates the cookie itself. Ends on `path` (default the home page), signed in: opening another page
+ * afterwards would cost one more refresh.
  */
 export async function signIn(page: Page, user: TestUser, path = '/'): Promise<void> {
   await page.goto(path);
-  await page.evaluate(
-    ([token, userId]) => {
-      localStorage.setItem('yt.refresh_token', token);
-      localStorage.setItem('yt.session_user', userId);
-    },
-    [user.refreshToken, user.id] as const,
-  );
+  await page.evaluate((userId) => localStorage.setItem('yt.session_user', userId), user.id);
   await reloadSignedIn(page);
   await expect(page.getByTestId('user-entry')).toContainText(user.nickname);
 }

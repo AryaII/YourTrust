@@ -55,15 +55,13 @@ test.describe('悬赏：充值、发布、接单、提交证据、AI 初审、�
   test('发起人充值并发布悬赏，接单人接单并提交证据，初审通过后发起人验收，双方互评', async ({
     page,
     browser,
-    request,
   }) => {
     // Two registrations that may each wait out Nginx's `Retry-After: 60` up to 4 times, plus the AI pre-check.
     test.setTimeout(900_000);
     const token = runToken();
     const title = `悬赏测试 ${token} 某地自来水检出超标`;
     const criteria = `需要供水单位的公告或检测报告，附原始链接（端到端测试 ${token}）`;
-    const poster = await registerByApi(request, 'poster');
-    const taker = await registerByApi(request, 'taker');
+    const poster = await registerByApi(page, 'poster');
 
     await test.step('发起人登录（接口注册后恢复会话）', () => signIn(page, poster));
     await topUpThroughPages(page);
@@ -96,6 +94,7 @@ test.describe('悬赏：充值、发布、接单、提交证据、AI 初审、�
     const other = await newBrowserContext(browser);
     try {
       const takerPage = await other.newPage();
+      const taker = await registerByApi(takerPage, 'taker');
       await test.step('接单人登录，打开「悬赏广场」', async () => {
         await signIn(takerPage, taker);
         await nav(takerPage, '悬赏广场');
