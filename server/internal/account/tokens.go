@@ -3,6 +3,8 @@ package account
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -103,6 +105,10 @@ func (t *Tokens) ParseAccess(token string) (TokenInfo, error) { return t.parse(t
 // errRevocationUnavailable means Redis cannot be reached (or is not configured).
 var errRevocationUnavailable = errors.New("revocation store unavailable")
 
+// refreshGrace: a refresh token presented again within this time after a refresh first used it still gets a new pair
+// (CI-O-014, docs/conventions.md §7). A constant on purpose, not a config parameter.
+const refreshGrace = 10 * time.Second
+
 // Revocations is the jti denylist in Redis, under the key auth.JWT reads: yt[:<ns>]:jwt:revoked:<jti>. Each entry
 // lives as long as the token it revokes, so the list never grows past the live tokens.
 type Revocations struct {
@@ -121,26 +127,49 @@ func ttl(now, exp time.Time) time.Duration {
 	return d
 }
 
-// Revoke adds jti for the remaining life of the token. Revoking twice is harmless.
+// The value of a denylist entry says who wrote it. Revoke (logout) writes revokedByLogout; Consume (a refresh) writes
+// usedPrefix + the unix milliseconds of the first use, which is what the grace time is counted from (CI-O-014).
+// auth.JWT only asks whether the key exists, so the value does not change what an access-token check sees.
+const (
+	revokedByLogout = "1"
+	usedPrefix      = "u:"
+)
+
+// Revoke adds jti for the remaining life of the token. Revoking twice is harmless. It overwrites a refresh's mark, so
+// a token that logout revoked has no grace, even when a refresh used it a moment before.
 func (r *Revocations) Revoke(ctx context.Context, jti string, now, exp time.Time) error {
 	if r.Redis == nil {
 		return errRevocationUnavailable
 	}
-	if err := r.Redis.Set(ctx, r.key(jti), "1", ttl(now, exp)).Err(); err != nil {
+	if err := r.Redis.Set(ctx, r.key(jti), revokedByLogout, ttl(now, exp)).Err(); err != nil {
 		return errors.Join(errRevocationUnavailable, err)
 	}
 	return nil
 }
 
-// Consume revokes jti and reports whether this call did it (SET NX). It is the refresh-token rotation step: of two
-// requests presenting the same refresh token, exactly one gets true. Redis unavailable → error (fail closed).
-func (r *Revocations) Consume(ctx context.Context, jti string, now, exp time.Time) (bool, error) {
+// Consume marks jti as used by a refresh at now, unless it is already on the denylist (one SET NX GET, Redis 7: the
+// check and the write are one step). first is true when this call wrote the mark. Otherwise usedAt is the time of the
+// first use when a refresh wrote the entry, and the zero time when logout did (or the value is not a mark). Redis
+// unavailable → error (fail closed).
+func (r *Revocations) Consume(ctx context.Context, jti string, now, exp time.Time) (first bool, usedAt time.Time, err error) {
 	if r.Redis == nil {
-		return false, errRevocationUnavailable
+		return false, time.Time{}, errRevocationUnavailable
 	}
-	ok, err := r.Redis.SetNX(ctx, r.key(jti), "1", ttl(now, exp)).Result()
+	mark := usedPrefix + strconv.FormatInt(now.UnixMilli(), 10)
+	old, err := r.Redis.SetArgs(ctx, r.key(jti), mark, goredis.SetArgs{Mode: "NX", TTL: ttl(now, exp), Get: true}).Result()
+	if errors.Is(err, goredis.Nil) {
+		return true, time.Time{}, nil // there was no entry: this call wrote the mark
+	}
 	if err != nil {
-		return false, errors.Join(errRevocationUnavailable, err)
+		return false, time.Time{}, errors.Join(errRevocationUnavailable, err)
 	}
-	return ok, nil
+	ms, ok := strings.CutPrefix(old, usedPrefix)
+	if !ok {
+		return false, time.Time{}, nil // revoked by logout
+	}
+	n, perr := strconv.ParseInt(ms, 10, 64)
+	if perr != nil {
+		return false, time.Time{}, nil
+	}
+	return false, time.UnixMilli(n), nil
 }
