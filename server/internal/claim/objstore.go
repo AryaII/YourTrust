@@ -207,6 +207,38 @@ func (m *MinIOMaterials) CheckBucket(ctx context.Context) error {
 	return nil
 }
 
+// ListObjects implements ObjectSweeper (the clean-up job): at most limit objects under prefix, in key order, after
+// startAfter. Stopping early cancels the listing, so minio-go's goroutine ends.
+func (m *MinIOMaterials) ListObjects(ctx context.Context, prefix, startAfter string, limit int) ([]StoredObject, bool, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var out []StoredObject
+	for o := range m.api.ListObjects(ctx, m.bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true, StartAfter: startAfter}) {
+		if o.Err != nil {
+			return nil, false, fmt.Errorf("minio list %s: %w", prefix, o.Err)
+		}
+		if len(out) == limit {
+			return out, true, nil
+		}
+		out = append(out, StoredObject{Key: o.Key, Modified: o.LastModified})
+	}
+	if err := ctx.Err(); err != nil { // a cancelled listing closes the channel without an error entry
+		return nil, false, err
+	}
+	return out, false, nil
+}
+
+// RemoveObject implements ObjectSweeper: one delete, bounded by the store timeout. MinIO answers a missing key with
+// success.
+func (m *MinIOMaterials) RemoveObject(ctx context.Context, key string) error {
+	ctx, cancel := context.WithTimeout(ctx, m.timeout)
+	defer cancel()
+	if err := m.api.RemoveObject(ctx, m.bucket, key, minio.RemoveObjectOptions{}); err != nil {
+		return fmt.Errorf("minio remove: %w", err)
+	}
+	return nil
+}
+
 // Verify implements MaterialVerifier for evidence keys (createEvidence, bounty submissions).
 func (m *MinIOMaterials) Verify(ctx context.Context, userID string, keys []string) ([]Material, error) {
 	return m.verify(ctx, PurposeEvidence, userID, keys)

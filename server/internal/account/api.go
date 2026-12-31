@@ -232,3 +232,23 @@ func EligibleReviewers(ctx context.Context, tx pgx.Tx, domain string, minScore i
 	}
 	return ids, nil
 }
+
+// ReferencedCertificationKeys returns which of keys a certification request refers to (an entry of material_keys, in
+// any status), as a set, for the clean-up job of unused uploads (CI-O-012 (3); module claim's job, wired in
+// cmd/worker). Exact, case-sensitive match; one statement for the whole list; an empty list sends nothing. Read-only,
+// no lock, on q (the job's own connection, never a transaction that waits on the object store). An error means
+// "unknown": the caller then deletes nothing.
+func ReferencedCertificationKeys(ctx context.Context, q accountdb.DBTX, keys []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(keys) == 0 {
+		return out, nil
+	}
+	found, err := accountdb.New(q).ReferencedCertificationKeys(ctx, keys)
+	if err != nil {
+		return nil, fmt.Errorf("referenced certification keys: %w", err)
+	}
+	for _, k := range found {
+		out[k] = true
+	}
+	return out, nil
+}

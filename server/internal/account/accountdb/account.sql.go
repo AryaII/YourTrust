@@ -363,6 +363,36 @@ func (q *Queries) LockUserRoles(ctx context.Context, id string) (LockUserRolesRo
 	return i, err
 }
 
+const referencedCertificationKeys = `-- name: ReferencedCertificationKeys :many
+SELECT DISTINCT k.key::text AS object_key
+FROM certifications c
+CROSS JOIN LATERAL unnest(c.material_keys) AS k(key)
+WHERE c.material_keys && $1::text[] AND k.key = ANY($1::text[])
+`
+
+// Which of keys a certification request refers to (an entry of material_keys, any status), for the clean-up job of
+// unused uploads (CI-O-012 (3)). One statement for the whole list: one scan of certifications (no index on the array;
+// the table holds one row per request). The overlap test drops rows that cannot match before the array is expanded.
+func (q *Queries) ReferencedCertificationKeys(ctx context.Context, keys []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, referencedCertificationKeys, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var object_key string
+		if err := rows.Scan(&object_key); err != nil {
+			return nil, err
+		}
+		items = append(items, object_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setUserRoles = `-- name: SetUserRoles :exec
 UPDATE users SET is_reviewer = $1, is_arbitrator = $2, version = version + 1, updated_at = $3
 WHERE id = $4

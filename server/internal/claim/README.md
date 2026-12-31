@@ -301,6 +301,34 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
 
   Vote stats have no cache of their own (they are part of `claim_page`); modules vote, account and review read no
   cache, so they count nothing. `TestNfrCache_MetricsClaimPage_Integration`, `…ClaimCounts…`, `…HotList…`.
+- **Clean-up of unused uploads** (`cleanup.go`, CI-O-012 (3), `docs/deferred.md` row 5). `UploadCleanup.RunOnce`, run
+  by the worker at start and then every hour (`cmd/worker/upload_cleanup_job.go`, job `upload-cleanup`; idle without a
+  configured object store; one run is bounded by 10 minutes). One run:
+  1. takes the session advisory lock `pg_try_advisory_lock` (key "yt-clnup") on **one** pool connection; when another
+     instance holds it, the run is skipped. The run opens no transaction and takes no other connection: the
+     reference queries run on that same connection, so nothing in PostgreSQL waits on the object store. The lock is
+     released at the end; if the unlock fails, the connection is closed instead of going back to the pool;
+  2. lists `evidence/` and `certification/` (at most `CleanupScanPerPrefix` = 5 000 each; the next run of the same
+     process resumes after the last listed key, and starts again from the first key after the end) and keeps the
+     objects whose last modification is older than `UnusedUploadAge` = 24 h;
+  3. asks every `Referencer` which old keys a record refers to: `ReferencedEvidenceMaterialKeys`
+     (`evidence_materials.object_key`, any evidence status, by `uq_evidence_materials_object_key`),
+     `account.ReferencedCertificationKeys` (`certifications.material_keys`, any status) and
+     `bounty.ReferencedMaterialKeys` (submission materials, a1), in chunks of 1 000 keys. **If any of them fails, the
+     run deletes nothing**;
+  4. deletes the old keys no one named, at most `CleanupDeletePerPrefix` = 500 per prefix (when the cap stops it, the
+     next run looks at the same window again). A refused delete is counted, the run goes on.
+
+  Both limits and the age are constants. Metric of this module (`docs/conventions.md` §8):
+  `yt_unused_uploads_deleted_total{prefix}`, `prefix` = `evidence` or `certification`, registered at the first run
+  (the API server never exports it). The log has one line per run with counts (`listed`, `old`, `referenced`,
+  `deleted`, `failed`), never a key. A module that starts storing upload keys must be added to `uploadRefs` in
+  `cmd/worker`, or the job deletes its objects. Known limit: a request that uses an upload more than 24 h old and
+  commits between the reference query and the delete refers to a deleted object (a window of milliseconds; the
+  presigned link lives 15 minutes). No before-and-after numbers: the job runs hourly and changes no index
+  (`docs/conventions.md` §15 (b)). Tests: `TestUploadCleanup_Integration` (referenced old stays, unreferenced old goes,
+  young stays, counter, no key in the log), `…_ReferenceQueryFails_…`, `…_OneInstanceAtATime_…` (pool of 2),
+  `…_CapAndCursor_…`, `…_MinIOListAndRemove_…` (real MinIO), `cmd/worker` `TestUploadCleanup_Wiring_Integration`.
 - **Evidence snapshot for the AI summary** (`snapshot.go`, FR-PL-3 server side, CI-D-001, contract
   `api/internal.openapi.yaml` `getClaimEvidenceSnapshot`). `GET /internal/ai/evidence/{claim_id}?evidence_hash=`:
   read-only, one REPEATABLE READ transaction (`ClaimExists`, then `ListEvidenceSnapshot`: active evidence, `ORDER BY

@@ -69,3 +69,12 @@ SELECT EXISTS (
 INSERT INTO certifications (id, user_id, type, domain, status, material_keys, detail_enc, created_at, updated_at)
 VALUES (@id, @user_id, @type, NULLIF(@domain::text, '')::yt_domain, 'pending', @material_keys::text[],
         sqlc.narg(detail_enc)::bytea, @now, @now);
+
+-- name: ReferencedCertificationKeys :many
+-- Which of keys a certification request refers to (an entry of material_keys, any status), for the clean-up job of
+-- unused uploads (CI-O-012 (3)). One statement for the whole list: one scan of certifications (no index on the array;
+-- the table holds one row per request). The overlap test drops rows that cannot match before the array is expanded.
+SELECT DISTINCT k.key::text AS object_key
+FROM certifications c
+CROSS JOIN LATERAL unnest(c.material_keys) AS k(key)
+WHERE c.material_keys && @keys::text[] AND k.key = ANY(@keys::text[]);

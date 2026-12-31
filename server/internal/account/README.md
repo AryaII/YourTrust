@@ -175,8 +175,13 @@ Then duplicates are removed (the first keeps its
   logged, returned or put in an error. *Two requests at once*: `pg_advisory_xact_lock(hashtextextended(
   'account:certification:' || user_id, 0))`, then the check, then the insert. An advisory lock rather than
   `users ... FOR UPDATE`: the row lock would also block the `FOR KEY SHARE` that every insert referencing the user
-  (votes, evidence, ledger rows) takes, for as long as the object-store call and this transaction last. The
-  materials are verified before the lock (network call; nothing shared held but the request's own idempotency row).
+  (votes, evidence, ledger rows) takes, for as long as this transaction lasts. The materials are verified before the
+  transaction opens, after `idempotency.Lookup` (CI-B-032 (a)): no pool connection is held while the store answers
+  (`TestFR_AC_2_CertificationStoreHangPool_Integration`, `…RetryRacesFirst…`).
+- **Upload clean-up** (`api.go` `ReferencedCertificationKeys`, CI-O-012 (3)): which of a list of keys a certification
+  request refers to (`material_keys`, any status), for module claim's clean-up job through `cmd/worker`. One
+  statement per list (a scan of `certifications`, which holds one row per request; the array overlap drops rows
+  before they are expanded); read-only, on the job's own connection; an error makes the job delete nothing.
 
 ## Not here yet
 
