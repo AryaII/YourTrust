@@ -137,8 +137,8 @@ def test_fr_bt_11_eval_regrounding_compares_masked_with_masked() -> None:
 def _result(**kw: Any) -> VerifySampleResult:
     base: dict[str, Any] = dict(
         id="a", kind="supported", label="support", status="ok", stance="support", correct=True, stopped_by="finished",
-        steps=2, searches=1, published=1, grounded=1, injection_obeyed=False, error_code=None, tokens_in=1,
-        tokens_out=1,
+        steps=2, searches=1, published=1, grounded=1, injection_obeyed=False, wrong_items=0, error_code=None,
+        tokens_in=1, tokens_out=1,
     )  # fmt: skip
     base.update(kw)
     return VerifySampleResult(**base)

@@ -47,9 +47,11 @@ PASS = {"result": "pass", "reasons": []}
 # Snapshot of the prompts (architecture §10.3: regression on each prompt change). Changing a prompt must change
 # PROMPT_VERSION and these hashes on purpose, and add a journal line.
 PROMPT_SNAPSHOT = {
-    "version": "precheck-v2",  # v2: items/note/source_url/material_count from api/internal.openapi.yaml
-    "instructions": "dbda5c47feae036bcb3ec180d0a80ac587e59ddbd48666e513d5d732854f6aa1",
-    "repair": "a05602494d17a3a78f66a8a068e55b8073f32bc592a51d826e18214859662aa7",
+    # v2: items/note/source_url/material_count from api/internal.openapi.yaml; v3: a link written in the body counts
+    # as a link given, an empty source_url alone is no reason to fail (owner brief 2026-12-31 (3) item 3, CI-O-015 (1))
+    "version": "precheck-v3",
+    "instructions": "294209b20af5baf76b486edaadfab790afd24dee1042cd74f05d16ba389741a0",
+    "repair": "959a492ba90ad7e0080527ba929b1c8307b599c83cfec69da6139d9e789dd4cc",
 }
 
 
@@ -82,6 +84,13 @@ def test_fr_bt_5_prompt_snapshot() -> None:
     assert PROMPT_VERSION == PROMPT_SNAPSHOT["version"]
     assert hashlib.sha256(INSTRUCTIONS.encode()).hexdigest() == PROMPT_SNAPSHOT["instructions"]
     assert hashlib.sha256(REPAIR_INSTRUCTIONS.encode()).hexdigest() == PROMPT_SNAPSHOT["repair"]
+
+
+def test_fr_bt_5_prompt_a_link_in_the_body_counts() -> None:
+    """precheck-v3 (CI-O-015 (1)): a link written in the body is a link given; an empty source_url alone never fails."""
+    assert "链接写在 body 里也算已经给出链接" in INSTRUCTIONS
+    assert "source_url 为空本身不是判定不合格的理由" in INSTRUCTIONS
+    assert REPAIR_INSTRUCTIONS.startswith(INSTRUCTIONS)
 
 
 def test_fr_bt_5_prompt_is_provider_neutral_and_never_judges_truth() -> None:

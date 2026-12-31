@@ -21,8 +21,20 @@ from yt_ai.pages import FakePageReader, Page
 from yt_ai.providers import CompletionRequest, CompletionResult, FakeProvider, fake_verify
 from yt_ai.providers.fake import Reply
 from yt_ai.search import FakeSearchProvider, SearchHit, SearchRouter
+from yt_ai.search.fake import Fail
 from yt_ai.tasks import precheck, verify
-from yt_ai.tasks.verify import Item, VerifyHandler, ground, norm_url
+from yt_ai.tasks.verify import (
+    BODY_NOT_NEAR_QUOTE,
+    DROP_REASONS,
+    GROUNDING_DETAILS,
+    QUOTE_NOT_IN_PAGE,
+    SOURCE_NOT_READ,
+    Item,
+    VerifyHandler,
+    ground,
+    ground_detail,
+    norm_url,
+)
 
 from . import engines
 from .conftest import SCHEMAS
@@ -217,11 +229,20 @@ def test_fr_bt_11_first_attempt_defaults() -> None:
 
 def test_fr_bt_11_prompt_snapshot() -> None:
     """A prompt change must change PROMPT_VERSION, this hash and add a journal line (architecture §10.3)."""
-    assert verify.PROMPT_VERSION == "verify-v2"
+    assert verify.PROMPT_VERSION == "verify-v3"  # v3: owner brief 2026-12-31 (3) items 4-6
     assert hashlib.sha256(verify.INSTRUCTIONS.encode()).hexdigest() == VERIFY_HASH
 
 
-VERIFY_HASH = "15dba367c698fdaee48b760153babb487e4b676bccd98f3d0bdeccd5f8a69b2a"
+VERIFY_HASH = "377796bfbe348670a95bb3d440158a97bbd06ac850ea25e18fc304b277ec9b9f"
+
+
+def test_fr_bt_11_prompt_names_every_feedback_code() -> None:
+    """verify-v3 (CI-O-015 (2)-(4)): the model can read every code the loop feeds back, and the two new rules are there:
+    an official source is not required, and a rejected item is corrected before searching again."""
+    for code in (*GROUNDING_DETAILS, "already_searched", "already_read", "finish_rejected", "duplicate"):
+        assert code in verify.INSTRUCTIONS, code
+    assert "官方来源更好，但不是必须的" in verify.INSTRUCTIONS
+    assert "被退回后，先修正这些证据再检索" in verify.INSTRUCTIONS
 
 
 # ── grounding ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -238,6 +259,41 @@ def test_fr_bt_11_grounding_unit() -> None:
     assert ground(Item("refute", body_number, URL_A, QUOTE_A), shown) == "not_grounded"
     invented = "据悉该市领导已经被撤职，相关企业负责人被警方带走调查，此事引发广泛关注。"
     assert ground(Item("refute", invented, URL_A, QUOTE_A), shown) == "not_grounded"  # body not covered by the page
+
+
+def test_fr_bt_11_grounding_detail_names_what_to_correct() -> None:
+    """Owner brief 2026-12-31 (3) item 4: a `not_grounded` item also says which case it is, in check order."""
+    shown = {norm_url(URL_A): TEXT_A}
+    assert ground_detail(Item("refute", BODY_A, URL_A, QUOTE_A), shown) is None
+    assert ground_detail(Item("refute", BODY_A, URL_B, QUOTE_A), shown) == SOURCE_NOT_READ
+    assert (
+        ground_detail(Item("refute", BODY_A, URL_B, "不在任何网页上的一句话啊"), shown) == SOURCE_NOT_READ
+    )  # first wins
+    assert ground_detail(Item("refute", BODY_A, URL_A, "全市所有监测点都检出了致癌物"), shown) == QUOTE_NOT_IN_PAGE
+    assert ground_detail(Item("refute", BODY_A, URL_A, "全市42个"), shown) == QUOTE_NOT_IN_PAGE  # too short
+    body_number = "报告显示全市58个监测点的出厂水全部符合国家标准。"
+    assert ground_detail(Item("refute", body_number, URL_A, QUOTE_A), shown) == BODY_NOT_NEAR_QUOTE  # number
+    invented = "据悉该市领导已经被撤职，相关企业负责人被警方带走调查，此事引发广泛关注。"
+    assert ground_detail(Item("refute", invented, URL_A, QUOTE_A), shown) == BODY_NOT_NEAR_QUOTE  # words
+    assert set(GROUNDING_DETAILS) == {SOURCE_NOT_READ, QUOTE_NOT_IN_PAGE, BODY_NOT_NEAR_QUOTE}
+    assert not set(GROUNDING_DETAILS) & set(DROP_REASONS)  # never a published drop reason
+
+
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
+def test_fr_bt_11_rejection_feedback_carries_the_detail_but_process_does_not(v: EventValidator) -> None:
+    """The model is told what to correct; the published `sources_dropped` keeps the contract's reasons only."""
+    unread = item(url=URL_B)
+    kit = Kit([act(action="read_page", url=URL_A), finish(unread), finish(item())], verify_max_steps=3)
+    res = kit.run()
+    fb = kit.requests()[2].data["history"][1]["result"]
+    assert fb == {
+        "error": "finish_rejected",
+        "accepted": 0,
+        "rejected": [{"no": 1, "reason": "not_grounded", "detail": "source_not_read"}],
+    }
+    assert all(d["reason"] in DROP_REASONS for d in res.payload["process"]["sources_dropped"])
+    assert "source_not_read" not in json.dumps(res.payload)
+    assert v.errors(envelope(res)) == []
 
 
 @pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
@@ -358,6 +414,43 @@ def test_fr_bt_11_search_limit_is_a_tool_answer_not_a_stop() -> None:
     assert kit.requests()[3].data["history"][2]["result"] == {"error": "search_limit"}
     assert kit.requests()[3].data["limits"]["searches_left"] == 0
     assert (p["process"]["searches"], p["process"]["stopped_by"]) == (2, "finished")  # searches run, not asked
+
+
+WIDE = "\uff25\uff38\uff21\uff2d\uff30\uff2c\uff25 water"  # full-width EXAMPLE
+
+
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
+def test_fr_bt_11_identical_query_is_already_searched_and_spends_no_search() -> None:
+    """Owner brief 2026-12-31 (3) item 5: a query the search answered in this run is not run again (equal after NFKC,
+    case and white space folding); the answer is `already_searched`, no quota is spent, the step still counts."""
+    script = [
+        act(action="search", query="示例市 自来水"),
+        act(action="search", query="  示例市   自来水 "),  # same after folding
+        act(action="search", query=WIDE),
+        act(action="search", query="example WATER"),  # same after NFKC and case folding
+        act(action="search", query="示例市 自来水 检测"),  # a different query runs
+        finish(),
+    ]
+    kit = Kit(script, search_max_per_task=3, verify_max_steps=6)
+    p = kit.run().payload
+    assert [q for q, _ in kit.search.calls] == ["示例市 自来水", WIDE, "示例市 自来水 检测"]
+    last = kit.requests()[5].data
+    results = [h["result"] for h in last["history"]]
+    assert results[1] == {"error": "already_searched"} and results[3] == {"error": "already_searched"}
+    assert "hits" in results[4]  # the quota of 3 was not spent by the two repeats
+    assert last["limits"]["searches_left"] == 0 and last["limits"]["steps_left"] == 1
+    assert (p["process"]["searches"], p["process"]["steps"]) == (3, 6)
+
+
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
+def test_fr_bt_11_failed_search_may_be_repeated() -> None:
+    """A search that did not get an answer (the router was down) is not remembered: the same query may run again."""
+    kit = Kit([act(action="search", query="q"), act(action="search", query="q"), finish()], verify_max_steps=3)
+    kit.search.push(Fail("down"))
+    kit.run()
+    results = [h["result"] for h in kit.requests()[2].data["history"]]
+    assert results[0] == {"error": "search_unavailable"} and "hits" in results[1]
+    assert len(kit.search.calls) == 2
 
 
 @pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)

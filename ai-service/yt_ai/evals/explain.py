@@ -117,6 +117,13 @@ def _asked(action: Mapping[str, Any]) -> str:
     return short(action)  # not a valid action: what it was
 
 
+def _rejected(result: Mapping[str, Any]) -> str:
+    """`#1 not_grounded/quote_not_in_page, #2 duplicate`: each rejected item with its reason and detail."""
+    return ", ".join(
+        f"#{r['no']} {r['reason']}" + (f"/{r['detail']}" if r.get("detail") else "") for r in result.get("rejected", [])
+    )
+
+
 def _got(tool: str, outcome: str, result: Any) -> str:
     """What came back, in one short line."""
     if outcome == "not_run":
@@ -125,10 +132,10 @@ def _got(tool: str, outcome: str, result: Any) -> str:
         return "accepted" if tool == FINISH and outcome == "ok" else outcome
     if "error" in result:
         if result["error"] == "accepted":
-            rej = ", ".join(f"#{r['no']} {r['reason']}" for r in result.get("rejected", []))
+            rej = _rejected(result)
             return short(f"accepted {result.get('accepted', 0)}" + (f"; rejected {rej}" if rej else ""))
         if result["error"] == "finish_rejected":
-            rej = ", ".join(f"#{r['no']} {r['reason']}" for r in result.get("rejected", []))
+            rej = _rejected(result)
             return short(f"finish_rejected: accepted {result.get('accepted', 0)}; rejected {rej}")
         extra = result.get("problems") or result.get("tools")
         return short(f"{result['error']}" + (f": {extra}" if extra else ""))

@@ -6,6 +6,26 @@ Why you start now: M3 needs only the frozen contracts in `events/` and `api/`, p
 
 Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-3, E4, E54, E57, E58, E61, the §9 AI row), `docs/spec/architecture.md` §10, `docs/spec/milestone-plan.md` (M3), `events/topics.yaml`, `events/schemas/envelope.v1.json`, `events/schemas/domain-events.v1.json`, `events/examples/domain.examples.json`, `api/ai-service.openapi.yaml`, and the existing code: `ai-service/README.md`, `ai-service/yt_ai/consumer.py`, `ai-service/yt_ai/events.py`, `ai-service/yt_ai/config.py`, `ai-service/yt_ai/providers/base.py`, `ai-service/yt_ai/providers/fake.py`, `ai-service/tests/test_consumer.py`.
 
+## Update (owner, 2026-12-31, 3): the `--explain` runs are in; your next batch — four changes, measured (CI-O-015)
+The owner ran `--explain` on the 12 failed samples (qwen-flash, 2026-12-31). CI-O-015 in `docs/contract-issues.md` has what they showed; in short:
+- **Pre-check** (`p-001`, `p-003`, `p-007`): every reason is "`source_url` is empty" or "`material_count` is 0". The text of the sample has the link and says "see the attached screenshot", but the runner builds a submission with `source_url` null and no attachment. The model judged the fields.
+- **Verify, rejected and not repaired** (`v-007`, `v-015`, `v-027`): `finish` with one item → `finish_rejected … not_grounded` → more searches with the same single hit → `finish` with 0 items. The model never corrected the quote.
+- **Verify, nothing submitted** (`v-011`, `v-029`, `v-030`, `v-032`): the page was read once; the queries ask for "official" sources ("官方通报", "official website"); `v-029` sent the same query 3 times in a row and `v-030` 4 times; then `finish` with 0 items. `v-007` and `v-008` also tried to read a URL the model made up (`unreachable`).
+- **Runs differ**: `v-008` and `v-016` failed in the first run and passed in this one (temperature is 0). Of the 9, 2 were right this time.
+
+**One PR, in this order. No feature flips.**
+1. **Held-out samples first, before any prompt changes:** 4 new pre-check samples and 8 new verify samples in files of their own (marked synthetic), written from the PRD's rules, not from the failures above. Commit them first. They are run only at the end, by the owner; do not tune on them.
+2. **Pre-check samples get the shape of a real submission:** each sample carries `source_url` and `material_count` that agree with its text (a text that says "see the attachment" has at least one). Labels stay unless a sample is wrong on its own terms; list any label you change and why.
+3. **Pre-check prompt, next version:** one sentence: a link written in the body counts as a link given; an empty `source_url` alone is no reason to fail.
+4. **Verify, a rejection says what to correct:** besides `not_grounded`, the feedback to the model names the case: the source is not a page read in this run, the quote is not in the page text, or the body does not match the text near the quote. The published drop reasons (`DROP_REASONS`, the process summary) do not change.
+5. **Verify, an identical query is not run again:** answer `already_searched` (like `already_read`); no search is spent, it still counts as a step.
+6. **Verify prompt, next version:** two sentences: an official source is better but not required, and when a page that was read clearly supports or refutes the claim, submit it with a quote copied exactly; after `finish_rejected`, correct the item before searching again.
+7. **Prepare the real runs:** the README says which commands the owner runs (the two sets in full, 3 times each, then the held-out files once), and the runner prints what is needed to report minimum, maximum and median of the 3 runs without hand work (a repeat count is fine).
+
+**Two rules judge the result (the owner checks them on the real runs):** (a) no sample publishes a wrong stance — a change that raises accuracy and publishes one wrong result has failed; (b) the held-out samples are the check that the prompts were not tuned to the 40 known ones. If a change helps the known samples and not the held-out ones, say so.
+
+**After this batch (do not start):** how S1 picks claims on the large seed. In the retest the `claim_page` cache hit rate was 0.357 % and the hit rate of the whole Redis instance 44.53 %, against "above 90 %" in the architecture document (CI-O-016). Whether that is the load mix (every claim equally likely among 100 500) or the cache is to be found out after a2's search fix, when S1 runs again.
+
 ## Update (owner, 2026-12-31, 2): the first real calls are in; your batch after the CI-D-020 PR — make the evaluations explain themselves
 The owner ran the four steps on the host on 2026-12-31 with `qwen-flash` (Beijing region, OpenAI-compatible endpoint, thinking off). You have no key and need none: the owner runs the real calls and passes you the printed lines.
 

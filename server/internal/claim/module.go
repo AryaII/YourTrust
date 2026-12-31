@@ -44,7 +44,7 @@ func NewService(d Deps) *Service {
 		Pool: d.Pool, Votes: d.Votes, Params: params.New(d.Pool, d.Clock), Clock: d.Clock, Log: d.Log, Users: d.Users,
 		Out: outbox.Writer{Producer: outbox.ProducerServer, Clock: d.Clock},
 		Search: FallbackSearcher{Primary: d.Search, Fallback: PGSearcher{Pool: d.Pool}, Log: d.Log,
-			Breaker: &Breaker{Clock: d.Clock}},
+			Breaker: &Breaker{Clock: d.Clock}, Gate: NewFallbackGate(MaxFallbackSearches)},
 		Materials: materials(d.Materials),
 		Uploads:   d.Uploads,
 		Tips:      tips(d.Tips),
@@ -77,9 +77,12 @@ func materials(m MaterialVerifier) MaterialVerifier {
 }
 
 // Module returns the registration of this module; cmd/api mounts it.
-func Module(d Deps) httpx.Module {
+func Module(d Deps) httpx.Module { return module(d, NewService(d)) }
+
+// module is Module with a service built by the caller (tests change its searcher).
+func module(d Deps, svc *Service) httpx.Module {
 	h := &handlers{
-		svc:      NewService(d),
+		svc:      svc,
 		idem:     &idempotency.Service{Pool: d.Pool, Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
 		accounts: d.Gates.Accounts,
 		limit:    &Limiter{Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},

@@ -2,7 +2,13 @@
 
 Input is JSONL, one sample per line (blank lines and lines starting with `#` are skipped):
 
-    {"id": "p-001", "requirements": "...", "submission": "...", "round": 1, "label": "pass"}
+    {"id": "p-001", "requirements": "...", "submission": "...", "round": 1,
+     "source_url": "https://..." | null, "material_count": 1, "label": "pass"}
+
+A sample has the shape of a real submission with one evidence item (owner brief 2026-12-31 (3) item 2): `submission`
+is its body, `source_url` the link field and `material_count` the number of uploaded files, and the two fields agree
+with the text (a text that says "see the attachment" has `material_count` ≥ 1). Both default to empty (null, 0) for
+older files; the committed files give them on every line (tests/test_evals.py).
 
 Each sample goes through the real pre-check handler (`handle_precheck`: same prompt, caps, schema check and repair
 call as production) with an in-memory content source, so the only thing that differs from production is the
@@ -54,6 +60,8 @@ class PrecheckSample(BaseModel):
     requirements: str
     submission: str
     round: Annotated[int, Field(ge=1, le=3)] = 1
+    source_url: Annotated[str, StringConstraints(max_length=2048)] | None = None
+    material_count: Annotated[int, Field(ge=0, le=5)] = 0  # api/internal.openapi.yaml PrecheckInput.items[]
     label: Literal["pass", "fail"]
 
 
@@ -102,6 +110,7 @@ class EvalReport:
     results: list[SampleResult] = field(default_factory=list)
     explain: bool = False
     reasons: dict[str, list[str]] = field(default_factory=dict)  # explain only: id -> the model's reasons
+    run: int | None = None  # --repeat: which run (1..N) these lines belong to; None for a single run
 
     @property
     def total(self) -> int:
@@ -141,9 +150,12 @@ class EvalReport:
             line: dict[str, object] = asdict(r)
             if self.explain:
                 line["reasons"] = self.reasons.get(r.id, [])
-            out.append(json.dumps({"sample": line}, ensure_ascii=False))
-        out.append(json.dumps({"summary": self.summary()}, ensure_ascii=False))
+            out.append(self._dump("sample", line))
+        out.append(self._dump("summary", self.summary()))
         return out
+
+    def _dump(self, key: str, value: object) -> str:
+        return json.dumps({key: value, **({"run": self.run} if self.run is not None else {})}, ensure_ascii=False)
 
 
 async def run_precheck(
@@ -162,9 +174,8 @@ async def run_precheck(
     report = EvalReport(task="precheck", prompt_version=PROMPT_VERSION, model="", explain=explain)
     for s in samples:
         # A sample's `submission` is one evidence item; the stance does not change what the pre-check asks.
-        inp = PrecheckInput(
-            _BOUNTY_ID, _SUBMISSION_ID, s.round, s.requirements, (PrecheckItem("support", s.submission),)
-        )
+        item = PrecheckItem("support", s.submission, s.source_url, s.material_count)
+        inp = PrecheckInput(_BOUNTY_ID, _SUBMISSION_ID, s.round, s.requirements, (item,))
         content = FakeContentSource(prechecks={_SUBMISSION_ID: inp})
         task = Task(
             event_type="ai.precheck_requested",
