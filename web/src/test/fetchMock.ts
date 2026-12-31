@@ -11,6 +11,8 @@ export interface Call {
   /** Query string parameters of the request. */
   query: URLSearchParams;
   headers: Headers;
+  /** Whether the browser would attach cookies (`same-origin` is the fetch default). */
+  credentials: RequestCredentials;
   body: unknown;
 }
 
@@ -46,6 +48,7 @@ export function mockFetch(handlers: Record<string, Handler | Handler[]>) {
       auth: req.headers.get('Authorization'),
       query: url.searchParams,
       headers: req.headers,
+      credentials: req.credentials,
       // JSON bodies are parsed; anything else (a file PUT to the object store) is kept as text.
       body: !text ? undefined : req.headers.get('Content-Type')?.includes('json') ? JSON.parse(text) : text,
     };

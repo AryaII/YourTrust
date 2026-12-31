@@ -2,7 +2,8 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest';
 import { session } from '../api/client';
 import type { components } from '../api/schema';
-import { REFRESH_TOKEN_KEY, SESSION_USER_KEY } from '../auth/session';
+import { SESSION_USER_KEY } from '../auth/session';
+import { rememberSession } from '../test/users';
 import { REVIEW_CRITERION, reasonError } from '../lib/reviewRules';
 import { DISSENT_CONFIRM, DISSENT_UNKNOWN } from '../components/review/DissentRequest';
 import { ARB_ID, arbitration } from '../test/arbitrations';
@@ -43,7 +44,7 @@ const SECOND = task(TASK_2, {
 
 /** Signed in as `USER`; `assigned` answers `listAssignedReviews` (one handler per call, the last repeats). */
 function signedIn(assigned: Handler | Handler[], extra: Record<string, Handler | Handler[]> = {}) {
-  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  rememberSession();
   return mockFetch({
     'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
     'POST /api/v1/auth/logout': () => new Response(null, { status: 204 }),

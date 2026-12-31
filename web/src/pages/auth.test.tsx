@@ -1,7 +1,8 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { session } from '../api/client';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { SESSION_USER_KEY } from '../auth/session';
+import { rememberSession } from '../test/users';
 import { USER, apiError, json, mockFetch, tokenPair } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
 
@@ -18,6 +19,15 @@ const location = () => screen.getByTestId('location').textContent;
 
 beforeEach(resetAll);
 
+/** Everything the page keeps in web storage, as one string: a refresh token must never be in it (CI-O-012 (2)). */
+function webStorage(): string {
+  const all: string[] = [];
+  for (const s of [localStorage, sessionStorage]) {
+    for (let i = 0; i < s.length; i++) all.push(`${s.key(i)}=${s.getItem(s.key(i)!)}`);
+  }
+  return all.join('\n');
+}
+
 describe('FR-AC-1 login page', () => {
   it('signs in and goes back to the page in ?redirect=', async () => {
     const m = mockFetch({ 'POST /api/v1/auth/login': () => json(200, tokenPair(1)) });
@@ -31,7 +41,13 @@ describe('FR-AC-1 login page', () => {
       account: 'a@example.com',
       password: 'abcd1234', // gitleaks:allow
     });
-    expect(localStorage.getItem(REFRESH_TOKEN_KEY)).toBe('refresh-1');
+    const call = m.to('POST', '/api/v1/auth/login')[0]!;
+    expect(call.headers.get('X-YT-Client')).toBe('web');
+    expect(call.credentials).toBe('same-origin');
+    expect(call.auth).toBeNull();
+    // Even if a server put a token in the body, the page keeps only the user id.
+    expect(localStorage.getItem(SESSION_USER_KEY)).toBe(USER.id);
+    expect(webStorage()).not.toContain('refresh-1');
     expect(await screen.findByTestId('user-entry')).toHaveTextContent('小明');
   });
 
@@ -84,7 +100,7 @@ describe('FR-AC-1 login page', () => {
     type('密码', 'abcd1234'); // gitleaks:allow
     submit('登录');
     expect(await screen.findByTestId('form-alert')).toHaveTextContent('账号已被封禁');
-    expect(localStorage.getItem(REFRESH_TOKEN_KEY)).toBeNull();
+    expect(localStorage.getItem(SESSION_USER_KEY)).toBeNull();
   });
 
   it('a network failure shows a retry hint', async () => {
@@ -130,6 +146,9 @@ describe('FR-AC-1 register page', () => {
       channel: 'web',
     });
     expect(session.getState().status).toBe('user');
+    expect(m.to('POST', '/api/v1/auth/register')[0]!.headers.get('X-YT-Client')).toBe('web');
+    expect(localStorage.getItem(SESSION_USER_KEY)).toBe(USER.id);
+    expect(webStorage()).not.toContain('refresh-1');
   });
 
   it('E39 invalid fields are shown next to the field and nothing is sent', async () => {
@@ -212,16 +231,33 @@ describe('FR-AC-1 register page', () => {
 });
 
 describe('FR-AC-1 session in the shell', () => {
-  it('restores the user after a reload from the stored refresh token', async () => {
-    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
-    mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)) });
+  it('CI-O-012 restores the user after a reload from the cookie, and stores no token', async () => {
+    rememberSession();
+    const m = mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)) });
     renderApp('/');
     expect(await screen.findByTestId('user-entry')).toHaveTextContent('小明');
     expect(screen.queryByTestId('guest-entry')).toBeNull();
+    const call = m.to('POST', '/api/v1/auth/refresh')[0]!;
+    expect(call.body).toEqual({ refresh_token: '' });
+    expect(call.headers.get('X-YT-Client')).toBe('web');
+    expect(call.credentials).toBe('same-origin');
+    expect(webStorage()).not.toContain('refresh-2');
+  });
+
+  it('CI-O-012 a refresh token left by an older version signs the user out with 登录已过期 and sends nothing', async () => {
+    localStorage.setItem('yt.refresh_token', 'refresh-old'); // gitleaks:allow
+    rememberSession();
+    const m = mockFetch({});
+    renderApp('/');
+    expect(await screen.findByTestId('guest-entry')).toBeInTheDocument();
+    expect(await screen.findByText('登录已过期，请重新登录')).toBeInTheDocument();
+    expect(localStorage.getItem('yt.refresh_token')).toBeNull();
+    expect(localStorage.getItem(SESSION_USER_KEY)).toBeNull();
+    expect(m.calls.filter((c) => c.path.startsWith('/api/v1/auth/'))).toEqual([]);
   });
 
   it('logout from the user menu returns to guest', async () => {
-    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
+    rememberSession();
     const m = mockFetch({
       'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
       'POST /api/v1/auth/logout': () => json(200, { ok: true }),
@@ -230,12 +266,14 @@ describe('FR-AC-1 session in the shell', () => {
     fireEvent.mouseEnter(await screen.findByTestId('user-entry'));
     fireEvent.click(await screen.findByText('退出登录'));
     expect(await screen.findByTestId('guest-entry')).toBeInTheDocument();
-    expect(m.to('POST', '/api/v1/auth/logout')[0]!.body).toEqual({ refresh_token: 'refresh-2' });
-    expect(localStorage.getItem(REFRESH_TOKEN_KEY)).toBeNull();
+    const call = m.to('POST', '/api/v1/auth/logout')[0]!;
+    expect(call.body).toEqual({ refresh_token: '' });
+    expect(call.headers.get('X-YT-Client')).toBe('web');
+    expect(localStorage.getItem(SESSION_USER_KEY)).toBeNull();
   });
 
   it('FR-AC-7 「我的主页」 in the user menu opens the own profile', async () => {
-    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
+    rememberSession();
     mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)) });
     renderApp('/');
     fireEvent.mouseEnter(await screen.findByTestId('user-entry'));
@@ -244,7 +282,7 @@ describe('FR-AC-1 session in the shell', () => {
   });
 
   it('logout from the own profile page opens no login prompt (first host run of web/e2e)', async () => {
-    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+    rememberSession();
     // As the server does: the signed-in user's own routes answer 401 LOGIN_REQUIRED without a token.
     const own =
       (body: unknown): Parameters<typeof mockFetch>[0][string] =>
@@ -281,7 +319,7 @@ describe('FR-AC-1 session in the shell', () => {
   });
 
   it('a signed-in user who opens /login is sent on to the target', async () => {
-    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1');
+    rememberSession();
     mockFetch({ 'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)) });
     renderApp('/login?redirect=%2Fwallet');
     await waitFor(() => expect(location()).toBe('/wallet'));

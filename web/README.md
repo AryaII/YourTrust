@@ -33,17 +33,29 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
 
 ## Session (FR-AC-1, conventions §7)
 
-- Access token (15 min) in memory only; refresh token (7 days, rotating) in `localStorage` `yt.refresh_token`
-  (trade-off: CI-C-001). On load a stored refresh token restores the user; without one the visitor is a guest and no
-  request is sent.
+- Access token (15 min) in memory only. Refresh token (7 days, rotating) in the cookie `yt_rt` (`HttpOnly`, `Secure`,
+  `SameSite=Strict`, `Path=/api/v1/auth`; CI-O-012 (2), conventions §7), which page scripts cannot read. Every call
+  to `/api/v1/auth/` sends `X-YT-Client: web` with `credentials: 'same-origin'` (`asWebClient` in
+  `src/auth/session.ts`); refresh and logout send `refresh_token: ""`, and the token field of answers is ignored.
+  No refresh token is ever written to web storage. So `VITE_API_BASE_URL` must be the site's own origin (empty, as
+  behind Nginx and the Vite proxy): with another origin the cookie is never sent and every reload signs the user out.
+- `localStorage` keeps only the non-secret `yt.session_user` (the signed-in user's id). On load it decides whether to
+  call refresh; without it the visitor is a guest and no request is sent. A `yt.refresh_token` left by an older
+  version is deleted at load and signs the user out with 「登录已过期，请重新登录」, without a request: a body-mode
+  refresh would answer in the body again, so it cannot move the session to the cookie. One-time costs of the
+  change: a tab of the old version still open after the deploy writes that key again on its next rotation, so the
+  next load of a new tab signs the user out once more (all tabs, then it stops); and the deleted token is not
+  revoked on the server, it expires within its 7 days.
 - `session.fetch` adds `Authorization`, refreshes 30 s before expiry, and on 401 `UNAUTHENTICATED` refreshes once and
-  retries once. Refresh is single-flight (plus Web Locks across tabs); a refused refresh signs the user out, a
-  network error keeps the token. 401 `LOGIN_REQUIRED` opens the login prompt. 403 `ACCOUNT_BANNED` on refresh signs
-  out with 「账号已被封禁」.
-- Other tabs (`storage` event): a logout signs them out; a guest tab follows a sign-in with one refresh; a
-  signed-in tab refreshes only when `yt.session_user` (the user id stored next to the token) changes, i.e. an
-  account switch. A plain token rotation by another tab triggers nothing, so two tabs never refresh each other in a
-  loop.
+  retries once. Refresh is single-flight (plus Web Locks across tabs; without Web Locks a 401 refresh is tried once
+  more, since another tab may have just rotated the shared cookie). A refused refresh signs the user out; a network
+  error, 429 or 5xx keeps the marker. 401 `LOGIN_REQUIRED` opens the login prompt. 403 `ACCOUNT_BANNED` on refresh
+  signs out with 「账号已被封禁」. Logout clears the local session whatever the server answers (CI-B-033).
+- Other tabs (`storage` event on `yt.session_user`): removed means a logout, so they sign out; a guest tab follows a
+  sign-in with one refresh; a signed-in tab refreshes only when the id changes (account switch). A plain rotation
+  writes the same id and triggers nothing, so two tabs never refresh each other in a loop.
+- Tests seed a signed-in reload with `rememberSession()` (`src/test/users.ts`); the mocked refresh plays the cookie.
+  The browser tests (`e2e/support.ts`) register through `page.request`, so the cookie lands in that browser context.
 - Login, register and refresh never carry a bearer token. `?redirect=` accepts same-site paths only.
 - `/login` and `/register` are laid out as the owner's prototype `docs/prototype/Login.dc.html`
   (`src/components/auth/AuthFrame.tsx`): on the left 「先看证据，再下判断」, one line on the community, the box

@@ -1,7 +1,7 @@
 import { screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { components } from '../api/schema';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { rememberSession } from '../test/users';
 import { droppedText, durationText } from '../lib/bountyLabels';
 import { BOUNTY_ID, submission, viewOf } from '../test/bounties';
 import { json, mockFetch, tokenPair } from '../test/fetchMock';
@@ -32,7 +32,7 @@ const PROCESS: AiProcess = {
 };
 
 function showPoster(s: components['schemas']['Submission']) {
-  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  rememberSession();
   mockFetch({
     'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
     'POST /api/v1/events': () => json(202, { accepted: 1 }),

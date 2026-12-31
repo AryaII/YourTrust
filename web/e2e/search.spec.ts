@@ -15,6 +15,38 @@ function resultHeading(page: Page) {
   return page.getByRole('heading', { level: 2, name: /匹配到 \d+ 条说法|相关的说法/ });
 }
 
+/**
+ * Opens the search for `q` once and says what the page shows: `found` when the claim titled `title` is in the
+ * results; otherwise whether the page was still loading (「正在查找…」), showed the error box, or answered without
+ * that claim (not indexed yet). Never throws, so `expect.poll` keeps trying and reports the last state.
+ */
+async function searchState(page: Page, q: string, title: string): Promise<string> {
+  // Any throw (a re-render between two reads, a closed page) becomes a state too (review finding 1).
+  return readSearchState(page, q, title).catch(
+    (e: unknown) => `unexpected: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`,
+  );
+}
+
+async function readSearchState(page: Page, q: string, title: string): Promise<string> {
+  try {
+    await page.goto(`/?q=${encodeURIComponent(q)}`);
+  } catch (e) {
+    return `load failed: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`;
+  }
+  const errorBox = page.getByTestId('query-error');
+  const settled = resultHeading(page).or(errorBox);
+  try {
+    await settled.first().waitFor({ timeout: 5_000 });
+  } catch {
+    const busy = await page.getByRole('heading', { level: 2, name: '正在查找…' }).isVisible();
+    return busy ? 'still loading after 5 s (正在查找…)' : 'neither results nor the error box after 5 s';
+  }
+  if (await errorBox.isVisible()) return `error box: ${(await errorBox.innerText()).replace(/\s+/g, ' ')}`;
+  const hits = await page.getByTestId('claim-card').getByRole('link', { name: title }).count();
+  if (hits > 0) return 'found';
+  return `not indexed yet: ${(await resultHeading(page).first().innerText()).trim()}`;
+}
+
 async function searchFromBox(page: Page, q: string): Promise<void> {
   await page.getByLabel('按说法关键词搜索').fill(q);
   await page.getByLabel('按说法关键词搜索').press('Enter');
@@ -29,14 +61,10 @@ async function searchFromBox(page: Page, q: string): Promise<void> {
 test.describe('搜索：找到新发起的说法，查不到时显示空状态', () => {
   needsBackend();
 
-  test('用本次运行的标记搜到刚发起的说法；一个什么都匹配不到的词显示空状态', async ({
-    browser,
-    page,
-    request,
-  }) => {
+  test('用本次运行的标记搜到刚发起的说法；一个什么都匹配不到的词显示空状态', async ({ browser, page }) => {
     const token = runToken();
     const title = `端到端搜索测试 ${token} 某品牌奶粉全国召回`;
-    const user = await registerByApi(request, 'searcher');
+    const user = await registerByApi(page, 'searcher');
 
     await test.step('用户登录（接口注册后恢复会话）', () => signIn(page, user));
     await createClaimThroughPage(page, { title, domain: '健康' });
@@ -53,16 +81,15 @@ test.describe('搜索：找到新发起的说法，查不到时显示空状态',
       const visitor = await newBrowserContext(browser);
       try {
         const guestPage = await visitor.newPage();
+        // The callback returns what the page showed and never throws: a throw inside `expect.poll` ends the poll
+        // at once (host run 2026-12-31), and the last value is what a failure reports.
         await expect
-          .poll(
-            async () => {
-              await guestPage.goto(`/?q=${token}`);
-              await expect(resultHeading(guestPage)).toBeVisible();
-              return guestPage.getByTestId('claim-card').getByRole('link', { name: title }).count();
-            },
-            { timeout: 30_000, intervals: [1_000, 2_000, 3_000] },
-          )
-          .toBeGreaterThan(0);
+          .poll(() => searchState(guestPage, token, title), {
+            message: '访客页的搜索结果里没有出现刚发起的说法（下面是最后一次打开时页面的样子）',
+            timeout: 30_000,
+            intervals: [1_000, 2_000, 3_000],
+          })
+          .toBe('found');
       } finally {
         await visitor.close();
       }

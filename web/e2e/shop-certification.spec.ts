@@ -15,8 +15,8 @@ const PNG_1X1 = Buffer.from(
 test.describe('积分商城与认证申请', () => {
   needsBackend();
 
-  test('充值后兑换一件商品，在「兑换记录」里看到这笔订单', async ({ page, request }) => {
-    const user = await registerByApi(request, 'shopper');
+  test('充值后兑换一件商品，在「兑换记录」里看到这笔订单', async ({ page }) => {
+    const user = await registerByApi(page, 'shopper');
     await test.step('用户登录（接口注册后恢复会话）', () => signIn(page, user));
     await topUpThroughPages(page);
 
@@ -43,8 +43,8 @@ test.describe('积分商城与认证申请', () => {
     });
   });
 
-  test('提交一份带图片的实名认证申请；再提交一份相同的，提示已有相同的申请', async ({ page, request }) => {
-    const user = await registerByApi(request, 'certify');
+  test('提交一份带图片的实名认证申请；再提交一份相同的，提示已有相同的申请', async ({ page }) => {
+    const user = await registerByApi(page, 'certify');
     const detail = `端到端测试 ${runToken()}`;
     const form = page.getByTestId('certification-form');
 

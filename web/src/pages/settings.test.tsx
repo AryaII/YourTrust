@@ -2,7 +2,8 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest';
 import { session } from '../api/client';
 import type { components } from '../api/schema';
-import { REFRESH_TOKEN_KEY, SESSION_USER_KEY } from '../auth/session';
+import { SESSION_USER_KEY } from '../auth/session';
+import { rememberSession } from '../test/users';
 import { MSG_SKIP_DUPLICATE, MSG_SKIP_INVALID } from '../lib/skipDomain';
 import { USER, apiError, json, mockFetch, tokenPair, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
@@ -38,7 +39,7 @@ const ME = {
 };
 
 function signedIn(handlers: Record<string, Handler | Handler[]>) {
-  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  rememberSession();
   return mockFetch({
     'POST /api/v1/auth/refresh': () => json(200, tokenPair(2, ME)),
     'POST /api/v1/events': () => json(202, { accepted: 1 }),

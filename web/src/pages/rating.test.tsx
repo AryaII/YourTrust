@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { AppRoutes, Providers } from '../App';
 import type { components } from '../api/schema';
 import { routerFuture } from '../routes';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { rememberSession } from '../test/users';
 import {
   AI_RATES_NOBODY,
   THEIRS_HIDDEN,
@@ -54,7 +54,7 @@ const WINDOW_CLOSED = completed({ rating_closes_at: inDays(-1) });
 const NOT_A_PARTY = completed({ my_role: 'other', rating_closes_at: null });
 
 function signedIn(handlers: Record<string, Handler | Handler[]> = {}) {
-  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  rememberSession();
   return mockFetch({
     'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
     'POST /api/v1/events': () => json(202, { accepted: 1 }),

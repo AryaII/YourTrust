@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { components } from '../api/schema';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { rememberSession } from '../test/users';
 import { notificationCategory, notificationHref, notificationTitle } from '../lib/notifications';
 import { page } from '../test/claims';
 import { USER, apiError, json, mockFetch, tokenPair, type Handler } from '../test/fetchMock';
@@ -31,7 +31,7 @@ function note(n: number, over: Partial<Notification> = {}): Notification {
 const READ_AT = '2026-12-24T02:00:00Z';
 
 function signedIn(handlers: Record<string, Handler | Handler[]>) {
-  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  rememberSession();
   return mockFetch({
     'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
     'POST /api/v1/events': () => json(202, { accepted: 1 }),

@@ -1,12 +1,11 @@
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { components } from '../api/schema';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
 import { PROFILE_FLOW_TEXT, progressFill, scoredDomains, tabParam } from '../lib/profileLabels';
 import { bounty } from '../test/bounties';
 import { apiError, json, mockFetch, tokenPair, type Handler } from '../test/fetchMock';
 import { renderApp, resetAll } from '../test/renderApp';
-import { USER } from '../test/users';
+import { USER, rememberSession } from '../test/users';
 import { POINTS_RULE_TEXT } from './UserProfilePage';
 
 beforeEach(resetAll);
@@ -44,7 +43,7 @@ const page = <T,>(items: T[], n = 1, has_more = false) => ({
 });
 
 function signedIn(handlers: Record<string, Handler | Handler[]> = {}) {
-  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  rememberSession();
   // 验收后评价回访 on 我发起的 (FR-BT-8) reads `status=completed`; these tests are about the lists, so it gets
   // nothing to rate (rating.test.tsx covers the card).
   const lists = handlers[BOUNTIES];

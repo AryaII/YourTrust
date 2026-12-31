@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { components } from '../api/schema';
-import { REFRESH_TOKEN_KEY } from '../auth/session';
+import { rememberSession } from '../test/users';
 import { roleBanner } from '../components/bounty/bountyProgress';
 import { BOUNTY_ID, viewOf } from '../test/bounties';
 import { apiError, json, mockFetch, tokenPair } from '../test/fetchMock';
@@ -88,7 +88,7 @@ function shown(): Action[] {
 }
 
 function signedIn(detail: BountyDetail) {
-  localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+  rememberSession();
   return mockFetch({
     'POST /api/v1/auth/refresh': () => json(200, tokenPair(2)),
     'POST /api/v1/events': () => json(202, { accepted: 1 }),
@@ -159,7 +159,7 @@ describe('FR-BT-10 the poster’s and the taker’s views of the bounty page', {
       [DETAIL]: () => json(200, viewOf('open', 'other', ['take'])),
       [`POST /api/v1/bounties/${BOUNTY_ID}/take`]: () => apiError(403, 'FORBIDDEN', '无权执行此操作'),
     });
-    localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
+    rememberSession();
     renderApp(PATH);
     fireEvent.click(await screen.findByRole('button', { name: name('接单') }));
     const tip = await screen.findByRole('tooltip');

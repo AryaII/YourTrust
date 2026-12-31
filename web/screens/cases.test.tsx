@@ -1,8 +1,7 @@
 import { waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { REFRESH_TOKEN_KEY, SESSION_USER_KEY } from '../src/auth/session';
 import { renderApp, resetAll } from '../src/test/renderApp';
-import { USER } from '../src/test/users';
+import { USER, rememberSession } from '../src/test/users';
 import { CASES, NOW, routesOf } from './cases';
 import { answer, DEFAULT_ROUTES } from './router';
 
@@ -50,10 +49,7 @@ describe('screens: website cases draw from their fixtures', () => {
           headers: { 'Content-Type': 'application/json', ...reply.headers },
         });
       });
-      if (c.signedIn) {
-        localStorage.setItem(REFRESH_TOKEN_KEY, 'refresh-1'); // gitleaks:allow
-        localStorage.setItem(SESSION_USER_KEY, USER.id);
-      }
+      if (c.signedIn) rememberSession();
       renderApp(c.path);
       await waitFor(() => expect(document.body.textContent).toMatch(c.ready), { timeout: 10_000 });
       // the signed-in pages show the user's nickname, the guest pages do not

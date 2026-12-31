@@ -23,14 +23,12 @@ test.describe('说法：发起、投票、评论、从我的主页再找到它',
   test('发起人带网址发起核实，另一位用户投票并评论，发起人从「我发起的」回到这条说法', async ({
     page,
     browser,
-    request,
   }) => {
     const token = runToken();
     const title = `端到端测试说法 ${token} 本市本周末全城停水`;
     const sourceUrl = `https://example.com/e2e/${token}`;
     const comment = `端到端测试评论 ${token}`;
-    const creator = await registerByApi(request, 'creator');
-    const voter = await registerByApi(request, 'voter');
+    const creator = await registerByApi(page, 'creator');
 
     await test.step('发起人登录（接口注册后恢复会话）', () => signIn(page, creator));
 
@@ -53,6 +51,7 @@ test.describe('说法：发起、投票、评论、从我的主页再找到它',
     const other = await newBrowserContext(browser);
     try {
       const voterPage = await other.newPage();
+      const voter = await registerByApi(voterPage, 'voter');
       await test.step('另一位用户登录，打开这条说法的链接', async () => {
         await signIn(voterPage, voter, claimPath);
         await expect(voterPage.getByRole('heading', { level: 1, name: title })).toBeVisible();
