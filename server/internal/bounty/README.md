@@ -91,10 +91,14 @@ Counting every unfinished status closes the old gap where B7 (`ai_precheck → i
 
 ## Submit evidence, B5 (FR-BT-4, E52 E53) — `POST /api/v1/bounties/{bounty_id}/submit`
 
-`submit.go`. `bounty.max_submissions` is read before the transaction opens. Inside the idempotency run (a replay
-returns the stored 200): `ParseSubmit` validates the body (E52: 1–10 items, each with `stance`, a 1–1000-character
+`submit.go`. Before any transaction opens (CI-B-032 (a); the order of `platform/idempotency/README.md`): the key, then
+`bounty.max_submissions`, then `idempotency.Lookup` (a finished key replays its stored 200, a key bound to another body
+gets 422, neither asks the object store), then `ParseSubmit` validates the body (E52: 1–10 items, each with `stance`, a 1–1000-character
 `body` after trimming, and at least one of `source_url` (`^https?://` with a host, ≤ 2048) and `material_keys` (≤ 5);
-`note` ≤ 1000; all failing fields in `details.fields` as `evidence[i].field`) → lock the row (404) → caller is not the
+`note` ≤ 1000; all failing fields in `details.fields` as `evidence[i].field`), then `PrepareSubmit` (the unlocked
+checks below on a pooled read, then the object store). No pool connection is held while the store answers: a store
+that hangs delays only the submissions that carry materials (`TestFR_BT_4_SubmitStoreHangPool_Integration`; numbers in
+`docs/perf/entries/20261231-a-ledger-submit-store-outside-tx.md`). Then, inside the idempotency run (`Submit`): lock the row (404) → caller is not the
 taker (poster, anyone else, nobody has taken it) → 403 `FORBIDDEN` → status not `in_progress` → 409
 `ILLEGAL_STATE_TRANSITION` (a second submit waits on the row lock and sees `ai_precheck`) → `now > deadline` by server
 time → 409 `BOUNTY_DEADLINE_PASSED` (E53; `now == deadline` is accepted, B5 says `now ≤ deadline`) →
@@ -102,10 +106,10 @@ time → 409 `BOUNTY_DEADLINE_PASSED` (E53; `now == deadline` is accepted, B5 sa
 `bounty_submissions` row (`seq = submission_count + 1`, this taker's n-th submission since B8 resets the counter, evidence stored as given after trimming, `precheck_status
 pending`) → `submission_count + 1` → outbox `bounty.submitted {bounty_id, submission_id, seq}`; the
 `ai-task-dispatcher` turns it into `ai.precheck_requested` (`events/topics.yaml`; owner open, CI-A-004). Material keys
-are checked for shape by `ParseSubmit`, then against the object store before the row is locked (`Materials.Verify`
-as the caller, CI-A-004 (4)), and only after an unlocked read of the row passed the 404/403/409 checks above (they are
-repeated under the lock), so those answers keep their precedence and a refused request costs no object-store call.
-A replay returns the stored answer without asking the store. A key that is not the taker's usable object → 400 on `evidence[i].material_keys` (rule
+are checked for shape by `ParseSubmit`, then against the object store in `PrepareSubmit`, outside any transaction
+(`Materials.Verify` as the caller, CI-A-004 (4)), and only after an unlocked read of the row passed the 404/403/409
+checks above (they are repeated under the lock), so those answers keep their precedence and a refused request costs
+no object-store call. A replay returns the stored answer without asking the store. A key that is not the taker's usable object → 400 on `evidence[i].material_keys` (rule
 `material_key`); no object store or the store down → 400, rule `unavailable` (submit with a source link instead).
 `evidence_refs` stores each item with `material_meta` (`id` minted at submit, `mime`, `size_bytes`, in key order),
 which `getBounty` turns into `materials`. Unlike claim evidence (`uq_evidence_materials_object_key`, CI-B-006 (5)),
@@ -272,6 +276,18 @@ is not a transition (no `bounty_events` row, no outbox event).
   completion event, by `idx_service_ratings_to_user` (migration 0020, CI-A-031 (4)): from about 15 000 ratings in
   the table the round trip halves, at 150 000 it is 7× shorter (`testdata/service_rating_of.sql`,
   `docs/perf/entries/20261229-a-ledger-service-rating-of.md`).
+
+## Material keys in use, for the clean-up job (CI-O-012 (3))
+
+`ReferencedMaterialKeys(ctx, q, keys) (map[string]bool, error)` in `api.go`: which of `keys` some bounty submission
+refers to (`evidence_refs[*].material_keys`; the module keeps material keys nowhere else, arbitration has none). Module
+claim's hourly clean-up job wires it in `cmd/` and deletes nothing when it returns an error. One statement for the
+whole list: a sequential scan of `bounty_submissions` that expands the stored keys and compares them with the list
+(`= ANY`); there is no index on the JSON. Measured once in sandbox a1 (not a §15 case: hourly job): 501 keys against
+34 929 submissions, about 108 ms; a join on `unnest(keys)` took about 220 ms (the hash is rebuilt per row), so it was
+not taken. Items whose `material_keys` is absent, null or not an array refer to nothing. The answer is a snapshot of
+committed submissions: one that is between `PrepareSubmit` and its commit is not in it, which is why the job deletes
+only objects older than 24 hours.
 
 Tests: `TestFR_BT_8_*` (once each, replay, 409 on a second key with the first rating unchanged; 403 for a stranger and
 UTrust AI; 409 before completion and on a refunded bounty; 404; the window's last second and its end; 400 per field;

@@ -183,6 +183,44 @@ func (s *Service) Run(ctx context.Context, r Request, fn Func) (Response, error)
 	return out, nil
 }
 
+// Querier is what Lookup needs from Pool: a *pgxpool.Pool has it.
+type Querier = idemdb.DBTX
+
+// Lookup is the read-only first look at a key (CI-B-032 (a)), for a caller that must do slow work outside any
+// transaction (asking the object store) before Run. It uses one pooled read and opens no transaction:
+//
+//   - malformed key → ErrKeyRequired;
+//   - a finished key with the same request hash → found, with the stored response to replay (Replayed: true);
+//   - a key bound to another request hash → ErrKeyReused (422);
+//   - otherwise (never seen, or not finished) → not found: do the slow work, then call Run, which decides races
+//     exactly as before. Two concurrent first requests may both get "not found" and both do the slow work; only
+//     one of them runs fn.
+//
+// Lookup never takes the Redis in-flight mark; Run does. It must not be called inside a transaction (AGENTS.md §8).
+func (s *Service) Lookup(ctx context.Context, r Request) (Response, bool, error) {
+	if !ValidKey(r.Key) {
+		return Response{}, false, ErrKeyRequired
+	}
+	q, ok := s.Pool.(Querier)
+	if !ok {
+		return Response{}, false, errors.New("idempotency lookup: the pool cannot run queries")
+	}
+	prev, err := idemdb.New(q).GetKey(ctx, idemdb.GetKeyParams{UserScope: r.UserID, Key: r.Key})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Response{}, false, nil
+	}
+	if err != nil {
+		return Response{}, false, fmt.Errorf("idempotency lookup: %w", err)
+	}
+	if prev.RequestHash != r.Hash {
+		return Response{}, false, ErrKeyReused
+	}
+	if prev.State != "done" || prev.ResponseStatus == nil {
+		return Response{}, false, nil // only a transaction that has not committed holds such a row: Run waits for it
+	}
+	return Response{Status: int(*prev.ResponseStatus), Body: prev.ResponseBody, Replayed: true}, true, nil
+}
+
 func (s *Service) warn(ctx context.Context, msg string, err error) {
 	if s.Log != nil {
 		s.Log.WarnContext(ctx, msg, "err", err.Error())
@@ -192,21 +230,36 @@ func (s *Service) warn(ctx context.Context, msg string, err error) {
 // Handle is the Gin glue: it reads the header and the body, runs fn under the key of userID, and writes either the
 // (possibly replayed) response or the error body. The body is restored on the request so fn's caller can bind it.
 func (s *Service) Handle(c *gin.Context, userID string, body []byte, fn Func) {
-	key := c.GetHeader(HeaderKey)
-	if !ValidKey(key) {
-		httpx.WriteError(c, ErrKeyRequired)
-		return
-	}
-	hash, err := RequestHash(c.Request.Method, c.Request.URL.Path, body)
-	if err != nil {
-		httpx.WriteError(c, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON"}))
-		return
-	}
-	resp, err := s.Run(c.Request.Context(), Request{UserID: userID, Key: key, Hash: hash}, fn)
+	r, err := FromRequest(c, userID, body)
 	if err != nil {
 		httpx.WriteError(c, err)
 		return
 	}
+	resp, err := s.Run(c.Request.Context(), r, fn)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	Write(c, resp)
+}
+
+// FromRequest reads the Idempotency-Key header and fingerprints the request (method, path, body) for userID:
+// 400 IDEMPOTENCY_KEY_REQUIRED for a missing or malformed key, 400 VALIDATION_FAILED for a body that is not JSON.
+// Handle uses it; a caller of Lookup and Run uses it directly (README, "Slow work before the transaction").
+func FromRequest(c *gin.Context, userID string, body []byte) (Request, error) {
+	key := c.GetHeader(HeaderKey)
+	if !ValidKey(key) {
+		return Request{}, ErrKeyRequired
+	}
+	hash, err := RequestHash(c.Request.Method, c.Request.URL.Path, body)
+	if err != nil {
+		return Request{}, yterr.Validation("请求格式不正确", yterr.FieldError{Field: "body", Rule: "json", Message: "请求体不是合法的 JSON"})
+	}
+	return Request{UserID: userID, Key: key, Hash: hash}, nil
+}
+
+// Write sends resp, with Idempotent-Replayed: true when it is a replay.
+func Write(c *gin.Context, resp Response) {
 	if resp.Replayed {
 		c.Header(HeaderReplayed, "true")
 	}

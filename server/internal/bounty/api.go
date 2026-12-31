@@ -557,6 +557,29 @@ func RatingWindow(ctx context.Context, p *params.Reader) (time.Duration, error) 
 	return time.Duration(d) * 24 * time.Hour, nil
 }
 
+// ReferencedMaterialKeys returns which of keys a bounty submission refers to (an entry of some evidence item's
+// material_keys in bounty_submissions.evidence_refs), as a set, for the clean-up job of unused uploads (CI-O-012 (3);
+// module claim's worker job wires it in cmd/). Exact, case-sensitive key match. One statement for the whole list (one
+// scan of bounty_submissions, see the query), so the caller passes its batch, not one key at a time; an empty list
+// sends nothing. Read-only, no lock, on q (the pool; never inside a transaction that waits on the object store). An
+// error means "unknown": the caller must then delete nothing. The answer is a snapshot of committed submissions: a
+// submission whose materials were verified but which has not committed yet is not in it, so the caller deletes only
+// objects older than its age limit (an upload is submitted within minutes of verification, never after a day).
+func ReferencedMaterialKeys(ctx context.Context, q Querier, keys []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(keys) == 0 {
+		return out, nil
+	}
+	found, err := bountydb.New(q).ReferencedMaterialKeys(ctx, keys)
+	if err != nil {
+		return nil, fmt.Errorf("referenced material keys: %w", err)
+	}
+	for _, k := range found {
+		out[k] = true
+	}
+	return out, nil
+}
+
 // ServiceRatingOf returns userID's service score for PublicProfile.service_rating (FR-BT-8, CI-O-008), for module
 // account's adapter in cmd/: the count and the mean (one decimal, half up) of the ratings userID received as poster or
 // taker that userID may already see, that is, the bounty's window is closed (completion + window ≤ now) or userID

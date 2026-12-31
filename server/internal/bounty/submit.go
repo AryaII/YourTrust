@@ -284,24 +284,104 @@ func materialError(i int, err error) error {
 	return fmt.Errorf("verify materials of item %d: %w", i, err)
 }
 
-// submitAllowed is steps 2–5 of Submit on row b.
+// submitAllowed is steps 2–5 of Submit on row b. A refused transition is counted (refuse).
 func submitAllowed(b bountydb.Bounty, cfg SubmitConfig, callerID string, now time.Time) error {
-	if b.TakerID == nil || *b.TakerID != callerID {
-		return yterr.ErrForbidden
-	}
-	if Status(b.Status) != StatusInProgress {
-		return illegal(Status(b.Status), TrigSubmit)
-	}
-	if now.After(b.Deadline) { // B5: now ≤ deadline (both ends inclusive)
-		return errDeadlinePassed
-	}
-	if int64(b.SubmissionCount) >= cfg.maxSubmissions {
-		return illegal(Status(b.Status), TrigSubmit)
+	if r := submitCheck(b, cfg, callerID, now); r != nil {
+		return r.decide()
 	}
 	return nil
 }
 
-// Submit is B5 (FR-BT-4, E52, E53): the taker submits evidence. One transaction (the idempotency one), in this order:
+// submitCheck is steps 2–5 without counting anything: the refusal is counted only when decide is called.
+func submitCheck(b bountydb.Bounty, cfg SubmitConfig, callerID string, now time.Time) *earlyRefusal {
+	switch {
+	case b.TakerID == nil || *b.TakerID != callerID:
+		return &earlyRefusal{err: yterr.ErrForbidden}
+	case Status(b.Status) != StatusInProgress:
+		return &earlyRefusal{err: yterr.ErrIllegalState, from: Status(b.Status), transition: true}
+	case now.After(b.Deadline): // B5: now ≤ deadline (both ends inclusive)
+		return &earlyRefusal{err: errDeadlinePassed}
+	case int64(b.SubmissionCount) >= cfg.maxSubmissions:
+		return &earlyRefusal{err: yterr.ErrIllegalState, from: Status(b.Status), transition: true}
+	}
+	return nil
+}
+
+// earlyRefusal is a refusal of PrepareSubmit, found before the idempotency run. The handler lets idempotency.Run
+// decide it (decideRefusal): a retry that raced its own first request is then replayed, or gets 409
+// REQUEST_IN_PROGRESS, as before CI-B-032, instead of a 409 that looks final; and a refused transition is counted in
+// state_transition_failures_total only when Run really answers with it.
+type earlyRefusal struct {
+	err        error
+	from       Status
+	transition bool // a 409 ILLEGAL_STATE_TRANSITION of trigger submit
+}
+
+func (r *earlyRefusal) Error() string { return r.err.Error() }
+func (r *earlyRefusal) Unwrap() error { return r.err }
+
+// decide returns the error to answer with, counting a refused transition.
+func (r *earlyRefusal) decide() error {
+	if r.transition {
+		return refuse(r.from, TrigSubmit, r.err)
+	}
+	return r.err
+}
+
+// decideRefusal turns an error of PrepareSubmit into the answer, inside idempotency.Run (see earlyRefusal).
+func decideRefusal(err error) error {
+	var r *earlyRefusal
+	if errors.As(err, &r) {
+		return r.decide()
+	}
+	return err
+}
+
+// PreparedSubmit is a submission whose material keys the object store has accepted: the evidence_refs to store
+// (with MaterialMeta) and the note. Only PrepareSubmit makes one.
+type PreparedSubmit struct {
+	refs []byte
+	note *string
+}
+
+// PrepareSubmit is the part of B5 that runs before any transaction opens (CI-B-032 (a)). q must be the pool, never a
+// transaction: the object store may take up to its timeout per item, and no pool connection may be held meanwhile.
+//
+//  1. steps 1–5 of Submit on an unlocked pooled read, so 404, 403 and 409 keep their precedence over a refused
+//     material and a refused request costs no object-store round trip;
+//  2. the material keys of every item against the object store: a key that is not the caller's usable object → 400
+//     VALIDATION_FAILED (E52), nothing written.
+//
+// in has been validated by ParseSubmit (E52). Submit checks steps 1–5 again under the row lock: the row may have
+// moved while the store answered. A refusal of step 1 is an *earlyRefusal and is not counted here: the caller passes
+// every error of PrepareSubmit through decideRefusal inside idempotency.Run.
+func (s *Service) PrepareSubmit(ctx context.Context, q bountydb.DBTX, cfg SubmitConfig, callerID, bountyID string, in SubmitInput, now time.Time) (PreparedSubmit, error) {
+	if !ids.ValidULID(bountyID) {
+		return PreparedSubmit{}, yterr.ErrNotFound
+	}
+	peek, err := bountydb.New(q).GetBounty(ctx, bountyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PreparedSubmit{}, yterr.ErrNotFound
+	}
+	if err != nil {
+		return PreparedSubmit{}, fmt.Errorf("get bounty: %w", err)
+	}
+	if r := submitCheck(peek, cfg, callerID, now); r != nil {
+		return PreparedSubmit{}, r // not counted yet: decideRefusal inside the idempotency run
+	}
+	stored, err := s.verifyMaterials(ctx, callerID, in.Evidence)
+	if err != nil {
+		return PreparedSubmit{}, err
+	}
+	refs, err := json.Marshal(stored)
+	if err != nil {
+		return PreparedSubmit{}, fmt.Errorf("evidence refs: %w", err)
+	}
+	return PreparedSubmit{refs: refs, note: in.Note}, nil
+}
+
+// Submit is B5 (FR-BT-4, E52, E53): the taker submits evidence that PrepareSubmit has checked. One transaction (the
+// idempotency one), in this order:
 //
 //  1. lock the bounty row (unknown or malformed id → 404);
 //  2. caller is not the taker (the poster, any other user, or nobody has taken it) → 403 FORBIDDEN;
@@ -312,29 +392,11 @@ func submitAllowed(b bountydb.Bounty, cfg SubmitConfig, callerID string, now tim
 //  6. Apply: in_progress → ai_precheck, bounty_events row, bounty.status_changed outbox row (no posting);
 //  7. bounty_submissions row with seq = submission_count + 1, submission_count + 1, bounty.submitted outbox row.
 //
-// in has been validated by ParseSubmit (E52) before the transaction. Every refusal returns before anything is
-// written; an error after step 6 rolls back the whole transaction.
-func (s *Service) Submit(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, callerID, bountyID string, in SubmitInput, now time.Time) (oapi.BountyStatusResult, error) {
-	// Steps 1–5 run first on an unlocked read, so 404, 403 and 409 keep their precedence over a refused material and
-	// a refused request costs no object-store round trip. Then the material keys are checked against the object
-	// store before the row is locked (network I/O, no pool connection): a key that is not the caller's usable
-	// object → 400, nothing written. Under the lock steps 1–5 are checked again (the row may have moved meanwhile).
-	if !ids.ValidULID(bountyID) {
-		return oapi.BountyStatusResult{}, yterr.ErrNotFound
-	}
-	peek, err := bountydb.New(tx).GetBounty(ctx, bountyID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return oapi.BountyStatusResult{}, yterr.ErrNotFound
-	}
-	if err != nil {
-		return oapi.BountyStatusResult{}, fmt.Errorf("get bounty: %w", err)
-	}
-	if err := submitAllowed(peek, cfg, callerID, now); err != nil {
-		return oapi.BountyStatusResult{}, err
-	}
-	stored, err := s.verifyMaterials(ctx, callerID, in.Evidence)
-	if err != nil {
-		return oapi.BountyStatusResult{}, err
+// No object-store call happens here. Every refusal returns before anything is written; an error after step 6 rolls
+// back the whole transaction.
+func (s *Service) Submit(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, callerID, bountyID string, p PreparedSubmit, now time.Time) (oapi.BountyStatusResult, error) {
+	if p.refs == nil {
+		return oapi.BountyStatusResult{}, errors.New("submit: the submission was not prepared")
 	}
 	b, err := lockForTransition(ctx, tx, bountyID)
 	if err != nil {
@@ -343,12 +405,8 @@ func (s *Service) Submit(ctx context.Context, tx pgx.Tx, cfg SubmitConfig, calle
 	if err := submitAllowed(b, cfg, callerID, now); err != nil {
 		return oapi.BountyStatusResult{}, err
 	}
-	refs, err := json.Marshal(stored)
-	if err != nil {
-		return oapi.BountyStatusResult{}, fmt.Errorf("evidence refs: %w", err)
-	}
 
-	nb, _, err := s.submitLocked(ctx, tx, b, callerID, refs, in.Note, now, Effects{})
+	nb, _, err := s.submitLocked(ctx, tx, b, callerID, p.refs, p.note, now, Effects{})
 	if err != nil {
 		return oapi.BountyStatusResult{}, err
 	}

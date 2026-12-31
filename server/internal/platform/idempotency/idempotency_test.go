@@ -1,10 +1,26 @@
 package idempotency
 
 import (
+	"context"
+	"errors"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// A Pool that cannot run queries (only Begin) makes Lookup fail, never answer a silent "not seen".
+func TestLookupNeedsQuerier(t *testing.T) {
+	s := &Service{Pool: beginOnly{}}
+	_, found, err := s.Lookup(context.Background(), Request{Key: "abcdefgh", Hash: "h"})
+	assert.Error(t, err)
+	assert.False(t, found)
+}
+
+type beginOnly struct{}
+
+func (beginOnly) Begin(context.Context) (pgx.Tx, error) { return nil, errors.New("no") }
 
 func TestValidKey(t *testing.T) {
 	for _, k := range []string{"abcdefgh", "A-b_C-1234567", "01HZ8K3M5Q7R9T1V3X5Z7B9D2F"} {

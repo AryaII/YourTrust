@@ -1604,6 +1604,40 @@ func (q *Queries) RecordVerifyTask(ctx context.Context, arg RecordVerifyTaskPara
 	return result.RowsAffected(), nil
 }
 
+const referencedMaterialKeys = `-- name: ReferencedMaterialKeys :many
+SELECT DISTINCT mk.key::text AS object_key
+FROM bounty_submissions s
+CROSS JOIN LATERAL jsonb_array_elements(s.evidence_refs) AS e(item)
+CROSS JOIN LATERAL jsonb_array_elements_text(
+  CASE WHEN jsonb_typeof(e.item -> 'material_keys') = 'array' THEN e.item -> 'material_keys' ELSE '[]'::jsonb END
+) AS mk(key)
+WHERE mk.key = ANY($1::text[])
+`
+
+// Which of keys a bounty submission refers to (evidence_refs[*].material_keys), for the clean-up job of unused uploads
+// (CI-O-012 (3), module claim's worker job). One statement for the whole list: one sequential scan of
+// bounty_submissions that expands the stored keys and matches them against the list; there is no index on the JSON.
+// An item whose material_keys is absent or not an array refers to nothing.
+func (q *Queries) ReferencedMaterialKeys(ctx context.Context, keys []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, referencedMaterialKeys, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var object_key string
+		if err := rows.Scan(&object_key); err != nil {
+			return nil, err
+		}
+		items = append(items, object_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setPrecheckOutcome = `-- name: SetPrecheckOutcome :execrows
 UPDATE bounty_submissions
 SET precheck_status = $1, updated_at = $2::timestamptz, ai_precheck_result = $3::jsonb
