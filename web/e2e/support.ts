@@ -9,7 +9,8 @@ import {
 
 /**
  * Shared helpers of the browser tests that run against the whole system (`make up`, `E2E_BASE_URL` pointing at
- * Nginx; CI-O-011 (4)). Every run makes its own users and data; nothing depends on seed data or on another spec.
+ * Nginx; CI-O-011 (4)). Every run makes its own users and data; nothing depends on another spec, and only the
+ * arbitration spec uses seed data (the arbitrators of `make seed-reviewers`, read by `seedFile.ts`).
  * Only public pages and public API routes are used: no `/internal/`, no database, no Redis.
  */
 
@@ -99,49 +100,77 @@ function retryAfterMs(value: string | undefined): number | null {
 }
 
 /**
- * Registers through the public API (`register`), to save the form steps in every spec but the account spec.
- *
- * It registers as the website does (`X-YT-Client: web`, CI-O-012 (2)) through `page.request`, which shares its
- * cookies with the page's browser context: the refresh-token cookie `yt_rt` lands in the browser that will use it.
- * So register each user from the page (and context) it signs in with; a user registered in one context cannot sign
- * in from another. Nothing of the answer but the user id is kept.
- *
- * One run of all five specs registers 8 users (7 here, 1 through the account spec's form), against the server's 10 a
- * minute (`auth.ip_per_minute`) and the Nginx zone above. On 429 it waits (`Retry-After`, else 7 s) and tries again,
- * at most 4 times; then it fails with the last answer. Nginx's own 429 always says `Retry-After: 60`
- * (`@yt_rate_limited`), so against the zone one retry costs a minute; the test timeouts in `playwright.config.ts`
- * leave room for that.
+ * One POST to `/api/v1/auth/register` or `/api/v1/auth/login` as the website sends it (`X-YT-Client: web`,
+ * CI-O-012 (2)), through `page.request`, which shares its cookies with the page's browser context: the refresh-token
+ * cookie `yt_rt` lands in the browser that will use it. On 429 it waits (`Retry-After`, else 7 s) and tries again, at
+ * most 4 times; then it fails with the last answer. Returns the user id; nothing else of the answer (tokens) is kept
+ * or printed. `who` names the user in an error: a nickname or an e-mail, never a password.
  */
-export async function registerByApi(page: Page, role: string): Promise<TestUser> {
+async function authByApi(
+  page: Page,
+  route: 'register' | 'login',
+  data: Record<string, string>,
+  who: string,
+): Promise<string> {
   const request: APIRequestContext = page.request;
-  const id = newIdentity(role);
+  const ok = route === 'register' ? 201 : 200;
   for (let attempt = 0; ; attempt++) {
-    const res = await request.post('/api/v1/auth/register', {
-      headers: { 'X-YT-Client': 'web' },
-      data: { nickname: id.nickname, email: id.email, password: id.password, channel: 'web' },
-    });
-    if (res.status() === 201) {
+    const res = await request.post(`/api/v1/auth/${route}`, { headers: { 'X-YT-Client': 'web' }, data });
+    if (res.status() === ok) {
       const body = (await res.json()) as { refresh_token: string; user: { id: string } };
       if (body.refresh_token !== '') {
         // Says which mode, never the token.
         throw new Error(
-          'register answered with a refresh token in the body: the server is not in cookie mode',
+          `${route} answered with a refresh token in the body: the server is not in cookie mode`,
         );
       }
       const cookies = await page.context().cookies();
       if (!cookies.some((c) => c.name === 'yt_rt')) {
         throw new Error(
-          'register set no yt_rt cookie in the browser context (Secure cookie over plain http?)',
+          `${route} set no yt_rt cookie in the browser context (Secure cookie over plain http?)`,
         );
       }
-      return { ...id, id: body.user.id };
+      return body.user.id;
     }
     if (res.status() !== 429 || attempt === RATE_LIMIT_RETRIES) {
-      // The error body only: a 201 body holds tokens and is never printed.
-      throw new Error(`register ${id.nickname} answered ${res.status()}: ${await res.text()}`);
+      // The error body only: a success body holds tokens and is never printed.
+      throw new Error(`${route} ${who} answered ${res.status()}: ${await res.text()}`);
     }
     await backOff(retryAfterMs(res.headers()['retry-after']) ?? RATE_LIMIT_BACKOFF_MS);
   }
+}
+
+/**
+ * Registers through the public API (`register`), to save the form steps in every spec but the account spec.
+ *
+ * It registers as the website does, through `page.request` (`authByApi`), so the cookie lands in the browser that
+ * will use it: register each user from the page (and context) it signs in with; a user registered in one context
+ * cannot sign in from another. Nothing of the answer but the user id is kept.
+ *
+ * One run of all specs registers 11 users (10 here, 1 through the account spec's form) and logs 2 seeded arbitrators
+ * in (arbitration spec), against the server's 10 a minute (`auth.ip_per_minute`) and the Nginx zone above. Nginx's
+ * own 429 always says `Retry-After: 60` (`@yt_rate_limited`), so against the zone one retry costs a minute; the test
+ * timeouts in `playwright.config.ts` leave room for that.
+ */
+export async function registerByApi(page: Page, role: string): Promise<TestUser> {
+  const id = newIdentity(role);
+  const userId = await authByApi(
+    page,
+    'register',
+    { nickname: id.nickname, email: id.email, password: id.password, channel: 'web' },
+    id.nickname,
+  );
+  return { ...id, id: userId };
+}
+
+/**
+ * Logs an existing user in through the public API (`login`, as the website does), so the cookie lands in this page's
+ * browser context; `signIn(page, user)` then restores the session in the page. Used for the seeded arbitrators.
+ */
+export async function loginByApi(page: Page, user: TestUser): Promise<void> {
+  const id = await authByApi(page, 'login', { account: user.email, password: user.password }, user.email);
+  if (id !== user.id)
+    throw new Error(`login ${user.email} answered for a different user id than the seed file`);
 }
 
 /**
@@ -282,4 +311,106 @@ export async function createClaimThroughPage(
     await expect(page.getByRole('heading', { level: 1, name: claim.title })).toBeVisible();
   });
   return new URL(page.url()).pathname;
+}
+
+/** The state heading of the bounty page (待接单, 进行中, AI 初审, 待验收, 验收不通过, 仲裁中, 已完成 …). */
+export function bountyStatus(page: Page) {
+  return page.getByTestId('bounty-status');
+}
+
+/** Presses `label` among the bounty page's actions and then 「确定」 in its confirmation (Ant Design Popconfirm). */
+export async function confirmBountyAction(page: Page, label: string): Promise<void> {
+  await page
+    .getByTestId('bounty-actions')
+    .getByRole('button', { name: buttonName(label) })
+    .click();
+  await page
+    .getByRole('tooltip')
+    .getByRole('button', { name: buttonName('确定') })
+    .click();
+}
+
+/**
+ * From the claim page of the signed-in poster (who has the points): 「发悬赏」, the form (验收标准, `reward` points,
+ * 信誉门槛 0, the default deadline, 真人核实), the privacy box, 「冻结 N 积分并发布」. Ends on the new bounty page
+ * (待接单); returns its path.
+ */
+export async function publishHumanBounty(
+  page: Page,
+  bounty: { claimTitle: string; criteria: string; reward: number },
+): Promise<string> {
+  await test.step('在说法页点「发悬赏」', async () => {
+    await page.getByRole('button', { name: '发悬赏' }).click();
+    await expect(page).toHaveURL(/\/bounties\/new\?claim_id=/);
+    await expect(page.getByTestId('publish-claim')).toContainText(bounty.claimTitle);
+  });
+  await test.step(`填写验收标准、悬赏 ${bounty.reward} 积分、信誉门槛 0，截止时间用默认值，选真人核实`, async () => {
+    await page.getByLabel('验收标准').fill(bounty.criteria);
+    await expect(
+      page.getByRole('radiogroup', { name: '谁来核实' }).getByRole('radio', { name: /真人核实/ }),
+    ).toBeChecked();
+    await page.getByLabel('悬赏积分').fill(String(bounty.reward));
+    await page.getByLabel('接单信誉门槛').fill('0');
+    await expect(page.getByTestId('available-points')).toHaveText('可用积分 1000');
+  });
+  await test.step('勾选「不涉及人肉搜索或他人隐私」，点「冻结 N 积分并发布」', async () => {
+    await page.getByRole('checkbox', { name: /不涉及人肉搜索或他人隐私/ }).check();
+    await page.getByRole('button', { name: /^冻结 \d+ 积分并发布/ }).click();
+    await expect(page).toHaveURL(BOUNTY_URL);
+    await expect(bountyStatus(page)).toHaveText('待接单');
+  });
+  return new URL(page.url()).pathname;
+}
+
+/**
+ * The signed-in taker opens 「悬赏广场」, takes the bounty whose card holds `token`, opens it with 「去提交证据」 and
+ * submits one evidence item (支持, the note `note`, a link with `token`). Ends on the bounty page, AI 初审 pending.
+ */
+export async function takeAndSubmitEvidence(
+  takerPage: Page,
+  bounty: { token: string; path: string; note: string },
+): Promise<void> {
+  await test.step('接单人打开「悬赏广场」', () => nav(takerPage, '悬赏广场'));
+  await test.step('在这条悬赏上点「接单」并确认，再点「去提交证据」', async () => {
+    const row = takerPage.getByTestId('bounty-card').filter({ hasText: bounty.token });
+    await row.getByRole('button', { name: buttonName('接单') }).click();
+    await takerPage
+      .getByRole('tooltip')
+      .getByRole('button', { name: buttonName('确定') })
+      .click();
+    // The hall lists 待接单 by default and reads the list again after taking, so the row goes away and
+    // 「去提交证据」 moves to the note above the list: look for it on the whole page.
+    await takerPage.getByRole('main').getByRole('button', { name: '去提交证据' }).click();
+    await expect(takerPage).toHaveURL(new RegExp(`${bounty.path}$`));
+    await expect(bountyStatus(takerPage)).toHaveText('进行中');
+  });
+  await test.step('填写一条证据：立场「支持」、证据说明、来源链接，点「提交证据」', async () => {
+    const form = takerPage.getByTestId('submit-form');
+    await form.getByRole('radio', { name: '支持' }).check();
+    await form.getByLabel('证据说明').fill(bounty.note);
+    await form.getByLabel('来源链接').fill(`https://example.com/e2e/${bounty.token}/notice`);
+    await form.getByRole('button', { name: '提交证据' }).click();
+    await expect(takerPage.getByTestId('action-alert')).toContainText('证据已提交，等待 AI 初审');
+  });
+}
+
+/**
+ * Waits for the AI pre-check (asynchronous; the fake model answers `pass` in dev) by reloading the bounty page until
+ * its state is 「待验收」, at most 120 s.
+ */
+export async function waitForPrecheck(page: Page): Promise<void> {
+  await test.step('等 AI 初审（异步）：刷新页面，直到状态变为「待验收」（最多 120 秒）', async () => {
+    // Every reload costs one refresh, which is rate limited per address (the guest zone, shared by the whole run),
+    // so the page is loaded every 8 s at most. 120 s: the poll stops one interval before its deadline and each reload may back
+    // off up to 28 s, so this still leaves the AI pre-check at least the 60 s of the first version.
+    await expect
+      .poll(
+        async () => {
+          await reloadSignedIn(page);
+          return (await bountyStatus(page).textContent()) ?? '';
+        },
+        { timeout: 120_000, intervals: [8_000] },
+      )
+      .toBe('待验收');
+  });
 }

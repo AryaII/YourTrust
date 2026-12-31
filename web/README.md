@@ -577,7 +577,8 @@ of the changed pages.
 
 ## Browser tests against the whole system (owner, CI-O-011 (4))
 
-Five specs in `e2e/` walk fixed user paths through the pages against the system of `make up`:
+Eight specs in `e2e/` walk fixed user paths (the first five below; arbitration, telemetry and the extension
+after them) through the pages against the system of `make up`:
 `account` (register, 我的主页, log out, log in, a login-only page asks for the login), `claim` (发起核实 with a URL,
 vote, comment, back from 我发起的), `search` (find a new claim by a token of the run once it is indexed; the empty
 state), `bounty` (two browsers: top-up through the mock gateway, publish, take from the hall, submit, AI pre-check,
@@ -589,19 +590,57 @@ E2E_BASE_URL=https://<nginx address> npm run e2e
 ```
 
 Without `E2E_BASE_URL` they are skipped and `npm run e2e` runs the smoke spec against `vite preview` as before; with
-it, the smoke spec is skipped (it expects the page without a backend). Rate limit: login, register and refresh share
-the Nginx zone `yt_login` (10 requests a minute per address, burst 5), all test users come from one address, and
-every load of a signed-in page calls refresh. So these runs use one worker and a 10 minute test timeout
+it, the smoke spec is skipped (it expects the page without a backend). Rate limit: login and register share the
+Nginx zone `yt_login` (10 requests a minute per address, burst 5), refresh is under the guest zone (CI-O-013), all
+test users come from one address, and every load of a signed-in page calls refresh. So these runs use one worker and a 10 minute test timeout
 (`playwright.config.ts`); `registerByApi` waits on a 429 for its `Retry-After` (Nginx always sends 60 s; 7 s when
 absent) and tries again, at most 4 times;
 and every reload of a signed-in page goes through `reloadSignedIn`, which loads again after 7 s, at most 4 times,
 while the header still shows the guest. The search spec polls the index from a visitor's page, which calls no
-refresh. Waiting a minute between two runs still helps. Each run registers its own users (8 in all) and makes its
-own data, with a token from the time and a random part; nothing depends on seed data or on another spec. Helpers
+refresh. Waiting a minute between two runs still helps. Each run registers its own users (11 in all) and makes its
+own data, with a token from the time and a random part; nothing but the arbitration spec (below) depends on seed data, and nothing on another spec. Helpers
 (`e2e/support.ts`) register through the public `register` route and restore the session from local storage, as a
 reload does; the account spec uses the forms. No `/internal/` route, no database or Redis. Each user action is one
 `test.step` titled in Chinese, and a failure keeps its trace (`trace: 'retain-on-failure'`): open it with
 `npx playwright show-trace test-results/<test>/trace.zip`. Not in CI yet (`docs/deferred.md` row 60).
+
+**Arbitration** (`e2e/arbitration.spec.ts`, FR-AR-1, -2, -3, -5): the poster rejects a bounty whose evidence passed
+the pre-check, the taker requests arbitration, the worker assigns 3 arbitrators (once a minute; the spec reloads up
+to 150 s), both parties submit a statement and reject the three mediation proposals (70 %, 60 %, 50 %), two
+arbitrators vote 支持接单人 with a reason, and both parties see the result with each signed reason; the bounty is
+已完成. It needs users who may arbitrate: those of `make seed-reviewers`, whose passwords nobody copies. Before the
+spec, at the root of the clone on the host (the output goes into a git-ignored file, not the terminal):
+
+```
+mkdir -p web/e2e/.data && (umask 077; make -s seed-reviewers > web/e2e/.data/seed-reviewers.txt)
+```
+
+`e2e/seedFile.ts` reads that file (the claim is made in its domain, `technology` by default) and the spec logs two
+of the assigned arbitrators in through the public `login` route (`loginByApi`). Without the file the spec fails and
+names the command; no error message quotes the file. Run the seed again before each run of this spec if anything
+else may have changed those users' passwords. **A trace kept on failure holds the seeded passwords** (Playwright
+records the `login` request body): do not pass that `trace.zip` on, and run the seed command again after sharing
+anything from such a run, which gives the users new passwords. `e2e/*.test.ts` are Vitest unit tests of such helpers (`npm test`);
+Playwright runs only `e2e/*.spec.ts`.
+
+**Telemetry** (`e2e/telemetry.spec.ts`, NFR-EVT): a visitor searches from the home page for a word that matches
+nothing; the spec catches the `postEvents` batch with `search_submitted` (props `keyword_length` and
+`result_count`, a guest `anon_id`, never the keyword) and expects 202 with `dropped: 0`. Whether the row reaches
+`telemetry_events` is for the owner to check on the host; the test's annotation `event_id` names the row.
+
+**Extension side panel** (`e2e/extension.spec.ts`, FR-PL-1, FR-PL-2): a user starts a verification on the site
+whose source is a page of the site (`https://localhost:8443/rules?e2e=<token>`); Chromium starts with the unpacked
+build of `extension/` (persistent context, `channel: 'chromium'`, the new headless mode that loads extensions); the
+panel reads that page and shows the claim under 「已匹配说法」. Playwright cannot click the toolbar icon and
+`chrome.sidePanel.open` needs that click, so the panel's page `chrome-extension://<id>/sidepanel.html` opens in a
+second tab (first load: no lookup, it is the active tab itself), the spec checks with `chrome.tabs` that both tabs share a window, the site's tab comes to the front and
+the panel page loads again. The panel has no `activeTab` grant this way, so the page it reads must be on its one host
+permission, the Nginx of `make up` at `https://localhost:8443`, and the browser must reach that address. Build the
+extension for that address before the spec, at the root of the clone:
+
+```
+(cd extension && VITE_API_BASE_URL=https://localhost:8443 VITE_WEB_BASE_URL=https://localhost:8443 npm run build)
+```
 
 ## Against the real backend (status 2026-12-23)
 
