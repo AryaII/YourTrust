@@ -178,22 +178,34 @@ const REFRESH_PATH = '/api/v1/auth/refresh';
 interface RefreshGate {
   inFlight: Set<object>;
   loading: boolean;
-  /** `200`, `401` …; `aborted(<error>)` for one cut off; `held back` for one the gate stopped before the server. */
+  /** The main document of the current load has answered (set by its response, reset when a load starts). */
+  docArrived: boolean;
+  /**
+   * In order: `page 200` (main document answered), `commit` (new document committed), refresh statuses,
+   * `aborted(<error>)` for one cut off, `held back` for one the gate stopped before the server, `route error(…)`.
+   */
   log: string[];
 }
 const refreshGates = new WeakMap<Page, RefreshGate>();
+
+/** Errors of a route whose page, context or browser has gone away; any other error in the handler is a bug. */
+const CLOSED = /closed|detached|navigat|cancel/i;
+
+const firstLine = (e: unknown): string => (e instanceof Error ? (e.message.split('\n')[0] ?? '') : String(e));
 
 /**
  * Routes the page's refresh requests through Node (once per page; `signIn` and `reloadSignedIn` call it). A request
  * passes the route handler before it reaches the server, so `inFlight` is exact when a load sets `loading`; while
  * `loading` is set, a refresh of the old document is aborted before it leaves the browser and spends no cookie.
- * The flag is cleared when the main frame commits the new document (the event comes before that document's own
- * requests), so the new page's refresh goes through.
+ * The flag is cleared when the main frame commits the new document: `framenavigated` after that load's document
+ * response (a same-document navigation of the old page, pushState, also fires `framenavigated` and must not clear
+ * it). The commit comes before any request of the new document (same CDP session, in order), so the new page's own
+ * refresh always goes through. In the log, a `held back` between `page 200` and `commit` is the old document's.
  */
 async function refreshGate(page: Page): Promise<RefreshGate> {
   const known = refreshGates.get(page);
   if (known) return known;
-  const gate: RefreshGate = { inFlight: new Set(), loading: false, log: [] };
+  const gate: RefreshGate = { inFlight: new Set(), loading: false, docArrived: false, log: [] };
   refreshGates.set(page, gate);
   const isRefresh = (url: string | URL) => new URL(url).pathname === REFRESH_PATH;
   await page.route(isRefresh, async (route) => {
@@ -206,9 +218,10 @@ async function refreshGate(page: Page): Promise<RefreshGate> {
       gate.inFlight.add(route.request());
       await route.continue();
     } catch (e) {
-      // The page went away while the route was handled: record it, do not fail the test from a handler.
       gate.inFlight.delete(route.request());
-      gate.log.push(`route error(${e instanceof Error ? e.message.split('\n')[0] : String(e)})`);
+      gate.log.push(`route error(${firstLine(e)})`);
+      // The page went away while the route was handled: recorded. Anything else is a bug of the helper.
+      if (!CLOSED.test(firstLine(e))) throw e;
     }
   });
   page.on('requestfinished', (req) => gate.inFlight.delete(req));
@@ -218,12 +231,17 @@ async function refreshGate(page: Page): Promise<RefreshGate> {
   page.on('response', (res) => {
     if (isRefresh(res.url())) gate.log.push(String(res.status()));
     // The main document of each load, so the log shows which refresh belongs to which load (`page 502` while the
-    // services restart), and whether a `held back` ever comes after the new document (it must not).
-    else if (res.request().isNavigationRequest() && res.frame() === page.mainFrame())
+    // services restart).
+    else if (res.request().isNavigationRequest() && res.frame() === page.mainFrame()) {
       gate.log.push(`page ${res.status()}`);
+      gate.docArrived = true;
+    }
   });
   page.on('framenavigated', (frame) => {
-    if (frame === page.mainFrame()) gate.loading = false;
+    if (frame !== page.mainFrame() || !gate.docArrived) return;
+    gate.docArrived = false;
+    if (gate.loading) gate.log.push('commit');
+    gate.loading = false;
   });
   return gate;
 }
@@ -239,6 +257,7 @@ async function refreshGate(page: Page): Promise<RefreshGate> {
 async function loadWithoutCuttingRefresh(page: Page, path: string | undefined): Promise<void> {
   const gate = await refreshGate(page);
   gate.loading = true;
+  gate.docArrived = false;
   try {
     await expect
       .poll(() => gate.inFlight.size, {
@@ -272,7 +291,7 @@ export async function reloadSignedIn(page: Page, path?: string): Promise<void> {
     try {
       await expect(settled).toBeVisible();
     } catch (e) {
-      const first = e instanceof Error ? e.message.split('\n')[0] : String(e);
+      const first = firstLine(e);
       throw new Error(
         `neither user-entry nor guest-entry after load ${load} of ${loads} (${first}); ` +
           (await sessionDiagnosis(page, gate, from)),
@@ -298,24 +317,37 @@ export async function reloadSignedIn(page: Page, path?: string): Promise<void> {
  */
 async function sessionDiagnosis(page: Page, gate: RefreshGate, from: number): Promise<string> {
   const log = gate.log.slice(from).join(', ') || 'none';
+  const within2s = <T>(p: Promise<T>) =>
+    Promise.race([
+      p,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('no answer in 2 s')), 2_000)),
+    ]);
   let inPage: string;
   try {
-    const p = await page.evaluate(() => ({
-      marker: localStorage.getItem('yt.session_user') !== null,
-      shell: (document.getElementById('root')?.childElementCount ?? 0) > 0,
-      origin: location.origin,
-      title: document.title,
-    }));
+    const p = await within2s(
+      page.evaluate(() => ({
+        marker: localStorage.getItem('yt.session_user') !== null,
+        shell: (document.getElementById('root')?.childElementCount ?? 0) > 0,
+        origin: location.origin,
+        title: document.title,
+      })),
+    );
     inPage =
       `yt.session_user ${p.marker ? 'present' : 'missing'}; ` +
       `app shell ${p.shell ? 'rendered' : 'NOT rendered'} (title "${p.title}"); page origin ${p.origin}`;
   } catch (e) {
-    inPage = `page not readable (${e instanceof Error ? e.message.split('\n')[0] : String(e)})`;
+    inPage = `page not readable (${firstLine(e)})`;
   }
-  const cookie = (await page.context().cookies()).some((c) => c.name === 'yt_rt');
+  let cookie: string;
+  try {
+    const has = (await within2s(page.context().cookies())).some((c) => c.name === 'yt_rt');
+    cookie = has ? 'present' : 'missing';
+  } catch (e) {
+    cookie = `unknown (${firstLine(e)})`;
+  }
   return (
     `loads and refreshes: [${log}]; refreshes in flight: ${gate.inFlight.size}; ` +
-    `yt_rt cookie ${cookie ? 'present' : 'missing'}; ${inPage}`
+    `yt_rt cookie ${cookie}; ${inPage}`
   );
 }
 
