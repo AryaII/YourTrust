@@ -197,7 +197,7 @@ func TestFR_AC_1_RefreshGraceClientGaveUp_Integration(t *testing.T) {
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.e.ServeHTTP(w, r)
-	require.NotEqual(t, http.StatusOK, w.Code, "the cancelled request issues no pair")
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, "the next database read fails: the client is gone (httpx)")
 	assert.NotContains(t, w.Body.String(), "access_token")
 	t.Logf("cancelled after the denylist write: HTTP %d %s", w.Code, w.Body.String())
 

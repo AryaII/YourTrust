@@ -315,6 +315,8 @@ func (s *Service) Refresh(ctx context.Context, token string) (oapi.TokenPair, er
 
 // inGrace: a refresh used the token at usedAt (zero: logout revoked it, no grace) and now is at most refreshGrace
 // later (CI-O-014). The grace is counted from the first use; a presentation inside it does not move the start.
+// usedAt comes from the clock of the instance that first used the token, so with several API instances the grace is
+// 10 s plus or minus their clock skew; a negative difference (the other clock ahead) counts as inside it.
 func inGrace(now, usedAt time.Time) bool {
 	return !usedAt.IsZero() && now.Sub(usedAt) <= refreshGrace
 }
