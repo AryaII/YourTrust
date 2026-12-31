@@ -84,7 +84,8 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 	reviews := review.NewService(rd) // also module claim's ReviewEntry: C1 after a createEvidence commit (FR-RV-1)
 	return modules(account.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Gates: gates, Log: log, JWTSecret: []byte(cfg.JWTSecret),
-		IPLimit: limiter, Reviews: accountReviews{}, Authors: accountAuthors{pool: pool}, Unread: accountUnread{pool: pool},
+		LogoutVerifier: userJWT(cfg, rdb, nsp, clk, log),
+		IPLimit:        limiter, Reviews: accountReviews{}, Authors: accountAuthors{pool: pool}, Unread: accountUnread{pool: pool},
 		Pending: accountPending{pool: pool, clk: clk}, Ratings: newAccountRatings(pool, clk),
 		CertDetailKey: certKey, CertMaterials: accountCertMaterials{certMats},
 	}, claim.Deps{

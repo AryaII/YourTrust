@@ -26,13 +26,19 @@ func newGates(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns
 	lim auth.RateLimiter) auth.Gates {
 	p := params.New(pool, clk)
 	return auth.Gates{
-		User: auth.Limited(&auth.JWT{Secret: []byte(cfg.JWTSecret), Redis: rdb, NS: nsp, Now: clk.Now, Log: log},
-			auth.ActionUser, lim, p),
+		User: auth.Limited(userJWT(cfg, rdb, nsp, clk, log), auth.ActionUser, lim, p),
 		Admin: auth.Limited(&auth.JWT{Secret: []byte(cfg.JWTSecret), Audience: "admin", Redis: rdb, NS: nsp, Now: clk.Now, Log: log},
 			auth.ActionAdmin, lim, p),
 		Accounts: sqlAccountStatus{Pool: pool},
 		Log:      log,
 	}
+}
+
+// userJWT is the access-token verifier of aud user without the per-user limit. newGates wraps it in auth.Limited;
+// logout takes it bare (CI-O-012 (1)): a user whose bucket is full can still log out, and every other check of the
+// token (signature, expiry, audience, revocation) stays.
+func userJWT(cfg config.Config, rdb *goredis.Client, nsp ns.NS, clk clock.Clock, log *slog.Logger) *auth.JWT {
+	return &auth.JWT{Secret: []byte(cfg.JWTSecret), Redis: rdb, NS: nsp, Now: clk.Now, Log: log}
 }
 
 // sqlAccountStatus is the temporary auth.AccountStatus: a read-only query on the users table, which belongs to module

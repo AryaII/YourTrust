@@ -64,7 +64,7 @@ func TestNfrSec_RegisterLoginIPLimit(t *testing.T) {
 	lim := &countingLimiter{n: map[string]int64{}}
 	e := httpx.NewEngine(logging.NewTo(&strings.Builder{}, "api-server", "error"))
 	h := &handlers{svc: &Service{}, ipLimit: lim, params: fakeParams{IPPerMinuteKey: testIPPerMinute}}
-	httpx.Mount(e, []httpx.Module{{Name: "account", Register: func(r *httpx.Routes) { h.routes(r, nil, authtest.Gates(&authtest.Accounts{})) }}})
+	httpx.Mount(e, []httpx.Module{{Name: "account", Register: func(r *httpx.Routes) { h.routes(r, nil, nil, authtest.Gates(&authtest.Accounts{})) }}})
 	send := func(path, addr string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
 		r.RemoteAddr = addr

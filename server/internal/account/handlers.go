@@ -29,7 +29,7 @@ type handlers struct {
 	idem    *idempotency.Service
 }
 
-func (h *handlers) routes(r *httpx.Routes, v auth.Verifier, g auth.Gates) {
+func (h *handlers) routes(r *httpx.Routes, v, logoutV auth.Verifier, g auth.Gates) {
 	r.API.GET("/settings", g.Required(), h.getSettings)
 	r.API.PUT("/settings", g.Active(), h.updateSettings)
 	r.API.GET("/settings/eligibility", g.Required(), h.getRoleEligibility)                // FR-AC-6, CI-O-005
@@ -38,7 +38,7 @@ func (h *handlers) routes(r *httpx.Routes, v auth.Verifier, g auth.Gates) {
 	r.API.POST("/auth/register", ipLimit(h.ipLimit, h.params, "register_ip"), h.register) // security: []; auth.ip_per_minute per address
 	r.API.POST("/auth/login", ipLimit(h.ipLimit, h.params, "login_ip"), h.login)          // security: []; counted apart from register
 	r.API.POST("/auth/refresh", h.refresh)                                                // security: [] — the refresh token is the credential
-	r.API.POST("/auth/logout", auth.Required(v), h.logout)
+	r.API.POST("/auth/logout", auth.Required(logoutV), h.logout)                          // no per-user limit (CI-O-012 (1)); no ban check (§7)
 	r.API.GET("/me", auth.Required(v), h.getMe)
 	r.API.GET("/users/:user_id", g.Optional(), h.getUserProfile)       // FR-AC-7; security [{}, bearerAuth]
 	r.API.GET("/certifications", g.Required(), h.listMyCertifications) // FR-AC-2, CI-C-016 (6)
