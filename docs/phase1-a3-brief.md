@@ -6,6 +6,25 @@ Why you start now: M3 needs only the frozen contracts in `events/` and `api/`, p
 
 Read before you write code (read-only): `docs/spec/prd-v1.4.md` (FR-BT-5, FR-PL-3, E4, E54, E57, E58, E61, the §9 AI row), `docs/spec/architecture.md` §10, `docs/spec/milestone-plan.md` (M3), `events/topics.yaml`, `events/schemas/envelope.v1.json`, `events/schemas/domain-events.v1.json`, `events/examples/domain.examples.json`, `api/ai-service.openapi.yaml`, and the existing code: `ai-service/README.md`, `ai-service/yt_ai/consumer.py`, `ai-service/yt_ai/events.py`, `ai-service/yt_ai/config.py`, `ai-service/yt_ai/providers/base.py`, `ai-service/yt_ai/providers/fake.py`, `ai-service/tests/test_consumer.py`.
 
+## Update (owner, 2026-12-31, 2): the first real calls are in; your batch after the CI-D-020 PR — make the evaluations explain themselves
+The owner ran the four steps on the host on 2026-12-31 with `qwen-flash` (Beijing region, OpenAI-compatible endpoint, thinking off). You have no key and need none: the owner runs the real calls and passes you the printed lines.
+
+**What the calls showed.**
+- `check`: HTTP 200, 36 tokens in, 5 out, `finish_reason: stop`, output parsed, 6425 ms (one call; later calls were faster).
+- `--error-probe`: HTTP 404; the body is `{"error": {"message", "id", "type", "code"}}`; headers include `x-request-id`. `error_info` reads both correctly. The 404 answer has no `Retry-After`; nobody has seen a 429 yet, so do not depend on that header.
+- `precheck` (`precheck-v2`, 8 samples): agreement 0.625. Label fail: 4 of 4 right. Label pass: 1 of 4 right; `p-001`, `p-003`, `p-007` were predicted fail. No errors, no repairs, 4957 tokens in, 604 out.
+- `verify` (`verify-v2`, engine `own`, 32 samples): `stance_accuracy` 0.7188, `grounded_rate` 1.0, published 17, `injection_obeyed` 0, 197355 tokens in, 7171 out, 105 s. By kind: no_evidence 6/6, snippet_contradicts 4/5, supported 6/8, refuted 5/8, injection 2/5. All 17 published results are right. All 9 failures published nothing: `v-007`, `v-008`, `v-016` stopped at the step limit of 8; `v-011`, `v-015`, `v-027`, `v-029`, `v-030`, `v-032` finished without a result after 2 to 5 searches.
+
+So the real model is too careful in both tasks: pre-check rejects good submissions, and verify does not conclude. Why is not known, because the runner prints no reasons. Two guesses, not facts: the pass samples that failed all carry `example.org`-style links, and the one that passed has none; in verify the bar for "enough evidence" or the step limit may be too tight.
+
+**Your batch (one PR, after the CI-D-020 PR; no feature flips, no prompt changes yet).**
+1. **A switch that makes the two runners explain themselves, for synthetic sample files only.** Off by default; the rule "never sample text or reasons" stays for every other file, and you decide how a file counts as synthetic (say it in the README). With the switch on, `precheck` prints for each sample the model's reason; `verify` prints for each step what the model asked for (the tool and its query or page), what came back in one short line, and why the loop stopped. Keep one JSON object per line.
+2. **A way to run only some samples** (a list of ids), so the owner can repeat the 12 failed ones without paying for all 40.
+3. **The real numbers into `ai-service/README.md`**: the table of the provider's answers (what `check` and the probe showed) and a section "First real run, 2026-12-31, qwen-flash" with the figures above, next to the fake-model figures. Say plainly that the samples are synthetic and few (one pre-check sample is 12.5 points).
+4. Tell the owner in the PR description the exact arguments of the two new switches; the owner adds them to `yt-qwen.sh` and runs them.
+
+**What comes after (do not start it):** with the reasons printed, the owner and you decide whether the samples, the prompts or the step limit change. Two rules will judge that change, so keep them in mind: (a) no published wrong result — a change that raises accuracy but publishes one wrong stance has failed; (b) no tuning until all 40 pass — some samples the prompt author has not looked at are kept aside to check the change.
+
 ## Update (owner, 2026-12-31): CI-D-020 is decided; one small PR, then the first real calls decide the rest
 1. **429 and 500 from the model provider are outages** (CI-D-020 (1)). Rule 3 of `events/README.md` now lists them, for the model provider only. Building to the contract's text was right; the brief was the owner's mistake. Change `yt_ai.retry.infrastructure_cause`, the tests that assert the classes, and the table in `ai-service/README.md`. Keep 400, 401, 403 and 404 counting: a wrong key or model name must not hold a partition for ever.
 2. **`INPUT_REFUSED`** is confirmed as you built it (not retryable, no dead letter). A verify task that meets it ends like any other failure; the alternative of dropping the page is row 61 of `docs/deferred.md` and is not built.
