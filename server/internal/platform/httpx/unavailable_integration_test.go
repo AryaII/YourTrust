@@ -111,6 +111,13 @@ func TestCI_O_016_PoolWaitIs503_Integration(t *testing.T) {
 	}
 	require.Equal(t, map[int]int{http.StatusServiceUnavailable: n}, counts)
 
+	// the client (or Nginx at proxy_read_timeout) goes away while the request waits: context.Canceled, still 503
+	cctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	w := httptest.NewRecorder()
+	e.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/request-ctx", nil).WithContext(cctx))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+
 	release()
 	require.Equal(t, http.StatusOK, get("/own-deadline"))
 	require.Equal(t, http.StatusOK, get("/request-ctx"))

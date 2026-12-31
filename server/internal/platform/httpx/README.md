@@ -11,8 +11,8 @@ status, `latency_ms`, `db_queries`, `db_ms`), panic recovery, the standard error
 | any other error | 500 `INTERNAL` |
 | an error that would be 500 `INTERNAL` and is a timeout (below) | 503 `SERVICE_UNAVAILABLE` "服务暂时不可用，请稍后重试" |
 
-A timeout (CI-O-016) is an overload, not a bug, so it must not look like one in the status, the access log or
-`http_requests_total`:
+A timeout (CI-O-016) is an overload, not a bug, so its status (and the `status` label of `http_requests_total`) must
+not say 500. The access log still writes every status ≥ 500 at ERROR, 503 included:
 - `context.DeadlineExceeded` anywhere in the chain: a deadline ended the wait for a pool connection (pgxpool returns
   the bare context error when `Acquire` gives up) or cut off a running statement (pgconn wraps the context error);
 - `context.Canceled` while the request's own context is done: the client, or Nginx at `proxy_read_timeout` (30 s),
@@ -20,7 +20,12 @@ A timeout (CI-O-016) is an overload, not a bug, so it must not look like one in 
   ours cancelled it.
 
 A module's own error (404, 409, …) keeps its status even when its cause is a deadline. Nothing else is mapped:
-`statement_timeout` (SQLSTATE 57014) is not set anywhere today and would stay 500.
+`statement_timeout` (SQLSTATE 57014) is not set anywhere today and would stay 500; a refused PostgreSQL connection
+(`*pgconn.ConnectError`, e.g. 53300 too many clients) stays 500 too.
+
+Trade-off: the self-made deadlock of `AGENTS.md` §8 (a second pool connection taken inside a transaction) ends the same
+way, in a pool-wait deadline, so in production it now shows as 503, not 500. The write-path tests (pool of 2, 12
+concurrent requests) assert exact statuses and still catch it; in production `db_pool_connections` shows it (CI-A-034).
 
 Tests: `TestCI_O_016_WriteErrorMapsTimeouts`, `TestCI_O_016_ClientGoneIsNot500` (unit) and
 `TestCI_O_016_PoolWaitIs503_Integration` (a pool of 2 with both connections held, 12 concurrent reads: all 503, then

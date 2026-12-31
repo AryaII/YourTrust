@@ -16,5 +16,5 @@ Pool of 2, both connections held; 12 reads sent at once, each with a 300 ms dead
 | same route once the 2 connections are released | — (the run stops at the first check) | 200, 200 |
 
 - not collected: latency percentiles (the wait is the deadline in both cases; the change does not touch it); route timings with `make perf-compare` (the effect only shows with the pool full, which the next S1 retest on the host shows).
-- reading: before, an overload looked like a bug of ours (500, an ERROR line, `http_requests_total{status="500"}`); after, the same wait is 503, which says "try again later". How long a request waits is unchanged: the deadline of the module (claim: 2 s) or of the client.
+- reading: before, an overload looked like a bug of ours (500, `http_requests_total{status="500"}`); after, the same wait is 503, which says "try again later". The access log line stays at ERROR (every status ≥ 500 is), so an alert on ERROR lines still fires. How long a request waits is unchanged: the deadline of the module (claim: 2 s) or of the client.
 - limits: the 35 087 × 500 of `getClaim` in the retest are explained by reading the code (claim `cache.go`, page load on a 2 s context) and reproduced in shape here, not on the host.
