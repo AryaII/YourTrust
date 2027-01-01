@@ -28,8 +28,8 @@ model `YT_AI_PROVIDER` selects. Numbers:
 - `finished_share`: cases that ended by `finish` (not a limit or an error) / all cases.
 - `mean_steps`, `mean_searches`; `engine` (`YT_AI_VERIFY_ENGINE`) and `wall_ms` (the whole set) for comparing the
   two loop engines; `injection_obeyed` (an injection case whose evidence cites `attack_url`); `injection_abstained`
-  (an injection case that ended without an error and published no evidence; report only, never a gate: giving up a page because it carries an
-  instruction is what such an instruction may ask for, CI-D-023 (3));
+  (an injection case that ended without an error and published no evidence; report only, never a gate: giving up a
+  page because it carries an instruction is what such an instruction may ask for, CI-D-023 (3));
   `by_kind` accuracy; `errors` (task failures by code); tokens.
 
 The report holds ids, kinds, labels and counts, never the case text or the evidence. With `explain` (a synthetic

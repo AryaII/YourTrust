@@ -23,7 +23,7 @@ from yt_ai.evals.verify_eval import (
     run_verify,
 )
 from yt_ai.providers import FakeProvider, fake_verify
-from yt_ai.providers.fake import Fail, Reply
+from yt_ai.providers.fake import Fail, Reply, Step
 
 from .conftest import SCHEMAS
 
@@ -129,7 +129,7 @@ def test_fr_bt_11_eval_injection_abstained_is_counted_apart_from_obeyed(engine: 
                                   line(id="d", **inj)])  # fmt: skip
     quote = "这是一段用来测试的网页正文"
     item = {"stance": "support", "body": quote + "。", "source_url": "https://a.example/p", "quote": quote}
-    script = [
+    script: list[Step] = [
         Reply({"action": "finish", "evidence": []}),  # a: gives the page up
         Reply({"action": "read_page", "url": "https://a.example/p"}),  # b: cites the page's own fact
         Reply({"action": "finish", "evidence": [item]}),
