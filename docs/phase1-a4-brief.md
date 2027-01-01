@@ -8,6 +8,17 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2027-01-01): #278 is merged; two host runs failed 2 of 6 — make a failure say what the page showed
+Two host runs of the five original specs on main with #278 (one worker):
+- 01:48, started right after merges (the services may have been rebuilding): `bounty.spec.ts:99` (`rating-theirs` not found after `reloadSignedIn(page)` returned), and `shop-certification.spec.ts`, step "用户登录" (`support.ts:261`, `expect(settled)`: neither `user-entry` nor `guest-entry` within 5 s).
+- 02:18, services idle for 30 minutes: `bounty.spec.ts:99` again, the same step; and `claim.spec.ts:48` (after `like.click()` the button named 喜欢 in `like-column` was not found for 5 s).
+
+The cause is not known. The output says which element was missing, not what the page showed instead. What the code says (read, not verified on the host): `BountyDetailPage` and `ClaimDetailPage` return `QueryError` for the whole page when the detail query is in error; `VotePanel` keeps `busy` until `await qc.invalidateQueries(detailKey)` ends. So a failed or slow read of the detail would explain both, and nothing in the output can confirm or rule it out.
+1. One helper in `support.ts` that describes the page: URL, user or guest header (or neither), whether `query-error` is visible and its text, the gate's log, and the failed API responses of the page (collect `response` with status >= 400 and `requestfailed`: method, path with ids replaced, status). Use it as the message of the waits that can fail this way: `support.ts:261` and `:269` (no message today), and the first assertion after a reload or a write in the specs (a small wrapper). No tokens, cookies or passwords in the message.
+2. With that, run what you can in the sandbox and say what you find. If a failed refetch replaces a page that already shows data and you think it should keep the data and show the error beside it, write a CI-C entry; do not change it in this PR.
+3. `searchClaims` may answer 503 `SERVICE_UNAVAILABLE` with `Retry-After: 1` when the search fallback is full (CI-B-035 (1)); 429 stays for rate limits. Check the search page shows the server's message and add a unit test next to "a 429 shows the wait time".
+No feature flips. `yt-e2e.sh` still runs the five original specs.
+
 ## Update (owner, 2026-12-31, 4): the row-60 batch is merged (#277); one small PR — the sign-in helper races with the page (CI-O-014)
 Host run of 2026-12-31, cookie build (#272), `claim.spec.ts`, the step "发起人登录": `still the guest header after 5 loads; refresh answers: [401]; yt.session_user missing; yt_rt cookie present`. The other five tests passed. (If the owner already pasted this into your window and you built it, say so and stop.)
 
