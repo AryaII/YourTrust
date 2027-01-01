@@ -418,6 +418,33 @@ describe('FR-CL-2 URL query', () => {
     expect(m.to('POST', '/api/v1/claims/lookup')).toHaveLength(2);
   });
 
+  it('CI-B-036 coming back to a URL whose related claims were unavailable asks the server again', async () => {
+    let n = 0;
+    const m = mockFetch({
+      [LOOKUP]: () =>
+        json(200, {
+          result_type: 'none',
+          exact: [],
+          candidates: [],
+          can_create: true,
+          url_hash: null,
+          ...(++n === 1 ? { similar_unavailable: true } : {}),
+        }),
+    });
+    renderApp(`/?url=${encodeURIComponent('https://example.com/a')}`);
+    await screen.findByTestId('lookup-similar-unavailable');
+    fireEvent.change(await urlBox(), { target: { value: 'https://example.com/b' } });
+    fireEvent.click(screen.getByRole('button', { name: /查\s*找/ }));
+    expect(await screen.findByTestId('lookup-none')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('history-back'));
+    // the unavailable answer for /a is not reused for 30 s: /a is asked again and now answers none
+    await waitFor(() => expect(m.to('POST', '/api/v1/claims/lookup')).toHaveLength(3));
+    expect((m.to('POST', '/api/v1/claims/lookup')[2]!.body as { url: string }).url).toBe(
+      'https://example.com/a',
+    );
+    expect(await screen.findByTestId('lookup-none')).toBeInTheDocument();
+  });
+
   it('unverifiable: 暂不核实 and no entry to start one', async () => {
     mockFetch({
       [LOOKUP]: () =>
@@ -589,6 +616,31 @@ describe('FR-CL-2 create a claim', { timeout: 20_000 }, () => {
     fireEvent.click(within(note).getByRole('button', { name: /重\s*试/ }));
     await waitFor(() => expect(screen.queryByTestId('similar-unavailable')).toBeNull());
     expect(m.to('POST', '/api/v1/claims/lookup')).toHaveLength(2);
+  });
+
+  it('CI-B-036 an unavailable answer is not kept for 60 s: the same URL typed again is asked again', async () => {
+    const m = signedIn({
+      [SEARCH]: () => json(200, page([])),
+      [LOOKUP]: (c) =>
+        json(200, {
+          result_type: 'none',
+          exact: [],
+          candidates: [],
+          can_create: true,
+          url_hash: null,
+          ...((c.body as { url: string }).url.endsWith('/a') ? { similar_unavailable: true } : {}),
+        }),
+      [CREATE]: created,
+    });
+    renderApp('/claims/new');
+    await screen.findByRole('textbox', { name: '说法标题' });
+    const urlField = () => screen.getByRole('textbox', { name: '网址（可选）' });
+    fireEvent.change(urlField(), { target: { value: 'https://www.example.com/a' } });
+    await screen.findByTestId('similar-unavailable');
+    fireEvent.change(urlField(), { target: { value: 'https://www.example.com/b' } });
+    await waitFor(() => expect(m.to('POST', '/api/v1/claims/lookup')).toHaveLength(2));
+    fireEvent.change(urlField(), { target: { value: 'https://www.example.com/a' } });
+    await waitFor(() => expect(m.to('POST', '/api/v1/claims/lookup')).toHaveLength(3));
   });
 
   it('E30 a list from the URL alone does not skip the title lookup: a submit waits for it and stops', async () => {

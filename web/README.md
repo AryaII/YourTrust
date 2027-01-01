@@ -97,7 +97,8 @@ after a write, the home list's minute refresh, a poll, 加载更多) keeps what 
     「这个网页还没有关联说法」 + 「暂无说法」; related and none outline the guide box with the URL as source;
     unverifiable 「暂不核实」, and no guide box when `can_create` is false (E56).
     `similar_unavailable` (CI-B-036 (1)) on a none answer: 「这个网页还没有关联说法」 + 「可能相关暂时不可用，请稍后重试」
-    with 重试 (not 「暂无说法」), and the guide box is not outlined.
+    with 重试 (not 「暂无说法」), and the guide box is not outlined; that answer is not kept for the default 30 s,
+    so coming back to the URL asks again.
   - 悬赏广场: `listBounties` with `page_size=3` and no `status` (every state, newest first): title (cut at 40),
     「N 积分 · 状态」, 「查看全部悬赏」. A failure there shows one line and never hides the claim list.
   - Each result kind returns its two columns from the same place in the tree in every state, so the side column is

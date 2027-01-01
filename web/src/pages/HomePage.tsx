@@ -392,6 +392,9 @@ function UrlResults({ url, host }: { url: string; host: string }) {
       const domain_hash = await domainHash(host);
       return unwrap(api.POST('/api/v1/claims/lookup', { body: { url, domain_hash } }));
     },
+    // CI-B-036 (1): an answer without its related claims is not kept for the default 30 s; coming back to the URL
+    // (Back, a new submit of the same URL) asks again.
+    staleTime: (q) => (q.state.data?.similar_unavailable ? 0 : 30_000),
   });
 
   if (query.isPending) return loading(null);
