@@ -7,7 +7,7 @@ import { errorText } from '../api/errors';
 import { asUiError, unwrap } from '../api/query';
 import type { components } from '../api/schema';
 import { useSession } from '../auth/useSession';
-import { QueryError } from '../components/QueryError';
+import { QueryError, RefetchError } from '../components/QueryError';
 import { ME_KEY, useMe } from '../lib/me';
 import {
   NOTIFICATIONS_KEY,
@@ -79,7 +79,9 @@ export function NotificationCenter({ embedded = false }: { embedded?: boolean })
       : serverCount === undefined && list.hasNextPage
         ? `至少 ${unread} 条未读`
         : `${unread} 条未读`;
-  const countReady = serverCount !== undefined || list.isSuccess;
+  // With data, not only after a successful last read: a failed refetch keeps the rows (CI-C-020).
+  const shown = list.data !== undefined;
+  const countReady = serverCount !== undefined || shown;
 
   return (
     <Space direction="vertical" size="middle" style={{ width: '100%', maxWidth: 880 }}>
@@ -97,7 +99,7 @@ export function NotificationCenter({ embedded = false }: { embedded?: boolean })
         <Button
           onClick={() => mark.mutate({ all: true })}
           loading={mark.isPending && mark.variables?.all === true}
-          disabled={!list.isSuccess || (unread === 0 && loadedUnread === 0) || mark.isPending}
+          disabled={!shown || (unread === 0 && loadedUnread === 0) || mark.isPending}
         >
           全部标为已读
         </Button>
@@ -113,10 +115,15 @@ export function NotificationCenter({ embedded = false }: { embedded?: boolean })
       {mark.isError && <Alert type="error" showIcon message={errorText(asUiError(mark.error))} />}
       {list.isPending ? (
         <Spin />
-      ) : list.isError ? (
+      ) : list.isLoadingError ? (
         <QueryError error={list.error} onRetry={() => void list.refetch()} />
       ) : (
         <Card styles={{ body: { padding: 0 } }}>
+          {/* CI-C-020: a failed refetch (after 标为已读) or 加载更多 keeps the rows, with the bar above them. */}
+          <RefetchError
+            query={list}
+            onRetry={list.isFetchNextPageError ? () => void list.fetchNextPage() : undefined}
+          />
           <List
             dataSource={items}
             locale={{

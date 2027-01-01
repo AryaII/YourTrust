@@ -16,7 +16,7 @@ import {
   shopItemsKey,
   shopOrdersKey,
 } from '../../lib/shop';
-import { QueryError } from '../QueryError';
+import { QueryError, RefetchError } from '../QueryError';
 
 type ShopItem = components['schemas']['ShopItem'];
 type Wallet = components['schemas']['Wallet'];
@@ -56,7 +56,7 @@ function Orders({
     : false;
   let body: ReactNode;
   if (q.isPending) body = <Spin />;
-  else if (q.isError) body = <QueryError error={q.error} onRetry={() => void q.refetch()} />;
+  else if (q.isLoadingError) body = <QueryError error={q.error} onRetry={() => void q.refetch()} />;
   else if (q.data.items.length === 0 && page === 1)
     body = (
       <Typography.Text type="secondary" data-testid="shop-orders-empty">
@@ -89,6 +89,8 @@ function Orders({
       <Typography.Title level={2} style={{ margin: 0, fontSize: token.fontSizeLG }}>
         兑换记录
       </Typography.Title>
+      {/* CI-C-020: a failed refetch (after 兑换) keeps the orders, with the bar above them. */}
+      <RefetchError query={q} />
       {body}
     </section>
   );
@@ -187,7 +189,8 @@ export function ShopPanel({
 
   let grid: ReactNode;
   if (items.isPending) grid = <Spin />;
-  else if (items.isError) grid = <QueryError error={items.error} onRetry={() => void items.refetch()} />;
+  else if (items.isLoadingError)
+    grid = <QueryError error={items.error} onRetry={() => void items.refetch()} />;
   else if (items.data.length === 0)
     grid = (
       <Typography.Text type="secondary" data-testid="shop-empty">
@@ -257,15 +260,19 @@ export function ShopPanel({
           >
             {wallet.isPending ? (
               <Spin />
-            ) : wallet.isError ? (
+            ) : wallet.isLoadingError ? (
               <QueryError error={wallet.error} onRetry={() => void wallet.refetch()} />
             ) : (
-              <div>
-                可用积分{' '}
-                <Typography.Text strong style={{ fontSize: 26 }} data-testid="shop-available">
-                  {wallet.data.available}
-                </Typography.Text>
-              </div>
+              <>
+                {/* CI-C-020: a failed refetch (after 兑换) keeps the balance, with the bar above it. */}
+                <RefetchError query={wallet} />
+                <div>
+                  可用积分{' '}
+                  <Typography.Text strong style={{ fontSize: 26 }} data-testid="shop-available">
+                    {wallet.data.available}
+                  </Typography.Text>
+                </div>
+              </>
             )}
             <Typography.Text type="secondary">{SHOP_RULE_TEXT}</Typography.Text>
             <div role="status" data-testid="shop-note">
@@ -286,6 +293,7 @@ export function ShopPanel({
           </section>
         </Col>
         <Col xs={24} lg={16}>
+          <RefetchError query={items} />
           {grid}
         </Col>
       </Row>

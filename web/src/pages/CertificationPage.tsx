@@ -8,7 +8,7 @@ import type { components } from '../api/schema';
 import { applyFieldErrors } from '../auth/formErrors';
 import { useSession } from '../auth/useSession';
 import { MaterialPicker } from '../components/MaterialPicker';
-import { QueryError } from '../components/QueryError';
+import { QueryError, RefetchError } from '../components/QueryError';
 import { DOMAIN_LABEL, type Domain } from '../lib/claimLabels';
 import { MATERIAL_MAX_COUNT, materialFileError } from '../lib/evidenceRules';
 import { useIntentKey } from '../lib/intentKey';
@@ -279,12 +279,20 @@ function MyApplications({ userId }: { userId: string }) {
     <Card size="small" title="我的申请">
       {list.isPending ? (
         <Spin size="small" />
-      ) : list.isError ? (
+      ) : list.isLoadingError ? (
         <QueryError error={list.error} onRetry={() => void list.refetch()} />
       ) : items.length === 0 ? (
-        <Typography.Text type="secondary">{MSG_NO_APPLICATION}</Typography.Text>
+        <>
+          <RefetchError query={list} />
+          <Typography.Text type="secondary">{MSG_NO_APPLICATION}</Typography.Text>
+        </>
       ) : (
         <Space direction="vertical" size={4} data-testid="certifications-mine">
+          {/* CI-C-020: a failed refetch (after 提交申请) or 加载更多 keeps the rows, with the bar above them. */}
+          <RefetchError
+            query={list}
+            onRetry={list.isFetchNextPageError ? () => void list.fetchNextPage() : undefined}
+          />
           {items.map((c) => (
             <Space key={c.id} wrap data-testid="certification-row">
               <Typography.Text strong>{certTitle(c.type, c.domain)}</Typography.Text>

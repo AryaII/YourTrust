@@ -6,7 +6,7 @@ import { api, session } from '../api/client';
 import { errorText, networkError, toUiError } from '../api/errors';
 import { unwrap } from '../api/query';
 import { useSession } from '../auth/useSession';
-import { QueryError } from '../components/QueryError';
+import { QueryError, RefetchError } from '../components/QueryError';
 import { bountyKey } from '../components/bounty/useBountyAction';
 import { charLength } from '../lib/claimRules';
 import { useIntentKey } from '../lib/intentKey';
@@ -432,7 +432,8 @@ function ArbitrationCase({ arbitrationId }: { arbitrationId: string }) {
       />
     );
   if (q.isPending) return <Spin />;
-  if (q.isError) return <QueryError error={q.error} onRetry={() => void q.refetch()} />;
+  // CI-C-020: the whole-page box only when there is nothing to show; otherwise the bar above the case.
+  if (q.isLoadingError) return <QueryError error={q.error} onRetry={() => void q.refetch()} />;
   if (!v) return null;
 
   const title = v.bounty_id ? bounty.data?.bounty.claim.title : claim.data?.claim.title;
@@ -448,6 +449,7 @@ function ArbitrationCase({ arbitrationId }: { arbitrationId: string }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 960 }}>
+      <RefetchError query={q} />
       <div>
         <Typography.Text type="secondary" data-testid="arb-meta">
           {`${KIND_LABEL[v.kind]} · 你的身份：${ROLE_LABEL[v.my_role]}${

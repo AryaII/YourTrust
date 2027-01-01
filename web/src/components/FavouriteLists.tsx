@@ -15,7 +15,7 @@ import {
   type FavouriteTarget,
 } from '../lib/favourites';
 import { formatTime } from '../lib/time';
-import { QueryError } from './QueryError';
+import { QueryError, RefetchError } from './QueryError';
 
 export const FAV_PAGE_SIZE = 20;
 
@@ -142,7 +142,7 @@ export function FavouriteLists({
   }, [emptyLater, onPage, page]);
   let body: ReactNode;
   if (q.isPending) body = <Spin />;
-  else if (q.isError) body = <QueryError error={q.error} onRetry={() => void q.refetch()} />;
+  else if (q.isLoadingError) body = <QueryError error={q.error} onRetry={() => void q.refetch()} />;
   else {
     const rows = q.data.items;
     body = (
@@ -169,5 +169,11 @@ export function FavouriteLists({
       </Space>
     );
   }
-  return <div data-testid="favourite-lists">{body}</div>;
+  return (
+    <div data-testid="favourite-lists">
+      {/* CI-C-020: a failed refetch (after 取消收藏) keeps the lists, with the bar above them. */}
+      <RefetchError query={q} />
+      {body}
+    </div>
+  );
 }

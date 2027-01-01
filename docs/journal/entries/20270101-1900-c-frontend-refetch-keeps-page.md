@@ -1,0 +1,6 @@
+# CI-C-020: a failed refetch keeps the page / 重新读取失败时保留页面
+
+- 中文：负责人按提议决定 CI-C-020。新增 `RefetchError`（`refetch-error`，服务端 `message` + 「重试」），整页错误框只在 `isLoadingError`（没有数据）时显示；404 仍整页替换。两个详情页之外，其余的 `isError` 分支也都改了：首页三个列表、大厅、通知、评审、收藏、主页、商城、钱包、充值（轮询失败不再让订单消失）、设置、认证、仲裁、发悬赏。
+- 中文：取舍：没用 `isRefetchError`，因为无限列表「加载更多」失败时它为 false；改为「有数据且出错」就显示横条，加载更多失败时「重试」只请求那一页。插件侧边栏的证据列表原来失败时静默保留，现在也显示横条（原测试断言“不显示错误”，随规则改写）。
+- English: the owner decided CI-C-020 as proposed. New `RefetchError` (`refetch-error`: the server's `message` + 重试); the whole-page box only on `isLoadingError` (no data); a 404 still replaces the page. Besides the two detail pages, every other `isError` branch changed: the three home lists, hall, notifications, reviews, favourites, profile, shop, wallet, top-up (a failed poll no longer hides the order), settings, certification, arbitration, publish.
+- English: trade-off: not `isRefetchError`, which is false when an infinite list's 加载更多 fails; the bar shows whenever there is data and an error, and its 重试 asks for just that page after a failed 加载更多. The extension's evidence list kept items silently on a failed re-read; it now shows the bar too (the old test asserted no error; rewritten with the rule).

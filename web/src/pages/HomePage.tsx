@@ -6,7 +6,7 @@ import { api } from '../api/client';
 import { asUiError, unwrap } from '../api/query';
 import type { components, paths } from '../api/schema';
 import { ClaimCard } from '../components/ClaimCard';
-import { QueryError } from '../components/QueryError';
+import { QueryError, RefetchError, type ReadState } from '../components/QueryError';
 import { StartClaimEntry } from '../components/StartClaimEntry';
 import { BOUNTY_STATUS_LABEL, cardTitle } from '../lib/bountyLabels';
 import { charLength, HOT_MAX_PAGE, MAX_KEYWORD_LENGTH, pageParam } from '../lib/claimRules';
@@ -107,7 +107,7 @@ function BountyBox() {
       <Typography.Text strong>悬赏广场</Typography.Text>
       {q.isPending ? (
         <Spin size="small" />
-      ) : q.isError ? (
+      ) : q.isLoadingError ? (
         <Typography.Text type="secondary">悬赏暂时加载不出来，请稍后刷新</Typography.Text>
       ) : q.data.items.length === 0 ? (
         <Typography.Text type="secondary">还没有悬赏</Typography.Text>
@@ -137,14 +137,18 @@ function Columns({
   heading,
   guide,
   children,
+  refetch,
 }: {
   heading: ReactNode;
   guide: ReactNode;
   children: ReactNode;
+  /** The list's query: a failed later read shows its bar above the heading (CI-C-020). */
+  refetch?: { query: ReadState; error?: unknown };
 }) {
   return (
     <Row gutter={[48, 20]}>
       <Col xs={24} lg={16} style={{ minWidth: 0 }}>
+        {refetch && <RefetchError query={refetch.query} error={refetch.error} />}
         <ResultTitle>{heading}</ResultTitle>
         {children}
       </Col>
@@ -250,7 +254,7 @@ function BrowseResults({
   const heading = hot ? '热点说法（按近期参与增长和新证据排序）' : '最新说法（按发起时间排序）';
 
   if (q.isPending) return loading(<StartClaimEntry />);
-  if (q.isError) {
+  if (q.isLoadingError) {
     return (
       <Columns heading={heading} guide={<StartClaimEntry />}>
         <div style={{ paddingTop: 12 }}>
@@ -261,7 +265,8 @@ function BrowseResults({
   }
   const { items, has_more } = q.data;
   return (
-    <Columns heading={heading} guide={<StartClaimEntry />}>
+    // CI-C-020: a failed read of the minute refresh keeps the list, with the bar above the heading.
+    <Columns heading={heading} guide={<StartClaimEntry />} refetch={{ query: q }}>
       {items.length === 0 && capped === 1 && filter ? (
         <FilterEmpty />
       ) : items.length === 0 && capped === 1 ? (
@@ -324,7 +329,7 @@ function KeywordResults({
   }, [query.data, q, page, submit, tracked]);
 
   if (query.isPending) return loading(<StartClaimEntry title={q} />);
-  if (query.isError) {
+  if (query.isLoadingError) {
     return (
       <Columns heading="搜索结果" guide={<StartClaimEntry title={q} />}>
         <div style={{ paddingTop: 12 }}>
@@ -341,7 +346,7 @@ function KeywordResults({
     // Nothing in this state; whether the keyword matches claims in another state is not known, so the guide box
     // is not outlined as 「没找到」.
     return (
-      <Columns heading={heading} guide={<StartClaimEntry title={q} />}>
+      <Columns heading={heading} guide={<StartClaimEntry title={q} />} refetch={{ query }}>
         <FilterEmpty />
       </Columns>
     );
@@ -350,7 +355,11 @@ function KeywordResults({
     // The keyword search is itself a similarity search (pg_trgm, or ES), so "no result" already means no claim
     // is close enough; the guide box on the right is outlined and carries the keyword (FR-CL-2).
     return (
-      <Columns heading={`没有找到和“${q}”相关的说法`} guide={<StartClaimEntry title={q} noMatch />}>
+      <Columns
+        heading={`没有找到和“${q}”相关的说法`}
+        guide={<StartClaimEntry title={q} noMatch />}
+        refetch={{ query }}
+      >
         <Typography.Paragraph type="secondary" style={{ padding: '20px 0' }}>
           {NO_MATCH_HINT}
         </Typography.Paragraph>
@@ -358,7 +367,7 @@ function KeywordResults({
     );
   }
   return (
-    <Columns heading={heading} guide={<StartClaimEntry title={q} />}>
+    <Columns heading={heading} guide={<StartClaimEntry title={q} />} refetch={{ query }}>
       <ClaimList items={items} page={page} hasMore={has_more} onPage={onPage} />
     </Columns>
   );
@@ -380,25 +389,27 @@ function UrlResults({ url, host }: { url: string; host: string }) {
   });
 
   if (query.isPending) return loading(null);
-  if (query.isError) {
+  const lookupError = () => {
     const e = asUiError(query.error);
     const down = e.code === 'NETWORK' || (e.status !== undefined && e.status >= 500);
+    return down ? { ...e, message: LOOKUP_UNAVAILABLE } : e;
+  };
+  if (query.isLoadingError) {
     return (
       <Columns heading="网页查找结果" guide={null}>
         <div style={{ paddingTop: 12 }}>
-          <QueryError
-            error={down ? { ...e, message: LOOKUP_UNAVAILABLE } : e}
-            onRetry={() => void query.refetch()}
-          />
+          <QueryError error={lookupError()} onRetry={() => void query.refetch()} />
         </div>
       </Columns>
     );
   }
   const r = query.data;
 
+  // CI-C-020: a failed later read keeps the answer on screen, with the bar above the heading.
+  const refetch = { query, error: query.isError ? lookupError() : undefined };
   if (r.result_type === 'unverifiable') {
     return (
-      <Columns heading="暂不核实" guide={null}>
+      <Columns heading="暂不核实" guide={null} refetch={refetch}>
         <Typography.Paragraph
           type="secondary"
           style={{ padding: '20px 0' }}
@@ -414,6 +425,7 @@ function UrlResults({ url, host }: { url: string; host: string }) {
       <Columns
         heading={`这个网页已关联 ${r.exact.length} 条说法`}
         guide={r.can_create ? <StartClaimEntry /> : null}
+        refetch={refetch}
       >
         <div data-testid="lookup-exact">
           {r.exact.map((c) => (
@@ -426,7 +438,11 @@ function UrlResults({ url, host }: { url: string; host: string }) {
   const guide = r.can_create ? <StartClaimEntry sourceUrl={url} noMatch /> : null;
   if (r.result_type === 'related' && r.candidates.length > 0) {
     return (
-      <Columns heading="这个网页还没有关联说法，以下是可能相关的（按标题和内容相似度排序）" guide={guide}>
+      <Columns
+        heading="这个网页还没有关联说法，以下是可能相关的（按标题和内容相似度排序）"
+        guide={guide}
+        refetch={refetch}
+      >
         <div data-testid="lookup-related">
           {[...r.candidates]
             .sort((a, b) => a.rank - b.rank)
@@ -442,7 +458,7 @@ function UrlResults({ url, host }: { url: string; host: string }) {
     );
   }
   return (
-    <Columns heading="这个网页还没有关联说法" guide={guide}>
+    <Columns heading="这个网页还没有关联说法" guide={guide} refetch={refetch}>
       <Typography.Paragraph type="secondary" style={{ padding: '20px 0' }} data-testid="lookup-none">
         暂无说法。{r.can_create ? NO_MATCH_HINT : ''}
       </Typography.Paragraph>
