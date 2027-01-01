@@ -228,6 +228,50 @@ def test_fr_bt_11_eval_explain_accepted_and_rejected_on_last_step() -> None:
     assert partial[1]["step"]["got"] == "accepted 1; rejected #2 not_grounded/source_not_read"
 
 
+EN_TEXT = (
+    "The river ferry is suspended for two weeks while the landing stage is repaired. Regular service resumes on "
+    "15 March, and the operator has no plans to end the route."
+) + " Readers can request the original notice through the public channels of the operator." * 3  # ≥ MIN_TEXT_CHARS
+EN_QUOTE = "Regular service resumes on 15 March"
+
+
+def test_fr_bt_11_eval_explain_shows_what_grounding_compared(engine: str) -> None:
+    """Brief 2027-01-01 (2) (a): a not_grounded item's body, quote, window and measures are in the finish step line;
+    a finish without a not_grounded item has no `grounding`; the rest of the line is unchanged."""
+    docs = [{"url": "https://ferry.example/u", "title": "Ferry", "snippet": "ferry", "text": EN_TEXT}]
+    url = "https://ferry.example/u"
+    zh = {"stance": "refute", "body": "渡轮将于3月15日恢复正常服务。", "source_url": url, "quote": EN_QUOTE}
+    unread = {**zh, "source_url": "https://other.example/"}
+    en = {"stance": "refute", "body": "Regular service resumes on 15 March.", "source_url": url, "quote": EN_QUOTE}
+    settings = Settings(schema_dir=SCHEMAS, verify_engine=engine)
+    samples = load_verify_samples([vline(label="refute", kind="refuted", docs=docs)])
+    script = [Reply({"action": "read_page", "url": "https://ferry.example/u"}), finish(zh, unread), finish(en)]
+    rep = asyncio.run(run_verify(samples, settings, FakeProvider(script=script), _nosleep, explain=True))
+    steps = [json.loads(x)["step"] for x in rep.lines() if "step" in json.loads(x)]
+    rejected, accepted = steps[1], steps[2]
+    assert rejected["got"] == (
+        "finish_rejected: accepted 0; rejected #1 not_grounded/body_not_near_quote, #2 not_grounded/source_not_read"
+    )
+    g1, g2 = rejected["grounding"]
+    assert g1["no"] == 1 and g1["detail"] == "body_not_near_quote"
+    assert g1["body"] == zh["body"] and g1["quote"] == EN_QUOTE
+    assert g1["window"].startswith("the river ferry is suspended") and "15 march" in g1["window"]
+    assert g1["missing_numbers"] == ["3"] and g1["coverage"] < g1["min_coverage"]
+    assert g1["negation"] == {"body": False, "quote": False}
+    assert g2 == {
+        "no": 2, "detail": "source_not_read", "body": zh["body"], "quote": EN_QUOTE, "window": "",
+        "missing_numbers": [], "coverage": None, "min_coverage": 0.6, "negation": None,
+    }  # fmt: skip
+    assert "grounding" not in accepted and accepted["got"] == "accepted 1"
+    assert "grounding" not in steps[0]
+
+
+def test_fr_bt_11_eval_explain_off_has_no_grounding_text() -> None:
+    zh = {"stance": "support", "body": "BODY-TEXT 说明", "source_url": "https://a.example/p", "quote": QUOTE}
+    lines = _run([Reply({"action": "read_page", "url": "https://a.example/p"}), finish(zh), finish()], explain=False)
+    assert "BODY-TEXT" not in json.dumps(lines, ensure_ascii=False)
+
+
 def test_fr_bt_11_eval_explain_task_failure() -> None:
     lines = _run([Fail()] * 10)
     assert lines[-2]["sample"]["why_stopped"] == "task failed: MODEL_UNAVAILABLE"

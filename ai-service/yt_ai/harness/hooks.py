@@ -1,8 +1,8 @@
 """Harness part 4, *hooks*: code that runs around the model's choices.
 
-- `PreToolHook`: runs before a validated tool call. It returns an error code (fed back to the model as the step's
-  result, the tool does not run) or None. Hooks for one tool run in order; the first error wins. Used for limits
-  (`QuotaHook`) and for refusing repeated work (for example a page already read).
+- `PreToolHook`: runs before a validated tool call. It returns an error code or a mapping with one (fed back to the
+  model as the step's result, the tool does not run) or None. Hooks for one tool run in order; the first error wins.
+  Used for limits (`QuotaHook`) and for refusing repeated work (for example a page already read).
 - `FinishHook`: runs when the model calls `finish`. It returns a `FinishVerdict`: the items it accepts and the ones it
   rejects with a reason. While steps remain, any rejection sends the model back with the reasons (the step's result)
   so it can fix or remove those items; on the last step the rejected items are dropped and the accepted ones are the
@@ -17,7 +17,11 @@ from typing import Any, Protocol
 
 
 class PreToolHook(Protocol):
-    def before(self, name: str, args: Mapping[str, Any]) -> str | None: ...
+    """`before` returns None (the tool runs), an error code (the step's result is `{"error": code}`), or a mapping with
+    an `error` key and more fixed fields that tell the model what to do instead (the step's result as it is; for
+    example where the earlier answer is). Never text from a tool or a page."""
+
+    def before(self, name: str, args: Mapping[str, Any]) -> str | Mapping[str, Any] | None: ...
 
 
 @dataclass(frozen=True)

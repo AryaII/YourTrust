@@ -278,7 +278,9 @@ def test_fr_bt_11_harness_already_read_costs_no_page() -> None:
     kit = Kit([act(action="read_page", url=URL_A), act(action="read_page", url=URL_A + "#top"), finish()])
     kit.run()
     req = kit.requests()[2]
-    assert req.data["history"][1]["result"] == {"error": "already_read"}
+    # brief 2027-01-01 (2) (b): the answer says where the text is
+    assert req.data["history"][1]["result"] == {"error": "already_read", "text_at_step": 1}
+    assert "text" in req.data["history"][0]["result"]
     assert req.data["limits"]["pages_left"] == 5 and kit.pages.calls == [URL_A]
 
 

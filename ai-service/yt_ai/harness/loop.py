@@ -139,7 +139,7 @@ class AgentLoop:
             return Turn(stopped_by="step_limit")
         refused = next((e for h in self.pre_hooks if (e := h.before(call.name, call.args))), None)
         if refused:
-            result = {"error": refused}
+            result = dict(refused) if isinstance(refused, Mapping) else {"error": refused}
         else:
             run = self.registry.get(call.name).run
             assert run is not None  # only FINISH has none

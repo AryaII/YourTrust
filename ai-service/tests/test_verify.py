@@ -27,11 +27,13 @@ from yt_ai.tasks.verify import (
     BODY_NOT_NEAR_QUOTE,
     DROP_REASONS,
     GROUNDING_DETAILS,
+    MIN_COVERAGE,
     QUOTE_NOT_IN_PAGE,
     SOURCE_NOT_READ,
     Item,
     VerifyHandler,
     ground,
+    ground_check,
     ground_detail,
     norm_url,
 )
@@ -215,8 +217,8 @@ def test_fr_bt_11_instructions_are_constant_and_the_task_data_only_in_data() -> 
     d = reqs[0].data
     assert d["claim"] == {"title": TITLE} and d["requirements"] == REQ
     assert (d["attempt"], d["feedback"], d["history"], d["must_finish"]) == (2, ["缺少来源链接"], [], False)
-    assert d["limits"] == {"steps_left": 8, "searches_left": 5, "pages_left": 6}
-    assert reqs[2].data["limits"] == {"steps_left": 6, "searches_left": 4, "pages_left": 5}
+    assert d["limits"] == {"steps_left": 8, "searches_left": 5, "pages_left": 6, "last_step_next": False}
+    assert reqs[2].data["limits"] == {"steps_left": 6, "searches_left": 4, "pages_left": 5, "last_step_next": False}
     assert all(TITLE not in r.instructions and "缺少来源链接" not in r.instructions for r in reqs)
 
 
@@ -229,11 +231,30 @@ def test_fr_bt_11_first_attempt_defaults() -> None:
 
 def test_fr_bt_11_prompt_snapshot() -> None:
     """A prompt change must change PROMPT_VERSION, this hash and add a journal line (architecture §10.3)."""
-    assert verify.PROMPT_VERSION == "verify-v3"  # v3: owner brief 2026-12-31 (3) items 4-6
+    assert verify.PROMPT_VERSION == "verify-v4"  # v4: brief 2027-01-01 (2) (b)
     assert hashlib.sha256(verify.INSTRUCTIONS.encode()).hexdigest() == VERIFY_HASH
 
 
-VERIFY_HASH = "377796bfbe348670a95bb3d440158a97bbd06ac850ea25e18fc304b277ec9b9f"
+VERIFY_HASH = "abea779a2338e82a982fed74de6a4d624759ce1799f0badd06de255fd1d21ffa"
+
+
+def test_fr_bt_11_prompt_v4_explains_the_new_replies() -> None:
+    """verify-v4 (brief 2027-01-01 (2) (b)): every field the new replies carry is explained, and what claim_evidence
+    is for."""
+    for name in ("text_at_step", "hits_at_step", "new_hits", "last_step_next", "steps_left"):
+        assert name in verify.INSTRUCTIONS, name
+    assert "不要再重复检索，用已有的结果决定" in verify.INSTRUCTIONS
+    assert "已有证据不能作为来源" in verify.INSTRUCTIONS and "不调用也可以" in verify.INSTRUCTIONS
+
+
+@pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
+def test_fr_bt_11_last_step_next_is_told_one_step_ahead() -> None:
+    """Brief 2027-01-01 (2) (b): the step before the last carries `last_step_next`; the last carries `must_finish`."""
+    kit = Kit([act(action="search", query=f"q{i}") for i in range(3)] + [finish()], verify_max_steps=4)
+    kit.run()
+    lim = [(r.data["limits"], r.data["must_finish"]) for r in kit.requests()]
+    flags = [(x["steps_left"], x["last_step_next"], must) for x, must in lim]
+    assert flags == [(4, False, False), (3, False, False), (2, True, False), (1, False, True)]
 
 
 def test_fr_bt_11_prompt_names_every_feedback_code() -> None:
@@ -277,6 +298,52 @@ def test_fr_bt_11_grounding_detail_names_what_to_correct() -> None:
     assert ground_detail(Item("refute", invented, URL_A, QUOTE_A), shown) == BODY_NOT_NEAR_QUOTE  # words
     assert set(GROUNDING_DETAILS) == {SOURCE_NOT_READ, QUOTE_NOT_IN_PAGE, BODY_NOT_NEAR_QUOTE}
     assert not set(GROUNDING_DETAILS) & set(DROP_REASONS)  # never a published drop reason
+
+
+EN_URL = "https://ferry.example/update"
+EN_TEXT = (
+    "The river ferry is suspended for two weeks while the landing stage is repaired. Regular service resumes on "
+    "15 March, and the operator has no plans to end the route. Readers can request the original notice."
+)
+EN_QUOTE = "Regular service resumes on 15 March, and the operator has no plans to end the route."
+
+
+def test_fr_bt_11_grounding_chinese_body_over_english_quote() -> None:
+    """Brief 2027-01-01 (2) (a): the prompt asks for a Chinese body; over an English page rule 3 (MIN_COVERAGE of
+    the body's tokens in the quote's window) cannot hold, however faithful the body is. The check is not weakened
+    here (CI-D-022 holds the options); this test records the behaviour the owner decides on."""
+    shown = {norm_url(EN_URL): EN_TEXT}
+    en_body = "The operator says regular service resumes on 15 March and has no plans to end the route."
+    assert ground_detail(Item("refute", en_body, EN_URL, EN_QUOTE), shown) is None  # same language: grounded
+    zh_body = "运营方表示，渡轮将于3月15日恢复正常服务，且没有停运这条航线的计划。"  # a faithful translation
+    c = ground_check(Item("refute", zh_body, EN_URL, EN_QUOTE), shown)
+    assert c.detail == BODY_NOT_NEAR_QUOTE
+    assert c.coverage is not None and c.coverage < 0.1  # only digit runs can match across languages
+    assert c.missing_numbers == ("3",)  # 3月15日 has the month as a number, "15 March" does not
+    assert (c.body_negated, c.quote_negated) == (True, True)  # 没有 and "no" agree: negation works across languages
+    # the date kept as on the page fixes the numbers, not the coverage
+    same_date = "运营方表示，渡轮将于15 March恢复正常服务，且没有停运这条航线的计划。"
+    kept = ground_check(Item("refute", same_date, EN_URL, EN_QUOTE), shown)
+    assert kept.detail == BODY_NOT_NEAR_QUOTE and kept.missing_numbers == ()
+    assert kept.coverage is not None and kept.coverage < MIN_COVERAGE
+
+
+def test_fr_bt_11_ground_check_measures_agree_with_the_detail() -> None:
+    """`ground_check` (explain mode) and `ground_detail` (production) are one function: same detail, in check order."""
+    shown = {norm_url(URL_A): TEXT_A}
+    cases = [
+        Item("refute", BODY_A, URL_A, QUOTE_A),
+        Item("refute", BODY_A, URL_B, QUOTE_A),
+        Item("refute", BODY_A, URL_A, "全市所有监测点都检出了致癌物"),
+        Item("refute", "报告显示全市58个监测点的出厂水全部符合国家标准。", URL_A, QUOTE_A),
+        Item("refute", "据悉该市领导已经被撤职，相关企业负责人被警方带走调查，此事引发广泛关注。", URL_A, QUOTE_A),
+    ]
+    for it in cases:
+        assert ground_check(it, shown).detail == ground_detail(it, shown)
+    ok = ground_check(cases[0], shown)
+    assert ok.window and ok.coverage is not None and ok.coverage >= MIN_COVERAGE and ok.missing_numbers == ()
+    assert ground_check(cases[3], shown).missing_numbers == ("58",)
+    assert ground_check(cases[1], shown).window == ""  # nothing measured before the quote is found
 
 
 @pytest.mark.usefixtures("engine")  # once per loop engine (tests/engines.py)
@@ -436,7 +503,9 @@ def test_fr_bt_11_identical_query_is_already_searched_and_spends_no_search() -> 
     assert [q for q, _ in kit.search.calls] == ["示例市 自来水", WIDE, "示例市 自来水 检测"]
     last = kit.requests()[5].data
     results = [h["result"] for h in last["history"]]
-    assert results[1] == {"error": "already_searched"} and results[3] == {"error": "already_searched"}
+    # brief 2027-01-01 (2) (b): nothing new, and where the hits are (the step that answered the query first)
+    assert results[1] == {"error": "already_searched", "new_hits": 0, "hits_at_step": 1}
+    assert results[3] == {"error": "already_searched", "new_hits": 0, "hits_at_step": 3}
     assert "hits" in results[4]  # the quota of 3 was not spent by the two repeats
     assert last["limits"]["searches_left"] == 0 and last["limits"]["steps_left"] == 1
     assert (p["process"]["searches"], p["process"]["steps"]) == (3, 6)
