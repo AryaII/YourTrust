@@ -8,6 +8,12 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2027-01-02): #301 is merged; CI-B-036 and CI-A-038 are decided — the extension's message, then the admin pages when the contract is in
+Host: `claim.spec.ts` alone passed on 2027-01-02 01:46 (7.2 s; the slowest API request of that run took 0.046 s), so the failure of 23:44 did not repeat and no slow request was seen. The five specs together have not been rerun since #301; the owner does that next and sends what `describePage` prints if a step fails.
+1. **CI-B-036 (1)**: `LookupResponse.similar_unavailable` (optional boolean) is in the contract. When it is true the side panel shows the exact matches as usual and, in place of the related claims, that related claims are not available right now and to try again; it does not show "nothing found, start a verification" for that reason alone. The website's create-claim page, if it uses the same answer, follows. Unit tests for both.
+2. **CI-A-038**: the admin pages have no prototype; build them with the default admin layout of Ant Design (a sider with the menu from `adminMe.menus`, a header, a content area) and do not wait for a design. Do not start before the owner's next patch puts the admin contract into `api/openapi.yaml`; then you may work against the mock server before a1's PRs are merged. Pages, in a1's order: the two-step sign-in, the navigation, the parameters (list, the confirmation with old and new value and "takes effect within about 30 s", the version drawer, rollback), then the ledger pages (reconcile, adjust, approvals, freezes).
+No feature flips.
+
 ## Update (owner, 2027-01-01, 2): #284 and #288 are merged; one batch of three items — the gateway answered 429 to script chunks (the route gate turns the browser cache off), and CI-C-020 is decided
 If the owner already pasted items 1 to 3 into your window and you built them, skip what is done and say so.
 
