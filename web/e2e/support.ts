@@ -204,6 +204,9 @@ function refreshWatch(page: Page): RefreshWatch {
     if (isRefresh(req.url())) watch.inFlight.add(req);
   });
   page.on('requestfinished', (req) => watch.inFlight.delete(req));
+  // A crashed or closed page sends no more events: a refresh still open would block every later load for 30 s.
+  page.on('crash', () => watch.inFlight.clear());
+  page.on('close', () => watch.inFlight.clear());
   page.on('requestfailed', (req) => {
     if (watch.inFlight.delete(req)) watch.log.push(`aborted(${req.failure()?.errorText ?? 'unknown'})`);
   });
@@ -224,18 +227,24 @@ function refreshWatch(page: Page): RefreshWatch {
  * 2026-12-31). Since CI-O-014 (#285) the server accepts the spent token again for 10 s after its first use, so the
  * next load's refresh, which comes well within that, gets a new pair. Waiting for the known refreshes first keeps
  * the grace time for the rare refresh that starts between this wait and the load (the `request` event comes a moment
- * after the browser sent it). Not covered: a refresh cut off this way whose page then needs more than 10 s before its
- * own refresh (a load that hangs, or the 7-s back-off of `reloadSignedIn` after a guest load); the log then shows
- * `aborted(…)` followed by 401.
+ * after the browser sent it). The grace time counts from the token's first use and does not move (server
+ * `inGrace`). Not covered: a refresh cut off this way whose next refresh does not reach the account service in time,
+ * because it got 429 from Nginx, 502 during a restart or 503, and the 7-s back-off of `reloadSignedIn` plus the next
+ * load then passes the 10 s (or a load hangs that long). With several API instances, clock skew between them
+ * shortens the 10 s. The log then shows `aborted(…)`, a 429 or 5xx, then 401.
  */
 async function loadAfterRefreshes(page: Page, path: string | undefined): Promise<void> {
   const watch = refreshWatch(page);
-  await expect
-    .poll(() => watch.inFlight.size, {
-      message: 'a refresh of this page is still in flight',
-      timeout: 30_000,
-    })
-    .toBe(0);
+  try {
+    await expect
+      .poll(() => watch.inFlight.size, {
+        message: 'a refresh of this page is still in flight',
+        timeout: 30_000,
+      })
+      .toBe(0);
+  } catch (e) {
+    throw new Error(`${firstLine(e)}; ${await describePage(page)}`);
+  }
   if (path === undefined) await page.reload();
   else await page.goto(path);
 }
@@ -282,24 +291,37 @@ const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
 /**
  * A path without its ids and without its query: `/api/v1/bounties/01J…/ratings` → `/api/v1/bounties/:id/ratings`.
- * The query is dropped whole (a keyword, a URL being looked up); ids are replaced so lines compare across runs.
+ * The query is dropped whole (a keyword, a URL being looked up); ids are replaced so lines compare across runs. A URL
+ * of another origin than the site (`E2E_BASE_URL`) keeps its origin in front, so it is not read as the site's path.
  */
 export function pathShape(url: string): string {
-  let pathname: string;
+  let u: URL;
   try {
-    pathname = new URL(url).pathname;
+    u = new URL(url);
   } catch {
     return '(not a URL)';
   }
-  return pathname
+  const path = u.pathname
     .split('/')
     .map((seg) => (ULID.test(seg) ? ':id' : /^\d+$/.test(seg) ? ':n' : seg))
     .join('/');
+  return siteOrigin() === null || u.origin === siteOrigin() || u.origin === 'null'
+    ? path
+    : `${u.origin}${path}`;
+}
+
+/** The site's origin from `E2E_BASE_URL`, or null when it is not set (the unit tests). */
+function siteOrigin(): string | null {
+  try {
+    return BACKEND ? new URL(BACKEND).origin : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
  * The requests of a page that failed, in order: `GET /api/v1/claims/:id 503 SERVICE_UNAVAILABLE`,
- * `GET /assets/index-Cn8NAG3-.js 429 (script)`, `GET /assets/… failed(net::ERR_ABORTED) (script)`.
+ * `GET /assets/index-Cn8NAG3-.js 429 (script)`, `GET /assets/… failed(net::ERR_CONNECTION_RESET) (script)`.
  */
 const failedRequests = new WeakMap<Page, FailedRequest[]>();
 /** One failed request; `code` is filled in when the error body of an API answer has been read. */
@@ -324,7 +346,6 @@ export function watchPage(page: Page): void {
   if (failedRequests.has(page)) return;
   const list: FailedRequest[] = [];
   failedRequests.set(page, list);
-  const kind = (type: string, url: string) => (isApi(url) ? '' : ` (${type})`);
   const isApi = (url: string) => {
     try {
       return API_PATH.test(new URL(url).pathname);
@@ -332,6 +353,9 @@ export function watchPage(page: Page): void {
       return false;
     }
   };
+  const kind = (type: string, url: string) => (isApi(url) ? '' : ` (${type})`);
+  // `data:` and `blob:` come from the page itself, never from the network.
+  const local = (url: string) => /^(data|blob):/.test(url);
   const push = (line: string): FailedRequest => {
     const entry: FailedRequest = { line };
     list.push(entry);
@@ -339,7 +363,7 @@ export function watchPage(page: Page): void {
     return entry;
   };
   page.on('response', (res) => {
-    if (res.status() < 400) return;
+    if (res.status() < 400 || local(res.url())) return;
     const req = res.request();
     const entry = push(
       `${req.method()} ${pathShape(res.url())} ${res.status()}${kind(req.resourceType(), res.url())}`,
@@ -356,10 +380,12 @@ export function watchPage(page: Page): void {
       .catch(() => undefined);
   });
   page.on('requestfailed', (req) => {
-    push(
-      `${req.method()} ${pathShape(req.url())} failed(${req.failure()?.errorText ?? 'unknown'})` +
-        kind(req.resourceType(), req.url()),
-    );
+    if (local(req.url())) return;
+    const error = req.failure()?.errorText ?? 'unknown';
+    // A load cancels the old document's requests that are still open (`net::ERR_ABORTED`): for a script, a style or
+    // an image that is the load, not a failure. An API call cut off is kept (a refresh cut off matters).
+    if (!isApi(req.url()) && /ERR_ABORTED/.test(error)) return;
+    push(`${req.method()} ${pathShape(req.url())} failed(${error})${kind(req.resourceType(), req.url())}`);
   });
 }
 

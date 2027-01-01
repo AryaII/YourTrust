@@ -90,15 +90,22 @@ describe('e2e page description', () => {
         message: 'x',
       }),
     );
-    fire('requestfailed', request('GET', 'stylesheet', `${base}/assets/a.css`, 'net::ERR_ABORTED'));
+    // A load cancels the old document's open requests: an asset cancelled that way is not a failure, an API call is.
+    fire('requestfailed', request('GET', 'stylesheet', `${base}/assets/old.css`, 'net::ERR_ABORTED'));
+    fire('requestfailed', request('POST', 'fetch', `${base}/api/v1/auth/refresh`, 'net::ERR_ABORTED'));
+    fire('requestfailed', request('GET', 'stylesheet', `${base}/assets/a.css`, 'net::ERR_CONNECTION_RESET'));
+    fire('requestfailed', request('GET', 'image', 'data:image/png;base64,AAAA', 'net::ERR_FAILED'));
     await new Promise((r) => setTimeout(r, 0));
     const d = await describePage(page);
     expect(d).toContain(
       'failed requests: [GET /assets/useBreakpoint-C4HYjN9b.js 429 (script), ' +
         'GET /api/v1/claims/:id/ai-summary 503 SERVICE_UNAVAILABLE, ' +
-        'GET /assets/a.css failed(net::ERR_ABORTED) (stylesheet)]',
+        'POST /api/v1/auth/refresh failed(net::ERR_ABORTED), ' +
+        'GET /assets/a.css failed(net::ERR_CONNECTION_RESET) (stylesheet)]',
     );
     expect(d).not.toContain('ok-AbC');
+    expect(d).not.toContain('old.css');
+    expect(d).not.toContain('base64');
   });
 
   it('expectOnPage passes through when the check holds', async () => {
