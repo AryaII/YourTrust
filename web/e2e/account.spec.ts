@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { buttonName, needsBackend, newIdentity, userMenu } from './support';
+import { buttonName, expectOnPage, needsBackend, newIdentity, userMenu, watchPage } from './support';
 
 /**
  * Account path (FR-AC-1, FR-AC-7, FR-AC-8) through the forms only: register, the profile shows the nickname, log
@@ -12,6 +12,7 @@ test.describe('账号：注册、主页、退出、登录、受保护页面', ()
     const me = newIdentity('account');
     const banner = page.getByRole('banner');
     const form = page.getByRole('main').locator('form');
+    watchPage(page);
 
     await test.step('打开首页，点右上角「注册」', async () => {
       await page.goto('/');
@@ -27,8 +28,10 @@ test.describe('账号：注册、主页、退出、登录、受保护页面', ()
     });
 
     await test.step('注册后已登录：右上角显示昵称', async () => {
-      await expect(page).not.toHaveURL(/\/register/);
-      await expect(page.getByTestId('user-entry')).toContainText(me.nickname);
+      await expectOnPage(page, async () => {
+        await expect(page).not.toHaveURL(/\/register/);
+        await expect(page.getByTestId('user-entry')).toContainText(me.nickname);
+      });
     });
 
     await test.step('从用户菜单打开「我的主页」，标题是自己的昵称', async () => {
@@ -40,7 +43,7 @@ test.describe('账号：注册、主页、退出、登录、受保护页面', ()
 
     await test.step('从用户菜单「退出登录」，右上角回到访客', async () => {
       await userMenu(page, '退出登录');
-      await expect(page.getByTestId('guest-entry')).toBeVisible();
+      await expectOnPage(page, () => expect(page.getByTestId('guest-entry')).toBeVisible());
       await expect(page.getByTestId('user-entry')).toHaveCount(0);
     });
 
@@ -50,7 +53,7 @@ test.describe('账号：注册、主页、退出、登录、受保护页面', ()
       await form.getByLabel('邮箱或手机号').fill(me.email);
       await form.getByLabel('密码').fill(me.password);
       await form.getByRole('button', { name: buttonName('登录') }).click();
-      await expect(page.getByTestId('user-entry')).toContainText(me.nickname);
+      await expectOnPage(page, () => expect(page.getByTestId('user-entry')).toContainText(me.nickname));
     });
 
     await test.step('再次「退出登录」', async () => {

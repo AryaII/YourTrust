@@ -5,6 +5,7 @@ import {
   bountyStatus,
   confirmBountyAction,
   createClaimThroughPage,
+  expectOnPage,
   loginByApi,
   needsBackend,
   newBrowserContext,
@@ -161,7 +162,7 @@ test.describe('仲裁：验收不通过、申请仲裁、指派、陈述、三�
 
       await test.step('发起人刷新悬赏页，点「验收不通过」，写原因，点「提交不通过」', async () => {
         await reloadSignedIn(page);
-        await expect(bountyStatus(page)).toHaveText('待验收');
+        await expectOnPage(page, () => expect(bountyStatus(page)).toHaveText('待验收'));
         await page.getByTestId('bounty-actions').getByRole('button', { name: '验收不通过' }).click();
         const form = page.getByTestId('reject-form');
         await form.getByLabel('不通过原因').fill(`只有转载链接，没有原始检测报告（端到端测试 ${token}）`);
@@ -172,7 +173,7 @@ test.describe('仲裁：验收不通过、申请仲裁、指派、陈述、三�
 
       await test.step('接单人刷新，看到不通过的原因，点「申请仲裁」并确认', async () => {
         await reloadSignedIn(takerPage);
-        await expect(bountyStatus(takerPage)).toHaveText('验收不通过');
+        await expectOnPage(takerPage, () => expect(bountyStatus(takerPage)).toHaveText('验收不通过'));
         await expect(takerPage.getByTestId('reject-reason')).toContainText('只有转载链接');
         await confirmBountyAction(takerPage, '申请仲裁');
         await expect(takerPage.getByTestId('action-alert')).toContainText('已申请仲裁');
@@ -214,7 +215,7 @@ test.describe('仲裁：验收不通过、申请仲裁、指派、陈述、三�
 
       await test.step('发起人刷新悬赏页，点「去仲裁页陈述或查看调解方案」，写陈述，点「提交陈述」', async () => {
         await reloadSignedIn(page);
-        await expect(bountyStatus(page)).toHaveText('仲裁中');
+        await expectOnPage(page, () => expect(bountyStatus(page)).toHaveText('仲裁中'));
         await page.getByTestId('arbitration-link').click();
         await expect(page).toHaveURL(ARBITRATION_URL);
         await expect(page.getByTestId('arb-meta')).toContainText('你的身份：发起人');
@@ -234,13 +235,17 @@ test.describe('仲裁：验收不通过、申请仲裁、指派、陈述、三�
       ] as const) {
         await test.step(`第 ${round} 次调解（接单人分得 ${ratio}%）：接单人刷新，点「拒绝，继续仲裁」`, async () => {
           await reloadSignedIn(takerPage);
-          await expect(takerPage.getByTestId('arb-mediation')).toContainText(`接单人分得赏金的 ${ratio}%`);
+          await expectOnPage(takerPage, () =>
+            expect(takerPage.getByTestId('arb-mediation')).toContainText(`接单人分得赏金的 ${ratio}%`),
+          );
           await rejectMediation(takerPage, round);
           await expect(takerPage.getByTestId('arb-mediation')).toContainText('你：已拒绝');
         });
         await test.step(`第 ${round} 次调解：发起人刷新，也点「拒绝，继续仲裁」`, async () => {
           await reloadSignedIn(page);
-          await expect(page.getByTestId('arb-mediation')).toContainText('对方：已拒绝');
+          await expectOnPage(page, () =>
+            expect(page.getByTestId('arb-mediation')).toContainText('对方：已拒绝'),
+          );
           await rejectMediation(page, round);
           if (round < 3) {
             await expect(page.getByTestId('arb-mediation')).toContainText(`第 ${round + 1} / 3 次调解方案`);
@@ -268,7 +273,7 @@ test.describe('仲裁：验收不通过、申请仲裁、指派、陈述、三�
         await test.step(`${who}刷新仲裁页，看到「仲裁组裁决支持接单人」、补偿和两位仲裁员署名的理由`, async () => {
           await reloadSignedIn(p);
           const result = p.getByTestId('arb-result');
-          await expect(result).toContainText('仲裁组裁决支持接单人');
+          await expectOnPage(p, () => expect(result).toContainText('仲裁组裁决支持接单人'));
           await expect(result).toContainText(/支付补偿 \d+ 积分/);
           const members = p.getByTestId('arb-members');
           for (const [i, a] of [first, second].entries()) {
