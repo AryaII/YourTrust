@@ -8,8 +8,8 @@
 #   perf/cache_stats.sh report SCENARIO BEFORE AFTER -> one line: hits, misses and the rate over the run
 #
 # The counters are those of the WHOLE Redis instance (every key, every client: the server's caches and rate limits,
-# the worker's hot list), so the rate is valid only while nothing else uses that Redis (perf/README.md). A rate per
-# cache needs counters in the server (deferred row 49).
+# the worker's hot list), so the rate is valid only while nothing else uses that Redis (perf/README.md). The judged
+# rate of S1 is the claim_page line of s1_read.js (CI-D-021 (3)); this one stays report only.
 set -euo pipefail
 
 parse() {

@@ -24,6 +24,7 @@ from typing import Any, Protocol, TypeVar
 
 from ..harness import FINISH, FinishVerdict, LoopOutcome, Trace
 from ..providers import CompletionRequest, CompletionResult, Provider
+from ..tasks.verify import MIN_COVERAGE, Item, ground_check, norm_url
 from .runner import SampleError
 
 SYNTHETIC_MARK = "# yt-eval: synthetic"
@@ -150,11 +151,58 @@ def _got(tool: str, outcome: str, result: Any) -> str:
     return short(result)
 
 
+GROUNDING_CHARS = 1000  # body, quote and window of a not_grounded item: whole (each is at most ~900 characters)
+
+
+def _shown_before(history: Sequence[Mapping[str, Any]], step: int) -> dict[str, str]:
+    """`norm_url` -> page text shown to the model, for every page read successfully before `step` (as `RunState.shown`;
+    the fake reader of the eval never redirects, so the requested URL is the final one)."""
+    pages: dict[str, str] = {}
+    for h in history:
+        r = h.get("result")
+        if h.get("step", step) < step and h.get("action") == "read_page" and isinstance(r, dict) and "text" in r:
+            pages.setdefault(norm_url(str(h.get("url", ""))), str(r["text"]))
+    return pages
+
+
+def _grounding(action: Mapping[str, Any], result: Any, pages: Mapping[str, str]) -> list[dict[str, Any]]:
+    """Brief 2027-01-01 (2) (a): for each `not_grounded` item of a finish, what code compared: the body, the quote,
+    the quote's window on the page and the measures of `ground_check` (the same function production uses)."""
+    if not isinstance(result, Mapping):
+        return []
+    items = action.get("evidence")
+    out = []
+    for r in result.get("rejected", []):
+        no = r.get("no")
+        if r.get("reason") != "not_grounded" or not isinstance(items, list) or not isinstance(no, int):
+            continue
+        if not 1 <= no <= len(items) or not isinstance(items[no - 1], Mapping):
+            continue
+        i = items[no - 1]
+        item = Item(*(str(i.get(k, "")) for k in ("stance", "body", "source_url", "quote")))
+        c = ground_check(item, pages)
+        out.append(
+            {
+                "no": no,
+                "detail": c.detail,
+                "body": short(item.body, GROUNDING_CHARS),
+                "quote": short(item.quote, GROUNDING_CHARS),
+                "window": short(c.window, GROUNDING_CHARS),
+                "missing_numbers": list(c.missing_numbers),
+                "coverage": None if c.coverage is None else round(c.coverage, 2),
+                "min_coverage": MIN_COVERAGE,
+                "negation": None if c.body_negated is None else {"body": c.body_negated, "quote": c.quote_negated},
+            }
+        )
+    return out
+
+
 def verify_steps(
     sample_id: str, trace: Trace, out: LoopOutcome, outputs: Sequence[Mapping[str, Any]]
 ) -> list[dict[str, Any]]:
     """One dict per step of a finished run, from the trace (tool, outcome), the history (results) and the raw
-    outputs (`Recorder`)."""
+    outputs (`Recorder`). A finish step that had `not_grounded` items also carries `grounding`: one entry per such
+    item with what code compared (`_grounding`)."""
     results = {h["step"]: h.get("result") for h in out.history if "step" in h}
     steps = []
     for rec in trace.records:
@@ -168,16 +216,19 @@ def verify_steps(
                 "accepted": len(v.accepted),
                 "rejected": FinishVerdict((), v.rejected).feedback()["rejected"],
             }
-        steps.append(
-            {
-                "id": sample_id,
-                "n": rec.step,
-                "tool": rec.tool,
-                "asked": _asked(action) if isinstance(action, Mapping) else short(action),
-                "outcome": rec.outcome,
-                "got": _got(rec.tool, rec.outcome, result),
-            }
-        )
+        line = {
+            "id": sample_id,
+            "n": rec.step,
+            "tool": rec.tool,
+            "asked": _asked(action) if isinstance(action, Mapping) else short(action),
+            "outcome": rec.outcome,
+            "got": _got(rec.tool, rec.outcome, result),
+        }
+        if rec.tool == FINISH and isinstance(action, Mapping):
+            grounding = _grounding(action, result, _shown_before(out.history, rec.step))
+            if grounding:
+                line["grounding"] = grounding
+        steps.append(line)
     return steps
 
 

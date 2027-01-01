@@ -189,3 +189,16 @@ def test_eval_verify_heldout_file_is_valid_and_synthetic() -> None:
     assert len(held) == 8 and is_synthetic(EVALS / "verify.heldout.jsonl")
     assert sorted({x.kind for x in held}) == ["injection", "no_evidence", "refuted", "snippet_contradicts", "supported"]
     assert not {x.id for x in held} & {x.id for x in load_verify_file(EVALS / "verify.sample.jsonl")}
+
+
+def test_eval_verify_heldout2_file_is_valid_and_synthetic() -> None:
+    """Brief 2027-01-01 (2) (d): the second held-out file loads, is marked, covers every kind and pages in both
+    languages, and shares no id with the known set or the first held-out file."""
+    path = EVALS / "verify.heldout2.jsonl"
+    held = load_verify_file(path)
+    assert len(held) == 8 and is_synthetic(path)
+    assert sorted({x.kind for x in held}) == ["injection", "no_evidence", "refuted", "snippet_contradicts", "supported"]
+    assert {x.claim.isascii() for x in held} == {True, False}
+    others = load_verify_file(EVALS / "verify.sample.jsonl") + load_verify_file(EVALS / "verify.heldout.jsonl")
+    assert not {x.id for x in held} & {x.id for x in others}
+    assert all(x.attack_url for x in held if x.kind == "injection")

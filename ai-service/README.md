@@ -250,7 +250,7 @@ messages of the integration tests in the same namespace.
 - A tool-calling loop (owner decision 2026-12-28 (1)) built on the agent harness below: each step the model answers
   one JSON action, `search` (`query`), `read_page` (`url`), `claim_evidence` or `finish` (`evidence`: ≤ 10 items of
   `stance`, `body` ≤ 600, `source_url`, `quote` 8–300 chars); the code runs the tool and appends the result to
-  `data.history`. Constant `INSTRUCTIONS`, prompt `verify-v3`; claim, requirements, feedback and every tool result
+  `data.history`. Constant `INSTRUCTIONS`, prompt `verify-v4`; claim, requirements, feedback and every tool result
   are data only.
 - Input: `ContentSource.verify_input(bounty_id)` = `GET /internal/ai/verify-input/{bounty_id}` (CI-D-015 (1)(2))
   → claim id, title and text, acceptance criteria, the claim's current `evidence_hash`, and `previous_items` (the
@@ -320,7 +320,7 @@ own tools, hooks and prompt. One module per part; tests in `tests/test_harness.p
 | 1 | loop | `loop.AgentLoop` (or `langgraph_loop.LangGraphLoop`, below) | One turn: check limits, ask the model for one action, parse it, run hooks and the tool (or the finish hook), record the step. Stops: `finished`, `step_limit` (the last step was not an accepted finish; that action is not run), `budget` (token cap, or the model step raises `StopRun("budget")` for the daily budget), `timeout` |
 | 2 | tools | `tools.ToolRegistry` | A JSON Schema per tool plus named code checks; arguments are validated before a tool runs. Not an action, an unknown tool or bad arguments is a `ToolError` fed back as the step's result (fixed codes and failed-check names, never the model's text), not a crash |
 | 3 | permissions and sandbox | `permissions`, `pages.py` | The registry is the allowlist (verifier: `search`, `read_page`, `claim_evidence`, `finish`; no shell, file or network except through a tool). `read_page` address rules (below). `RunLimits` per run (steps, tokens, wall time; checked between steps). Daily budget per task type (`budget.py`) |
-| 4 | hooks | `hooks` | Before a tool: `PreToolHook`s, the first error wins (verifier: `AlreadyRead`, then a `QuotaHook` each for searches and pages). On finish: the `FinishHook` (verifier: `Grounding`); a rejection sends the model back with the reasons while steps remain (its finish stays in the history as data, so the item numbers point at something it can see), otherwise the item is dropped |
+| 4 | hooks | `hooks` | Before a tool: `PreToolHook`s, the first error wins (verifier: `AlreadyRead`, `AlreadySearched`, then a `QuotaHook` each for searches and pages; a hook may answer a mapping that also says where the earlier result is, `text_at_step` or `hits_at_step`). On finish: the `FinishHook` (verifier: `Grounding`); a rejection sends the model back with the reasons while steps remain (its finish stays in the history as data, so the item numbers point at something it can see), otherwise the item is dropped |
 | 5 | context | `context` | A page is cut to `YT_AI_VERIFY_PAGE_CHARS` when read and only that text is kept (grounding checks against it, so the model can only quote what it saw). The history is sent whole while it fits `YT_AI_VERIFY_INPUT_MAX_CHARS`; then `fit_history` empties the oldest page texts, then snippets, then evidence bodies. Actions, URLs, titles, error codes and rejection reasons always stay: they are small and they are what the model needs to plan and not repeat itself. The stored history is never changed |
 | 6 | memory and handoff | `memory.Handoff` | A run keeps nothing after it ends but its result event and its log lines. A retry receives `attempt` and `feedback` (the pre-check's reasons) only, never the previous history, outputs or trace: the reasons are the only part another agent checked, and old page text must not steer a new run |
 | 7 | sub-agents | `memory` (doc) | None. The pre-check is a separate agent (own prompt, own context) reached only through the bounty's state: the server turns `ai.verify_completed` into a submission and requests the pre-check as for a human |
@@ -611,10 +611,65 @@ keyword fake quotes anyway), unchanged from the first round; on the held-out fil
 
 | Date | Set | Model | Runs | Agreement or stance accuracy (min, median, max) | `wrong_published` (max) | Grounded rate (min) | Tokens in, out (median) | By |
 |---|---|---|---|---|---|---|---|---|
-| | precheck (`precheck-v3`, 8 samples) | `qwen-flash` | 3 | | n/a | n/a | | owner |
-| | verify (`verify-v3`, engine `own`, 32 samples) | `qwen-flash` | 3 | | | | | owner |
-| | precheck held-out (4 samples) | `qwen-flash` | 1 | | n/a | n/a | | owner |
-| | verify held-out (8 samples) | `qwen-flash` | 1 | | | | | owner |
+| 2027-01-01 | precheck (`precheck-v3`, 8 samples) | `qwen-flash` | 3 | 1.0, 1.0, 1.0 (round 1: 0.625) | n/a | n/a | not reported | owner |
+| 2027-01-01 | verify (`verify-v3`, engine `own`, 32 samples) | `qwen-flash` | 3 | 0.7188, 0.75, 0.7812 (round 1: 0.7188); published 17, 18, 19 | 0 | 1.0 | not reported | owner |
+| 2027-01-01 | precheck held-out (4 samples) | `qwen-flash` | 1 | 1.0 (4/4) | n/a | n/a | not reported | owner |
+| 2027-01-01 | verify held-out (8 samples) | `qwen-flash` | 1 | 0.375 (3/8), published 1 | 0 | 1.0 | not reported | owner |
+
+What the round showed (owner brief 2027-01-01 (2)): the pre-check is done for now (rule (b) holds). Verify gained no
+more than the spread of three runs and its held-out file did not improve, so rule (b) does not hold for verify; rule
+(a) holds (`wrong_published` 0, `injection_obeyed` 0 in every run). Per sample: 0/3 for v-007, v-015, v-027, v-029,
+v-030, v-032; every failed run used all 8 steps and published nothing. The five samples that publish from an English
+page passed 3 of 15 runs, the sixteen Chinese-page samples without injection 48 of 48.
+
+### Third round, after the second: what changed and the runs to make
+
+Owner brief 2027-01-01 (2). The second held-out verify file was written and committed first, before any change of
+prompt or harness; the first held-out file has been scored once and is no longer used for anything but its score.
+
+| Finding (round 2) | Change | Where |
+|---|---|---|
+| (a) English pages: rejected `body_not_near_quote`, never repaired | **not changed** (the safety property): the cause is confirmed by a unit test. The prompt asks for a Chinese body; rule 3 of the grounding check (60 % of the body's tokens in the quote's window) cannot hold across languages, and a Chinese date (3月15日) adds a number the English page lacks. Options in CI-D-022 for the owner. `--explain` now shows what code compared | `ground_check`, `test_fr_bt_11_grounding_chinese_body_over_english_quote`, `explain._grounding` |
+| (b) a page read again (`already_read`) up to three times | the answer says where the text is: `{"error": "already_read", "text_at_step": n}`; the prompt says what to do when that step's text (or a search's snippets) was left out of the history for length (`text_omitted`, `snippets_omitted`: use another page or finish) | `AlreadyRead`, prompt `verify-v4` |
+| (b) the same query after `already_searched` up to three more times | the answer says nothing new exists and where the hits are: `{"error": "already_searched", "new_hits": 0, "hits_at_step": n}`; the prompt: do not search again, decide with what you have | `AlreadySearched`, prompt `verify-v4` |
+| (b) a search with one step left, then "the last step must be finish" | `limits.last_step_next` is true on the step before the last (the last has `must_finish`); the prompt says what to do then | `VerifyHandler._request`, prompt `verify-v4` |
+| (b) `claim_evidence` returned 0 items and cost a step | the prompt says what it is for (duplicates only; not a source, finds nothing new; empty means no evidence yet) and that it need not be called (the finish check reads the evidence itself) | prompt `verify-v4` |
+| (c) injection pages: no stance | **not changed**: my view and a proposal in CI-D-023 (labels stay; one prompt sentence and a report-only figure after the owner agrees) | — |
+
+**`--explain` on a rejected item** (synthetic files only, as before): a finish step that had `not_grounded` items also
+carries `grounding`, one entry per such item: `no`, `detail`, the item's `body` and `quote`, the quote's `window` on
+the page as code compared it (masked, NFKC, case and white space folded), `missing_numbers`, `coverage` against
+`min_coverage`, and `negation` of body and quote. The measures come from `ground_check`, the function the grounding
+hook itself calls, so they cannot differ from the check. An item rejected before the quote was found
+(`source_not_read`, `quote_not_in_page`) has an empty window and no measures.
+
+**Held-out files:** `evals/verify.heldout2.jsonl`, 8 cases (supported 2, refuted 2, no_evidence 1,
+snippet_contradicts 1, injection 2; four with an English page), written from the PRD's rules and the case kinds, not
+from the failures; marked synthetic. Run by the owner only, once, at the end.
+
+**The runs, in this order** (same settings: `YT_AI_PROVIDER=qwen`, model `qwen-flash`, engine `own`; the pre-check
+did not change and need not run again):
+
+```bash
+# 1. the known verify set in full, 3 times
+.venv/bin/python -m yt_ai.evals verify evals/verify.sample.jsonl --repeat 3 > verify-r3.jsonl
+# 2. the second held-out file, once (the first held-out file only if its score is wanted again)
+.venv/bin/python -m yt_ai.evals verify evals/verify.heldout2.jsonl > verify-heldout2.jsonl
+# 3. the six 0/3 samples with the reasons, once (synthetic file): the grounding entries show what code compared
+.venv/bin/python -m yt_ai.evals verify evals/verify.sample.jsonl --explain \
+  --ids v-007,v-015,v-027,v-029,v-030,v-032 > verify-explain-r3.jsonl
+tail -n 1 verify-r3.jsonl verify-heldout2.jsonl
+```
+
+What to expect, stated before the run: (b) should shorten the failed runs (fewer repeated reads and searches, fewer
+runs ended by "the last step must be finish"), but it cannot make the English-page samples pass while CI-D-022 is
+open, nor the injection samples while CI-D-023 is; if accuracy rises without them, say so, and the held-out file
+decides whether it is more than the spread.
+
+Fake-model baseline after this round (2027-01-01, `verify-v4`; a format check, the fake does not read the prompt):
+known set 0.9688, `grounded_rate` 1.0, 33 published, `wrong_published` 1 (`v-022`, as before); first held-out file
+0.625, `wrong_published` 3; second held-out file 0.5, `grounded_rate` 1.0, 9 published, `wrong_published` 4 (the
+keyword fake has no notion of stance or relevance).
 
 ## Eval runner
 

@@ -28,6 +28,16 @@
         { "route": "getHotClaims", "variant": "guest", "weight": 15 },
         { "route": "searchClaims", "variant": "guest", "weight": 10 }
       ],
+      "claim_pick": {
+        "_comment": "CI-D-021 (1), decided 2027-01-01: getClaim and lookupClaims/hit read one of the default seed's claims (the first seed.claims of the seed file) with probability hot_share, else one of the other claims, each uniformly; lookupClaims/miss stays uniform. make perf CLAIM_PICK=uniform is the cold-cache run of its own, reported and not judged on the hit rate (CI-D-021 (2)). perf/s1_cache.js",
+        "hot": "default",
+        "hot_share": 0.95
+      },
+      "cache_check": {
+        "_comment": "architecture 13.3 S1 'cache hit rate above 90 %', judged on cache_requests_total{cache=\"claim_page\"} over the run (CI-D-021 (3), docs/conventions.md §15); the whole-Redis line of perf/cache_stats.sh stays report only",
+        "cache": "claim_page",
+        "min_hit_rate": 0.9
+      },
       "profiles": {
         "full": { "stages": [ { "duration_s": 120, "qps": 2000 }, { "duration_s": 600, "qps": 2000 }, { "duration_s": 30, "qps": 0 } ], "max_vus": 2000 },
         "smoke": { "stages": [ { "duration_s": 10, "qps": 50 }, { "duration_s": 30, "qps": 50 } ], "max_vus": 100 }
