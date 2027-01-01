@@ -7,7 +7,9 @@
 //	Optional       guest-callable reads that show more to a logged-in caller (getClaim, listBounties, …)
 //	Required       reads that need login (getMe, getWallet, getBounty, …)
 //	RequireActive  every write (it is Required plus the ban check)
-//	Admin          the admin API /admin/api/v1, except its own login
+//	AdminOp        every operation of the admin API /admin/api/v1 except its own login: the admin token and the
+//	               roles of the operation (roles.go)
+//	Admin          the admin token alone (no role); test probes only
 //
 // Gates bundles them; cmd/api builds one and passes it to the modules.
 //
@@ -190,27 +192,15 @@ func RequireActive(v Verifier, s AccountStatus, log *slog.Logger) gin.HandlerFun
 // Admin guards the admin API (/admin/api/v1, aud=admin): no Authorization header → 401 UNAUTHENTICATED (the admin
 // client goes to its own login page; the guest prompt LOGIN_REQUIRED does not apply, CI-044); a valid admin token →
 // the caller is in the context; a valid user-audience token (a logged-in non-admin) → 403 FORBIDDEN; anything else
-// → 401 UNAUTHENTICATED. Role, action and data-scope checks (RBAC, spec 4.1) come on top of it with M7.
+// → 401 UNAUTHENTICATED. It checks no role: a contract operation of the admin API is mounted with AdminOp (roles.go),
+// which does all of this and the role check in one middleware.
 func Admin(admin, user Verifier) gin.HandlerFunc {
 	if admin == nil || user == nil {
 		panic("auth.Admin: nil Verifier") // fail at mount time, not on the first request
 	}
 	return func(c *gin.Context) {
-		tok, _ := bearer(c)
-		if tok == "" {
-			httpx.WriteError(c, yterr.ErrUnauthenticated)
-			return
-		}
-		p, err := admin.Verify(c.Request.Context(), tok)
-		if err != nil {
-			if _, uerr := user.Verify(c.Request.Context(), tok); uerr == nil {
-				httpx.WriteError(c, yterr.ErrForbidden)
-				return
-			}
-			httpx.WriteError(c, yterr.ErrUnauthenticated.Wrap(err))
-			return
-		}
-		if !admit(c, admin, p) {
+		p, ok := adminPrincipal(c, admin, user)
+		if !ok {
 			return
 		}
 		setPrincipal(c, p)
@@ -218,11 +208,34 @@ func Admin(admin, user Verifier) gin.HandlerFunc {
 	}
 }
 
+// adminPrincipal is the token step of Admin and AdminOp. ok is false after it has written the answer.
+func adminPrincipal(c *gin.Context, admin, user Verifier) (Principal, bool) {
+	tok, _ := bearer(c)
+	if tok == "" {
+		httpx.WriteError(c, yterr.ErrUnauthenticated)
+		return Principal{}, false
+	}
+	p, err := admin.Verify(c.Request.Context(), tok)
+	if err != nil {
+		if _, uerr := user.Verify(c.Request.Context(), tok); uerr == nil {
+			httpx.WriteError(c, yterr.ErrForbidden)
+			return Principal{}, false
+		}
+		httpx.WriteError(c, yterr.ErrUnauthenticated.Wrap(err))
+		return Principal{}, false
+	}
+	if !admit(c, admin, p) {
+		return Principal{}, false
+	}
+	return p, true
+}
+
 // Gates bundles what cmd/api builds once, so a module needs one Deps field to mount any middleware of this package.
 type Gates struct {
 	User     Verifier      // aud=user access tokens
 	Admin    Verifier      // aud=admin access tokens
 	Accounts AccountStatus // ban state, read from PostgreSQL
+	Roles    RoleSource    // admin roles, read on every admin request (AdminOp)
 	Log      *slog.Logger  // RequireActive logs a failed status read here (may be nil)
 }
 
@@ -235,7 +248,7 @@ func (g Gates) Optional() gin.HandlerFunc { return Optional(g.User) }
 // Active is RequireActive(g.User, g.Accounts): every write.
 func (g Gates) Active() gin.HandlerFunc { return RequireActive(g.User, g.Accounts, g.Log) }
 
-// AdminOnly is Admin(g.Admin, g.User): the admin API, except its own login.
+// AdminOnly is Admin(g.Admin, g.User): the admin token without a role check. Contract operations use AdminOp.
 func (g Gates) AdminOnly() gin.HandlerFunc { return Admin(g.Admin, g.User) }
 
 // Claims are the access-token claims of docs/conventions.md §7.

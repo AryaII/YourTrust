@@ -1,0 +1,8 @@
+# 后台角色关卡：一张表等于 x-roles，令牌和角色在同一个中间件；后台方案 CI-A-035..038 / Admin role gate: one table equal to x-roles, token and role in one middleware; admin proposal CI-A-035..038
+- agent: a-ledger
+- feature: 简报 2027-01-01 (2) 第 1、2 条（FR-AD-6、FR-AD-7 方案；NFR-SEC 角色层；不翻转）/ brief 2027-01-01 (2) items 1 and 2 (FR-AD-6, FR-AD-7 proposal; NFR-SEC role layer; no flip)
+- type: trade-off, bug found
+- 决定：`AdminOp(op)` 在一个处理函数里先查后台令牌再查角色，所以不会出现只挂角色检查、或者顺序反了的情况；角色每次请求都读；在角色表出现之前，`cmd/api` 用拒绝所有人的 `NoAdminRoles`。/ decision: `AdminOp(op)` checks the admin token and then the role in one handler, so a route can never get the role check alone or in the wrong order; roles are read per request; `cmd/api` uses the deny-all `NoAdminRoles` until the roles table exists.
+- 发现 1：契约测试在我的第一版表上失败了。我按 PRD 4.1（财务只读）把 `adminListUsers` 给了财务，契约的 x-roles 没有财务；以契约为准，这个矛盾写进了 CI-A-035 (6)。/ found 1: the contract test failed on my first table, where I had given finance `adminListUsers` from PRD 4.1; the x-roles leave finance out, the contract wins, and the mismatch is CI-A-035 (6).
+- 发现 2（评审）：第一版路由遍历用的是 nil 连接池。限流参数在读角色之前就读，将来第一条路由挂上时会是 500，测试分不出挂对还是挂错。改为集成测试，并且可以替换角色来源；先在示例路由上证明它能发现 `AdminOnly` 和写错的 operationId。/ found 2 (review): the first route walk ran on a nil pool. The limit parameter is read before the roles, so the first mounted route would answer 500 and the test could not tell a right mount from a wrong one. It is now an integration test with a swappable role source, proven on probe routes to catch `AdminOnly` and a wrong operationId.
+- 结果：33 个后台操作与 x-roles 双向一致；现在挂载的后台路由是 0 个。/ result: 33 admin operations pinned to x-roles in both directions; 0 admin routes mounted today.
