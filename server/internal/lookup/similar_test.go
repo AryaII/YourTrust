@@ -1,9 +1,9 @@
 package lookup
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -38,11 +38,12 @@ func (h *heldClaims) Similar(ctx context.Context, q SimilarQuery) ([]Candidate, 
 	}
 }
 
-// TestNfrPerf_LookupSimilarGate (S1 rerun 2027-01-01): at most cap(SimilarGate) similar queries run at one time; the
-// next lookup of another page answers at once with 503 SERVICE_UNAVAILABLE and Retry-After: 1 instead of waiting for
-// a connection. The exact match of a bound URL does not pass the gate and still answers while it is full. A freed
-// place is used again.
-func TestNfrPerf_LookupSimilarGate(t *testing.T) {
+// TestFR_PL_1_SimilarUnavailable_GateFull (S1 rerun 2027-01-01, CI-B-036 (1)): at most cap(SimilarGate) similar
+// queries run at one time; the next lookup of another page answers at once with 200, no candidates, result_type none,
+// can_create unchanged and similar_unavailable=true, instead of waiting for a connection. A page whose URL has no
+// binding gets the same answer with its url_hash. The exact match of a bound URL does not pass the gate and still
+// answers while it is full, without the flag. A freed place is used again.
+func TestFR_PL_1_SimilarUnavailable_GateFull(t *testing.T) {
 	c := summaryOf("网传某地自来水价格明天起上涨三成", false)
 	bound := mustNorm(t, "https://news.example.com/bound/1")
 	f := &heldClaims{
@@ -61,18 +62,22 @@ func TestNfrPerf_LookupSimilarGate(t *testing.T) {
 	<-f.entered
 
 	start := time.Now()
-	_, err := s.Lookup(context.Background(), defaultCfg, in("网传丙地台风统计数据被人为修改过"))
-	var e *yterr.Error
-	require.ErrorAs(t, err, &e)
-	require.Equal(t, http.StatusServiceUnavailable, e.Status)
-	require.Equal(t, oapi.SERVICEUNAVAILABLE, e.Code)
-	require.Equal(t, "1", e.Headers["Retry-After"])
+	res, err := s.Lookup(context.Background(), defaultCfg, in("网传丙地台风统计数据被人为修改过"))
+	require.NoError(t, err, "a full gate is not an error any more")
+	requireSimilarUnavailable(t, res)
 	require.Less(t, time.Since(start), 100*time.Millisecond, "a full gate answers at once")
 	require.EqualValues(t, 2, f.calls.Load(), "the refused lookup never asked PostgreSQL")
 
-	res, err := s.Lookup(context.Background(), defaultCfg, Input{URL: &bound, Title: "网传丙地台风统计数据被人为修改过"})
+	unbound := mustNorm(t, "https://news.example.com/unbound/1")
+	res, err = s.Lookup(context.Background(), defaultCfg, Input{URL: &unbound, Title: "网传丙地台风统计数据被人为修改过"})
+	require.NoError(t, err)
+	requireSimilarUnavailable(t, res)
+	require.Equal(t, unbound.URLHash, *res.UrlHash, "the url_hash is still sent back")
+
+	res, err = s.Lookup(context.Background(), defaultCfg, Input{URL: &bound, Title: "网传丙地台风统计数据被人为修改过"})
 	require.NoError(t, err, "the exact match is not behind the gate")
 	require.Equal(t, oapi.LookupResponseResultTypeExact, res.ResultType)
+	require.Nil(t, res.SimilarUnavailable, "an exact match never carries the flag")
 
 	close(f.release)
 	require.NoError(t, <-done)
@@ -81,17 +86,32 @@ func TestNfrPerf_LookupSimilarGate(t *testing.T) {
 	res, err = s.Lookup(context.Background(), defaultCfg, in("网传丙地台风统计数据被人为修改过"))
 	require.NoError(t, err, "the places are free again")
 	require.Equal(t, oapi.LookupResponseResultTypeRelated, res.ResultType)
+	require.Nil(t, res.SimilarUnavailable)
 }
 
-// TestNfrPerf_LookupSimilarGateOverHTTP: the refused lookup's answer on the wire: 503, code SERVICE_UNAVAILABLE,
-// Retry-After: 1 (E13, CI-B-035 (1)).
-func TestNfrPerf_LookupSimilarGateOverHTTP(t *testing.T) {
+// requireSimilarUnavailable checks the answer of CI-B-036 (1) for a page without an exact match.
+func requireSimilarUnavailable(t *testing.T, res oapi.LookupResponse) {
+	t.Helper()
+	require.Equal(t, oapi.LookupResponseResultTypeNone, res.ResultType)
+	require.Empty(t, res.Exact)
+	require.NotNil(t, res.Candidates)
+	require.Empty(t, res.Candidates)
+	require.True(t, res.CanCreate, "can_create unchanged")
+	require.NotNil(t, res.SimilarUnavailable)
+	require.True(t, *res.SimilarUnavailable)
+}
+
+// TestFR_PL_1_SimilarUnavailable_GateFullOverHTTP: the refused lookup's answer on the wire: 200 with
+// "similar_unavailable":true, no Retry-After, and no log line at level error (CI-B-036 (1), (4)).
+func TestFR_PL_1_SimilarUnavailable_GateFullOverHTTP(t *testing.T) {
 	f := &heldClaims{release: make(chan struct{}), entered: make(chan string, 8)}
 	// Module wires SimilarGate with MaxSimilarQueries places: fill them, then one more lookup is refused
-	e := httpx.NewEngine(logging.NewTo(io.Discard, "api-server", "error"))
+	logs := &bytes.Buffer{}
+	log := logging.NewTo(logs, "api-server", "debug")
+	e := httpx.NewEngine(log)
 	hh := &harness{e: e}
 	httpx.Mount(e, []httpx.Module{Module(Deps{
-		Gates: authtest.Gates(&authtest.Accounts{}), Claims: f, Config: staticConfig{cfg: defaultCfg}, Timeout: 5 * time.Second,
+		Gates: authtest.Gates(&authtest.Accounts{}), Log: log, Claims: f, Config: staticConfig{cfg: defaultCfg}, Timeout: 5 * time.Second,
 	})})
 	var wg sync.WaitGroup
 	for i := range MaxSimilarQueries {
@@ -105,11 +125,63 @@ func TestNfrPerf_LookupSimilarGateOverHTTP(t *testing.T) {
 		<-f.entered
 	}
 	w := hh.post(body(t, map[string]any{"title": "网传另一地外卖价格明天起上涨三成"}), "")
-	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
-	require.Equal(t, "1", w.Header().Get("Retry-After"))
-	require.Contains(t, w.Body.String(), `"SERVICE_UNAVAILABLE"`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Empty(t, w.Header().Get("Retry-After"))
+	require.Contains(t, w.Body.String(), `"similar_unavailable":true`)
+	requireSimilarUnavailable(t, decode(t, w))
 	close(f.release)
 	wg.Wait()
+	require.NotContains(t, logs.String(), `"level":"error"`)
+	require.NotContains(t, logs.String(), "timed out", "a full gate is expected: no log line of its own")
+}
+
+// TestFR_PL_1_SimilarUnavailable_Timeout (CI-B-036 (1)): a similarity query that does not finish within the lookup's
+// deadline answers 200 with similar_unavailable=true at about the deadline, also for a bound URL whose claims are all
+// folded (E26: a miss); over HTTP too, logged at WARN, never at ERROR.
+func TestFR_PL_1_SimilarUnavailable_Timeout(t *testing.T) {
+	folded := summaryOf("网传某地退休金将在下个月全面停运", true)
+	u := mustNorm(t, "https://news.example.com/folded/1")
+	f := &fakeClaims{blockSimilar: true, bound: map[string][]string{u.URLHash: {folded.Id}},
+		claims: map[string]oapi.ClaimSummary{folded.Id: folded}}
+	s := &Service{Claims: f, SimilarGate: NewSimilarGate(MaxSimilarQueries)}
+	for _, in := range []Input{{Title: "网传某地退休金将在下个月全面停运"}, {URL: &u, Title: "网传某地退休金将在下个月全面停运"}} {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		start := time.Now()
+		res, err := s.Lookup(ctx, defaultCfg, in)
+		cancel()
+		require.NoError(t, err)
+		requireSimilarUnavailable(t, res)
+		require.Less(t, time.Since(start), time.Second)
+	}
+	require.Len(t, s.SimilarGate, 0, "the timed-out queries gave their places back")
+
+	h := newHarness(t, &fakeClaims{blockSimilar: true}, defaultCfg, nil) // lookup timeout 300 ms
+	start := time.Now()
+	w := h.post(body(t, map[string]any{"url": "https://example.com/a", "title": "标题"}), "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	requireSimilarUnavailable(t, decode(t, w))
+	require.Less(t, time.Since(start), 2*time.Second)
+	require.Contains(t, h.logs.String(), "lookup similar step timed out")
+	require.Contains(t, h.logs.String(), `"level":"warn"`)
+	require.NotContains(t, h.logs.String(), `"level":"error"`)
+}
+
+// TestFR_PL_1_SimilarUnavailable_OtherErrorsStay503 (CI-B-036 (1) keeps E13): a similar step that fails for another
+// reason than the gate or the time (a database error), and a lookup that cannot read the bound claims at all, still
+// answer 503 SERVICE_UNAVAILABLE.
+func TestFR_PL_1_SimilarUnavailable_OtherErrorsStay503(t *testing.T) {
+	in := Input{Title: "网传某地退休金将在下个月全面停运"}
+	var e *yterr.Error
+	_, err := (&Service{Claims: &fakeClaims{err: errors.New("connection refused")}}).Lookup(context.Background(), defaultCfg, in)
+	require.ErrorAs(t, err, &e)
+	require.Equal(t, http.StatusServiceUnavailable, e.Status)
+
+	u := mustNorm(t, "https://news.example.com/hang/1")
+	tctx, tcancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer tcancel()
+	_, err = (&Service{Claims: &fakeClaims{block: true}}).Lookup(tctx, defaultCfg, Input{URL: &u, Title: in.Title})
+	require.ErrorAs(t, err, &e, "the bound claims could not be read at all")
+	require.Equal(t, http.StatusServiceUnavailable, e.Status)
 }
 
 // TestNfrPerf_LookupSimilarOneQueryPerKey: lookups of the same page that miss together run one similar query; the
@@ -151,8 +223,9 @@ func TestNfrPerf_LookupSimilarOneQueryPerKey(t *testing.T) {
 	require.EqualValues(t, 2, f.calls.Load())
 }
 
-// TestNfrPerf_LookupSimilarWaiterLeaves: a lookup waiting for another's query stops at its own deadline (E13, 503),
-// and the query it waited for is not cancelled by that.
+// TestNfrPerf_LookupSimilarWaiterLeaves: a lookup waiting for another's query stops at its own deadline and answers
+// 200 with similar_unavailable=true (CI-B-036 (1): its similar step ran out of time), and the query it waited for is
+// not cancelled by that.
 func TestNfrPerf_LookupSimilarWaiterLeaves(t *testing.T) {
 	f := &heldClaims{release: make(chan struct{}), entered: make(chan string, 4)}
 	s := &Service{Claims: f}
@@ -162,11 +235,9 @@ func TestNfrPerf_LookupSimilarWaiterLeaves(t *testing.T) {
 	<-f.entered
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	_, err := s.Lookup(ctx, defaultCfg, in)
-	require.True(t, errors.Is(err, context.DeadlineExceeded), "%v", err)
-	var e *yterr.Error
-	require.ErrorAs(t, err, &e)
-	require.Equal(t, http.StatusServiceUnavailable, e.Status)
+	res, err := s.Lookup(ctx, defaultCfg, in)
+	require.NoError(t, err)
+	requireSimilarUnavailable(t, res)
 	close(f.release)
 	require.NoError(t, <-leader)
 }

@@ -42,7 +42,9 @@ import (
 //     a topic as the title, as perf/lib.js lookupClaims/miss) at YT_PERF_LOOKUP_MISS_QPS (default 600, S1's rate at
 //     2 000 QPS), lookup hits at 200 and getClaim as a guest at 300, open loop, each request with a 2 s deadline, for
 //     YT_PERF_LOOKUP_SECONDS (default 20). The route caches of this namespace (yt:<ns>:lookup:*, yt:<ns>:claim:*) are
-//     cleared first, so every run starts cold.
+//     cleared first, so every run starts cold. YT_PERF_LOOKUP_UNIQUE=1 gives every miss a title of its own, so no miss
+//     is a similar-cache hit and the gate is full most of the time. The codes count "200u" apart: 200 with
+//     similar_unavailable (CI-B-036 (1)).
 //
 // The same file runs on the tree before the change (an export of the base commit, as make perf-compare does): it only
 // uses what both have.
@@ -53,6 +55,7 @@ func TestNfrPerf_LookupMissLoad_Integration(t *testing.T) {
 	rows := envInt("YT_PERF_LOOKUP_ROWS", 100000)
 	seconds := envInt("YT_PERF_LOOKUP_SECONDS", 20)
 	missQPS := envInt("YT_PERF_LOOKUP_MISS_QPS", 600)
+	unique := os.Getenv("YT_PERF_LOOKUP_UNIQUE") == "1" // every miss a title of its own: no similar-cache hit
 	testenv.PG(t)
 	cfg, err := pgxpool.ParseConfig(os.Getenv("YT_TEST_PG_DSN"))
 	require.NoError(t, err)
@@ -185,8 +188,13 @@ FROM generate_series(0, $1::int - 1) g`, hitN, user)
 	var seq atomic.Int64
 	routes := []route{
 		{"lookupClaims/miss", missQPS, func(i int) *http.Request {
-			return post(map[string]any{"url": fmt.Sprintf("https://perf.yourtrust.test/miss/%d-%d", seq.Add(1), i),
-				"domain_hash": "0123456789abcdef", "title": topic((i * 7919) % 400)})
+			k := seq.Add(1)
+			title := topic((i * 7919) % 400)
+			if unique {
+				title = fmt.Sprintf("%s 第%d条", title, k)
+			}
+			return post(map[string]any{"url": fmt.Sprintf("https://perf.yourtrust.test/miss/%d-%d", k, i),
+				"domain_hash": "0123456789abcdef", "title": title})
 		}},
 		{"lookupClaims/hit", 200, func(i int) *http.Request {
 			return post(map[string]any{"url": hitURL((i * 7919) % hitN), "domain_hash": "0123456789abcdef", "title": "x"})
@@ -198,8 +206,8 @@ FROM generate_series(0, $1::int - 1) g`, hitN, user)
 	type result struct {
 		mu      sync.Mutex
 		lat     []time.Duration
-		codes   map[int]int
-		late    map[int]int // codes of the requests sent in the second half of the run (caches warm)
+		codes   map[string]int // "200", "503"…; "200u": 200 with similar_unavailable (CI-B-036 (1))
+		late    map[string]int // codes of the requests sent in the second half of the run (caches warm)
 		dropped atomic.Int64
 	}
 	results := make([]*result, len(routes))
@@ -207,7 +215,7 @@ FROM generate_series(0, $1::int - 1) g`, hitN, user)
 	begin := time.Now()
 	stop, half := begin.Add(time.Duration(seconds)*time.Second), begin.Add(time.Duration(seconds)*time.Second/2)
 	for ri, r := range routes {
-		res := &result{codes: map[int]int{}, late: map[int]int{}}
+		res := &result{codes: map[string]int{}, late: map[string]int{}}
 		results[ri] = res
 		all.Add(1)
 		go func() {
@@ -235,11 +243,15 @@ FROM generate_series(0, $1::int - 1) g`, hitN, user)
 					s := time.Now()
 					e.ServeHTTP(w, req)
 					d := time.Since(s)
+					code := strconv.Itoa(w.Code)
+					if w.Code == http.StatusOK && strings.Contains(w.Body.String(), `"similar_unavailable":true`) {
+						code += "u"
+					}
 					res.mu.Lock()
 					res.lat = append(res.lat, d)
-					res.codes[w.Code]++
+					res.codes[code]++
 					if s.After(half) {
-						res.late[w.Code]++
+						res.late[code]++
 					}
 					res.mu.Unlock()
 				}(i)
