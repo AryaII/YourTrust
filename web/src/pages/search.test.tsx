@@ -283,9 +283,29 @@ describe('FR-CL-2 keyword search', () => {
   });
 
   it('a 429 shows the wait time', async () => {
-    mockFetch({ [SEARCH]: () => apiError(429, 'RATE_LIMITED', '请求过于频繁', {}), [EVENTS]: accepted });
+    mockFetch({
+      [SEARCH]: () => apiError(429, 'RATE_LIMITED', '请求过于频繁', {}, { 'Retry-After': '30' }),
+      [EVENTS]: accepted,
+    });
     renderApp('/?q=abc');
-    expect(await screen.findByText('请求过于频繁')).toBeInTheDocument();
+    expect(await screen.findByText('请求过于频繁（请 30 秒后再试）')).toBeInTheDocument();
+  });
+
+  it('a 503 of the full search fallback shows the server message (CI-B-035 (1))', async () => {
+    // The fallback answers 503 SERVICE_UNAVAILABLE with Retry-After: 1 when its slots are full; 429 stays for rate
+    // limits. Queries retry a 5xx once (App.tsx), so the search is sent twice before the box shows.
+    const mock = mockFetch({
+      [SEARCH]: () =>
+        apiError(503, 'SERVICE_UNAVAILABLE', '搜索服务繁忙，请稍后再试', {}, { 'Retry-After': '1' }),
+      [EVENTS]: accepted,
+    });
+    renderApp('/?q=abc');
+    const box = await screen.findByTestId('query-error', {}, { timeout: 4000 });
+    // The server's own message, without a wait suffix (that is for 429 only).
+    expect(box).toHaveTextContent('搜索服务繁忙，请稍后再试');
+    expect(box).not.toHaveTextContent('秒后再试）');
+    expect(within(box).getByRole('button', { name: /重\s*试/ })).toBeInTheDocument();
+    expect(mock.to('GET', '/api/v1/claims')).toHaveLength(2);
   });
 });
 
