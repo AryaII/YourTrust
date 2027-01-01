@@ -18,9 +18,9 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { errorText, networkError, toUiError } from '../api/errors';
-import { unwrap } from '../api/query';
+import { asUiError, unwrap } from '../api/query';
 import { useSession } from '../auth/useSession';
-import { QueryError } from '../components/QueryError';
+import { QueryError, RefetchError } from '../components/QueryError';
 import { useIntentKey } from '../lib/intentKey';
 import {
   POINTS_PER_CNY,
@@ -57,7 +57,7 @@ function OrderStatus({ orderId, onNew }: { orderId: string; onNew: () => void })
   const order = useQuery({
     queryKey: ['topup', orderId],
     queryFn: () => unwrap(api.GET('/api/v1/topup/{order_id}', { params: { path: { order_id: orderId } } })),
-    // Only while pending, and not after a failed read (the page then shows the error and a retry button).
+    // Only while pending, and not after a failed read (the page then shows the error bar and a retry button).
     refetchInterval: (q) =>
       q.state.status !== 'error' && q.state.data?.status === 'pending' ? TOPUP_POLL_MS : false,
     // The user pays in the gateway tab, so this tab is in the background exactly while it must keep reading.
@@ -73,12 +73,25 @@ function OrderStatus({ orderId, onNew }: { orderId: string; onNew: () => void })
   }, [status, qc]);
 
   if (order.isPending) return <Spin />;
-  if (order.isError) return <QueryError error={order.error} onRetry={() => void order.refetch()} />;
+  // A 404 replaces the order, also one on screen: no pay link for an order the server does not know (CI-C-020).
+  if (order.isError && asUiError(order.error).status === 404)
+    return (
+      <div data-testid="topup-missing">
+        <QueryError error={order.error} />
+        <Button type="primary" style={{ marginTop: 12 }} onClick={onNew}>
+          重新下单
+        </Button>
+      </div>
+    );
+  if (order.isLoadingError) return <QueryError error={order.error} onRetry={() => void order.refetch()} />;
   const o = order.data;
+  // CI-C-020: a failed later read keeps the order on screen, with the bar above it; polling waits for 重试.
+  const bar = <RefetchError query={order} />;
 
   if (o.status === 'paid') {
     return (
       <div data-testid="topup-paid">
+        {bar}
         <Result
           status="success"
           title="充值成功"
@@ -98,6 +111,7 @@ function OrderStatus({ orderId, onNew }: { orderId: string; onNew: () => void })
   if (o.status === 'closed') {
     return (
       <div data-testid="topup-closed">
+        {bar}
         <Result
           status="warning"
           title="订单已关闭"
@@ -114,6 +128,7 @@ function OrderStatus({ orderId, onNew }: { orderId: string; onNew: () => void })
   const href = payHref(o.pay_url);
   return (
     <Space direction="vertical" style={{ width: '100%' }} data-testid="topup-pending">
+      {bar}
       <Descriptions column={1} bordered size="small">
         <Descriptions.Item label="金额">{o.amount_cny} 元</Descriptions.Item>
         <Descriptions.Item label="积分">{o.points}</Descriptions.Item>
@@ -246,14 +261,24 @@ function useWallet(enabled: boolean) {
 
 /** 当前可用积分 from `getWallet`; a failed read shows the error with a retry and does not block the form. */
 function Balance({ wallet }: { wallet: ReturnType<typeof useWallet> }) {
+  if (wallet.isLoadingError) return <QueryError error={wallet.error} onRetry={() => void wallet.refetch()} />;
+  // CI-C-020: a failed later read keeps the balance, with the bar above it.
+  return (
+    <Space direction="vertical">
+      <RefetchError query={wallet} />
+      <BalanceLine available={wallet.data?.available} />
+    </Space>
+  );
+}
+
+function BalanceLine({ available }: { available: number | undefined }) {
   const { token } = theme.useToken();
-  if (wallet.isError) return <QueryError error={wallet.error} onRetry={() => void wallet.refetch()} />;
   return (
     <Space align="baseline">
       <span>当前可用积分</span>
-      {wallet.data ? (
+      {available !== undefined ? (
         <Typography.Text strong style={{ fontSize: token.fontSizeHeading3 }} data-testid="topup-available">
-          {wallet.data.available}
+          {available}
         </Typography.Text>
       ) : (
         <Spin size="small" />

@@ -22,7 +22,7 @@ import {
 } from '../../lib/reviewRules';
 import { formatTime } from '../../lib/time';
 import { ExternalLink, MaterialLinks } from '../ExternalLink';
-import { QueryError } from '../QueryError';
+import { QueryError, RefetchError } from '../QueryError';
 
 type ReviewTask = components['schemas']['ReviewTask'];
 type Evidence = components['schemas']['Evidence'];
@@ -79,7 +79,7 @@ function EvidenceList({ claimId }: { claimId: string }) {
   });
   let body;
   if (q.isPending) body = <Spin />;
-  else if (q.isError) body = <QueryError error={q.error} onRetry={() => void q.refetch()} />;
+  else if (q.isLoadingError) body = <QueryError error={q.error} onRetry={() => void q.refetch()} />;
   else if (q.data.items.length === 0) body = <Typography.Text type="secondary">还没有证据。</Typography.Text>;
   else
     body = (
@@ -97,6 +97,7 @@ function EvidenceList({ claimId }: { claimId: string }) {
   return (
     <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <Typography.Text strong>证据</Typography.Text>
+      <RefetchError query={q} />
       {body}
     </section>
   );

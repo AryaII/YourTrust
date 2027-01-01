@@ -20,7 +20,7 @@ import { errorText } from '../api/errors';
 import { asUiError, unwrap } from '../api/query';
 import type { components } from '../api/schema';
 import { useSession } from '../auth/useSession';
-import { QueryError } from '../components/QueryError';
+import { QueryError, RefetchError } from '../components/QueryError';
 import { DOMAIN_LABEL } from '../lib/claimLabels';
 import {
   ELIGIBILITY_KEY,
@@ -102,12 +102,14 @@ export default function SettingsPage() {
       />
       {settings.isPending ? (
         <Spin />
-      ) : settings.isError ? (
+      ) : settings.isLoadingError ? (
         <QueryError error={settings.error} onRetry={() => void settings.refetch()} />
-      ) : tab === 'roles' ? (
-        <RolesTab settings={settings.data} />
       ) : (
-        <PrivacyTab settings={settings.data} />
+        <>
+          {/* CI-C-020: a failed refetch (after 保存) keeps the settings, with the bar above them. */}
+          <RefetchError query={settings} />
+          {tab === 'roles' ? <RolesTab settings={settings.data} /> : <PrivacyTab settings={settings.data} />}
+        </>
       )}
     </Space>
   );

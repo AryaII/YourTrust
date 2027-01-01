@@ -86,16 +86,16 @@ export function ReviewRecord({ claimId }: { claimId: string }) {
   return (
     <section data-testid="review-record" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <Typography.Text strong>评审记录</Typography.Text>
-      {q.isError ? (
+      {/* CI-C-020: a failed refetch keeps the panels on screen, with the error line above them. */}
+      {q.isError && (
         <Typography.Text type="secondary" data-testid="review-record-error">
           {`评审记录读取失败：${errorText(asUiError(q.error))} `}
-          <Button size="small" onClick={() => void q.refetch()}>
+          <Button size="small" loading={q.isFetching} onClick={() => void q.refetch()}>
             重试
           </Button>
         </Typography.Text>
-      ) : (
-        q.data.items.map((p) => <Panel key={p.panel_id} p={p} />)
       )}
+      {q.data?.items.map((p) => <Panel key={p.panel_id} p={p} />)}
     </section>
   );
 }

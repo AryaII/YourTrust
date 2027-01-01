@@ -21,7 +21,7 @@ import { asUiError, unwrap } from '../api/query';
 import { useSession } from '../auth/useSession';
 import { ExternalLink, MaterialLinks } from '../components/ExternalLink';
 import { FavouriteButton } from '../components/FavouriteButton';
-import { QueryError } from '../components/QueryError';
+import { QueryError, RefetchError } from '../components/QueryError';
 import { AiSummaryCard } from '../components/claim/AiSummaryCard';
 import { useAiSummary } from '../components/claim/useAiSummary';
 import { BountyCard } from '../components/claim/BountyCard';
@@ -201,16 +201,19 @@ function PagedSection<T extends { id: string }>({
     <div data-testid={testId} style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       {query.isPending ? (
         <Spin />
-      ) : query.isError && items.length === 0 ? (
+      ) : query.isLoadingError ? (
         <QueryError error={query.error} onRetry={() => void query.refetch()} />
-      ) : items.length === 0 ? (
-        <Empty description={empty} />
       ) : (
         <>
+          {/* CI-C-020: a failed later read (加载更多, the refetch after a write) keeps the items, bar above them. */}
+          <RefetchError
+            query={query}
+            onRetry={query.isFetchNextPageError ? () => void query.fetchNextPage() : undefined}
+          />
+          {items.length === 0 && <Empty description={empty} />}
           {items.map((it) => (
             <div key={it.id}>{render(it)}</div>
           ))}
-          {query.isError && <QueryError error={query.error} />}
           {query.hasNextPage && (
             <div>
               <Button loading={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
@@ -323,10 +326,11 @@ export default function ClaimDetailPage() {
   };
 
   if (detail.isPending) return <Spin />;
-  if (detail.isError) {
-    if (asUiError(detail.error).code === 'NOT_FOUND') {
-      return <Result status="404" title="说法不存在" subTitle="它可能已被删除或折叠" />;
-    }
+  if (detail.isError && asUiError(detail.error).code === 'NOT_FOUND') {
+    return <Result status="404" title="说法不存在" subTitle="它可能已被删除或折叠" />;
+  }
+  // CI-C-020: the whole-page box only when there is nothing to show; otherwise the bar above the title.
+  if (detail.isLoadingError) {
     return <QueryError error={detail.error} onRetry={() => void detail.refetch()} />;
   }
 
@@ -335,6 +339,7 @@ export default function ClaimDetailPage() {
   const allowed = d.allowed_actions ?? [];
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+      <RefetchError query={detail} />
       {c.status === 'folded' && (
         <Alert type="warning" showIcon message="该说法已折叠，只有你和管理员能看到" data-testid="folded" />
       )}

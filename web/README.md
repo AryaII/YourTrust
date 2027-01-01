@@ -31,6 +31,16 @@ React 18 · TypeScript · Vite · Ant Design 5 · react-router · TanStack Query
 | `e2e/`                                             | Playwright tests (`npx playwright install chromium` once, then `npm run e2e`)                                                          |
 | `screens/`                                         | screenshot script: one PNG per page and state into `docs/screens/` (`npm run screens`, `make screens`; see below)                      |
 
+## A failed read (CI-C-020, conventions §4)
+
+A page or section whose first read fails (no data yet) shows the error box `QueryError` (`query-error`: the
+server's `message` or the fallback by code, and 重试) in place of its content. A later read that fails (the refetch
+after a write, the home list's minute refresh, a poll, 加载更多) keeps what is on screen and shows the bar
+`RefetchError` (`refetch-error`, the same box inside) above the page's title or the section's list; 重试 reads again
+(for a failed 加载更多, that page). A 404 still replaces the detail pages (说法不存在, 悬赏不存在, the profile's
+404 page). Both live in `src/components/QueryError.tsx`; pages test `isLoadingError` for the box.
+`src/pages/refetchError.test.tsx` covers the two detail pages, a failed 加载更多, the hall and the notifications.
+
 ## Session (FR-AC-1, conventions §7)
 
 - Access token (15 min) in memory only. Refresh token (7 days, rotating) in the cookie `yt_rt` (`HttpOnly`, `Secure`,
@@ -657,6 +667,53 @@ extension for that address before the spec, at the root of the clone:
 ```
 (cd extension && VITE_API_BASE_URL=https://localhost:8443 VITE_WEB_BASE_URL=https://localhost:8443 npm run build)
 ```
+
+### Host steps for the three later specs (for the owner's script)
+
+In this order, at the root of the clone on the host, after the five original specs (or instead of them). The times
+are the spec timeouts and the waits written in the specs, not measurements: nobody has run these three on the host
+yet. One worker, as for the other specs; wait a minute after the previous run (the Nginx zone `yt_login`).
+
+1. **The system is up and current.** `make up` with the build of the commit under test (it builds, migrates through
+   its `migrate` service and waits until healthy, at most 180 s). The worker must run (the arbitration spec needs its
+   assignment scan) and the AI service must answer (the pre-check).
+2. **Seed users for arbitration** (only for `arbitration.spec.ts`; a few seconds). The output goes into a
+   git-ignored file, never into the terminal or a log:
+   `mkdir -p web/e2e/.data && (umask 077; make -s seed-reviewers > web/e2e/.data/seed-reviewers.txt)`.
+   Expect a non-empty file and no login lines in the terminal (without `YT_PG_DSN` the target uses
+   `docker compose run`, whose progress lines go to stderr and may show). Run it again before each run of this spec, and after sharing anything
+   from a failed run of it (its trace holds the seeded passwords). Optional `DOMAIN=<domain>`; the default
+   `technology` is what the spec was written against.
+3. **Build the extension for the Nginx of `make up`** (only for `extension.spec.ts`; `npm ci` in `extension/` once,
+   then about a minute): `(cd extension && npm ci && VITE_API_BASE_URL=https://localhost:8443 VITE_WEB_BASE_URL=https://localhost:8443 npm run build)`.
+   Expect `extension/dist/manifest.json` with `https://localhost:8443/*` as its host permission. Rebuild whenever
+   `extension/` changes.
+4. **Run the specs in the official Playwright image** of the version in `web/package.json`
+   (`mcr.microsoft.com/playwright:v1.49.1-noble`), with the whole clone mounted (the extension spec reads
+   `../extension/dist`, the arbitration spec `e2e/.data/`), `web/` as the working directory and the container on
+   the host network, so that `https://localhost:8443` in the browser is the Nginx of `make up` (on Docker Desktop,
+   WSL2 included, host networking must be turned on in its settings first; otherwise `localhost` in the container is
+   the container). `web/node_modules` must exist (`npm ci` in `web/`, on the host or in the same image), so that
+   `npx` uses Playwright 1.49.1 and does not fetch another. From the root of the clone:
+
+   ```
+   docker run --rm --network host --ipc=host -v "$PWD":/work -w /work/web \
+     -e E2E_BASE_URL=https://localhost:8443 mcr.microsoft.com/playwright:v1.49.1-noble \
+     npx playwright test arbitration.spec.ts telemetry.spec.ts extension.spec.ts
+   ```
+
+   - `telemetry.spec.ts`: a guest, no login; under a minute. On success its annotation `event_id` names the row to
+     look for in `telemetry_events`.
+   - `extension.spec.ts`: one registration (up to 4 × 60 s if Nginx answers 429), then the panel; a few minutes, at
+     most 10 (its timeout). A failure that says the extension did not start within 15 s means this Chromium did not
+     load the extension headless: report it, do not retry.
+   - `arbitration.spec.ts`: two registrations, two logins, the AI pre-check (up to 120 s), the assignment (the worker
+     runs once a minute; the spec reloads up to 150 s) and about 20 signed-in loads; expect 10 to 15 minutes, at most
+     25 (its timeout). Without the seed file it fails at once and names the command of step 2.
+
+5. **On a failure** pass on the test's output (the `describePage` text: path, header, error box, failed requests),
+   not the `trace.zip` of the arbitration spec (it holds the seeded passwords; run step 2 again afterwards). The other
+   two traces hold no seeded password, only those of the throwaway users the run registered itself.
 
 ## Against the real backend (status 2026-12-23)
 

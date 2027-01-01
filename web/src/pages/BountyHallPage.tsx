@@ -19,7 +19,7 @@ import { api, session } from '../api/client';
 import { unwrap } from '../api/query';
 import type { components } from '../api/schema';
 import { useRequireLogin, useSession } from '../auth/useSession';
-import { QueryError } from '../components/QueryError';
+import { QueryError, RefetchError } from '../components/QueryError';
 import { useBountyAction } from '../components/bounty/useBountyAction';
 import {
   BOUNTY_STATUS_COLOR,
@@ -397,7 +397,7 @@ export default function BountyHallPage() {
 
   let list: ReactNode;
   if (q.isPending) list = <Spin />;
-  else if (q.isError) list = <QueryError error={q.error} onRetry={() => void q.refetch()} />;
+  else if (q.isLoadingError) list = <QueryError error={q.error} onRetry={() => void q.refetch()} />;
   else {
     const shown = new Set(q.data.items.map((b) => b.id));
     // A row the user acted on can leave the list when it is read again (taken under 「待接单」, or E49).
@@ -512,6 +512,8 @@ export default function BountyHallPage() {
       </div>
       <Row gutter={[48, 20]} style={{ marginTop: 4 }}>
         <Col xs={24} lg={16} style={{ minWidth: 0 }} data-testid="hall-list">
+          {/* CI-C-020: a failed refetch (after 接单) keeps the rows, with the bar above them. */}
+          <RefetchError query={q} />
           {list}
         </Col>
         <Col xs={24} lg={8}>

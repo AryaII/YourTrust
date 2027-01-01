@@ -4,6 +4,29 @@ You are **agent a2** (role **B** in `AGENTS.md`). The contracts (OpenAPI, SQL mi
 
 Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §4 dependencies, §6 definition of done, §8, §9, §10), `docs/conventions.md` (§4 errors, §5 pagination, §6 idempotency, §7 authentication, §11 testing, §13 dev namespaces), `docs/journal/README.md`, `db/schema-overview.md`, `events/README.md`, `events/topics.yaml`, `testdata/url_normalize.json` (the URL normalisation rules; CI-035 says B implements against this file), and in `docs/spec/prd-v1.4.md`: 3.1, 3.2, 3.7 (FR-AC-1, FR-AC-8), 8, 9, 11.3, 13.1, 13.2, 13.3. In `docs/spec/architecture.md`: 6 (Redis), 9.6 (page lookup), 11.1 (security), 11.3 (degradation). Also the M2 rows of `docs/spec/milestone-plan.md` (milestone table and interview-points table); its header lists two rules that are stale. Where documents disagree, follow `AGENTS.md` §0; the contract files rank above PRD and plan text.
 
+## Update (owner, 2027-01-01, 2): #285 and #287 are merged; the second S1 rerun did not pass — the lookup miss now fills the pool (NFR-PERF)
+If the owner already pasted this task into your window and you started, carry on; this is the same text.
+
+The owner's S1 rerun on the host, 2027-01-01 20:41, main `0ae159e` (#281, #282, #285, #287, #289 in), large seed (100 500 claims), `full` profile, 750 s. Six thresholds failed.
+
+| route | requests | errors | P50 ms | P99 ms |
+|---|---|---|---|---|
+| lookupClaims | 386 140 | 340 124 (503) | 2001 | 2010 |
+| getClaim | 193 973 | 0 | 1543 | 4064 |
+| getHotClaims | 116 030 | 0 | 1406 | 2145 |
+| searchClaims | 77 016 | 39 065 (503) | 1006 | 2032 |
+
+Dropped iterations 576 840. Pool acquired up to 24 of 24. Server CPU 2.1 cores. `claim_page` hit rate 13 to 15 %, `claim_counts` 92 to 95 %.
+`pg_stat_statements` by total time: `SimilarClaims` 17 645 calls, mean 190.6 ms, 3 362 s in total; `ClaimSummariesByIDs` 282 661 × 0.29 ms (82 s); everything else below 30 s. `SetSimilarityThreshold` ran 140 157 times, so about 122 000 `SimilarClaims` were started and did not complete (inference: cancelled at the 2 s lookup timeout). `SearchClaims` is not in the list and "primary failed" was logged 0 times: your fix of the search fallback holds on the host. "claim search: reading the rows of the hits failed" was logged 11 134 times. Log lines at level error: 200 653. Three statements ran 12 times each and read about 100 000 rows every time: `ReviewEntryCandidates` (mean 2.4 s), `HotInputs` (1.4 s), `VoteActivity` (0.7 s).
+
+Reading (an inference, yours to confirm or refute): the lookup miss now fills the pool. S1 offers 600 lookup misses a second at the hold (weight 30 of 100); each runs `SimilarClaims`, 190 ms on 100 000 claims; 24 connections can finish at most about 126 a second, and 23.5 a second were finished. Every other read then waits for a connection.
+1. **Measure first**, at this size: `SimilarClaims` alone and under 24 concurrent callers, `EXPLAIN (ANALYZE, BUFFERS)`, how many chunks a lookup sends.
+2. **Protect the other routes**: a limit on concurrent similarity queries, below the pool, as for the search fallback (#281). Say what a refused lookup answers. If that needs a contract change (for example 200 without candidates and a flag, instead of 503), write a CI-B entry and do not build that part.
+3. **Then the cost itself**: what would bring one lookup miss near the 200 ms P99 target at 600 a second on this machine, and what cannot. Options with numbers: fewer or shorter chunks, a GiST index with a nearest-neighbour order, Elasticsearch for the similar step, a short cache of the result. Build what needs no contract change and no new dependency; entries for the rest.
+4. The 503 of a refused or timed-out request is logged at level error (200 653 lines in 12 minutes). Propose the level, with A.
+5. The three once-a-minute statements above are not today's bottleneck; say in the PR what each one is and whether it grows with the number of claims (architecture 13.4 expects the hot list to become incremental). No change needed in this batch.
+Before-and-after numbers as `docs/conventions.md` §15 asks. No feature flips.
+
 ## Update (owner, 2027-01-01): #281 is merged; CI-B-035 is decided — one change in search, then the refresh grace time
 1. CI-B-035 (1): a full or timed-out fallback answers **503 `SERVICE_UNAVAILABLE`** with `Retry-After: 1`, not 429. 503 is a common code now (CI-A-034 (1), `docs/conventions.md` §4), so `searchClaims` declares nothing new. Change `ErrSearchBusy` and its tests; 429 stays for the rate limit only.
 2. CI-B-035 (2): not now; row 62 of `docs/deferred.md`.

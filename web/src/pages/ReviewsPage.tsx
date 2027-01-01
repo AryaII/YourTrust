@@ -6,7 +6,7 @@ import { api } from '../api/client';
 import { newIdempotencyKey, unwrap } from '../api/query';
 import type { components } from '../api/schema';
 import { useSession } from '../auth/useSession';
-import { QueryError } from '../components/QueryError';
+import { QueryError, RefetchError } from '../components/QueryError';
 import { DECISION_LABEL } from '../components/claim/ReviewRecord';
 import { DissentRequest } from '../components/review/DissentRequest';
 import { ReviewTaskView } from '../components/review/ReviewTaskView';
@@ -161,7 +161,7 @@ export default function ReviewsPage() {
 
   let body;
   if (q.isPending) body = <Spin style={{ display: 'block', margin: '48px auto' }} />;
-  else if (q.isError) body = <QueryError error={q.error} onRetry={() => void q.refetch()} />;
+  else if (q.isLoadingError) body = <QueryError error={q.error} onRetry={() => void q.refetch()} />;
   else if (tab === 'closed') {
     body =
       q.data.items.length === 0 ? (
@@ -209,7 +209,7 @@ export default function ReviewsPage() {
 
   const note = voted && voted.owner === owner ? voted : null;
   const refusal = refused && refused.owner === owner ? refused : null;
-  const total = tab === 'open' && q.isSuccess ? (q.data.total ?? null) : null;
+  const total = tab === 'open' && q.data ? (q.data.total ?? null) : null;
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
@@ -253,6 +253,8 @@ export default function ReviewsPage() {
           description={refusal.text}
         />
       )}
+      {/* CI-C-020: a failed refetch (after a vote) keeps the tasks, with the bar above them. */}
+      <RefetchError query={q} />
       {body}
     </Space>
   );

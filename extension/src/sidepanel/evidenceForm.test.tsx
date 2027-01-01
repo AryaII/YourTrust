@@ -409,15 +409,17 @@ describe('FR-CL-5 evidence form in the side panel (CI-C-009 (4))', () => {
     expect(posts(t.calls)).toHaveLength(0);
   });
 
-  it('review: a failed re-read after a submit keeps the items on screen; a failed first read says why', async () => {
+  it('CI-C-020 a failed re-read after a submit keeps the items, with the error bar above them; 重试 reads again', async () => {
     let n = 0;
     const t = matched(
       {
         [CREATE]: created,
         [EVIDENCES]: (call) => {
           n += 1;
-          if (n === 1) return json(200, evidencePage([evidence(idOf(call), 1, { body: '已有的证据' })]));
-          throw new TypeError('network');
+          if (n === 2) throw new TypeError('network');
+          const items = [evidence(idOf(call), 1, { body: '已有的证据' })];
+          if (n >= 3) items.unshift(evidence(idOf(call), 2, { body: '公告原文' }));
+          return json(200, evidencePage(items));
         },
       },
       true,
@@ -426,10 +428,16 @@ describe('FR-CL-5 evidence form in the side panel (CI-C-009 (4))', () => {
     fill(f, { stance: SUPPORT, body: '公告原文', link: 'https://water.example/notice' });
     send(f);
     expect(await f.findByRole('status')).toHaveTextContent(MSG_SENT);
-    await waitFor(() => expect(reads(t.calls)).toHaveLength(2));
-    await new Promise((r) => setTimeout(r, 20));
+    const bar = await screen.findByTestId('refetch-error');
+    expect(bar).toHaveTextContent('网络连接失败，请检查网络后重试');
     expect(screen.getByText('已有的证据')).toBeInTheDocument();
-    expect(screen.queryByText('网络连接失败，请检查网络后重试')).toBeNull();
+    // The bar comes before the items.
+    const item = screen.getAllByTestId('evidence-item')[0]!;
+    expect(bar.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(within(bar).getByRole('button', { name: /^重\s*试$/ }));
+    await waitFor(() => expect(reads(t.calls)).toHaveLength(3));
+    await waitFor(() => expect(screen.queryByTestId('refetch-error')).toBeNull());
+    expect(screen.getAllByTestId('evidence-item')).toHaveLength(2);
   });
 
   it('a first read of the evidence that fails on the network shows the network message', async () => {

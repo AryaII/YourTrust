@@ -142,6 +142,32 @@ describe('FR-AR-4 statements (陈述)', () => {
     expect(b!.headers.get('Idempotency-Key')).toBe(a!.headers.get('Idempotency-Key'));
   });
 
+  it('CI-C-020 a re-read after a 409 that fails keeps the case with the bar above it', async () => {
+    const fail = () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用');
+    signedIn([view({ allowed_actions: ['statement'] }), fail], {
+      [STATEMENT]: () => apiError(409, 'ILLEGAL_STATE_TRANSITION', '陈述期已结束'),
+    });
+    const meta = await page();
+    type('我的陈述', STATEMENT_TEXT);
+    fireEvent.click(screen.getByRole('button', { name: '提交陈述' }));
+    const bar = await screen.findByTestId('refetch-error', {}, { timeout: 4000 });
+    expect(bar).toHaveTextContent('服务暂时不可用');
+    expect(bar.compareDocumentPosition(meta) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByTestId('arb-meta')).toBeInTheDocument();
+  });
+
+  it('CI-C-020 a re-read after a 409 that answers 404 replaces the case', async () => {
+    signedIn([view({ allowed_actions: ['statement'] }), () => apiError(404, 'NOT_FOUND', '内容不存在')], {
+      [STATEMENT]: () => apiError(409, 'ILLEGAL_STATE_TRANSITION', '陈述期已结束'),
+    });
+    await page();
+    type('我的陈述', STATEMENT_TEXT);
+    fireEvent.click(screen.getByRole('button', { name: '提交陈述' }));
+    expect(await screen.findByTestId('query-error')).toHaveTextContent('内容不存在');
+    expect(screen.queryByTestId('arb-meta')).toBeNull();
+    expect(screen.queryByTestId('refetch-error')).toBeNull();
+  });
+
   it('a 409 (the deadline passed) shows the server message and reads the case again', async () => {
     const m = signedIn(
       [

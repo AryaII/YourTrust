@@ -23,7 +23,7 @@ import { networkError, toUiError } from '../api/errors';
 import { asUiError, unwrap } from '../api/query';
 import type { components } from '../api/schema';
 import { applyFieldErrors } from '../auth/formErrors';
-import { QueryError } from '../components/QueryError';
+import { QueryError, RefetchError } from '../components/QueryError';
 import { DOMAIN_LABEL, verdictText } from '../lib/claimLabels';
 import { charLength, firstChars, MAX_KEYWORD_LENGTH } from '../lib/claimRules';
 import { useIntentKey } from '../lib/intentKey';
@@ -190,7 +190,10 @@ function ClaimPicker({ onPick }: { onPick: (id: string) => void }) {
         onSearch={(v) => setQ(firstChars(v.trim(), MAX_KEYWORD_LENGTH))}
       />
       {q && result.isPending && <Spin />}
-      {q && result.isError && <QueryError error={result.error} />}
+      {q && result.isLoadingError && (
+        <QueryError error={result.error} onRetry={() => void result.refetch()} />
+      )}
+      {q && <RefetchError query={result} />}
       {q && result.isSuccess && items.length === 0 && (
         <Typography.Text type="secondary">没有找到相关说法</Typography.Text>
       )}
@@ -352,11 +355,10 @@ export default function BountyPublishPage() {
     );
   }
   if (claim.isPending) return <Spin />;
-  if (claim.isError) {
-    if (asUiError(claim.error).code === 'NOT_FOUND')
-      return <Alert type="error" showIcon message="说法不存在" data-testid="claim-missing" />;
-    return <QueryError error={claim.error} onRetry={() => void claim.refetch()} />;
-  }
+  if (claim.isError && asUiError(claim.error).code === 'NOT_FOUND')
+    return <Alert type="error" showIcon message="说法不存在" data-testid="claim-missing" />;
+  // CI-C-020: a failed later read keeps the form (and what is typed in it), with the bar above it.
+  if (claim.isLoadingError) return <QueryError error={claim.error} onRetry={() => void claim.refetch()} />;
   const c = claim.data.claim;
   if (c.status === 'folded') {
     return <Alert type="warning" showIcon message="该说法已折叠，不能发悬赏" data-testid="claim-folded" />;
@@ -370,6 +372,7 @@ export default function BountyPublishPage() {
     <Row gutter={[48, 24]}>
       <Col xs={24} lg={16} style={{ minWidth: 0 }}>
         <Space direction="vertical" size={18} style={{ width: '100%' }}>
+          <RefetchError query={claim} />
           {heading}
           <Typography.Text type="secondary" data-testid="publish-claim">
             关联说法：<Link to={`/claims/${c.id}`}>{c.title}</Link> <Tag>{DOMAIN_LABEL[c.domain]}</Tag>
@@ -484,7 +487,9 @@ export default function BountyPublishPage() {
                 </Typography.Text>
               )}
               <div>
-                {wallet.isError ? (
+                {/* CI-C-020: a failed later read keeps the balance line, with the bar above it. */}
+                <RefetchError query={wallet} />
+                {wallet.isLoadingError ? (
                   <QueryError error={wallet.error} onRetry={() => void wallet.refetch()} />
                 ) : (
                   <Typography.Text data-testid="available-points">

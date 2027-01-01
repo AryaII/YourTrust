@@ -20,7 +20,7 @@ import {
 } from '../../lib/myLists';
 import { ARB_STATUS_LABEL, ARB_VIEW } from '../../lib/profileLabels';
 import { formatTime } from '../../lib/time';
-import { QueryError } from '../QueryError';
+import { QueryError, RefetchError } from '../QueryError';
 
 type ClaimSummary = components['schemas']['ClaimSummary'];
 type ArbRow = components['schemas']['ArbitrationPage']['items'][number];
@@ -51,6 +51,7 @@ function Paged<T>({
   q: {
     isPending: boolean;
     isError: boolean;
+    isFetching: boolean;
     error: unknown;
     data?: { items: T[]; has_more?: boolean; total?: number | null; page_size?: number };
     refetch: () => unknown;
@@ -63,7 +64,8 @@ function Paged<T>({
   const { token } = theme.useToken();
   let body: ReactNode;
   if (q.isPending) body = <Spin />;
-  else if (q.isError || !q.data) body = <QueryError error={q.error} onRetry={() => void q.refetch()} />;
+  // CI-C-020: the box only without data; a failed refetch keeps the rows and shows the bar above them.
+  else if (!q.data) body = <QueryError error={q.error} onRetry={() => void q.refetch()} />;
   else if (q.data.items.length === 0 && page === 1)
     body = (
       <Typography.Text type="secondary" data-testid={`${testId}-empty`}>
@@ -92,6 +94,7 @@ function Paged<T>({
       <Typography.Title level={2} style={{ margin: 0, fontSize: token.fontSizeLG }}>
         {title}
       </Typography.Title>
+      <RefetchError query={q} />
       {body}
     </section>
   );
