@@ -271,6 +271,33 @@ func TestFR_PL_1_CacheAndNewBinding_Integration(t *testing.T) {
 	require.Equal(t, oapi.LookupResponseResultTypeNone, l.lookup(map[string]any{"url": page}).ResultType)
 }
 
+// TestFR_PL_1_SimilarCacheNewClaim_Integration (S1 rerun 2027-01-01): the similar answer of a page is cached, and a
+// claim created through createClaim shows on the next lookup of that page at once: createClaim makes every cached
+// similar answer a miss after its commit (lookup.ForgetSimilar). A claim written without createClaim (a direct
+// insert, as a seed does) is not seen until the entry ends, which shows the entry was really used.
+func TestFR_PL_1_SimilarCacheNewClaim_Integration(t *testing.T) {
+	l := newLookupEnv(t, nil)
+	m := marker()
+	title := "相似缓存测试 " + m // the marker's trigrams are in no other title of the shared database
+	page := map[string]any{"url": "https://news.example.com/similar/" + m, "title": title}
+	require.Equal(t, oapi.LookupResponseResultTypeNone, l.lookup(page).ResultType)
+
+	direct := l.claim(title, 1, false) // not through createClaim: no invalidation
+	require.Equal(t, oapi.LookupResponseResultTypeNone, l.lookup(page).ResultType, "the cached empty answer is used")
+
+	tok := &account.Tokens{Secret: []byte(testSecret), Clock: clock.Real{}}
+	pair, err := tok.Issue(l.user, "human", 0, time.Hour)
+	require.NoError(t, err)
+	w := l.post("/api/v1/claims", map[string]any{"title": title + "了", "domain": "health"}, "Bearer "+pair.Access)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	var created oapi.ClaimDetail
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
+
+	r := l.lookup(page)
+	require.Equal(t, oapi.LookupResponseResultTypeRelated, r.ResultType, "createClaim invalidated the cached answer")
+	require.ElementsMatch(t, []string{direct, created.Claim.Id}, candidateIDs(r.Candidates))
+}
+
 // TestFR_PL_1_E13_RedisDown_Integration: Redis refusing every call does not stop the lookup; it answers from
 // PostgreSQL.
 func TestFR_PL_1_E13_RedisDown_Integration(t *testing.T) {
@@ -310,7 +337,9 @@ func TestFR_PL_1_E13_DatabaseDown_Integration(t *testing.T) {
 
 // TestFR_PL_1_PoolOfTwo_Integration (AGENTS.md §8): with a pool of 2 connections, 12 concurrent lookups (6 exact,
 // 6 through the similar step, which opens a read-only transaction) all finish; a second connection taken while a
-// transaction is open would deadlock here.
+// transaction is open would deadlock here. The exact ones answer 200. The similar ones have six different snippets,
+// so six queries against lookup.MaxSimilarQueries (4) places: each answers 200 or, when it found the gate full, the
+// gate's 503 with Retry-After: 1 (S1 rerun 2027-01-01); at least MaxSimilarQueries of them answer 200.
 func TestFR_PL_1_PoolOfTwo_Integration(t *testing.T) {
 	testenv.PG(t)
 	cfg, err := pgxpool.ParseConfig(os.Getenv("YT_TEST_PG_DSN"))
@@ -332,16 +361,29 @@ func TestFR_PL_1_PoolOfTwo_Integration(t *testing.T) {
 				v = map[string]any{"domain_hash": "0123456789abcdef", "title": "连接池测试说法 " + m, "snippet": fmt.Sprintf("第 %d 段正文，连接池测试说法 %s。", i, m)}
 			}
 			w := l.post("/api/v1/claims/lookup", v, "")
-			done <- fmt.Sprintf("%d %s", w.Code, w.Body.String()[:min(len(w.Body.String()), 40)])
+			kind := "exact"
+			if i%2 == 1 {
+				kind = "similar"
+			}
+			done <- fmt.Sprintf("%s %d %s %s", kind, w.Code, w.Header().Get("Retry-After"), w.Body.String()[:min(len(w.Body.String()), 40)])
 		}(i)
 	}
 	timeout := time.After(20 * time.Second)
+	similarOK := 0
 	for range 12 {
 		select {
 		case s := <-done:
-			require.True(t, strings.HasPrefix(s, "200 "), s)
+			switch {
+			case strings.HasPrefix(s, "exact 200 "):
+			case strings.HasPrefix(s, "similar 200 "):
+				similarOK++
+			case strings.HasPrefix(s, "similar 503 1 ") && strings.Contains(s, "SERVICE_UNAVAILABLE"):
+			default:
+				t.Fatalf("unexpected answer: %s", s)
+			}
 		case <-timeout:
 			t.Fatal("deadlock on a pool of 2 connections")
 		}
 	}
+	require.GreaterOrEqual(t, similarOK, min(6, lookup.MaxSimilarQueries))
 }

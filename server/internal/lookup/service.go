@@ -3,6 +3,7 @@ package lookup
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -111,9 +112,13 @@ type Input struct {
 // Service answers lookupClaims.
 type Service struct {
 	Claims Claims
-	Redis  *goredis.Client // optional cache of the bindings of a URL; nil or down → PostgreSQL only
+	Redis  *goredis.Client // optional cache of the bindings of a URL and of similar answers; nil or down → PostgreSQL only
 	NS     ns.NS
 	Log    *slog.Logger
+	// SimilarGate bounds the similar-step queries of this process (NewSimilarGate(MaxSimilarQueries)); nil = no bound.
+	SimilarGate chan struct{}
+
+	flights flightGroup // one similar query per key at a time (similar.go); Service is used by pointer
 }
 
 // Lookup runs the steps of architecture 9.6: the unverifiable-domain list (E56), the exact match on url_hash with
@@ -154,7 +159,7 @@ func (s *Service) Lookup(ctx context.Context, cfg Config, in Input) (oapi.Lookup
 	if len(tc)+len(sc) == 0 { // no title and no snippet: URL match only (E25)
 		return res, nil
 	}
-	cands, err := s.Claims.Similar(ctx, SimilarQuery{TitleChunks: tc, SnippetChunks: sc, Threshold: cfg.Threshold, Limit: cfg.MaxCandidates})
+	cands, err := s.similar(ctx, SimilarQuery{TitleChunks: tc, SnippetChunks: sc, Threshold: cfg.Threshold, Limit: cfg.MaxCandidates})
 	if err != nil {
 		return res, unavailable(err)
 	}
@@ -171,8 +176,13 @@ func (s *Service) Lookup(ctx context.Context, cfg Config, in Input) (oapi.Lookup
 	return res, nil
 }
 
-// unavailable maps a database failure or the lookup timeout to 503 (E13: the side panel shows 暂时无法查询).
+// unavailable maps a database failure or the lookup timeout to 503 (E13: the side panel shows 暂时无法查询). An error
+// that already is an API error (ErrLookupBusy with its Retry-After) passes unchanged.
 func unavailable(err error) error {
+	var e *yterr.Error
+	if errors.As(err, &e) {
+		return err
+	}
 	return yterr.ErrUnavailable.Wrap(err)
 }
 

@@ -25,7 +25,31 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
      titles with pg_trgm `%` (index `idx_claims_title_trgm`), threshold `lookup.similarity_threshold`, at most
      `lookup.max_candidates` (≤ 5), best similarity first, ranks 1..n, each with `basis` (`title` or `snippet`: the
      part the best similarity came from, the title on a tie; CI-B-008 (1)) → `related`. Nothing at or over the threshold
-     (E29), or no title and no snippet (E25) → `none`.
+     (E29), or no title and no snippet (E25) → `none`. This step goes through the similar cache, one query per key
+     and the gate below (`similar.go`).
+- **The similar step cannot fill the pool** (S1 rerun 2027-01-01: at 100 000 claims one `SimilarClaims` costs about
+  80 ms of PostgreSQL CPU, 600 misses a second were offered, the pool of 24 was full and every route waited for a
+  connection). Three parts, in `similar.go`:
+  1. **Cache of the answer** (architecture 9.6 "Redis 缓存查询结果"): `yt:lookup:sim:<sha256>`, the key a hash of
+     threshold, limit and the chunks (no title or snippet text in Redis, spec 13.1), the value the generation and the
+     candidates' ids, scores and bases; 60 s ±10 %; an empty answer too. A hit reads the claims again by id
+     (`Summaries`): a claim folded since is left out (E26), counters are fresh, the cached order is kept. **A new
+     claim is never shown late:** `createClaim` calls `ForgetSimilar` after its commit, which sets
+     `yt:lookup:sim:gen` to a fresh ULID (TTL 1 h), and an entry of another generation is a miss; the write-back uses
+     the same compare-and-set as the bindings (`TestFR_PL_1_SimilarCacheRaceKeepsNewClaim_Integration`). What can be
+     older than PostgreSQL for at most 66 s is the order among candidates of the same score, which breaks ties by
+     hot_score (the worker recomputes it once a minute). When a fold or an unfold is built (moderation), it calls
+     `ForgetSimilar` too, so an unfolded claim comes back at once. A failed `ForgetSimilar` is logged, and the entries
+     end with their TTL.
+  2. **One query per key in a process** (`flightGroup`, architecture 9.6 "回源用 singleflight"): lookups of the same
+     page that miss together wait for the first one's answer; a waiter leaves at its own deadline (503).
+  3. **A gate**: at most `MaxSimilarQueries` (4) similar queries per process in PostgreSQL; a lookup that finds it
+     full answers at once with 503 `SERVICE_UNAVAILABLE`, `Retry-After: 1` (`ErrLookupBusy`, E13 暂时无法查询), and
+     never queues for a connection. The exact match is answered before the gate and never refused by it.
+  Measured: `docs/perf/entries/20270101-b-content-similar-large-seed.md` (the statement) and
+  `20270101-b-content-lookup-miss-gate-cache-route.md` (the route mix before and after). What the contract would have
+  to say for a lookup answered without its similar step, and the options not built: `docs/contract-issues.md`
+  CI-B-036.
 - **Why chunks.** `similarity(title, snippet)` of a 20-character claim title and a 500-character snippet is far under
   any threshold even when the snippet contains the title. `word_similarity` finds it, but `title <% text` cannot use
   the trigram index (the indexed column is the short side): 1.5 s per lookup on 100 000 claims, measured. One `%`
@@ -43,17 +67,19 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
   `boundedRedis` (200 ms; `ForgetURL` 500 ms), because the platform client ignores context deadlines on the socket
   (before NFR-CACHE a hanging Redis held a lookup for the client's 3 s read timeout, then 503). No single flight here:
   a miss costs one index read (`BoundClaimIDs`) next to the uncached `Summaries`, so sharing it would save little.
-- **Cache counter** (`cache_requests_total{cache,result}`, `platform/metrics`, CI-O-010). One name, `CacheName` in
-  `api.go`:
+- **Cache counters** (`cache_requests_total{cache,result}`, `platform/metrics`, CI-O-010). Two names, `CacheName` in
+  `api.go` and `SimilarCacheName` in `similar.go`:
 
   | `cache` | What one hit or miss is |
   |---|---|
   | `lookup_bindings` | one read of `yt:lookup:<url_hash>` per lookup with a URL whose domain is not unverifiable: hit = the cached list answered; miss = not cached, unreadable, Redis down or not configured (PostgreSQL `BoundClaimIDs` answers) |
+  | `lookup_similar` | one read of `yt:lookup:sim:<sha256>` per lookup that reaches the similar step with Redis configured: hit = an entry of the current generation answered; miss = none, another generation, unreadable, or Redis down |
 
   A lookup without a URL, or of an unverifiable domain (answered before the bindings), reads no cache and counts nothing (`TestNfrCache_MetricsLookupBindings_Integration`).
 - **Errors.** 400 `VALIDATION_FAILED` per field (`domain_hash` pattern, `url` over 2048 characters or not http(s),
   `title` over 200, `snippet` over 500 characters). A URL whose normalised form grows past 2048 characters is treated
-  as not sent (E24). A database or config error, or the 2 s lookup timeout, is 503 `SERVICE_UNAVAILABLE` (E13).
+  as not sent (E24). A database or config error, or the 2 s lookup timeout, is 503 `SERVICE_UNAVAILABLE` (E13); a
+  full similar gate is the same 503 with `Retry-After: 1`.
 - **Privacy.** The snippet and title are used for this query only: never stored, never logged, never echoed in an
   error (`TestFR_PL_1_SnippetNeverLogged`).
 - **Binding** (`bindClaimSource`, FR-PL-5) is served by module `claim`, which owns `claim_sources`; see
@@ -88,7 +114,16 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
 - Integration (`cmd/api/lookup_integration_test.go`, production wiring): `TestFR_PL_1_ExactMatch_Integration`,
   `_E26_AllFoldedIsMiss_`, `_RelatedByTitleAndSnippet_`, `_E29_BelowThresholdIsNone_`, `_E25_URLOnly_`,
   `_E26_ManyFoldedBindings_`, `_CacheAndNewBinding_`, `_E13_RedisDown_`, `_E13_DatabaseDown_`,
-  `_PoolOfTwo_Integration`; `internal/lookup/cache_integration_test.go`: `TestFR_PL_1_CacheRaceKeepsNewBinding_Integration`.
+  `_PoolOfTwo_Integration` (the similar lookups there may meet the gate: 200 or its 503), `_SimilarCacheNewClaim_Integration`
+  (createClaim makes the cached similar answer a miss); `internal/lookup/cache_integration_test.go`:
+  `TestFR_PL_1_CacheRaceKeepsNewBinding_Integration`.
+- The similar step (`similar_test.go`, `similar_cache_integration_test.go`): `TestNfrPerf_LookupSimilarGate` (a full
+  gate answers 503 + `Retry-After: 1` at once, the exact match still answers, a freed place is used again),
+  `_LookupSimilarGateOverHTTP`, `_LookupSimilarOneQueryPerKey`, `_LookupSimilarWaiterLeaves`;
+  `TestFR_PL_1_SimilarCache_Integration` (hit without the query, cached order, fresh counters, folded left out, no page
+  text in Redis, TTL, `ForgetSimilar`, another threshold, an empty answer), `_SimilarCacheRaceKeepsNewClaim_Integration`,
+  `_SimilarCacheRedisDown_Integration`. The measurement `TestNfrPerf_LookupMissLoad_Integration`
+  (`cmd/api/lookup_load_integration_test.go`) runs only with `YT_PERF_LOOKUP_LOAD=1`.
 - Judge (`judge_test.go`, fake `Claims`, fake `Judge` or an httptest ai-service): `TestFR_PL_6_SameNamesSentCandidate`, `_RedirectNotFollowed`,
   `_DifferentAndUnsurePassThrough`, `_OnlyFirstThreeSent`, `_SameMustNameSentCandidate`, `_InvalidAnswersAreUnavailable`,
   `_AIJudgeRequest`, `_E15_Timeout`, `_E15_AIServiceAnswers`, `_E15_NotConfigured`, `_NoLiveCandidate`,
