@@ -18,7 +18,7 @@ import {
   TITLE_MAX,
   TITLE_MIN,
 } from '../lib/claimRules';
-import { checkUrlInput, domainHash } from '../lib/urlInput';
+import { checkUrlInput, domainHash, SIMILAR_UNAVAILABLE_MESSAGE } from '../lib/urlInput';
 
 type CreateClaimRequest = components['schemas']['CreateClaimRequest'];
 
@@ -69,17 +69,23 @@ async function similarByTitle(title: string): Promise<ClaimSummary[]> {
   }
 }
 
-/** The URL query (lookupClaims): claims bound to the URL first, then the related candidates by rank. */
-async function similarByUrl(url: string, host: string): Promise<ClaimSummary[]> {
+/**
+ * The URL query (lookupClaims): claims bound to the URL first, then the related candidates by rank. `unavailable`:
+ * the server could not compute the related claims now (CI-B-036 (1)); the list then holds the exact matches only.
+ */
+type UrlSimilar = { items: ClaimSummary[]; unavailable: boolean };
+
+async function similarByUrl(url: string, host: string): Promise<UrlSimilar> {
   try {
     const { data } = await api.POST('/api/v1/claims/lookup', {
       body: { url, domain_hash: await domainHash(host) },
     });
-    if (!data) return [];
+    if (!data) return { items: [], unavailable: false };
     const related = [...data.candidates].sort((a, b) => a.rank - b.rank).map((c) => c.claim);
-    return [...data.exact, ...related].filter((c) => c.status === 'normal').slice(0, SIMILAR_SHOWN);
+    const items = [...data.exact, ...related].filter((c) => c.status === 'normal').slice(0, SIMILAR_SHOWN);
+    return { items, unavailable: data.similar_unavailable === true };
   } catch {
-    return [];
+    return { items: [], unavailable: false };
   }
 }
 
@@ -215,9 +221,13 @@ export default function CreateClaimPage() {
   const urlCheck = checkUrlInput(debouncedUrl);
   const byUrl = useQuery({
     queryKey: ['claims', 'similar', 'url', debouncedUrl],
-    queryFn: () => (urlCheck.ok ? similarByUrl(urlCheck.url, urlCheck.host) : Promise.resolve([])),
+    queryFn: () =>
+      urlCheck.ok
+        ? similarByUrl(urlCheck.url, urlCheck.host)
+        : Promise.resolve({ items: [], unavailable: false }),
     enabled: debouncedUrl !== '' && urlCheck.ok && sourceUrlError(debouncedUrl) === null,
-    staleTime: SIMILAR_STALE_MS,
+    // CI-B-036 (1): an answer without its related claims is not kept for a minute; the URL is asked again when used.
+    staleTime: (q) => (q.state.data?.unavailable ? 0 : SIMILAR_STALE_MS),
     retry: false,
   });
 
@@ -231,7 +241,9 @@ export default function CreateClaimPage() {
         shown.push(c);
       }
     });
-  if (debouncedUrl === url && url !== '') add(byUrl.data);
+  const urlCurrent = debouncedUrl === url && url !== '';
+  if (urlCurrent) add(byUrl.data?.items);
+  const similarUnavailable = urlCurrent && byUrl.data?.unavailable === true;
   if (debouncedTitle === title) add(byTitle.data);
 
   const create = async (body: CreateClaimRequest) => {
@@ -365,6 +377,15 @@ export default function CreateClaimPage() {
                 }
                 style={{ marginBottom: 18 }}
               />
+            )}
+            {similarUnavailable && (
+              // CI-B-036 (1): the related claims for this URL could not be looked up now; creating is never blocked.
+              <Space data-testid="similar-unavailable" style={{ marginBottom: 18 }} wrap>
+                <Typography.Text type="secondary">{SIMILAR_UNAVAILABLE_MESSAGE}</Typography.Text>
+                <Button size="small" loading={byUrl.isFetching} onClick={() => void byUrl.refetch()}>
+                  重试
+                </Button>
+              </Space>
             )}
 
             <Button

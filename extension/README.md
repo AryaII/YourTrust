@@ -25,16 +25,17 @@ TypeScript · Vite · React 18 · Ant Design 5 (same theme as `web/`).
 Opening the panel from the toolbar icon is the user's action: the panel injects the content script into the active
 tab (activeTab), reads URL, title and a 500-character snippet, and calls `POST /api/v1/claims/lookup` once.
 
-| Result                      | Panel                                                                                                            |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `exact`                     | 「已匹配说法」, at most 3 cards, the first one open (see below)                                                  |
-| `related`                   | 「这个网页还没有关联说法」; up to 5 candidate rows in rank order with 「就是这条」; 「都不是？发起核实」 form    |
-| `none`                      | 「暂无说法」 and the 「发起核实」 form                                                                           |
-| `unverifiable` (E56)        | 「这个页面暂不核实」, no entry to start a verification                                                           |
-| skip list (E11)             | 「这个网站在你的不查询名单里」, the entry that covers it, 「移出名单并查询」, 「打开隐私设置」; nothing is read  |
-| not http(s) (E23)           | 「当前页面不支持查询」, nothing is sent                                                                          |
-| error or > 3 s (E13)        | 「暂时无法查询，请稍后重试」 and 重新查询                                                                        |
-| URL > 2048 characters (E24) | no `url` in the request, only `domain_hash`, title, snippet; 「就是这条」 disabled, the form attaches no address |
+| Result                                    | Panel                                                                                                                                                                                                                                                                   |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exact`                                   | 「已匹配说法」, at most 3 cards, the first one open (see below)                                                                                                                                                                                                         |
+| `related`                                 | 「这个网页还没有关联说法」; up to 5 candidate rows in rank order with 「就是这条」; 「都不是？发起核实」 form                                                                                                                                                           |
+| `none`                                    | 「暂无说法」 and the 「发起核实」 form                                                                                                                                                                                                                                  |
+| `none` + `similar_unavailable` (CI-B-036) | 「这个网页还没有关联说法」 and 「可能相关暂时不可用，请稍后重试」 (not 「暂无说法」); the 「发起核实」 form without the invite line; 重新查询 asks the server again: such an answer is not reused for 5 s. An `exact` answer with the flag shows as usual and is reused |
+| `unverifiable` (E56)                      | 「这个页面暂不核实」, no entry to start a verification                                                                                                                                                                                                                  |
+| skip list (E11)                           | 「这个网站在你的不查询名单里」, the entry that covers it, 「移出名单并查询」, 「打开隐私设置」; nothing is read                                                                                                                                                         |
+| not http(s) (E23)                         | 「当前页面不支持查询」, nothing is sent                                                                                                                                                                                                                                 |
+| error or > 3 s (E13)                      | 「暂时无法查询，请稍后重试」 and 重新查询                                                                                                                                                                                                                               |
+| URL > 2048 characters (E24)               | no `url` in the request, only `domain_hash`, title, snippet; 「就是这条」 disabled, the form attaches no address                                                                                                                                                        |
 
 The layout follows the owner's prototype `docs/prototype/Main.dc.html`; what the prototype shows and the contract does
 not have is listed in `docs/contract-issues.md` CI-C-009.

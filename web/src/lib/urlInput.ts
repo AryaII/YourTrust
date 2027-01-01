@@ -10,6 +10,11 @@ export const MAX_URL_LENGTH = 2048;
 
 export const URL_REQUIRED_MESSAGE = '请输入完整网址';
 export const URL_TOO_LONG_MESSAGE = `网址最长 ${MAX_URL_LENGTH} 个字符`;
+/**
+ * CI-B-036 (1): `lookupClaims` answered with `similar_unavailable` (the related claims could not be computed now).
+ * The owner's wording, the same as the side panel's; never 「暂无说法」 for that reason alone.
+ */
+export const SIMILAR_UNAVAILABLE_MESSAGE = '可能相关暂时不可用，请稍后重试';
 
 export type UrlCheck = { ok: true; url: string; host: string } | { ok: false; message: string };
 

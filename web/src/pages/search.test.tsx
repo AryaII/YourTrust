@@ -394,6 +394,30 @@ describe('FR-CL-2 URL query', () => {
     );
   });
 
+  it('CI-B-036 related claims unavailable: says so with 重试, not 暂无说法; the entry is not outlined', async () => {
+    let n = 0;
+    const m = mockFetch({
+      [LOOKUP]: () =>
+        json(200, {
+          result_type: 'none',
+          exact: [],
+          candidates: [],
+          can_create: true,
+          url_hash: null,
+          ...(++n === 1 ? { similar_unavailable: true } : {}),
+        }),
+    });
+    renderApp(`/?url=${encodeURIComponent('https://example.com/a')}`);
+    const box = await screen.findByTestId('lookup-similar-unavailable');
+    expect(box).toHaveTextContent('可能相关暂时不可用，请稍后重试');
+    expect(screen.queryByTestId('lookup-none')).toBeNull();
+    expect(screen.queryByText(/暂无说法/)).toBeNull();
+    expect(screen.getByTestId('start-claim')).not.toHaveAttribute('data-highlight');
+    fireEvent.click(within(box).getByRole('button', { name: /重\s*试/ }));
+    expect(await screen.findByTestId('lookup-none')).toHaveTextContent('暂无说法');
+    expect(m.to('POST', '/api/v1/claims/lookup')).toHaveLength(2);
+  });
+
   it('unverifiable: 暂不核实 and no entry to start one', async () => {
     mockFetch({
       [LOOKUP]: () =>
@@ -534,6 +558,37 @@ describe('FR-CL-2 create a claim', { timeout: 20_000 }, () => {
     expect(sent.url).toBe('https://www.example.com/a');
     expect(sent.domain_hash).toMatch(/^[0-9a-f]{16}$/);
     expect(m.to('POST', '/api/v1/claims')).toHaveLength(0);
+  });
+
+  it('CI-B-036 the URL lookup without its related claims says so with 重试 and does not block creating', async () => {
+    let n = 0;
+    const m = signedIn({
+      [SEARCH]: () => json(200, page([])),
+      [LOOKUP]: () =>
+        json(200, {
+          result_type: 'exact',
+          exact: [claim(3)],
+          candidates: [],
+          can_create: true,
+          url_hash: 'x',
+          ...(++n === 1 ? { similar_unavailable: true } : {}),
+        }),
+      [CREATE]: created,
+    });
+    renderApp('/claims/new');
+    await screen.findByRole('textbox', { name: '说法标题' });
+    fireEvent.change(screen.getByRole('textbox', { name: '网址（可选）' }), {
+      target: { value: 'https://www.example.com/a' },
+    });
+    const note = await screen.findByTestId('similar-unavailable');
+    expect(note).toHaveTextContent('可能相关暂时不可用，请稍后重试');
+    // the exact match is complete and still listed
+    expect(within(screen.getByTestId('similar-claims')).getByRole('link')).toHaveTextContent(
+      '说法标题第 3 条',
+    );
+    fireEvent.click(within(note).getByRole('button', { name: /重\s*试/ }));
+    await waitFor(() => expect(screen.queryByTestId('similar-unavailable')).toBeNull());
+    expect(m.to('POST', '/api/v1/claims/lookup')).toHaveLength(2);
   });
 
   it('E30 a list from the URL alone does not skip the title lookup: a submit waits for it and stops', async () => {

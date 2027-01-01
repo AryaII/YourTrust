@@ -17,6 +17,8 @@ export const REUSE_MS = 5000;
 
 export const MSG_UNSUPPORTED = '当前页面不支持查询'; // E23
 export const MSG_UNAVAILABLE = '暂时无法查询，请稍后重试'; // E13
+/** CI-B-036 (1): the server could not compute the related claims now (`similar_unavailable`); the owner's wording. */
+export const MSG_SIMILAR_UNAVAILABLE = '可能相关暂时不可用，请稍后重试';
 
 const cut = (s: string, n: number) => Array.from(s).slice(0, n).join('');
 
@@ -175,6 +177,13 @@ export async function storeLookup(
   now = Date.now(),
 ): Promise<void> {
   if (tabId === undefined) return;
+  if (data.similar_unavailable && data.result_type !== 'exact') {
+    // CI-B-036 (1): an answer that shows the gap of its related claims is not reused, so 「重新查询」 or reopening the
+    // panel asks the server again instead of showing the same gap for 5 seconds. An exact answer shows no related
+    // claims at all, so it is reused as before.
+    await store.remove(cacheKey(tabId));
+    return;
+  }
   const c: Cached = { key, at: now, data };
   await store.set(cacheKey(tabId), JSON.stringify(c));
 }

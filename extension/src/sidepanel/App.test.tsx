@@ -116,6 +116,56 @@ describe('FR-PL-1', () => {
     expect(screen.getByRole('button', { name: '发起核实' })).toBeInTheDocument();
   });
 
+  it('CI-B-036 related claims unavailable: says so and to retry, not 「暂无说法」; 「重新查询」 asks the server again', async () => {
+    let n = 0;
+    const t = setup({
+      routes: {
+        [LOOKUP]: () =>
+          json(200, ++n === 1 ? lookup({ result_type: 'none', similar_unavailable: true }) : lookup({})),
+      },
+    });
+    render(<App deps={t.deps} />);
+    expect(await screen.findByTestId('similar-unavailable')).toHaveTextContent(
+      '可能相关暂时不可用，请稍后重试',
+    );
+    expect(screen.getByText('这个网页还没有关联说法')).toBeInTheDocument();
+    expect(screen.queryByText('暂无说法')).toBeNull();
+    expect(screen.queryByText(/可以由你发起核实/)).toBeNull();
+    // can_create is unchanged (owner, CI-B-036 (1)): the entry stays
+    expect(screen.getByRole('button', { name: '发起核实' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重新查询' }));
+    expect(await screen.findByText('暂无说法')).toBeInTheDocument();
+    expect(screen.queryByTestId('similar-unavailable')).toBeNull();
+    expect(lookups(t.calls)).toHaveLength(2);
+  });
+
+  it('CI-B-036 reopening the panel within 5 seconds after an unavailable answer asks the server again', async () => {
+    const cache = memoryStore();
+    const routes = { [LOOKUP]: () => json(200, lookup({ result_type: 'none', similar_unavailable: true })) };
+    const a = setup({ routes, cache });
+    const first = render(<App deps={a.deps} />);
+    await screen.findByTestId('similar-unavailable');
+    first.unmount();
+    const b = setup({ routes, cache });
+    render(<App deps={b.deps} />);
+    expect(await screen.findByTestId('similar-unavailable')).toBeInTheDocument();
+    expect(lookups(b.calls)).toHaveLength(1);
+  });
+
+  it('CI-B-036 an exact match with related claims unavailable shows the exact match as usual', async () => {
+    const exact = [claim({ title: '第一条' })];
+    const t = setup({
+      routes: {
+        [LOOKUP]: () => json(200, lookup({ result_type: 'exact', exact, similar_unavailable: true })),
+        [EVIDENCES]: three,
+      },
+    });
+    render(<App deps={t.deps} />);
+    expect(await screen.findByText('已匹配说法')).toBeInTheDocument();
+    expect(screen.getByText('第一条')).toBeInTheDocument();
+    expect(screen.queryByTestId('similar-unavailable')).toBeNull();
+  });
+
   it('E56 unverifiable page: 「暂不核实」 and no entry to start a verification', async () => {
     const t = setup({
       routes: { [LOOKUP]: () => json(200, lookup({ result_type: 'unverifiable', can_create: false })) },

@@ -126,6 +126,18 @@ describe('FR-PL-1', () => {
     await forgetLookup(s, 3);
     expect(await cachedLookup(s, 3, 'https://example.com/a', 1001)).toBeNull();
   });
+
+  it('CI-B-036 an answer whose related claims were unavailable is not reused; an exact one still is', async () => {
+    const s = memoryStore();
+    const url = 'https://example.com/a';
+    await storeLookup(s, 3, url, lookup({ result_type: 'none' }), 1000);
+    await storeLookup(s, 3, url, lookup({ result_type: 'none', similar_unavailable: true }), 1001);
+    // the older complete answer is dropped too: it is not the server's latest word on this page
+    expect(await cachedLookup(s, 3, url, 1002)).toBeNull();
+    const exact = lookup({ result_type: 'exact', exact: [], similar_unavailable: true });
+    await storeLookup(s, 3, url, exact, 1003);
+    expect(await cachedLookup(s, 3, url, 1004)).toEqual(exact);
+  });
 });
 
 describe('FR-PL-4', () => {

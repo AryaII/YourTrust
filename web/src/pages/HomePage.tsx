@@ -11,7 +11,7 @@ import { StartClaimEntry } from '../components/StartClaimEntry';
 import { BOUNTY_STATUS_LABEL, cardTitle } from '../lib/bountyLabels';
 import { charLength, HOT_MAX_PAGE, MAX_KEYWORD_LENGTH, pageParam } from '../lib/claimRules';
 import { track } from '../lib/telemetry';
-import { checkUrlInput, domainHash } from '../lib/urlInput';
+import { checkUrlInput, domainHash, SIMILAR_UNAVAILABLE_MESSAGE } from '../lib/urlInput';
 
 type ClaimSummary = components['schemas']['ClaimSummary'];
 /** `verdict_filter` of `getHotClaims` and `searchClaims` (CI-C-010 (1)); absent = 全部. */
@@ -460,6 +460,24 @@ function UrlResults({ url, host }: { url: string; host: string }) {
               />
             ))}
         </div>
+      </Columns>
+    );
+  }
+  if (r.similar_unavailable) {
+    // CI-B-036 (1): nothing is bound to the URL (the exact match is complete), but the related claims could not be
+    // computed now. Not 「暂无说法」, and the guide box is not outlined as 「没找到」: a claim may already exist.
+    return (
+      <Columns
+        heading="这个网页还没有关联说法"
+        guide={r.can_create ? <StartClaimEntry sourceUrl={url} /> : null}
+        refetch={refetch}
+      >
+        <Space data-testid="lookup-similar-unavailable" style={{ padding: '20px 0' }} wrap>
+          <Typography.Text type="secondary">{SIMILAR_UNAVAILABLE_MESSAGE}</Typography.Text>
+          <Button size="small" loading={query.isFetching} onClick={() => void query.refetch()}>
+            重试
+          </Button>
+        </Space>
       </Columns>
     );
   }
