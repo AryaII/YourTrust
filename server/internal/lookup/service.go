@@ -162,7 +162,7 @@ func (s *Service) Lookup(ctx context.Context, cfg Config, in Input) (oapi.Lookup
 	}
 	cands, err := s.similar(ctx, SimilarQuery{TitleChunks: tc, SnippetChunks: sc, Threshold: cfg.Threshold, Limit: cfg.MaxCandidates})
 	if err != nil {
-		if !similarSkipped(ctx, err) {
+		if !similarSkipped(err) {
 			return res, unavailable(err)
 		}
 		// CI-B-036 (1): the gate is full or the similar step ran out of time. 200 with what there is: result_type
@@ -193,9 +193,10 @@ func (s *Service) Lookup(ctx context.Context, cfg Config, in Input) (oapi.Lookup
 // database failed: the gate was full (ErrLookupBusy), or the step ran out of time (its query with the pool wait, the
 // wait for another lookup's query of the same page, or the read of cached candidates). Such a lookup answers 200 with
 // similar_unavailable (CI-B-036 (1)). A panic in the query or any other database error stays 503 (E13).
-func similarSkipped(ctx context.Context, err error) bool {
-	return errors.Is(err, ErrLookupBusy) || errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err) ||
-		errors.Is(ctx.Err(), context.DeadlineExceeded)
+// The error itself decides, not ctx.Err(): a database error or a panic that happens to arrive after the deadline is
+// still a failure (review of this PR).
+func similarSkipped(err error) bool {
+	return errors.Is(err, ErrLookupBusy) || errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err)
 }
 
 // unavailable maps a database failure or the lookup timeout outside the similar step to 503 (E13: the side panel

@@ -176,6 +176,14 @@ func TestFR_PL_1_SimilarUnavailable_OtherErrorsStay503(t *testing.T) {
 	require.ErrorAs(t, err, &e)
 	require.Equal(t, http.StatusServiceUnavailable, e.Status)
 
+	// a database error that arrives after the deadline is still a database error, not a timeout
+	late := &lateError{}
+	lctx, lcancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer lcancel()
+	_, err = (&Service{Claims: late}).Lookup(lctx, defaultCfg, in)
+	require.ErrorAs(t, err, &e, "an error after the deadline is not a timeout")
+	require.Equal(t, http.StatusServiceUnavailable, e.Status)
+
 	u := mustNorm(t, "https://news.example.com/hang/1")
 	tctx, tcancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer tcancel()
@@ -275,6 +283,14 @@ func TestNfrPerf_LookupSimilarLeaderGoneWaitersAnswer(t *testing.T) {
 	require.Len(t, a.r.Candidates, 1, "the waiter got the answer although the leader's client left")
 	<-leader
 	require.EqualValues(t, 1, f.calls.Load())
+}
+
+// lateError's Similar waits past the deadline, then fails with an error that is not a timeout.
+type lateError struct{ fakeClaims }
+
+func (l *lateError) Similar(ctx context.Context, _ SimilarQuery) ([]Candidate, error) {
+	<-ctx.Done()
+	return nil, errors.New("connection reset by peer")
 }
 
 // panickyClaims panics in Similar when told to.
