@@ -4,6 +4,12 @@ You are **agent a2** (role **B** in `AGENTS.md`). The contracts (OpenAPI, SQL mi
 
 Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §4 dependencies, §6 definition of done, §8, §9, §10), `docs/conventions.md` (§4 errors, §5 pagination, §6 idempotency, §7 authentication, §11 testing, §13 dev namespaces), `docs/journal/README.md`, `db/schema-overview.md`, `events/README.md`, `events/topics.yaml`, `testdata/url_normalize.json` (the URL normalisation rules; CI-035 says B implements against this file), and in `docs/spec/prd-v1.4.md`: 3.1, 3.2, 3.7 (FR-AC-1, FR-AC-8), 8, 9, 11.3, 13.1, 13.2, 13.3. In `docs/spec/architecture.md`: 6 (Redis), 9.6 (page lookup), 11.1 (security), 11.3 (degradation). Also the M2 rows of `docs/spec/milestone-plan.md` (milestone table and interview-points table); its header lists two rules that are stale. Where documents disagree, follow `AGENTS.md` §0; the contract files rank above PRD and plan text.
 
+## Update (owner, 2027-01-01): #281 is merged; CI-B-035 is decided — one change in search, then the refresh grace time
+1. CI-B-035 (1): a full or timed-out fallback answers **503 `SERVICE_UNAVAILABLE`** with `Retry-After: 1`, not 429. 503 is a common code now (CI-A-034 (1), `docs/conventions.md` §4), so `searchClaims` declares nothing new. Change `ErrSearchBusy` and its tests; 429 stays for the rate limit only.
+2. CI-B-035 (2): not now; row 62 of `docs/deferred.md`.
+3. Then the refresh grace time (CI-O-014) as in the update below, if it is not sent yet. The two may share one PR.
+4. The owner reruns S1 on the host with #281 and #282; the result comes in the next update. No feature flips.
+
 ## Update (owner, 2026-12-31, 3): two PRs — first the search fallback that took S1 down (CI-O-016), then the refresh grace time (CI-O-014)
 CI-B-034 is decided: the texts change (`logout`'s description, `docs/conventions.md` §7), your code stays. Nothing to do.
 
