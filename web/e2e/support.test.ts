@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { describePage, expectOnPage, pathShape, watchPage } from './support';
 
 /**
@@ -106,6 +106,92 @@ describe('e2e page description', () => {
     expect(d).not.toContain('ok-AbC');
     expect(d).not.toContain('old.css');
     expect(d).not.toContain('base64');
+  });
+
+  it('describePage lists the requests still open, longest first, with how long they have run', async () => {
+    const handlers = new Map<string, ((x: unknown) => void)[]>();
+    const page = {
+      ...(broken as unknown as Record<string, unknown>),
+      on: (event: string, fn: (x: unknown) => void) => {
+        handlers.set(event, [...(handlers.get(event) ?? []), fn]);
+      },
+    } as unknown as Page;
+    const fire = (event: string, x: unknown) => handlers.get(event)?.forEach((fn) => fn(x));
+    const request = (method: string, type: string, url: string) => ({
+      method: () => method,
+      resourceType: () => type,
+      url: () => url,
+      failure: () => ({ errorText: 'net::ERR_ABORTED' }),
+    });
+    const base = 'https://localhost:8443';
+    const now = vi.spyOn(Date, 'now');
+    try {
+      watchPage(page);
+      const vote = request('POST', 'fetch', `${base}/api/v1/claims/01JF000000000000000000000A/votes`);
+      const detail = request('GET', 'fetch', `${base}/api/v1/claims/01JF000000000000000000000A`);
+      const done = request('GET', 'fetch', `${base}/api/v1/me`);
+      const cut = request('GET', 'fetch', `${base}/api/v1/notifications`);
+      const chunk = request('GET', 'script', `${base}/assets/VotePanel-x1.js?v=1`);
+      now.mockReturnValue(1_000);
+      fire('request', vote);
+      fire('request', request('GET', 'image', 'data:image/png;base64,AAAA'));
+      now.mockReturnValue(2_000);
+      fire('request', done);
+      fire('request', cut);
+      fire('request', chunk);
+      now.mockReturnValue(3_500);
+      fire('request', detail);
+      fire('response', { status: () => 200, url: () => detail.url(), request: () => detail });
+      fire('requestfinished', done);
+      fire('requestfailed', cut);
+      now.mockReturnValue(7_250);
+      const d = await describePage(page);
+      expect(d).toContain(
+        'requests still open: [POST /api/v1/claims/:id/votes for 6.3 s, ' +
+          'GET /assets/VotePanel-x1.js (script) for 5.3 s, ' +
+          'GET /api/v1/claims/:id for 3.8 s, headers received (200), body not finished]',
+      );
+      expect(d).not.toContain('/api/v1/me');
+      expect(d).not.toContain('base64');
+      expect(d).not.toContain('v=1');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('a redirect hop that finished leaves only the next hop open; a closed page has none open', async () => {
+    const handlers = new Map<string, ((x: unknown) => void)[]>();
+    const page = {
+      ...(broken as unknown as Record<string, unknown>),
+      on: (event: string, fn: (x: unknown) => void) => {
+        handlers.set(event, [...(handlers.get(event) ?? []), fn]);
+      },
+    } as unknown as Page;
+    const fire = (event: string, x: unknown) => handlers.get(event)?.forEach((fn) => fn(x));
+    const request = (url: string) => ({
+      method: () => 'GET',
+      resourceType: () => 'fetch',
+      url: () => url,
+      failure: () => null,
+    });
+    watchPage(page);
+    // Playwright: the redirected request gets `response` and `requestfinished`, the next hop is a new request.
+    const first = request('https://localhost:8443/api/v1/old');
+    const next = request('https://localhost:8443/api/v1/new');
+    fire('request', first);
+    fire('response', { status: () => 302, url: () => first.url(), request: () => first });
+    fire('requestfinished', first);
+    fire('request', next);
+    let d = await describePage(page);
+    expect(d).toMatch(/requests still open: \[GET \/api\/v1\/new for \d+\.\d s\]/);
+    expect(d).not.toContain('/api/v1/old');
+    fire('close', undefined);
+    d = await describePage(page);
+    expect(d).toContain('requests still open: [none]');
+  });
+
+  it('describePage of a page nobody watched says its open requests were not watched', async () => {
+    expect(await describePage(broken)).toContain('requests still open: not watched');
   });
 
   it('expectOnPage passes through when the check holds', async () => {

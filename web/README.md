@@ -620,9 +620,14 @@ path (ids replaced, no query), which header shows (user, guest or neither), whet
 visible and its text, and the page's failed requests: API calls and everything else it loads, such as a script chunk
 (status >= 400 or no answer, but not an asset that a load cancelled; method, path shape, status, resource type and
 API error code only, recorded by
-`watchPage`, which `signIn` and `reloadSignedIn` start). The first assertion after a
-reload or a write in the specs runs inside `expectOnPage(page, …)`, which adds that description to its message, so a
-missing element says what the page showed instead. No token, cookie value or password is ever in it. The search spec polls the index from a visitor's page, which calls no
+`watchPage`, which `signIn` and `reloadSignedIn` start), and the requests still open when the wait failed, the
+longest-running first (method, path shape, how many seconds, and the status if the answer's head has come). The first
+assertion after a reload or a write in the specs runs inside `expectOnPage(page, …)`, which adds that description to
+its message, so a missing element says what the page showed instead; so does the submit loop of
+`createClaimThroughPage`. **A busy button keeps its name in the specs:** an Ant Design `Button` with `loading` puts its
+spinner's label in front of its accessible name (「loading 喜 欢」), so `buttonName` (and the 发起 locator) allow that
+prefix (`BUSY_PREFIX`, `e2e/busy.test.ts`); an exact name used to miss the button for as long as the click's requests
+ran (host run of 2027-01-01 23:44). No token, cookie value or password is ever in it. The search spec polls the index from a visitor's page, which calls no
 refresh. Waiting a minute between two runs still helps. Each run registers its own users (11 in all) and makes its
 own data, with a token from the time and a random part; nothing but the arbitration spec (below) depends on seed data, and nothing on another spec. Helpers
 (`e2e/support.ts`) register through the public `register` route and restore the session from local storage, as a

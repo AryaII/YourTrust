@@ -5,6 +5,7 @@ import {
   type Browser,
   type BrowserContext,
   type Page,
+  type Request,
 } from '@playwright/test';
 
 /**
@@ -41,12 +42,22 @@ export function runToken(): string {
 }
 
 /**
- * The accessible name of an Ant Design button. Ant Design shows a two-character Chinese label with a space
- * (「确 定」, 「接 单」), so the match allows whitespace between the characters and anchors both ends.
+ * What a busy Ant Design button adds in front of its label: with `loading` it shows a spinner icon
+ * (`<span role="img" aria-label="loading">`), and the icon's label becomes part of the button's accessible name
+ * (「loading 喜 欢」). An exact name then cannot find the button while it is busy, so a check right after a click
+ * failed for as long as the click's requests ran (host run of 2027-01-01 23:44, `claim.spec.ts:49`; `busy.test.ts`).
+ */
+export const BUSY_PREFIX = '(?:loading\\s*)?';
+
+/**
+ * The accessible name of an Ant Design button, busy or not. Ant Design shows a two-character Chinese label with a
+ * space (「确 定」, 「接 单」), so the match allows whitespace between the characters and anchors both ends; a busy
+ * button's spinner label in front is allowed too (`BUSY_PREFIX`). A busy button ignores clicks (Ant Design returns
+ * early while `loading`), so a click on one does nothing; wait for what the click should lead to, not for the name.
  */
 export function buttonName(label: string): RegExp {
   const chars = Array.from(label).map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  return new RegExp(`^${chars.join('\\s*')}$`);
+  return new RegExp(`^${BUSY_PREFIX}${chars.join('\\s*')}$`);
 }
 
 /** A claim page address: `/claims/` and a ULID. */
@@ -329,9 +340,24 @@ interface FailedRequest {
   line: string;
   code?: string;
 }
+/**
+ * The requests of a page that have not ended yet (no `requestfinished` or `requestfailed`), with when they started
+ * and, once the answer's head has come, its status: a button that stays busy is waiting for one of these (host run
+ * of 2027-01-01 23:44). Keyed by the request object itself, so two calls to the same path are two entries.
+ */
+const openRequests = new WeakMap<Page, Map<Request, OpenRequest>>();
+interface OpenRequest {
+  method: string;
+  path: string;
+  type: string;
+  since: number;
+  status?: number;
+}
 /** At most this many failures are kept per page, and at most `FAILURES_SHOWN` of them are printed. */
 const FAILURES_KEPT = 50;
 const FAILURES_SHOWN = 12;
+/** At most this many open requests are printed, the longest-running first. */
+const OPEN_SHOWN = 12;
 const API_PATH = /^\/(admin\/)?api\//;
 
 /**
@@ -339,7 +365,9 @@ const API_PATH = /^\/(admin\/)?api\//;
  * one (`requestfailed`). API calls (`/api/`, `/admin/api/`) and everything else the page loads: a script chunk or a
  * style that answered 429 leaves part of the page unrendered (host run of 2027-01-01 14:10); those lines end with the
  * resource type. Only the method, the path shape (no ids, no query), the status, the type and the error `code` of an
- * API body are kept: never a header, a cookie, a token or a request body. `signIn` and `reloadSignedIn` call it; call
+ * API body are kept: never a header, a cookie, a token or a request body. It also keeps the requests still open
+ * (method, path shape, resource type, start time, status once the head has come) for `describePage`. `signIn` and
+ * `reloadSignedIn` call it; call
  * it yourself on a guest page whose failures should be listed. Once per page; later calls do nothing.
  */
 export function watchPage(page: Page): void {
@@ -379,7 +407,27 @@ export function watchPage(page: Page): void {
       })
       .catch(() => undefined);
   });
+  const open = new Map<Request, OpenRequest>();
+  openRequests.set(page, open);
+  page.on('request', (req) => {
+    if (local(req.url())) return;
+    open.set(req, {
+      method: req.method(),
+      path: pathShape(req.url()),
+      type: req.resourceType(),
+      since: Date.now(),
+    });
+  });
+  page.on('response', (res) => {
+    const entry = open.get(res.request());
+    if (entry) entry.status = res.status();
+  });
+  page.on('requestfinished', (req) => open.delete(req));
+  // A crashed or closed page sends no more events.
+  page.on('crash', () => open.clear());
+  page.on('close', () => open.clear());
   page.on('requestfailed', (req) => {
+    open.delete(req);
     if (local(req.url())) return;
     const error = req.failure()?.errorText ?? 'unknown';
     // A load cancels the old document's requests that are still open (`net::ERR_ABORTED`): for a script, a style or
@@ -401,7 +449,8 @@ function within2s<T>(p: Promise<T>): Promise<T> {
 /**
  * What the page showed, for a failure message: the page address (path shape, no query), the header (the signed-in
  * user's entry, the guest entry, or neither), whether the error box `query-error` is visible and its text, the
- * page's failed requests, API calls and script chunks alike (`watchPage`), the refresh log (since `logFrom`, else its
+ * page's failed requests, API calls and script chunks alike (`watchPage`), the requests still open with how long
+ * they have run and whether their answer's head has come (`watchPage`; what a busy button waits for), the refresh log (since `logFrom`, else its
  * last 20 entries: main document statuses, refresh statuses, `aborted(…)`) and the refreshes in flight, the
  * session marker, the `yt_rt` cookie (present or missing, never its value), whether the app shell rendered, the title
  * and the origin. Never throws: a probe that fails says so. Reads no token, cookie value or password.
@@ -450,6 +499,21 @@ export async function describePage(page: Page, logFrom?: number): Promise<string
     const earlier = failed.length - shown.length;
     parts.push(
       `failed requests: [${shown.join(', ') || 'none'}]` + (earlier > 0 ? ` (and ${earlier} earlier)` : ''),
+    );
+  }
+  const open = openRequests.get(page);
+  if (open === undefined) parts.push('requests still open: not watched');
+  else {
+    const now = Date.now();
+    const all = [...open.values()].sort((a, b) => a.since - b.since);
+    const shown = all.slice(0, OPEN_SHOWN).map((r) => {
+      const secs = ((now - r.since) / 1000).toFixed(1);
+      const answered = r.status === undefined ? '' : `, headers received (${r.status}), body not finished`;
+      return `${r.method} ${r.path}${API_PATH.test(r.path) ? '' : ` (${r.type})`} for ${secs} s${answered}`;
+    });
+    const more = all.length - shown.length;
+    parts.push(
+      `requests still open: [${shown.join(', ') || 'none'}]` + (more > 0 ? ` (and ${more} more)` : ''),
     );
   }
   const watch = refreshWatches.get(page);
@@ -603,12 +667,16 @@ export async function createClaimThroughPage(
     if (claim.sourceUrl) await main.getByLabel('网址（可选）').fill(claim.sourceUrl);
   });
   await test.step('点「发起」（有相似说法时再点「仍然发起」），打开新说法页', async () => {
-    await expect(async () => {
-      if (!CLAIM_URL.test(new URL(page.url()).pathname)) {
-        await main.getByRole('button', { name: /^(仍然)?发起$/ }).click({ timeout: 2_000 });
-      }
-      await expect(page).toHaveURL(CLAIM_URL, { timeout: 3_000 });
-    }).toPass({ timeout: 20_000 });
+    // Busy or not (`BUSY_PREFIX`): while the similar-claims check or `createClaim` runs the button shows a spinner and
+    // ignores clicks, so a press then does nothing and the loop waits for the claim page again. On failure the
+    // message says what the page showed, with the requests still open (host run of 2027-01-01 23:44).
+    const submit = main.getByRole('button', { name: new RegExp(`^${BUSY_PREFIX}(仍然)?发起$`) });
+    await expectOnPage(page, () =>
+      expect(async () => {
+        if (!CLAIM_URL.test(new URL(page.url()).pathname)) await submit.click({ timeout: 2_000 });
+        await expect(page).toHaveURL(CLAIM_URL, { timeout: 3_000 });
+      }).toPass({ timeout: 20_000 }),
+    );
     await expectOnPage(page, () =>
       expect(page.getByRole('heading', { level: 1, name: claim.title })).toBeVisible(),
     );
