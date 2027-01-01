@@ -1,5 +1,13 @@
 import { expect, test } from '@playwright/test';
-import { needsBackend, registerByApi, runToken, signIn, topUpThroughPages, userMenu } from './support';
+import {
+  expectOnPage,
+  needsBackend,
+  registerByApi,
+  runToken,
+  signIn,
+  topUpThroughPages,
+  userMenu,
+} from './support';
 
 /** A 1×1 PNG, the smallest image the certification upload accepts (image/png). */
 const PNG_1X1 = Buffer.from(
@@ -34,7 +42,9 @@ test.describe('积分商城与认证申请', () => {
       itemName = label.replace(/^兑换「/, '').replace(/」$/, '');
       expect(itemName, 'the first shop item has a name').not.toBe('');
       await buy.click();
-      await expect(page.getByTestId('shop-note')).toContainText(`已兑换「${itemName}」`);
+      await expectOnPage(page, () =>
+        expect(page.getByTestId('shop-note')).toContainText(`已兑换「${itemName}」`),
+      );
     });
 
     await test.step('「兑换记录」里出现这笔订单，可用积分减少', async () => {
@@ -68,9 +78,9 @@ test.describe('积分商城与认证申请', () => {
 
     await test.step('类型保持「实名认证」，填写说明，上传一张图片，点「提交申请」', async () => {
       await fillAndSubmit();
-      await expect(
-        page.getByRole('status').filter({ hasText: '已提交，审核结果会发到通知中心' }),
-      ).toBeVisible();
+      await expectOnPage(page, () =>
+        expect(page.getByRole('status').filter({ hasText: '已提交，审核结果会发到通知中心' })).toBeVisible(),
+      );
     });
 
     await test.step('「我的申请」里出现这份申请，状态「审核中」', async () => {
@@ -81,7 +91,9 @@ test.describe('积分商城与认证申请', () => {
 
     await test.step('再提交一份相同的申请（同类型、再传一张图），提示「你已有相同的认证申请或认证」，填写的内容保留', async () => {
       await fillAndSubmit();
-      await expect(page.getByTestId('certification-alert')).toContainText('你已有相同的认证申请或认证');
+      await expectOnPage(page, () =>
+        expect(page.getByTestId('certification-alert')).toContainText('你已有相同的认证申请或认证'),
+      );
       await expect(form.getByLabel('真实姓名和证明材料说明（可选）')).toHaveValue(detail);
       await expect(page.getByTestId('certification-row')).toHaveCount(1);
     });

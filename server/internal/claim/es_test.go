@@ -114,18 +114,19 @@ func (b *blockingSearcher) Search(ctx context.Context, _ SearchQuery) (SearchRes
 	}
 }
 
-// requireBusy checks that err is the 429 RATE_LIMITED of a full or timed-out fallback, with Retry-After.
+// requireBusy checks that err is the 503 SERVICE_UNAVAILABLE of a full or timed-out fallback, with Retry-After: 1
+// (CI-B-035 (1)); never the 429 of a rate limit.
 func requireBusy(t *testing.T, err error) {
 	t.Helper()
 	var e *yterr.Error
 	require.ErrorAs(t, err, &e)
-	require.Equal(t, http.StatusTooManyRequests, e.Status)
-	require.Equal(t, oapi.RATELIMITED, e.Code)
+	require.Equal(t, http.StatusServiceUnavailable, e.Status)
+	require.Equal(t, oapi.SERVICEUNAVAILABLE, e.Code)
 	require.Equal(t, "1", e.Headers["Retry-After"])
 }
 
 // TestNfrPerf_SearchFallbackGate (CI-O-016): at most cap(Gate) keyword searches are in the fallback at one time; the
-// next one gets 429 at once instead of waiting for a connection, and the newest-claims list (no keyword) passes. A
+// next one gets 503 at once instead of waiting for a connection, and the newest-claims list (no keyword) passes. A
 // freed place is used again.
 func TestNfrPerf_SearchFallbackGate(t *testing.T) {
 	pg := &blockingSearcher{release: make(chan struct{}), entered: make(chan struct{}, 8)}
@@ -163,7 +164,7 @@ func TestNfrPerf_SearchFallbackGate(t *testing.T) {
 }
 
 // TestNfrPerf_SearchFallbackTimeout (CI-O-016): a fallback search that runs out of its time, or whose statement
-// PostgreSQL cancelled (statement_timeout, 57014), is 429; a caller that went away gets its own context error.
+// PostgreSQL cancelled (statement_timeout, 57014), is 503; a caller that went away gets its own context error.
 func TestNfrPerf_SearchFallbackTimeout(t *testing.T) {
 	pg := &blockingSearcher{release: make(chan struct{}), entered: make(chan struct{}, 8)}
 	f := FallbackSearcher{Fallback: pg, Gate: NewFallbackGate(1), Timeout: 50 * time.Millisecond}
@@ -181,7 +182,7 @@ func TestNfrPerf_SearchFallbackTimeout(t *testing.T) {
 	_, err = f.Search(ctx, q)
 	require.ErrorIs(t, err, context.Canceled)
 	var e *yterr.Error
-	require.False(t, errors.As(err, &e), "not 429: nobody waits for the answer")
+	require.False(t, errors.As(err, &e), "not 503: nobody waits for the answer")
 
 	f.Fallback = &fakeSearcher{err: fmt.Errorf("search: %w", &pgconn.PgError{Code: "57014"})}
 	_, err = f.Search(context.Background(), q)
@@ -193,7 +194,7 @@ func TestNfrPerf_SearchFallbackTimeout(t *testing.T) {
 }
 
 // TestNfrPerf_RowReadTimeoutIsBusy (CI-O-016, review finding 1): a row read that ran out of time waiting for the pool
-// answers 429 like a full fallback; another database error stays a 500; neither trips the breaker nor asks pg_trgm.
+// answers 503 like a full fallback; another database error stays a 500; neither trips the breaker nor asks pg_trgm.
 func TestNfrPerf_RowReadTimeoutIsBusy(t *testing.T) {
 	pg := &fakeSearcher{res: SearchResult{Total: 3}}
 	es := &fakeSearcher{err: fmt.Errorf("%w: read claims: %w", ErrSearchDatabase, context.DeadlineExceeded)}
