@@ -116,7 +116,9 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   through `UserDirectory` on the same transaction. `config_params` are read before the transaction (AGENTS.md §8).
   The handler calls `idempotency.Run` itself (not `Handle`): after a fresh, committed run with `source_url` it
   invalidates the lookup cache of that URL (`lookup.ForgetURL`, on a context the client cannot cancel, 500 ms) before
-  it writes the 201, so the side panel finds the new claim at once (FR-PL-1).
+  it writes the 201, so the side panel finds the new claim at once (FR-PL-1). After every fresh, committed run it
+  also calls `lookup.ForgetSimilar` (same context rules), so a page whose similar answer is cached finds the new
+  claim as a candidate on its next lookup (`TestFR_PL_1_SimilarCacheNewClaim_Integration`; `internal/lookup/README.md`).
 - **Lookup reads** (`lookup.go`, FR-PL-1): `LookupReader` implements `lookup.Claims` for module lookup, which may not
   read this module's tables: the claim ids bound to a `url_hash` (`BoundClaimIDs`), the not-folded claims among them,
   hottest first (`ClaimSummariesByIDs`), and similar claims for the page chunks (`SimilarClaims`: one `%` per chunk

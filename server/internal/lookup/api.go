@@ -133,5 +133,26 @@ func ForgetURL(ctx context.Context, rdb *goredis.Client, n ns.NS, urlHash string
 	})
 }
 
-// forgetTimeout bounds one ForgetURL.
+// forgetTimeout bounds one ForgetURL or ForgetSimilar.
 const forgetTimeout = 500 * time.Millisecond
+
+// SimilarKey is the Redis key of the cached similar answer for key (yt:lookup:sim:<sha256>; similar.go). key is a
+// hash of the chunks: the title and snippet are never stored in Redis (spec 13.1).
+func SimilarKey(n ns.NS, key string) string { return n.RedisKey("lookup", "sim", key) }
+
+// SimilarGenKey is the Redis key of the generation of every cached similar answer (yt:lookup:sim:gen).
+func SimilarGenKey(n ns.NS) string { return n.RedisKey("lookup", "sim", "gen") }
+
+// ForgetSimilar makes every cached similar answer a miss: it sets the generation to a fresh ULID (not INCR: the ABA
+// of ForgetURL). createClaim calls it after its commit, before it answers, so the next lookup can show the new claim
+// as a candidate. A nil client is a no-op. On an error, answers cached before the new claim may be used until their
+// TTL ends (60 s ±10 %); callers log it.
+func ForgetSimilar(ctx context.Context, rdb *goredis.Client, n ns.NS) error {
+	if rdb == nil {
+		return nil
+	}
+	gen := ids.NewULID()
+	return boundedRedis(ctx, forgetTimeout, func(ctx context.Context) error {
+		return rdb.Set(ctx, SimilarGenKey(n), gen, GenTTL).Err()
+	})
+}

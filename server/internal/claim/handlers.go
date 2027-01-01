@@ -580,6 +580,7 @@ func (h *handlers) createClaim(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	var source *lookup.NormalizedURL
+	created := false
 	resp, err := h.idem.Run(ctx, idempotency.Request{UserID: p.UserID, Key: key, Hash: hash}, func(ctx context.Context, tx pgx.Tx) (int, any, error) {
 		in, err := ParseCreate(cfg, body)
 		if err != nil {
@@ -589,7 +590,7 @@ func (h *handlers) createClaim(c *gin.Context) {
 		if err != nil {
 			return 0, nil, err
 		}
-		source = in.Source
+		source, created = in.Source, true
 		return http.StatusCreated, d, nil
 	})
 	if err != nil {
@@ -598,6 +599,9 @@ func (h *handlers) createClaim(c *gin.Context) {
 	}
 	if source != nil { // only a fresh, committed run binds; a replay wrote nothing
 		h.forgetSource(ctx, "createClaim", source.URLHash)
+	}
+	if created { // a new claim may be a candidate of a page whose similar answer is cached (lookup.ForgetSimilar)
+		h.forgetSimilar(ctx)
 	}
 	if resp.Replayed {
 		c.Header(idempotency.HeaderReplayed, "true")
@@ -617,5 +621,16 @@ func (h *handlers) forgetSource(ctx context.Context, op, urlHash string) {
 	defer cancel()
 	if err := lookup.ForgetURL(fctx, h.rdb, h.ns, urlHash); err != nil && h.svc.Log != nil {
 		h.svc.Log.WarnContext(ctx, "lookup cache invalidation failed", "op", op, "err", err.Error())
+	}
+}
+
+// forgetSimilar makes every cached similar answer of lookupClaims a miss after a new claim is committed, so the next
+// lookup of a page like it can show it as a candidate. Same context rules as forgetSource; a failure is logged and the
+// cached answers end with their TTL (60 s).
+func (h *handlers) forgetSimilar(ctx context.Context) {
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), forgetSourceTimeout)
+	defer cancel()
+	if err := lookup.ForgetSimilar(fctx, h.rdb, h.ns); err != nil && h.svc.Log != nil {
+		h.svc.Log.WarnContext(ctx, "lookup similar cache invalidation failed", "op", "createClaim", "err", err.Error())
 	}
 }
