@@ -205,6 +205,8 @@ const firstLine = (e: unknown): string => (e instanceof Error ? (e.message.split
 async function refreshGate(page: Page): Promise<RefreshGate> {
   const known = refreshGates.get(page);
   if (known) return known;
+  // Every page that signs in or reloads signed in also records its failed API requests (`describePage`).
+  watchPage(page);
   const gate: RefreshGate = { inFlight: new Set(), loading: false, docArrived: false, log: [] };
   refreshGates.set(page, gate);
   const isRefresh = (url: string | URL) => new URL(url).pathname === REFRESH_PATH;
@@ -294,7 +296,7 @@ export async function reloadSignedIn(page: Page, path?: string): Promise<void> {
       const first = firstLine(e);
       throw new Error(
         `neither user-entry nor guest-entry after load ${load} of ${loads} (${first}); ` +
-          (await sessionDiagnosis(page, gate, from)),
+          (await describePage(page, from)),
       );
     }
     if (await user.isVisible()) return;
@@ -306,49 +308,195 @@ export async function reloadSignedIn(page: Page, path?: string): Promise<void> {
   }
   await expect(
     user,
-    `still the guest header after ${loads} loads; ${await sessionDiagnosis(page, gate, from)}`,
+    `still the guest header after ${loads} loads; ${await describePage(page, from)}`,
   ).toBeVisible();
 }
 
+/** A ULID (Crockford base32, 26 characters). */
+const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+
 /**
- * What a failing `reloadSignedIn` says: since its start, every main-document status (`page 200`) and every refresh
- * (status, `aborted(…)`, `held back`, `route error(…)`), the refreshes still in flight, the marker, the cookie,
- * whether the app shell rendered at all, and the page's origin. Never throws: a page that cannot be evaluated says so.
+ * A path without its ids and without its query: `/api/v1/bounties/01J…/ratings` → `/api/v1/bounties/:id/ratings`.
+ * The query is dropped whole (a keyword, a URL being looked up); ids are replaced so lines compare across runs.
  */
-async function sessionDiagnosis(page: Page, gate: RefreshGate, from: number): Promise<string> {
-  const log = gate.log.slice(from).join(', ') || 'none';
-  const within2s = <T>(p: Promise<T>) =>
-    Promise.race([
-      p,
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('no answer in 2 s')), 2_000)),
-    ]);
-  let inPage: string;
+export function pathShape(url: string): string {
+  let pathname: string;
   try {
-    const p = await within2s(
-      page.evaluate(() => ({
-        marker: localStorage.getItem('yt.session_user') !== null,
-        shell: (document.getElementById('root')?.childElementCount ?? 0) > 0,
-        origin: location.origin,
-        title: document.title,
-      })),
+    pathname = new URL(url).pathname;
+  } catch {
+    return '(not a URL)';
+  }
+  return pathname
+    .split('/')
+    .map((seg) => (ULID.test(seg) ? ':id' : /^\d+$/.test(seg) ? ':n' : seg))
+    .join('/');
+}
+
+/** The API requests of a page that failed, in order, as `GET /api/v1/claims/:id 503 SERVICE_UNAVAILABLE`. */
+const failedApi = new WeakMap<Page, FailedRequest[]>();
+/** One failed API request; `code` is filled in when the error body has been read. */
+interface FailedRequest {
+  line: string;
+  code?: string;
+}
+/** At most this many failures are kept per page, and at most `FAILURES_SHOWN` of them are printed. */
+const FAILURES_KEPT = 50;
+const FAILURES_SHOWN = 12;
+const API_PATH = /^\/(admin\/)?api\//;
+
+/**
+ * Starts recording the page's failed API requests: every answer with status >= 400 and every request that failed
+ * without one (`requestfailed`), under `/api/` or `/admin/api/`. Only the method, the path shape (no ids, no query),
+ * the status and the error `code` of the body are kept: never a header, a cookie, a token or a request body.
+ * `signIn` and `reloadSignedIn` call it; call it yourself on a guest page whose failures should be listed. Once per
+ * page; later calls do nothing.
+ */
+export function watchPage(page: Page): void {
+  if (failedApi.has(page)) return;
+  const list: FailedRequest[] = [];
+  failedApi.set(page, list);
+  const isApi = (url: string) => {
+    try {
+      return API_PATH.test(new URL(url).pathname);
+    } catch {
+      return false;
+    }
+  };
+  const push = (line: string): FailedRequest => {
+    const entry: FailedRequest = { line };
+    list.push(entry);
+    if (list.length > FAILURES_KEPT) list.shift();
+    return entry;
+  };
+  page.on('response', (res) => {
+    if (res.status() < 400 || !isApi(res.url())) return;
+    const entry = push(`${res.request().method()} ${pathShape(res.url())} ${res.status()}`);
+    // The error body is `{code, message, request_id}` (conventions, errors); only the code is added, to this entry.
+    // Best effort: the body may be gone once the page navigates.
+    res
+      .json()
+      .then((body: unknown) => {
+        const code = (body as { code?: unknown } | null)?.code;
+        if (typeof code === 'string' && /^[A-Z_]{1,64}$/.test(code)) entry.code = code;
+      })
+      .catch(() => undefined);
+  });
+  page.on('requestfailed', (req) => {
+    if (!isApi(req.url())) return;
+    // A refresh the gate held back before a load never reached the server; the gate's log says `held back`.
+    if (new URL(req.url()).pathname === REFRESH_PATH && refreshGates.get(page)?.loading) return;
+    push(`${req.method()} ${pathShape(req.url())} failed(${req.failure()?.errorText ?? 'unknown'})`);
+  });
+}
+
+/** Resolves like `p`, or rejects after 2 s: a probe of a page that hangs must not hang the failure message. */
+function within2s<T>(p: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('no answer in 2 s')), 2_000);
+  });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * What the page showed, for a failure message: the page address (path shape, no query), the header (the signed-in
+ * user's entry, the guest entry, or neither), whether the error box `query-error` is visible and its text, the
+ * page's failed API requests (`watchPage`), the refresh gate's log (since `gateFrom`, else its last 20 entries: main
+ * document statuses, refresh statuses, `aborted(…)`, `held back`, `route error(…)`) and the refreshes in flight, the
+ * session marker, the `yt_rt` cookie (present or missing, never its value), whether the app shell rendered, the title
+ * and the origin. Never throws: a probe that fails says so. Reads no token, cookie value or password.
+ *
+ * Two probes, run at once and each cut off after 2 s (so a hung page costs 2 s, not the test's remaining time): one
+ * `evaluate` reads everything in the page, the other asks the context whether the cookie is there.
+ */
+export async function describePage(page: Page, gateFrom?: number): Promise<string> {
+  const parts: string[] = [`url ${pathShape(page.url())}`];
+  const [inPage, cookies] = await Promise.allSettled([
+    within2s(
+      page.evaluate(() => {
+        const visible = (el: Element | null) =>
+          el !== null &&
+          (typeof el.checkVisibility === 'function' ? el.checkVisibility() : el.getClientRects().length > 0);
+        const byId = (id: string) => Array.from(document.querySelectorAll(`[data-testid="${id}"]`));
+        return {
+          user: byId('user-entry').some(visible),
+          guest: byId('guest-entry').some(visible),
+          errors: byId('query-error')
+            .filter(visible)
+            .slice(0, 3)
+            .map((el) => (el as HTMLElement).innerText.trim()),
+          marker: localStorage.getItem('yt.session_user') !== null,
+          shell: (document.getElementById('root')?.childElementCount ?? 0) > 0,
+          origin: location.origin,
+          title: document.title,
+        };
+      }),
+    ),
+    within2s(page.context().cookies()),
+  ]);
+  if (inPage.status === 'fulfilled') {
+    const p = inPage.value;
+    parts.push(
+      p.user ? 'header: user' : p.guest ? 'header: guest' : 'header: neither user nor guest',
+      p.errors.length ? `query-error visible: ${p.errors.map((t) => `"${t}"`).join(', ')}` : 'no query-error',
     );
-    inPage =
-      `yt.session_user ${p.marker ? 'present' : 'missing'}; ` +
-      `app shell ${p.shell ? 'rendered' : 'NOT rendered'} (title "${p.title}"); page origin ${p.origin}`;
-  } catch (e) {
-    inPage = `page not readable (${firstLine(e)})`;
+  } else {
+    parts.push(`page not readable (${firstLine(inPage.reason)})`);
   }
-  let cookie: string;
+  const failed = failedApi.get(page);
+  if (failed === undefined) parts.push('failed API requests: not watched');
+  else {
+    const shown = failed.slice(-FAILURES_SHOWN).map((f) => (f.code ? `${f.line} ${f.code}` : f.line));
+    const earlier = failed.length - shown.length;
+    parts.push(
+      `failed API requests: [${shown.join(', ') || 'none'}]` +
+        (earlier > 0 ? ` (and ${earlier} earlier)` : ''),
+    );
+  }
+  const gate = refreshGates.get(page);
+  if (gate) {
+    const log = gateFrom === undefined ? gate.log.slice(-20) : gate.log.slice(gateFrom);
+    parts.push(
+      `loads and refreshes: [${log.join(', ') || 'none'}]; refreshes in flight: ${gate.inFlight.size}`,
+    );
+  }
+  if (cookies.status === 'fulfilled') {
+    const has = cookies.value.some((c) => c.name === 'yt_rt');
+    parts.push(`yt_rt cookie ${has ? 'present' : 'missing'}`);
+  } else {
+    parts.push(`yt_rt cookie unknown (${firstLine(cookies.reason)})`);
+  }
+  if (inPage.status === 'fulfilled') {
+    const p = inPage.value;
+    parts.push(
+      `yt.session_user ${p.marker ? 'present' : 'missing'}`,
+      `app shell ${p.shell ? 'rendered' : 'NOT rendered'} (title "${p.title}")`,
+      `page origin ${p.origin}`,
+    );
+  }
+  return parts.join('; ');
+}
+
+/**
+ * Runs `check` (the first assertion after a reload or a write) and, when it fails, fails with its message followed
+ * by what the page showed (`describePage`): an element that is not there then says whether the page showed the
+ * error box instead, and which API request failed. `await expectOnPage(page, () => expect(x).toHaveText('…'))`.
+ */
+export async function expectOnPage(page: Page, check: () => Promise<unknown>): Promise<void> {
   try {
-    const has = (await within2s(page.context().cookies())).some((c) => c.name === 'yt_rt');
-    cookie = has ? 'present' : 'missing';
+    await check();
   } catch (e) {
-    cookie = `unknown (${firstLine(e)})`;
+    const add = `\n\nWhat the page showed: ${await describePage(page)}`;
+    if (!(e instanceof Error)) throw new Error(`${String(e)}${add}`);
+    // The original error, rethrown: Playwright takes the failure's location (the spec line) and the matcher's
+    // details from it. The description goes into the message and into the stack's head, before its first frame.
+    e.message += add;
+    if (e.stack) {
+      const at = e.stack.indexOf('\n    at ');
+      e.stack = at >= 0 ? `${e.stack.slice(0, at)}${add}${e.stack.slice(at)}` : `${e.stack}${add}`;
+    }
+    throw e;
   }
-  return (
-    `loads and refreshes: [${log}]; refreshes in flight: ${gate.inFlight.size}; ` +
-    `yt_rt cookie ${cookie}; ${inPage}`
-  );
 }
 
 /**
@@ -380,7 +528,7 @@ export async function signIn(page: Page, user: TestUser, path = '/'): Promise<vo
     { origin, userId: user.id, nonce },
   );
   await reloadSignedIn(page, path);
-  await expect(page.getByTestId('user-entry')).toContainText(user.nickname);
+  await expectOnPage(page, () => expect(page.getByTestId('user-entry')).toContainText(user.nickname));
 }
 
 /** A second browser (its own storage) for a second user, with the same base URL and TLS setting as `page`. */
@@ -427,7 +575,7 @@ export async function topUpThroughPages(page: Page): Promise<void> {
     await gateway.close();
   });
   await test.step('回到充值页，看到「充值成功」和到账积分', async () => {
-    await expect(page.getByText('充值成功')).toBeVisible({ timeout: 15_000 });
+    await expectOnPage(page, () => expect(page.getByText('充值成功')).toBeVisible({ timeout: 15_000 }));
     await expect(page.getByText('已到账 1000 积分')).toBeVisible();
   });
 }
@@ -462,7 +610,9 @@ export async function createClaimThroughPage(
       }
       await expect(page).toHaveURL(CLAIM_URL, { timeout: 3_000 });
     }).toPass({ timeout: 20_000 });
-    await expect(page.getByRole('heading', { level: 1, name: claim.title })).toBeVisible();
+    await expectOnPage(page, () =>
+      expect(page.getByRole('heading', { level: 1, name: claim.title })).toBeVisible(),
+    );
   });
   return new URL(page.url()).pathname;
 }
@@ -510,8 +660,10 @@ export async function publishHumanBounty(
   await test.step('勾选「不涉及人肉搜索或他人隐私」，点「冻结 N 积分并发布」', async () => {
     await page.getByRole('checkbox', { name: /不涉及人肉搜索或他人隐私/ }).check();
     await page.getByRole('button', { name: /^冻结 \d+ 积分并发布/ }).click();
-    await expect(page).toHaveURL(BOUNTY_URL);
-    await expect(bountyStatus(page)).toHaveText('待接单');
+    await expectOnPage(page, async () => {
+      await expect(page).toHaveURL(BOUNTY_URL);
+      await expect(bountyStatus(page)).toHaveText('待接单');
+    });
   });
   return new URL(page.url()).pathname;
 }
@@ -534,9 +686,11 @@ export async function takeAndSubmitEvidence(
       .click();
     // The hall lists 待接单 by default and reads the list again after taking, so the row goes away and
     // 「去提交证据」 moves to the note above the list: look for it on the whole page.
-    await takerPage.getByRole('main').getByRole('button', { name: '去提交证据' }).click();
-    await expect(takerPage).toHaveURL(new RegExp(`${bounty.path}$`));
-    await expect(bountyStatus(takerPage)).toHaveText('进行中');
+    await expectOnPage(takerPage, async () => {
+      await takerPage.getByRole('main').getByRole('button', { name: '去提交证据' }).click();
+      await expect(takerPage).toHaveURL(new RegExp(`${bounty.path}$`));
+      await expect(bountyStatus(takerPage)).toHaveText('进行中');
+    });
   });
   await test.step('填写一条证据：立场「支持」、证据说明、来源链接，点「提交证据」', async () => {
     const form = takerPage.getByTestId('submit-form');
@@ -544,7 +698,9 @@ export async function takeAndSubmitEvidence(
     await form.getByLabel('证据说明').fill(bounty.note);
     await form.getByLabel('来源链接').fill(`https://example.com/e2e/${bounty.token}/notice`);
     await form.getByRole('button', { name: '提交证据' }).click();
-    await expect(takerPage.getByTestId('action-alert')).toContainText('证据已提交，等待 AI 初审');
+    await expectOnPage(takerPage, () =>
+      expect(takerPage.getByTestId('action-alert')).toContainText('证据已提交，等待 AI 初审'),
+    );
   });
 }
 
@@ -555,16 +711,28 @@ export async function takeAndSubmitEvidence(
 export async function waitForPrecheck(page: Page): Promise<void> {
   await test.step('等 AI 初审（异步）：刷新页面，直到状态变为「待验收」（最多 120 秒）', async () => {
     // Every reload costs one refresh, which is rate limited per address (the guest zone, shared by the whole run),
-    // so the page is loaded every 8 s at most. 120 s: the poll stops one interval before its deadline and each reload may back
-    // off up to 28 s, so this still leaves the AI pre-check at least the 60 s of the first version.
-    await expect
-      .poll(
-        async () => {
-          await reloadSignedIn(page);
-          return (await bountyStatus(page).textContent()) ?? '';
-        },
-        { timeout: 120_000, intervals: [8_000] },
-      )
-      .toBe('待验收');
+    // so the page is loaded every 8 s at most. 120 s: the poll stops one interval (8 s) before its deadline, each
+    // reload may back off up to 28 s and each read waits up to 10 s for the state heading, so this still leaves the
+    // AI pre-check at least 74 s, more than the 60 s of the first version. When the deadline passes during a reload,
+    // that reload still ends in the background while the failure is described; the description only reads the page.
+    await expectOnPage(page, () =>
+      expect
+        .poll(
+          async () => {
+            await reloadSignedIn(page);
+            // A value, never a throw or an endless wait: a load that shows the error box instead of the bounty is
+            // tried again, and the last value says what the page showed.
+            const status = bountyStatus(page);
+            await status.waitFor({ timeout: 10_000 }).catch(() => undefined);
+            if (await status.isVisible()) return (await status.textContent()) ?? '';
+            const err = page.getByTestId('query-error').first();
+            return (await err.isVisible())
+              ? `error box: ${(await err.innerText()).trim()}`
+              : 'no state heading and no error box';
+          },
+          { timeout: 120_000, intervals: [8_000] },
+        )
+        .toBe('待验收'),
+    );
   });
 }
