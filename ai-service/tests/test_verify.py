@@ -235,13 +235,14 @@ def test_fr_bt_11_prompt_snapshot() -> None:
     assert hashlib.sha256(verify.INSTRUCTIONS.encode()).hexdigest() == VERIFY_HASH
 
 
-VERIFY_HASH = "abea779a2338e82a982fed74de6a4d624759ce1799f0badd06de255fd1d21ffa"
+VERIFY_HASH = "ce0ce002ef2c45efcdb0b382f44395aefce10e2b5ec9d85c2875d4f4b4adeb1b"
 
 
 def test_fr_bt_11_prompt_v4_explains_the_new_replies() -> None:
     """verify-v4 (brief 2027-01-01 (2) (b)): every field the new replies carry is explained, and what claim_evidence
     is for."""
-    for name in ("text_at_step", "hits_at_step", "new_hits", "last_step_next", "steps_left"):
+    for name in ("text_at_step", "hits_at_step", "new_hits", "last_step_next", "steps_left", "text_omitted",
+                 "snippets_omitted"):  # fmt: skip
         assert name in verify.INSTRUCTIONS, name
     assert "不要再重复检索，用已有的结果决定" in verify.INSTRUCTIONS
     assert "已有证据不能作为来源" in verify.INSTRUCTIONS and "不调用也可以" in verify.INSTRUCTIONS

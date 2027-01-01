@@ -141,6 +141,8 @@ not_an_action、unknown_tool、bad_arguments 表示输出格式不对（problems
 already_read 表示该网页已读过，正文就在 history 中 text_at_step 那一步的结果里，quote 从那里逐字复制；\
 already_searched 表示这个检索词本次已经搜过，不会有新结果（new_hits 为 0），结果在 hits_at_step 那一步；\
 不要再重复检索，用已有的结果决定：读一个还没读过的网页，或者 finish；\
+那一步若标有 text_omitted 或 snippets_omitted，说明内容因篇幅已从 history 中省去、不能再取回，\
+不要再读或再搜：改用别的网页，或者用已有的证据 finish；\
 page_limit、search_limit 表示读网页或检索的次数已用完；\
 refused、unreachable、low_quality 表示该网页不能读或内容太少。\
 finish_rejected 表示提交被退回：rejected 列出第几条证据（no，从 1 开始）、原因（reason）和要改的地方（detail）。\

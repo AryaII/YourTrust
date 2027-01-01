@@ -70,12 +70,15 @@ export function parseCacheCounters(text, cache) {
     if (labels.result === 'hit') { out.hits += value; }
     if (labels.result === 'miss') { out.misses += value; }
   }
-  if (!family) return { error: 'no cache_requests_total in the /metrics answer' };
+  // absent: the family is not exported yet (a CounterVec with no child prints nothing, not even # TYPE): a server
+  // that has read no cache since it started. Zero before the run; after the run it must be there.
+  if (!family) return { error: 'no cache_requests_total in the /metrics answer', absent: true };
   return out;
 }
 
 // cacheDelta is the counters' change over the run, or {error} when they went down (the server restarted).
 export function cacheDelta(before, after) {
+  if (before.absent) before = { hits: 0, misses: 0 }; // review finding 1: a freshly started server
   if (before.error) return { error: `before the run: ${before.error}` };
   if (after.error) return { error: `after the run: ${after.error}` };
   const hits = after.hits - before.hits;
@@ -85,17 +88,22 @@ export function cacheDelta(before, after) {
 }
 
 // cacheLine is the line after the thresholds verdict. It starts with "cache (" like the whole-instance line of
-// perf/cache_stats.sh, so the owner's script picks up both. delta: {hits, misses} or {error} or undefined (the
-// teardown did not run).
-export function cacheLine({ scenario, cache, minHitRate, pick, delta }) {
-  const head = `cache (${scenario}, ${cache}, ${pick.judged ? 'judged' : 'report only'}; pick: ${pick.describe})`;
+// perf/cache_stats.sh, so the owner's script picks up both. delta: {hits, misses} or {error} or undefined (no
+// cache_check counters reached the summary). Only the full profile is judged (review finding 2): a smoke run is too
+// short to warm the hot set and says nothing about the 90 %.
+export function cacheLine({ scenario, cache, minHitRate, pick, delta, profile }) {
+  const judged = pick.judged && profile === 'full';
+  const head = `cache (${scenario}, ${cache}, ${judged ? 'judged' : 'report only'}; pick: ${pick.describe})`;
   const bar = `architecture 13.3: above ${num(100 * minHitRate, 0)} %`;
-  if (!delta) return `${head}: not collected: the teardown did not run (${bar})`;
-  if (delta.error) return `${head}: not collected: ${delta.error}${pick.judged ? ', so no verdict' : ''} (${bar})`;
+  if (!delta) {
+    return `${head}: not collected: no cache_check counters in the summary (the teardown did not run or its metrics did not reach the summary) (${bar})`;
+  }
+  if (delta.error) return `${head}: not collected: ${delta.error}${judged ? ', so no verdict' : ''} (${bar})`;
   const total = delta.hits + delta.misses;
   const rate = total > 0 ? delta.hits / total : undefined;
   const counts = `hits ${delta.hits}, misses ${delta.misses}, hit rate ${rate === undefined ? '-' : `${num(100 * rate, 2)} %`}`;
   if (!pick.judged) return `${head}: ${counts} (${bar}; not judged in this run, CI-D-021 (2))`;
+  if (!judged) return `${head}: ${counts} (${bar}; not judged in the ${profile} profile, only full is)`;
   if (rate === undefined) return `${head}: ${counts}: no reads counted, so no verdict (${bar})`;
   return `${head}: ${counts}: ${rate > minHitRate ? 'passed' : 'FAILED'} (${bar})`;
 }

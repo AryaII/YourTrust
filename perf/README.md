@@ -138,7 +138,9 @@ healthy (server **and** worker running: the worker indexes claims and builds the
    (`METRICS_URL`, default `http://server:9102/metrics`, the compose network only; `PERF_METRICS=` changes it). Only
    this line judges the 90 %: NFR-PERF passes when every threshold of the three scenarios passes with the skewed
    pick and this line says `passed` (strictly above 90 %). It is a printed verdict, not a k6 threshold, so it does
-   not change the exit code. With `CLAIM_PICK=uniform` the line says `report only` and gives no verdict. When
+   not change the exit code. Only `PROFILE=full` is judged: with `CLAIM_PICK=uniform` or `PROFILE=smoke` the line
+   says `report only` and gives no verdict. A freshly started server exports no `cache_requests_total` until its
+   first cache read, so a missing family before the run counts as zero (after the run it must be there). When
    `/metrics` cannot be read (metrics off: `YT_METRICS_ADDR` empty; the server restarted during the run) the line
    says `not collected` and why, and the k6 log has a warning `cache check: …`; the two reads of `/metrics` are not
    counted in `http_req_failed` or in any route. `node perf/s1_cache_check.mjs` checks the pick, the parsing and the

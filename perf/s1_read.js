@@ -4,7 +4,7 @@
 // getClaim and lookupClaims/hit use scenarios.s1_read.claim_pick (CI-D-021); make perf CLAIM_PICK=uniform is the
 // cold-cache run. After the thresholds the summary prints the claim_page cache line with its verdict (s1_cache.js).
 import { Counter } from 'k6/metrics';
-import { CLAIMS, checkSeed, scenarioConfig, thresholds, arrivalRate, weighted, request, summaryFor, useClaimPick, readCacheCounters } from './lib.js';
+import { CLAIMS, PROFILE, checkSeed, scenarioConfig, thresholds, arrivalRate, weighted, request, summaryFor, useClaimPick, readCacheCounters } from './lib.js';
 import { cacheDelta, cacheLine } from './s1_cache.js';
 
 const { sc, profile } = scenarioConfig('s1_read');
@@ -25,7 +25,8 @@ export const handleSummary = summaryFor('s1_read', sc.mix, plan, (data) => {
   let delta;
   if (count('cache_check_read') > 0) delta = { hits: count('cache_check_hits'), misses: count('cache_check_misses') };
   else if (count('cache_check_unread') > 0) delta = { error: 'see the warning "cache check:" in the k6 log' };
-  return [cacheLine({ scenario: 's1_read', cache: check.cache, minHitRate: check.min_hit_rate, pick, delta })];
+  // neither: delta stays undefined, and the line says no counters reached the summary
+  return [cacheLine({ scenario: 's1_read', cache: check.cache, minHitRate: check.min_hit_rate, pick, delta, profile: PROFILE })];
 });
 
 export const options = {
