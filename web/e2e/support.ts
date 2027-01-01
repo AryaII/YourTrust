@@ -502,12 +502,13 @@ export async function describePage(page: Page, logFrom?: number): Promise<string
     );
   }
   const open = openRequests.get(page);
-  if (open !== undefined) {
+  if (open === undefined) parts.push('requests still open: not watched');
+  else {
     const now = Date.now();
     const all = [...open.values()].sort((a, b) => a.since - b.since);
     const shown = all.slice(0, OPEN_SHOWN).map((r) => {
       const secs = ((now - r.since) / 1000).toFixed(1);
-      const answered = r.status === undefined ? '' : `, answered ${r.status}, body not read yet`;
+      const answered = r.status === undefined ? '' : `, headers received (${r.status}), body not finished`;
       return `${r.method} ${r.path}${API_PATH.test(r.path) ? '' : ` (${r.type})`} for ${secs} s${answered}`;
     });
     const more = all.length - shown.length;

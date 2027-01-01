@@ -149,7 +149,7 @@ describe('e2e page description', () => {
       expect(d).toContain(
         'requests still open: [POST /api/v1/claims/:id/votes for 6.3 s, ' +
           'GET /assets/VotePanel-x1.js (script) for 5.3 s, ' +
-          'GET /api/v1/claims/:id for 3.8 s, answered 200, body not read yet]',
+          'GET /api/v1/claims/:id for 3.8 s, headers received (200), body not finished]',
       );
       expect(d).not.toContain('/api/v1/me');
       expect(d).not.toContain('base64');
@@ -159,8 +159,39 @@ describe('e2e page description', () => {
     }
   });
 
-  it('describePage of a page nobody watched says nothing about open requests', async () => {
-    expect(await describePage(broken)).not.toContain('requests still open');
+  it('a redirect hop that finished leaves only the next hop open; a closed page has none open', async () => {
+    const handlers = new Map<string, ((x: unknown) => void)[]>();
+    const page = {
+      ...(broken as unknown as Record<string, unknown>),
+      on: (event: string, fn: (x: unknown) => void) => {
+        handlers.set(event, [...(handlers.get(event) ?? []), fn]);
+      },
+    } as unknown as Page;
+    const fire = (event: string, x: unknown) => handlers.get(event)?.forEach((fn) => fn(x));
+    const request = (url: string) => ({
+      method: () => 'GET',
+      resourceType: () => 'fetch',
+      url: () => url,
+      failure: () => null,
+    });
+    watchPage(page);
+    // Playwright: the redirected request gets `response` and `requestfinished`, the next hop is a new request.
+    const first = request('https://localhost:8443/api/v1/old');
+    const next = request('https://localhost:8443/api/v1/new');
+    fire('request', first);
+    fire('response', { status: () => 302, url: () => first.url(), request: () => first });
+    fire('requestfinished', first);
+    fire('request', next);
+    let d = await describePage(page);
+    expect(d).toMatch(/requests still open: \[GET \/api\/v1\/new for \d+\.\d s\]/);
+    expect(d).not.toContain('/api/v1/old');
+    fire('close', undefined);
+    d = await describePage(page);
+    expect(d).toContain('requests still open: [none]');
+  });
+
+  it('describePage of a page nobody watched says its open requests were not watched', async () => {
+    expect(await describePage(broken)).toContain('requests still open: not watched');
   });
 
   it('expectOnPage passes through when the check holds', async () => {
