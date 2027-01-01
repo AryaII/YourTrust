@@ -9,7 +9,7 @@ import { useSession } from '../auth/useSession';
 import { FavouriteLists } from '../components/FavouriteLists';
 import { ArbitrationEntry, MyArbitrations, MyClaims } from '../components/profile/ProfileLists';
 import { ARB_PENDING, useArbitrationEntry } from '../lib/myLists';
-import { QueryError } from '../components/QueryError';
+import { QueryError, RefetchError } from '../components/QueryError';
 import { PendingRatings } from '../components/profile/PendingRatings';
 import { ShopPanel } from '../components/shop/ShopPanel';
 import { serviceRatingText } from '../lib/ratingRules';
@@ -215,7 +215,7 @@ function MyBounties({
   const title = mine === 'posted' ? '我发起的悬赏' : '我的悬赏接单';
   let body: ReactNode;
   if (q.isPending) body = <Spin />;
-  else if (q.isError) body = <QueryError error={q.error} onRetry={() => void q.refetch()} />;
+  else if (q.isLoadingError) body = <QueryError error={q.error} onRetry={() => void q.refetch()} />;
   else if (q.data.items.length === 0 && page === 1)
     body = (
       <Typography.Text type="secondary" data-testid="profile-bounties-empty">
@@ -242,6 +242,7 @@ function MyBounties({
   return (
     <section data-testid={`profile-${mine}`} style={column(token.marginSM)}>
       <SectionTitle>{title}</SectionTitle>
+      <RefetchError query={q} />
       {body}
     </section>
   );
@@ -269,10 +270,11 @@ function AccountTab() {
         >
           {wallet.isPending ? (
             <Spin />
-          ) : wallet.isError ? (
+          ) : wallet.isLoadingError ? (
             <QueryError error={wallet.error} onRetry={() => void wallet.refetch()} />
           ) : (
             <>
+              <RefetchError query={wallet} />
               <div>
                 可用积分{' '}
                 <Typography.Text strong style={{ fontSize: 26 }} data-testid="profile-available">
@@ -358,10 +360,9 @@ export default function UserProfilePage() {
   const arb = useArbitrationEntry(userId, session.status === 'user' && session.user.id === userId);
 
   if (q.isPending || session.status === 'loading') return <Spin />;
-  if (q.isError) {
-    if (asUiError(q.error).status === 404) return <NotFoundPage />;
-    return <QueryError error={q.error} onRetry={() => void q.refetch()} />;
-  }
+  if (q.isError && asUiError(q.error).status === 404) return <NotFoundPage />;
+  // CI-C-020: the whole-page box only when there is nothing to show; otherwise the bar above the header.
+  if (q.isLoadingError) return <QueryError error={q.error} onRetry={() => void q.refetch()} />;
 
   const p = q.data;
   const own = session.status === 'user' && session.user.id === p.id;
@@ -428,6 +429,7 @@ export default function UserProfilePage() {
 
   return (
     <Space direction="vertical" size={22} style={{ width: '100%' }}>
+      <RefetchError query={q} />
       <div
         style={{ display: 'flex', alignItems: 'center', gap: token.marginSM }}
         data-testid="profile-header"

@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { api, isApiError } from '../../api/client';
 import { errorText, networkError, toUiError } from '../../api/errors';
-import { unwrap } from '../../api/query';
+import { asUiError, unwrap } from '../../api/query';
 import type { components } from '../../api/schema';
 import { useRequireLogin, useSession } from '../../auth/useSession';
 import { useIntentKey } from '../../lib/intentKey';
@@ -192,6 +192,20 @@ export function TipBox({ claimId, evidence }: { claimId: string; evidence: Evide
               `可用积分 ${available}。`
             )}
             积分直接转给对方，不影响信誉分，打赏后不可撤回。
+            {/* CI-C-020: the balance shown is from the read before; say that the newer one failed, with 重试. */}
+            {available !== undefined && wallet.isError && (
+              <span data-testid="tip-wallet-refetch-error">
+                {` 最新余额读取失败：${errorText(asUiError(wallet.error))} `}
+                <Button
+                  size="small"
+                  type="link"
+                  loading={wallet.isFetching}
+                  onClick={() => void wallet.refetch()}
+                >
+                  重试
+                </Button>
+              </span>
+            )}
           </Typography.Text>
         </div>
       )}

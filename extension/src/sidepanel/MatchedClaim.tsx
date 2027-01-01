@@ -102,7 +102,13 @@ export function MatchedClaim({
         canVote && <Typography.Text type="secondary">投票后显示 AI 总结</Typography.Text>
       )}
       <Typography.Text strong>事实证据</Typography.Text>
-      <EvidenceList claimId={claimId} state={evidence} numbers={numbers} marked={marked} />
+      <EvidenceList
+        claimId={claimId}
+        state={evidence}
+        numbers={numbers}
+        marked={marked}
+        onRetry={() => setEvidenceGeneration((g) => g + 1)}
+      />
       {!evidenceDenied && (
         <EvidenceForm
           api={api}

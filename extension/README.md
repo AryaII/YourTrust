@@ -88,7 +88,7 @@ sign-out or an account switch is dropped. The length is counted in characters (c
    another account takes over. One `Idempotency-Key` per request body until it succeeds; one request at a time; an
    answer after a sign-out, an account switch or for another claim is dropped. On success: 「已提交证据」, the form
    empties, and the card reads its evidence again (the old items stay on screen until the answer, and stay if that
-   read fails). Server errors (for example `CLAIM_FOLDED`, E34) show the server's message and keep the text.
+   read fails, with the error bar `refetch-error` above them: the message and 重试, CI-C-020). Server errors (for example `CLAIM_FOLDED`, E34) show the server's message and keep the text.
 5. 「打开说法页」 opens the claim page; 「发起悬赏核实」 opens the website's bounty form for this claim.
    A signed-in user loses the form once `allowed_actions` lacks `add_evidence` (or the claim cannot be read), and
    gets 「发起悬赏核实」 only when it has `create_bounty`.

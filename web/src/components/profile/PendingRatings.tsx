@@ -5,7 +5,7 @@ import { useQueries, useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
 import { unwrap } from '../../api/query';
 import { RATING_TITLE, ratingState, windowOpen } from '../../lib/ratingRules';
-import { QueryError } from '../QueryError';
+import { QueryError, RefetchError } from '../QueryError';
 import { RatingCard } from '../bounty/RatingCard';
 import { bountyKey } from '../bounty/useBountyAction';
 
@@ -48,11 +48,11 @@ export function PendingRatings({ userId }: { userId: string }) {
 
   let body: ReactNode;
   if (list.isPending || details.some((q) => q.isPending)) body = <Spin />;
-  else if (list.isError) body = <QueryError error={list.error} onRetry={() => void list.refetch()} />;
+  else if (list.isLoadingError) body = <QueryError error={list.error} onRetry={() => void list.refetch()} />;
   else {
     const cards: ReactNode[] = [];
     details.forEach((q, i) => {
-      if (q.isError)
+      if (q.isLoadingError)
         cards.push(<QueryError key={rows[i]!.id} error={q.error} onRetry={() => void q.refetch()} />);
       else if (
         q.data &&
@@ -60,6 +60,8 @@ export function PendingRatings({ userId }: { userId: string }) {
         (windowOpen(q.data) || shown.current.has(q.data.bounty.id))
       ) {
         shown.current.add(q.data.bounty.id);
+        // CI-C-020: a card whose refetch (after 评价) failed stays, with the bar above it.
+        cards.push(<RefetchError key={`${q.data.bounty.id}-refetch`} query={q} />);
         cards.push(<RatingCard key={q.data.bounty.id} d={q.data} inList />);
       }
     });
@@ -80,6 +82,7 @@ export function PendingRatings({ userId }: { userId: string }) {
       <Typography.Title level={2} style={{ margin: 0, fontSize: token.fontSizeLG }}>
         {RATING_TITLE}
       </Typography.Title>
+      <RefetchError query={list} />
       {body}
     </section>
   );

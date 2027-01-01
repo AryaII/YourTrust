@@ -6,7 +6,7 @@ import { asUiError, unwrap } from '../api/query';
 import type { components } from '../api/schema';
 import { ExternalLink, MaterialLinks } from '../components/ExternalLink';
 import { FavouriteButton } from '../components/FavouriteButton';
-import { QueryError } from '../components/QueryError';
+import { QueryError, RefetchError } from '../components/QueryError';
 import { AiProcessPanel } from '../components/bounty/AiProcessPanel';
 import { BountyActions } from '../components/bounty/BountyActions';
 import { RatingCard } from '../components/bounty/RatingCard';
@@ -156,11 +156,10 @@ export default function BountyDetailPage() {
   });
 
   if (q.isPending) return <Spin />;
-  if (q.isError) {
-    if (asUiError(q.error).status === 404)
-      return <Result status="404" title="悬赏不存在" extra={<Link to="/bounties">回到悬赏大厅</Link>} />;
-    return <QueryError error={q.error} onRetry={() => void q.refetch()} />;
-  }
+  if (q.isError && asUiError(q.error).status === 404)
+    return <Result status="404" title="悬赏不存在" extra={<Link to="/bounties">回到悬赏大厅</Link>} />;
+  // CI-C-020: the whole-page box only when there is nothing to show; otherwise the bar above the title.
+  if (q.isLoadingError) return <QueryError error={q.error} onRetry={() => void q.refetch()} />;
 
   const d = q.data;
   const b = d.bounty;
@@ -187,6 +186,7 @@ export default function BountyDetailPage() {
 
   return (
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
+      <RefetchError query={q} />
       {banner && <Alert type="info" message={banner} data-testid="role-banner" />}
 
       <div

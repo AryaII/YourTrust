@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import { unwrap } from '../api/query';
 import type { components } from '../api/schema';
-import { QueryError } from '../components/QueryError';
+import { QueryError, RefetchError } from '../components/QueryError';
 import { formatTime } from '../lib/time';
 
 type LedgerEntry = components['schemas']['LedgerEntryView'];
@@ -59,24 +59,28 @@ export default function WalletPage() {
       <Card title="我的积分">
         {wallet.isPending ? (
           <Spin />
-        ) : wallet.isError ? (
+        ) : wallet.isLoadingError ? (
           <QueryError error={wallet.error} onRetry={() => void wallet.refetch()} />
         ) : (
-          <Space size="large" wrap>
-            <Statistic
-              title="可用积分"
-              value={wallet.data.available}
-              groupSeparator=""
-              data-testid="available"
-            />
-            <Statistic title="冻结积分" value={wallet.data.frozen} groupSeparator="" data-testid="frozen" />
-            <Space>
-              <Button type="primary" onClick={() => navigate('/wallet/topup')}>
-                充值
-              </Button>
-              <Button onClick={() => navigate('/bounties/new?from=wallet')}>发布悬赏</Button>
+          <>
+            {/* CI-C-020: a failed refetch keeps the balance, with the bar above it. */}
+            <RefetchError query={wallet} />
+            <Space size="large" wrap>
+              <Statistic
+                title="可用积分"
+                value={wallet.data.available}
+                groupSeparator=""
+                data-testid="available"
+              />
+              <Statistic title="冻结积分" value={wallet.data.frozen} groupSeparator="" data-testid="frozen" />
+              <Space>
+                <Button type="primary" onClick={() => navigate('/wallet/topup')}>
+                  充值
+                </Button>
+                <Button onClick={() => navigate('/bounties/new?from=wallet')}>发布悬赏</Button>
+              </Space>
             </Space>
-          </Space>
+          </>
         )}
         <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
           冻结积分是发布悬赏时冻结的赏金和补偿金，悬赏结束后按结果结算或解冻。
@@ -85,14 +89,20 @@ export default function WalletPage() {
       <Card title="积分流水" data-testid="ledger">
         {ledger.isPending ? (
           <Spin />
-        ) : ledger.isError && entries.length === 0 ? (
+        ) : ledger.isLoadingError ? (
           <QueryError error={ledger.error} onRetry={() => void ledger.refetch()} />
-        ) : entries.length === 0 ? (
-          <Empty description="还没有积分流水" />
         ) : (
           <>
-            <List dataSource={entries} rowKey="id" renderItem={(e) => <LedgerItem e={e} />} />
-            {ledger.isError && <QueryError error={ledger.error} />}
+            {/* CI-C-020: a failed refetch or 加载更多 keeps the entries, with the bar above them. */}
+            <RefetchError
+              query={ledger}
+              onRetry={ledger.isFetchNextPageError ? () => void ledger.fetchNextPage() : undefined}
+            />
+            {entries.length === 0 ? (
+              <Empty description="还没有积分流水" />
+            ) : (
+              <List dataSource={entries} rowKey="id" renderItem={(e) => <LedgerItem e={e} />} />
+            )}
             {ledger.hasNextPage && (
               <Button loading={ledger.isFetchingNextPage} onClick={() => void ledger.fetchNextPage()}>
                 加载更多
