@@ -333,7 +333,12 @@ export function pathShape(url: string): string {
 }
 
 /** The API requests of a page that failed, in order, as `GET /api/v1/claims/:id 503 SERVICE_UNAVAILABLE`. */
-const failedApi = new WeakMap<Page, string[]>();
+const failedApi = new WeakMap<Page, FailedRequest[]>();
+/** One failed API request; `code` is filled in when the error body has been read. */
+interface FailedRequest {
+  line: string;
+  code?: string;
+}
 /** At most this many failures are kept per page, and at most `FAILURES_SHOWN` of them are printed. */
 const FAILURES_KEPT = 50;
 const FAILURES_SHOWN = 12;
@@ -348,7 +353,7 @@ const API_PATH = /^\/(admin\/)?api\//;
  */
 export function watchPage(page: Page): void {
   if (failedApi.has(page)) return;
-  const list: string[] = [];
+  const list: FailedRequest[] = [];
   failedApi.set(page, list);
   const isApi = (url: string) => {
     try {
@@ -357,38 +362,40 @@ export function watchPage(page: Page): void {
       return false;
     }
   };
-  const push = (line: string): number => {
-    list.push(line);
+  const push = (line: string): FailedRequest => {
+    const entry: FailedRequest = { line };
+    list.push(entry);
     if (list.length > FAILURES_KEPT) list.shift();
-    return list.length - 1;
+    return entry;
   };
   page.on('response', (res) => {
     if (res.status() < 400 || !isApi(res.url())) return;
-    const line = `${res.request().method()} ${pathShape(res.url())} ${res.status()}`;
-    const at = push(line);
-    // The error body is `{code, message, request_id}` (conventions, errors); only the code is added. Best effort:
-    // the body may be gone once the page navigates, and the line may have moved if older ones were dropped.
+    const entry = push(`${res.request().method()} ${pathShape(res.url())} ${res.status()}`);
+    // The error body is `{code, message, request_id}` (conventions, errors); only the code is added, to this entry.
+    // Best effort: the body may be gone once the page navigates.
     res
       .json()
       .then((body: unknown) => {
         const code = (body as { code?: unknown } | null)?.code;
-        if (typeof code === 'string' && /^[A-Z_]{1,64}$/.test(code) && list[at] === line)
-          list[at] = `${line} ${code}`;
+        if (typeof code === 'string' && /^[A-Z_]{1,64}$/.test(code)) entry.code = code;
       })
       .catch(() => undefined);
   });
   page.on('requestfailed', (req) => {
     if (!isApi(req.url())) return;
+    // A refresh the gate held back before a load never reached the server; the gate's log says `held back`.
+    if (new URL(req.url()).pathname === REFRESH_PATH && refreshGates.get(page)?.loading) return;
     push(`${req.method()} ${pathShape(req.url())} failed(${req.failure()?.errorText ?? 'unknown'})`);
   });
 }
 
 /** Resolves like `p`, or rejects after 2 s: a probe of a page that hangs must not hang the failure message. */
 function within2s<T>(p: Promise<T>): Promise<T> {
-  return Promise.race([
-    p,
-    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('no answer in 2 s')), 2_000)),
-  ]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('no answer in 2 s')), 2_000);
+  });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
 }
 
 /**
@@ -398,32 +405,48 @@ function within2s<T>(p: Promise<T>): Promise<T> {
  * document statuses, refresh statuses, `aborted(…)`, `held back`, `route error(…)`) and the refreshes in flight, the
  * session marker, the `yt_rt` cookie (present or missing, never its value), whether the app shell rendered, the title
  * and the origin. Never throws: a probe that fails says so. Reads no token, cookie value or password.
+ *
+ * Two probes, run at once and each cut off after 2 s (so a hung page costs 2 s, not the test's remaining time): one
+ * `evaluate` reads everything in the page, the other asks the context whether the cookie is there.
  */
 export async function describePage(page: Page, gateFrom?: number): Promise<string> {
   const parts: string[] = [`url ${pathShape(page.url())}`];
-  try {
-    const user = await within2s(page.getByTestId('user-entry').first().isVisible());
-    const guest = !user && (await within2s(page.getByTestId('guest-entry').first().isVisible()));
-    parts.push(user ? 'header: user' : guest ? 'header: guest' : 'header: neither user nor guest');
-  } catch (e) {
-    parts.push(`header unknown (${firstLine(e)})`);
-  }
-  try {
-    const boxes = page.getByTestId('query-error');
-    const n = await within2s(boxes.count());
-    const texts: string[] = [];
-    for (let i = 0; i < Math.min(n, 3); i++) {
-      const box = boxes.nth(i);
-      if (await within2s(box.isVisible())) texts.push(`"${(await within2s(box.innerText())).trim()}"`);
-    }
-    parts.push(texts.length ? `query-error visible: ${texts.join(', ')}` : 'no query-error');
-  } catch (e) {
-    parts.push(`query-error unknown (${firstLine(e)})`);
+  const [inPage, cookies] = await Promise.allSettled([
+    within2s(
+      page.evaluate(() => {
+        const visible = (el: Element | null) =>
+          el !== null &&
+          (typeof el.checkVisibility === 'function' ? el.checkVisibility() : el.getClientRects().length > 0);
+        const byId = (id: string) => Array.from(document.querySelectorAll(`[data-testid="${id}"]`));
+        return {
+          user: byId('user-entry').some(visible),
+          guest: byId('guest-entry').some(visible),
+          errors: byId('query-error')
+            .filter(visible)
+            .slice(0, 3)
+            .map((el) => (el as HTMLElement).innerText.trim()),
+          marker: localStorage.getItem('yt.session_user') !== null,
+          shell: (document.getElementById('root')?.childElementCount ?? 0) > 0,
+          origin: location.origin,
+          title: document.title,
+        };
+      }),
+    ),
+    within2s(page.context().cookies()),
+  ]);
+  if (inPage.status === 'fulfilled') {
+    const p = inPage.value;
+    parts.push(
+      p.user ? 'header: user' : p.guest ? 'header: guest' : 'header: neither user nor guest',
+      p.errors.length ? `query-error visible: ${p.errors.map((t) => `"${t}"`).join(', ')}` : 'no query-error',
+    );
+  } else {
+    parts.push(`page not readable (${firstLine(inPage.reason)})`);
   }
   const failed = failedApi.get(page);
   if (failed === undefined) parts.push('failed API requests: not watched');
   else {
-    const shown = failed.slice(-FAILURES_SHOWN);
+    const shown = failed.slice(-FAILURES_SHOWN).map((f) => (f.code ? `${f.line} ${f.code}` : f.line));
     const earlier = failed.length - shown.length;
     parts.push(
       `failed API requests: [${shown.join(', ') || 'none'}]` +
@@ -437,28 +460,19 @@ export async function describePage(page: Page, gateFrom?: number): Promise<strin
       `loads and refreshes: [${log.join(', ') || 'none'}]; refreshes in flight: ${gate.inFlight.size}`,
     );
   }
-  try {
-    const has = (await within2s(page.context().cookies())).some((c) => c.name === 'yt_rt');
+  if (cookies.status === 'fulfilled') {
+    const has = cookies.value.some((c) => c.name === 'yt_rt');
     parts.push(`yt_rt cookie ${has ? 'present' : 'missing'}`);
-  } catch (e) {
-    parts.push(`yt_rt cookie unknown (${firstLine(e)})`);
+  } else {
+    parts.push(`yt_rt cookie unknown (${firstLine(cookies.reason)})`);
   }
-  try {
-    const p = await within2s(
-      page.evaluate(() => ({
-        marker: localStorage.getItem('yt.session_user') !== null,
-        shell: (document.getElementById('root')?.childElementCount ?? 0) > 0,
-        origin: location.origin,
-        title: document.title,
-      })),
-    );
+  if (inPage.status === 'fulfilled') {
+    const p = inPage.value;
     parts.push(
       `yt.session_user ${p.marker ? 'present' : 'missing'}`,
       `app shell ${p.shell ? 'rendered' : 'NOT rendered'} (title "${p.title}")`,
       `page origin ${p.origin}`,
     );
-  } catch (e) {
-    parts.push(`page not readable (${firstLine(e)})`);
   }
   return parts.join('; ');
 }
@@ -472,8 +486,16 @@ export async function expectOnPage(page: Page, check: () => Promise<unknown>): P
   try {
     await check();
   } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
-    throw new Error(`${message}\n\nWhat the page showed: ${await describePage(page)}`, { cause: e });
+    const add = `\n\nWhat the page showed: ${await describePage(page)}`;
+    if (!(e instanceof Error)) throw new Error(`${String(e)}${add}`);
+    // The original error, rethrown: Playwright takes the failure's location (the spec line) and the matcher's
+    // details from it. The description goes into the message and into the stack's head, before its first frame.
+    e.message += add;
+    if (e.stack) {
+      const at = e.stack.indexOf('\n    at ');
+      e.stack = at >= 0 ? `${e.stack.slice(0, at)}${add}${e.stack.slice(at)}` : `${e.stack}${add}`;
+    }
+    throw e;
   }
 }
 
@@ -689,8 +711,10 @@ export async function takeAndSubmitEvidence(
 export async function waitForPrecheck(page: Page): Promise<void> {
   await test.step('等 AI 初审（异步）：刷新页面，直到状态变为「待验收」（最多 120 秒）', async () => {
     // Every reload costs one refresh, which is rate limited per address (the guest zone, shared by the whole run),
-    // so the page is loaded every 8 s at most. 120 s: the poll stops one interval before its deadline and each reload may back
-    // off up to 28 s, so this still leaves the AI pre-check at least the 60 s of the first version.
+    // so the page is loaded every 8 s at most. 120 s: the poll stops one interval (8 s) before its deadline, each
+    // reload may back off up to 28 s and each read waits up to 10 s for the state heading, so this still leaves the
+    // AI pre-check at least 74 s, more than the 60 s of the first version. When the deadline passes during a reload,
+    // that reload still ends in the background while the failure is described; the description only reads the page.
     await expectOnPage(page, () =>
       expect
         .poll(

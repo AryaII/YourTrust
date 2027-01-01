@@ -94,15 +94,17 @@ async function arbitratorVotes(
       await form.getByRole('group', { name: '裁决' }).getByRole('button', { name: '支持接单人' }).click();
       await form.getByRole('textbox', { name: '裁决理由' }).fill(reason);
       await form.getByRole('button', { name: '提交裁决' }).click();
-      if (last) {
-        // The second identical vote closes the case (A7, 2 of 3): the answer is the closed case.
-        await expect(page.getByTestId('arb-result')).toContainText('仲裁组裁决支持接单人');
-      } else {
-        await expect(page.getByTestId('arb-vote')).toBeHidden();
-        await expect(page.getByTestId('arb-member').filter({ hasText: who.nickname })).toContainText(
-          '已投票',
-        );
-      }
+      await expectOnPage(page, async () => {
+        if (last) {
+          // The second identical vote closes the case (A7, 2 of 3): the answer is the closed case.
+          await expect(page.getByTestId('arb-result')).toContainText('仲裁组裁决支持接单人');
+        } else {
+          await expect(page.getByTestId('arb-vote')).toBeHidden();
+          await expect(page.getByTestId('arb-member').filter({ hasText: who.nickname })).toContainText(
+            '已投票',
+          );
+        }
+      });
     });
   } finally {
     await ctx.close();
@@ -167,7 +169,9 @@ test.describe('仲裁：验收不通过、申请仲裁、指派、陈述、三�
         const form = page.getByTestId('reject-form');
         await form.getByLabel('不通过原因').fill(`只有转载链接，没有原始检测报告（端到端测试 ${token}）`);
         await form.getByRole('button', { name: '提交不通过' }).click();
-        await expect(page.getByTestId('action-alert')).toContainText('已提交验收不通过，等待接单人回应');
+        await expectOnPage(page, () =>
+          expect(page.getByTestId('action-alert')).toContainText('已提交验收不通过，等待接单人回应'),
+        );
         await expect(bountyStatus(page)).toHaveText('验收不通过');
       });
 
@@ -176,7 +180,9 @@ test.describe('仲裁：验收不通过、申请仲裁、指派、陈述、三�
         await expectOnPage(takerPage, () => expect(bountyStatus(takerPage)).toHaveText('验收不通过'));
         await expect(takerPage.getByTestId('reject-reason')).toContainText('只有转载链接');
         await confirmBountyAction(takerPage, '申请仲裁');
-        await expect(takerPage.getByTestId('action-alert')).toContainText('已申请仲裁');
+        await expectOnPage(takerPage, () =>
+          expect(takerPage.getByTestId('action-alert')).toContainText('已申请仲裁'),
+        );
         await expect(bountyStatus(takerPage)).toHaveText('仲裁中');
       });
 
@@ -209,7 +215,9 @@ test.describe('仲裁：验收不通过、申请仲裁、指派、陈述、三�
         const form = takerPage.getByTestId('arb-statement-form');
         await form.getByRole('textbox', { name: '我的陈述' }).fill(takerStatement);
         await form.getByRole('button', { name: '提交陈述' }).click();
-        await expect(takerPage.getByTestId('arb-statement-applicant')).toContainText(takerStatement);
+        await expectOnPage(takerPage, () =>
+          expect(takerPage.getByTestId('arb-statement-applicant')).toContainText(takerStatement),
+        );
         await expect(takerPage.getByTestId('arb-statement-form')).toBeHidden();
       });
 
@@ -223,7 +231,9 @@ test.describe('仲裁：验收不通过、申请仲裁、指派、陈述、三�
         await form.getByRole('textbox', { name: '我的陈述' }).fill(posterStatement);
         await form.getByRole('button', { name: '提交陈述' }).click();
         // Both statements are in: the case moves to mediation round 1 (A3) and both statements are shown.
-        await expect(page.getByTestId('arb-mediation')).toContainText('第 1 / 3 次调解方案');
+        await expectOnPage(page, () =>
+          expect(page.getByTestId('arb-mediation')).toContainText('第 1 / 3 次调解方案'),
+        );
         await expect(page.getByTestId('arb-mediation')).toContainText('接单人分得赏金的 70%');
         await expect(page.getByTestId('arb-statement-applicant')).toContainText(takerStatement);
       });
@@ -239,7 +249,9 @@ test.describe('仲裁：验收不通过、申请仲裁、指派、陈述、三�
             expect(takerPage.getByTestId('arb-mediation')).toContainText(`接单人分得赏金的 ${ratio}%`),
           );
           await rejectMediation(takerPage, round);
-          await expect(takerPage.getByTestId('arb-mediation')).toContainText('你：已拒绝');
+          await expectOnPage(takerPage, () =>
+            expect(takerPage.getByTestId('arb-mediation')).toContainText('你：已拒绝'),
+          );
         });
         await test.step(`第 ${round} 次调解：发起人刷新，也点「拒绝，继续仲裁」`, async () => {
           await reloadSignedIn(page);
@@ -247,13 +259,15 @@ test.describe('仲裁：验收不通过、申请仲裁、指派、陈述、三�
             expect(page.getByTestId('arb-mediation')).toContainText('对方：已拒绝'),
           );
           await rejectMediation(page, round);
-          if (round < 3) {
-            await expect(page.getByTestId('arb-mediation')).toContainText(`第 ${round + 1} / 3 次调解方案`);
-          } else {
-            // A6: the third round rejected by both goes to the arbitrators.
-            await expect(page.getByTestId('arb-mediation')).toBeHidden();
-            await expect(page.getByTestId('arb-deadline')).toContainText('当前：仲裁组裁决');
-          }
+          await expectOnPage(page, async () => {
+            if (round < 3) {
+              await expect(page.getByTestId('arb-mediation')).toContainText(`第 ${round + 1} / 3 次调解方案`);
+            } else {
+              // A6: the third round rejected by both goes to the arbitrators.
+              await expect(page.getByTestId('arb-mediation')).toBeHidden();
+              await expect(page.getByTestId('arb-deadline')).toContainText('当前：仲裁组裁决');
+            }
+          });
         });
       }
 

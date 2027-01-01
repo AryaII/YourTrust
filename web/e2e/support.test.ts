@@ -40,21 +40,22 @@ describe('e2e page description', () => {
     const d = await describePage(broken);
     expect(d).toContain('url /bounties/:id');
     expect(d).not.toContain('tab=x');
-    expect(d).toContain('header unknown (Target page, context or browser has been closed)');
-    expect(d).toContain('query-error unknown');
+    expect(d).toContain('page not readable (Target page, context or browser has been closed)');
     expect(d).toContain('failed API requests: not watched');
     expect(d).toContain('yt_rt cookie unknown');
-    expect(d).toContain('page not readable');
   });
 
   it('expectOnPage keeps the assertion message and adds what the page showed', async () => {
-    const check = () => Promise.reject(new Error('expect(locator).toHaveText(expected) failed'));
-    const err = await expectOnPage(broken, check).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(Error);
-    const message = (err as Error).message;
-    expect(message.startsWith('expect(locator).toHaveText(expected) failed')).toBe(true);
-    expect(message).toContain('What the page showed: url /bounties/:id');
-    expect((err as Error).cause).toBeInstanceOf(Error);
+    const original = new Error('expect(locator).toHaveText(expected) failed');
+    const err = await expectOnPage(broken, () => Promise.reject(original)).catch((e: unknown) => e);
+    // The same error object, so Playwright still reports the spec line and the matcher's details.
+    expect(err).toBe(original);
+    expect(original.message.startsWith('expect(locator).toHaveText(expected) failed')).toBe(true);
+    expect(original.message).toContain('What the page showed: url /bounties/:id');
+    // The stack's head carries the description before the first frame; the frames stay.
+    const stack = original.stack ?? '';
+    expect(stack.indexOf('What the page showed')).toBeGreaterThan(-1);
+    expect(stack.indexOf('What the page showed')).toBeLessThan(stack.indexOf('\n    at '));
   });
 
   it('expectOnPage passes through when the check holds', async () => {
