@@ -15,7 +15,7 @@ Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module
 |---|---|---|
 | `register` | `POST /api/v1/auth/register` | 201 `TokenPair` (registration logs in). E39 → 400 with `details.fields`; E37 → 409 `EMAIL_TAKEN` / `PHONE_TAKEN`; E38 → 409 `NICKNAME_TAKEN` (case-insensitive) |
 | `login` | `POST /api/v1/auth/login` | `account` = email (case-insensitive) or phone. Wrong or unknown → 401 `INVALID_CREDENTIALS`; E40 → 429 `LOGIN_LOCKED` + `Retry-After`; E41 → 403 `ACCOUNT_BANNED` (only after a correct password) |
-| `refreshToken` | `POST /api/v1/auth/refresh` | rotation: the presented token is revoked, a new pair issued. Reused/revoked → 401; banned → 403; Redis down → 503 (fail closed). Body mode or cookie mode, see "Where the refresh token travels" |
+| `refreshToken` | `POST /api/v1/auth/refresh` | rotation: the presented token is marked used, a new pair issued. Presented again within 10 s of its first use → another new pair (grace, CI-O-014); later, or revoked by logout → 401; banned → 403; Redis down → 503 (fail closed). Body mode or cookie mode, see "Where the refresh token travels" |
 | `logout` | `POST /api/v1/auth/logout` | `auth.Required` on `Deps.LogoutVerifier`: every check of the access token stays, but not the per-user request limit (CI-O-012 (1); `cmd/api` passes the bare `auth.JWT`, `TestNfrSec_LogoutNotLimited_Integration`), so a user whose bucket is full can still leave; no ban check (conventions §7). Revokes the access token's `jti` and the request's refresh token when it is the caller's (an invalid or foreign one is ignored): the body's when non-empty, else the cookie's (see below). Always revokes the access token and answers 200 (CI-B-033): an empty or absent `refresh_token` without `X-YT-Client: web` revokes only the access token and neither reads nor touches the cookie (CI-043; `TestFR_AC_1_Logout_Integration`); with the header and no cookie, 200 and the cookie is cleared (`TestFR_AC_1_LogoutWithoutRefreshToken_Integration`). A body that is not a JSON object → 400. Redis down → 503 |
 | `getMe` | `GET /api/v1/me` | status and roles read from the DB; banned → 403. Contact data masked; reputation for all 9 domains (missing row = 0) |
 | `getSettings` | `GET /api/v1/settings` | `Gates.Required()` (a banned user may read). No `user_settings` row → the column defaults (`full_url_lookup` and `auto_hint` true, empty list); reading writes no row. `is_reviewer` / `is_arbitrator` come from `users` |
@@ -42,15 +42,26 @@ Token **checking** is `platform/auth` (`auth.Required`, `auth.JWT`); this module
   and answers `""`. `logout` never answers 401 for a missing refresh token (CI-B-033): it always revokes the access
   token; with the header it also revokes the cookie's token when there is one and clears the cookie, without the
   header the cookie is neither read nor touched. A refusal (401, 403 `ACCOUNT_BANNED`) clears the cookie, except a token that is
-  already spent (rotated by a concurrent refresh, or logged out): the loser of two tabs refreshing with one cookie
-  must not delete the cookie the winner just set. A 5xx (Redis down → 503) keeps it, on refresh and on logout, so a
+  already spent (used by a refresh more than 10 s ago, or logged out): an old tab refreshing with a cookie that another
+  tab has already rotated must not delete the cookie that tab just set. A 5xx (Redis down → 503) keeps it, on refresh and on logout, so a
   retry or a later logout can still use it (CI-B-033). A token that came by cookie is never written
   into a response body or a log line (`TestFR_AC_1_CookieTokenNeverLogged_Integration`). Rotation, the denylist, bans
-  and the one-winner rule are the same code in both modes. `Secure` is never switched off. Every browser keeps it
+  and the grace time are the same code in both modes. `Secure` is never switched off. Every browser keeps it
   over `https://localhost` (the Nginx gateway); Chrome and Firefox also from `http://localhost`, Safari not, and no
   browser over plain HTTP from a LAN address. The tests read the `Set-Cookie` header directly, so they need no TLS.
 - **Revocation**: key `NS.RedisKey("jwt","revoked",jti)` (the key `auth.JWT` reads), TTL = remaining token life.
-  Refresh uses `SET NX` on that key, so of two requests with the same refresh token exactly one wins.
+  The value says who wrote it: logout writes `1`; a refresh writes `u:<unix ms of the first use>` with one `SET NX GET`
+  (Redis 7), which also returns an existing entry in the same step.
+- **Grace time** (CI-O-014, conventions §7, `refreshGrace` in `tokens.go`, a constant, not a parameter): a refresh token
+  presented again at most 10 s after a refresh first used it gets a new pair, in both modes (cookie mode sets the
+  cookie), so a refresh whose answer never reached the client (a reload or a closed page while it loads, a dropped
+  connection) does not sign the user out. Counted from the first use; a presentation inside it does not extend it.
+  Logout overwrites the mark with `1`, so a logged-out token has no grace, also within 10 s of a refresh. The ban is
+  checked before the denylist, inside the grace time too. Refreshes at the same moment with one token therefore all
+  succeed, each with its own pair (before CI-O-014 exactly one won). Cost accepted by the owner: whoever replays a
+  stolen token within the 10 s also gets a pair. A request cancelled after the mark (the client gave up) fails in its
+  next database read (503) and issues nothing; the retry within 10 s gets the pair
+  (`TestFR_AC_1_RefreshGraceClientGaveUp_Integration`). Tests: `refreshgrace_integration_test.go`.
 - **Login lock, two levels** (`loginguard.go`, E40 as decided in CI-B-011 (2)): one Lua script checks both locks and
   counts an attempt **before** the password check, at two levels. *Pair* = account + client address:
   `auth.login_fail_limit` (5) failures lock only that pair for `auth.login_lock_minutes` (15), so an attacker at another

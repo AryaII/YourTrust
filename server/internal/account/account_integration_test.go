@@ -570,8 +570,9 @@ func TestFR_AC_1_RefreshRotates_Integration(t *testing.T) {
 	_, err := h.verifier.Verify(context.Background(), tp2.AccessToken)
 	require.NoError(t, err)
 
+	h.clk.Advance(refreshGrace + time.Millisecond) // within the grace time it would still pass (CI-O-014)
 	w = h.refresh(tp.RefreshToken)
-	assert.Equal(t, http.StatusUnauthorized, w.Code, "a used refresh token is revoked")
+	require.Equal(t, http.StatusUnauthorized, w.Code, "a used refresh token is revoked")
 	assert.Equal(t, "UNAUTHENTICATED", errCode(t, w))
 
 	r, err := (&Tokens{Secret: testSecret, Clock: h.clk}).ParseRefresh(tp.RefreshToken)
@@ -593,11 +594,15 @@ func TestFR_AC_1_RefreshRotates_Integration(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code, "a body that is not a JSON object")
 }
 
-// Racing refreshes with one token: exactly one new pair.
-func TestFR_AC_1_ConcurrentRefreshOneWinner_Integration(t *testing.T) {
+// Racing refreshes with one token that a refresh used more than refreshGrace ago: none gets a pair. (Until CI-O-014
+// this test raced a fresh token and expected exactly one winner; racing a fresh token now gives every request a pair,
+// TestFR_AC_1_RefreshGraceConcurrent_Integration.)
+func TestFR_AC_1_ConcurrentRefreshAfterGrace_Integration(t *testing.T) {
 	h := newHarness(t, opts{})
 	email, _, nick := uniq()
 	tp := decodeTo[tokenPair](t, h.register(email, "", nick, "secret123"))
+	require.Equal(t, http.StatusOK, h.refresh(tp.RefreshToken).Code)
+	h.clk.Advance(refreshGrace + time.Millisecond)
 	codes := map[int]int{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -612,7 +617,7 @@ func TestFR_AC_1_ConcurrentRefreshOneWinner_Integration(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	assert.Equal(t, map[int]int{http.StatusOK: 1, http.StatusUnauthorized: 11}, codes)
+	assert.Equal(t, map[int]int{http.StatusUnauthorized: 12}, codes)
 }
 
 // Redis down: refresh fails closed (503); login still works; the access token still passes (fail open, logged).

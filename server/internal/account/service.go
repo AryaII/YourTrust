@@ -275,9 +275,14 @@ func lockedErr(retry time.Duration) *yterr.Error {
 	return errLocked.WithHeader("Retry-After", strconv.FormatInt(secs, 10))
 }
 
-// Refresh rotates a refresh token: the presented one is revoked (SET NX) and a new pair is issued. Of two requests
-// with the same token exactly one succeeds. Revocation cannot be checked without Redis, so refresh then fails
-// closed with 503 (an access token, by contrast, fails open in auth.JWT: it lives at most 15 minutes).
+// Refresh rotates a refresh token: the presented one goes on the denylist, marked with the time of its first use, and
+// a new pair is issued. Grace (CI-O-014): the same token presented again within refreshGrace (10 s) of that first use
+// gets another new pair, so a refresh whose answer never reached the client (a reload, a closed page, a dropped
+// connection, or a request cancelled after the mark, whose reads then fail) does not sign the user out. Requests at
+// the same moment therefore all succeed, each with its own pair. Later than 10 s, or after logout revoked the token:
+// 401 (errRefreshSpent). A banned user is refused before the denylist is touched, inside the grace time too.
+// Revocation cannot be checked without Redis, so refresh then fails closed with 503 (an access token, by contrast,
+// fails open in auth.JWT: it lives at most 15 minutes).
 func (s *Service) Refresh(ctx context.Context, token string) (oapi.TokenPair, error) {
 	p, err := s.Tokens.ParseRefresh(token)
 	if err != nil {
@@ -297,18 +302,27 @@ func (s *Service) Refresh(ctx context.Context, token string) (oapi.TokenPair, er
 	if u.Status == "banned" {
 		return oapi.TokenPair{}, errBanned
 	}
-	won, err := s.Revoked.Consume(ctx, p.JTI, s.Clock.Now(), p.Exp)
+	now := s.Clock.Now()
+	first, usedAt, err := s.Revoked.Consume(ctx, p.JTI, now, p.Exp)
 	if err != nil {
 		return oapi.TokenPair{}, yterr.ErrUnavailable.Wrap(err)
 	}
-	if !won {
-		return oapi.TokenPair{}, yterr.ErrUnauthenticated.Wrap(errRefreshSpent) // already used or logged out
+	if !first && !inGrace(now, usedAt) {
+		return oapi.TokenPair{}, yterr.ErrUnauthenticated.Wrap(errRefreshSpent) // used too long ago, or logged out
 	}
 	return s.issue(ctx, u, cfg)
 }
 
-// errRefreshSpent is the cause of the 401 for a refresh token that is already on the denylist (rotated by a
-// concurrent refresh, or logged out). Cookie mode keeps the cookie on it: when two tabs refresh with one cookie, the
+// inGrace: a refresh used the token at usedAt (zero: logout revoked it, no grace) and now is at most refreshGrace
+// later (CI-O-014). The grace is counted from the first use; a presentation inside it does not move the start.
+// usedAt comes from the clock of the instance that first used the token, so with several API instances the grace is
+// 10 s plus or minus their clock skew; a negative difference (the other clock ahead) counts as inside it.
+func inGrace(now, usedAt time.Time) bool {
+	return !usedAt.IsZero() && now.Sub(usedAt) <= refreshGrace
+}
+
+// errRefreshSpent is the cause of the 401 for a refresh token that is already on the denylist and out of its grace
+// time (used by a refresh more than refreshGrace ago, or logged out). Cookie mode keeps the cookie on it: when two tabs refresh with one cookie, the
 // loser's answer must not delete the cookie the winner just set (review of CI-O-012 (2), CI-B-033 (4)).
 var errRefreshSpent = errors.New("refresh token already used")
 

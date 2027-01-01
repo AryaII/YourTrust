@@ -12,8 +12,8 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -179,6 +179,7 @@ func TestFR_AC_1_CookieModeRefresh_Integration(t *testing.T) {
 		assert.NotContains(t, w.Body.String(), next, name)
 		assert.NotContains(t, w.Body.String(), tok, name)
 
+		h.clk.Advance(refreshGrace + time.Millisecond) // within the grace time it would still pass (CI-O-014)
 		old := h.cookieRefresh(tok)
 		require.Equal(t, http.StatusUnauthorized, old.Code, "%s: the rotated cookie is spent", name)
 		requireNoCookie(t, old) // a spent token keeps the cookie: it may be another tab's new one (CI-B-033 (4))
@@ -219,6 +220,8 @@ func TestFR_AC_1_BodyWinsOverCookie_Integration(t *testing.T) {
 	requireNoCookie(t, w)
 	next := decodeTo[tokenPair](t, w)
 	require.NotEmpty(t, next.RefreshToken, "a token from the body goes back in the body")
+	// past the grace time (CI-O-014), a used token is refused; so the cookie's 200 below proves it was never used
+	h.clk.Advance(refreshGrace + time.Millisecond)
 	assert.Equal(t, http.StatusUnauthorized, h.refresh(body.RefreshToken).Code, "the body token was rotated")
 
 	w = h.send(creq{method: http.MethodPost, path: "/api/v1/auth/logout", bearer: next.AccessToken, client: "web", cookie: ck,
@@ -332,33 +335,30 @@ func TestFR_AC_1_CookieModeRedisDown_Integration(t *testing.T) {
 	requireNoCookie(t, w)
 }
 
-// TestFR_AC_1_CookieModeConcurrentRefresh_Integration: 12 cookie-mode refreshes with one cookie on a pool of 2: one
-// rotates it, 11 are refused and send no Set-Cookie, so whichever answer the browser applies last, the winner's new
-// cookie survives (CI-B-033 (4); AGENTS.md §8: 2 connections, 12 requests).
+// TestFR_AC_1_CookieModeConcurrentRefresh_Integration: on a pool of 2 (AGENTS.md §8: 2 connections, 12 requests),
+// first 12 cookie-mode refreshes with a fresh cookie: all rotate it, each to its own valid token, so whichever
+// answer the browser applies last, it holds a working cookie (CI-O-014; until then one won and 11 were refused).
+// Then 12 with a cookie a refresh used more than refreshGrace ago: all are refused and send no Set-Cookie, so the
+// cookie another tab has just set survives (CI-B-033 (4)).
 func TestFR_AC_1_CookieModeConcurrentRefresh_Integration(t *testing.T) {
 	h := newHarness(t, opts{maxConns: 2})
 	maxAge := h.refreshMaxAge()
 	email, _, nick := uniq()
 	require.Equal(t, http.StatusCreated, h.register(email, "", nick, "secret123").Code)
-	ck := requireSet(t, h.webLogin(email), maxAge)
+	fresh := requireSet(t, h.webLogin(email), maxAge)
+	for _, w := range concurrently(12, func() *httptest.ResponseRecorder { return h.cookieRefresh(fresh) }) {
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.Equal(t, http.StatusOK, h.cookieRefresh(requireSet(t, w, maxAge)).Code, "each new cookie works")
+	}
 
-	ws := make([]*httptest.ResponseRecorder, 12)
-	var wg sync.WaitGroup
-	for i := range ws {
-		wg.Add(1)
-		go func() { defer wg.Done(); ws[i] = h.cookieRefresh(ck) }()
+	ck := requireSet(t, h.webLogin(email), maxAge)
+	require.Equal(t, http.StatusOK, h.cookieRefresh(ck).Code)
+	h.clk.Advance(refreshGrace + time.Millisecond)
+
+	for _, w := range concurrently(12, func() *httptest.ResponseRecorder { return h.cookieRefresh(ck) }) {
+		require.Equal(t, http.StatusUnauthorized, w.Code, w.Body.String())
+		requireNoCookie(t, w)
 	}
-	wg.Wait()
-	codes := map[int]int{}
-	for _, w := range ws {
-		codes[w.Code]++
-		if w.Code == http.StatusOK {
-			requireSet(t, w, maxAge)
-		} else {
-			requireNoCookie(t, w)
-		}
-	}
-	assert.Equal(t, map[int]int{http.StatusOK: 1, http.StatusUnauthorized: 11}, codes)
 }
 
 // TestFR_AC_1_CookieTokenNeverLogged_Integration: the tokens that travel by cookie (issued at login, rotated by
