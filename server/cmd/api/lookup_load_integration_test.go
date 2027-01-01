@@ -28,7 +28,9 @@ import (
 )
 
 // The lookup miss at the owner's large seed (S1 rerun 2027-01-01): a measurement, not a check. It runs only with
-// YT_PERF_LOOKUP_LOAD=1 on your own namespace, with nothing else running there, and leaves nothing behind.
+// YT_PERF_LOOKUP_LOAD=1 on your own namespace, with nothing else running there. It deletes its rows at the end; the
+// Redis entries the run wrote (similar answers, bindings, claim pages) end with their TTL, and at the start it clears
+// every yt:<ns>:lookup:* and yt:<ns>:claim:* key of the namespace, not only its own.
 //
 // It inserts YT_PERF_LOOKUP_ROWS (default 100 000) claims whose titles have the shape of the large perf seed
 // (server/cmd/worker/seed_perf_large.go: "[压测] L000123 号：网传<place><term><suffix>", 400 topics), committed, so

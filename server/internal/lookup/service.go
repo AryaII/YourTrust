@@ -176,11 +176,10 @@ func (s *Service) Lookup(ctx context.Context, cfg Config, in Input) (oapi.Lookup
 	return res, nil
 }
 
-// unavailable maps a database failure or the lookup timeout to 503 (E13: the side panel shows 暂时无法查询). An error
-// that already is an API error (ErrLookupBusy with its Retry-After) passes unchanged.
+// unavailable maps a database failure or the lookup timeout to 503 (E13: the side panel shows 暂时无法查询). A full
+// similar gate (ErrLookupBusy) passes unchanged, so its Retry-After stays.
 func unavailable(err error) error {
-	var e *yterr.Error
-	if errors.As(err, &e) {
+	if errors.Is(err, ErrLookupBusy) {
 		return err
 	}
 	return yterr.ErrUnavailable.Wrap(err)

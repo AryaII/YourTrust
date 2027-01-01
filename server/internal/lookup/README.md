@@ -33,16 +33,22 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
   1. **Cache of the answer** (architecture 9.6 "Redis 缓存查询结果"): `yt:lookup:sim:<sha256>`, the key a hash of
      threshold, limit and the chunks (no title or snippet text in Redis, spec 13.1), the value the generation and the
      candidates' ids, scores and bases; 60 s ±10 %; an empty answer too. A hit reads the claims again by id
-     (`Summaries`): a claim folded since is left out (E26), counters are fresh, the cached order is kept. **A new
-     claim is never shown late:** `createClaim` calls `ForgetSimilar` after its commit, which sets
+     (`Summaries`): a claim folded since is left out (E26), counters are fresh, the cached order is kept. **No cached
+     answer hides a new claim:** `createClaim` calls `ForgetSimilar` after its commit, which sets
      `yt:lookup:sim:gen` to a fresh ULID (TTL 1 h), and an entry of another generation is a miss; the write-back uses
-     the same compare-and-set as the bindings (`TestFR_PL_1_SimilarCacheRaceKeepsNewClaim_Integration`). What can be
-     older than PostgreSQL for at most 66 s is the order among candidates of the same score, which breaks ties by
-     hot_score (the worker recomputes it once a minute). When a fold or an unfold is built (moderation), it calls
-     `ForgetSimilar` too, so an unfolded claim comes back at once. A failed `ForgetSimilar` is logged, and the entries
-     end with their TTL.
+     the same compare-and-set as the bindings (`TestFR_PL_1_SimilarCacheRaceKeepsNewClaim_Integration`). Two
+     exceptions: a failed `ForgetSimilar` (logged; the entries end with their TTL), and a lookup that joins a query
+     started before the commit (part 2: at most one query's time, and that answer is not stored). What can be older
+     than PostgreSQL for at most 66 s is the ranking among candidates of the same score, which breaks ties by
+     hot_score (the worker recomputes it once a minute): their order and, at the cut, which of them is last. A
+     candidate folded since is dropped and nothing takes its place until the entry ends; no fold exists yet, and when
+     it is built (moderation), fold and unfold call `ForgetSimilar`. **One generation for all:** every `createClaim`
+     empties the whole similar cache, so with claims created every N seconds an entry lives about N seconds (at most
+     60 s); S1 creates none.
   2. **One query per key in a process** (`flightGroup`, architecture 9.6 "回源用 singleflight"): lookups of the same
-     page that miss together wait for the first one's answer; a waiter leaves at its own deadline (503).
+     page that miss together wait for the first one's answer; a waiter leaves at its own deadline (503). The first
+     one's query keeps its request's deadline but not its cancellation (a closed side panel does not fail the
+     waiters), and a panic in it gives the waiters a 503, never an empty answer.
   3. **A gate**: at most `MaxSimilarQueries` (4) similar queries per process in PostgreSQL; a lookup that finds it
      full answers at once with 503 `SERVICE_UNAVAILABLE`, `Retry-After: 1` (`ErrLookupBusy`, E13 暂时无法查询), and
      never queues for a connection. The exact match is answered before the gate and never refused by it.
@@ -119,7 +125,8 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
   `TestFR_PL_1_CacheRaceKeepsNewBinding_Integration`.
 - The similar step (`similar_test.go`, `similar_cache_integration_test.go`): `TestNfrPerf_LookupSimilarGate` (a full
   gate answers 503 + `Retry-After: 1` at once, the exact match still answers, a freed place is used again),
-  `_LookupSimilarGateOverHTTP`, `_LookupSimilarOneQueryPerKey`, `_LookupSimilarWaiterLeaves`;
+  `_LookupSimilarGateOverHTTP`, `_LookupSimilarOneQueryPerKey`, `_LookupSimilarWaiterLeaves`,
+  `_LookupSimilarLeaderGoneWaitersAnswer`, `_LookupSimilarPanicIsNotEmpty`;
   `TestFR_PL_1_SimilarCache_Integration` (hit without the query, cached order, fresh counters, folded left out, no page
   text in Redis, TTL, `ForgetSimilar`, another threshold, an empty answer), `_SimilarCacheRaceKeepsNewClaim_Integration`,
   `_SimilarCacheRedisDown_Integration`. The measurement `TestNfrPerf_LookupMissLoad_Integration`

@@ -170,3 +170,74 @@ func TestNfrPerf_LookupSimilarWaiterLeaves(t *testing.T) {
 	close(f.release)
 	require.NoError(t, <-leader)
 }
+
+// TestNfrPerf_LookupSimilarLeaderGoneWaitersAnswer (review of the S1-rerun PR): the lookup whose query the others wait
+// for is cancelled by its client (the side panel closed); the query goes on to its deadline, and a waiter gets the
+// answer instead of a 503.
+func TestNfrPerf_LookupSimilarLeaderGoneWaitersAnswer(t *testing.T) {
+	c := summaryOf("网传某地台风将在下个月全面停运", false)
+	f := &heldClaims{
+		fakeClaims: fakeClaims{claims: map[string]oapi.ClaimSummary{c.Id: c}, similar: []Candidate{{Claim: c, Similarity: 0.6, Basis: BasisTitle}}},
+		release:    make(chan struct{}), entered: make(chan string, 4),
+	}
+	s := &Service{Claims: f}
+	in := Input{Title: "网传某地台风将在下个月全面停运"}
+	lctx, cancelLeader := context.WithTimeout(context.Background(), 5*time.Second)
+	leader := make(chan error, 1)
+	go func() { _, err := s.Lookup(lctx, defaultCfg, in); leader <- err }()
+	<-f.entered
+	type answer struct {
+		r   oapi.LookupResponse
+		err error
+	}
+	waiter := make(chan answer, 1)
+	go func() {
+		r, err := s.Lookup(context.Background(), defaultCfg, in)
+		waiter <- answer{r, err}
+	}()
+	time.Sleep(30 * time.Millisecond) // the waiter has joined
+	cancelLeader()
+	time.Sleep(30 * time.Millisecond)
+	close(f.release)
+	a := <-waiter
+	require.NoError(t, a.err)
+	require.Len(t, a.r.Candidates, 1, "the waiter got the answer although the leader's client left")
+	<-leader
+	require.EqualValues(t, 1, f.calls.Load())
+}
+
+// panickyClaims panics in Similar when told to.
+type panickyClaims struct {
+	fakeClaims
+	entered chan struct{}
+	proceed chan struct{}
+}
+
+func (p *panickyClaims) Similar(context.Context, SimilarQuery) ([]Candidate, error) {
+	p.entered <- struct{}{}
+	<-p.proceed
+	panic("boom")
+}
+
+// TestNfrPerf_LookupSimilarPanicIsNotEmpty (review of the S1-rerun PR): when the query panics, its waiters answer 503,
+// never 200 with no candidates (which would invite a duplicate claim); the panic goes on in the leader.
+func TestNfrPerf_LookupSimilarPanicIsNotEmpty(t *testing.T) {
+	f := &panickyClaims{entered: make(chan struct{}, 1), proceed: make(chan struct{})}
+	s := &Service{Claims: f}
+	in := Input{Title: "网传某地外卖被检出含有有害物质"}
+	leader := make(chan any, 1)
+	go func() {
+		defer func() { leader <- recover() }()
+		_, _ = s.Lookup(context.Background(), defaultCfg, in)
+	}()
+	<-f.entered
+	waiter := make(chan error, 1)
+	go func() { _, err := s.Lookup(context.Background(), defaultCfg, in); waiter <- err }()
+	time.Sleep(30 * time.Millisecond) // the waiter has joined
+	close(f.proceed)
+	require.Equal(t, "boom", <-leader, "the panic goes on in the leader")
+	err := <-waiter
+	var e *yterr.Error
+	require.ErrorAs(t, err, &e)
+	require.Equal(t, http.StatusServiceUnavailable, e.Status)
+}

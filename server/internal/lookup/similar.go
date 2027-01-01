@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"sync"
 	"time"
@@ -22,12 +23,16 @@ import (
 //     candidates for one set of chunks, threshold and limit. A hit reads the claims again by id (Summaries: folded
 //     ones left out, counters fresh), so only the choice and order of the candidates come from the cache. A new
 //     claim can change that choice: createClaim calls ForgetSimilar after its commit, which moves the generation, and
-//     an entry of an older generation is a miss. So a new claim is never shown late (beyond a failed ForgetSimilar,
-//     which leaves an entry at most similarTTL). What can be older than the database is the order among candidates
-//     of the same score, which breaks ties by hot_score: the worker recomputes hot_score once a minute, and an entry
-//     lives for similarTTL (60 s ±10 %).
-//  2. One query per key at a time in a process (similarFlights): lookups of the same page that miss together wait
-//     for the first one's answer instead of each running it.
+//     an entry of an older generation is a miss. So no cached answer hides a new claim, with two exceptions: a failed
+//     ForgetSimilar (entries then end with similarTTL), and a lookup that joins a query started before the commit
+//     (point 2; at most one query's time, and that answer is not stored). What can be older than the database is
+//     the ranking among candidates of the same score, which breaks ties by hot_score: both their order and, at the
+//     cut, which of them is last (the worker recomputes hot_score once a minute; an entry lives similarTTL, 60 s
+//     ±10 %). A candidate folded since is dropped and nothing takes its place until the entry ends: a fold does not
+//     exist yet; when it is built, it calls ForgetSimilar. Every createClaim empties the whole cache (one
+//     generation), so the entries live about as long as the time between two new claims, at most similarTTL.
+//  2. One query per key at a time in a process (flightGroup): lookups of the same page that miss together wait for
+//     the first one's answer instead of each running it.
 //  3. A gate (SimilarGate, MaxSimilarQueries places per process): a lookup that finds it full answers at once with
 //     503 SERVICE_UNAVAILABLE and Retry-After: 1 (ErrLookupBusy; E13 暂时无法查询), it never queues for a
 //     connection. The exact match of a bound URL is answered before the gate and never refused by it.
@@ -181,8 +186,10 @@ func (s *Service) fromCache(ctx context.Context, e *cachedSimilar) ([]Candidate,
 }
 
 // flightGroup lets one query per key run at a time in a process; the others wait for its answer (architecture 9.6:
-// 回源用 singleflight). A waiter whose own context ends stops waiting. The leader runs on its own request's context,
-// so when that request is cancelled, its waiters get the same error (a 503 for them) and the next lookup tries again.
+// 回源用 singleflight). A waiter whose own context ends stops waiting. The leader's query keeps the deadline of the
+// leader's request but not its cancellation: a client that closes the side panel does not turn the answer of every
+// waiter into a 503, and the answer is still cached. A panic in the query gives the waiters an error (a 503), never an
+// empty answer, and goes on in the leader.
 type flightGroup struct {
 	mu sync.Mutex
 	m  map[string]*flight
@@ -208,7 +215,7 @@ func (g *flightGroup) do(ctx context.Context, key string, fn func(context.Contex
 			return nil, ctx.Err()
 		}
 	}
-	f := &flight{done: make(chan struct{})}
+	f := &flight{done: make(chan struct{}), err: errFlightPanicked}
 	g.m[key] = f
 	g.mu.Unlock()
 	defer func() {
@@ -217,6 +224,15 @@ func (g *flightGroup) do(ctx context.Context, key string, fn func(context.Contex
 		g.mu.Unlock()
 		close(f.done)
 	}()
-	f.cands, f.err = fn(ctx)
-	return f.cands, f.err
+	lctx, cancel := context.WithoutCancel(ctx), context.CancelFunc(func() {})
+	if d, ok := ctx.Deadline(); ok {
+		lctx, cancel = context.WithDeadline(lctx, d)
+	}
+	defer cancel()
+	cands, err := fn(lctx) // on a panic f.err stays errFlightPanicked for the waiters
+	f.cands, f.err = cands, err
+	return cands, err
 }
+
+// errFlightPanicked is what the waiters of a query that panicked get.
+var errFlightPanicked = errors.New("lookup: similar query panicked")
