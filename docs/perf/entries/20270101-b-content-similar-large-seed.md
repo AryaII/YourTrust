@@ -1,5 +1,5 @@
 # The lookup miss's similar step (SimilarClaims) on the owner's large seed shape: one statement, no change to it (S1 rerun 2027-01-01)
-- agent, PR: b-content, #NNN
+- agent, PR: b-content, #296
 - kind: query
 - commits: 811a3e8 (the statement is main's at 0ae159e, unchanged by this PR; this is the measurement the owner asked for, not a before-and-after)
 - machine: sandbox a2 (24 CPUs, 20 GiB); shared with: the shared dev middleware of the other agents (PostgreSQL on the owner's host); nothing else ran in namespace a2

@@ -1,5 +1,5 @@
 # The lookup miss can no longer fill the pool: a gate of 4 similar queries per process and a 60 s cache of the similar answer (S1 rerun 2027-01-01)
-- agent, PR: b-content, #NNN
+- agent, PR: b-content, #296
 - kind: route
 - commits: before 0ae159e (main; exported with `git archive origin/main server db` to /tmp, the same test file copied in) → after 1cb8e33 (measured on the working tree just before that commit; the gate and the cache were as committed, and the later review fixes change only the flight group's panic and cancellation handling)
 - machine: sandbox a2 (24 CPUs, 20 GiB); shared with: the shared dev middleware of the other agents (PostgreSQL and Redis on the owner's host); the server under test and the load generator are one test process
