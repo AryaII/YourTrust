@@ -79,6 +79,11 @@ func RequestID() gin.HandlerFunc {
 // from it. latency_ms and db_ms are in milliseconds with microsecond precision (three decimals; latency_ms was whole
 // milliseconds before CI-D-017 (6)). The same route template, method, status and duration feed http_requests_total and
 // http_request_duration_seconds (platform/metrics, CI-O-010).
+//
+// Level (docs/conventions.md §4, CI-B-036 (4)): INFO below 500, ERROR from 500, except a 503 SERVICE_UNAVAILABLE that
+// WriteError classed as expected (unavailable=busy or unavailable=timeout, see unavailableReason): WARN. Every 503
+// SERVICE_UNAVAILABLE written by WriteError carries the key unavailable; one of a dependency that is really down says
+// unavailable=dependency and stays ERROR. The status and the metrics do not depend on the level.
 func AccessLog(log *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
@@ -90,16 +95,27 @@ func AccessLog(log *slog.Logger) gin.HandlerFunc {
 			route = "unmatched"
 		}
 		code, _ := c.Get(ctxErrorCode)
+		status := c.Writer.Status()
 		lvl := slog.LevelInfo
-		if c.Writer.Status() >= 500 {
+		reason := ""
+		if status >= 500 {
 			lvl = slog.LevelError
+			if r, ok := c.Get(ctxUnavailable); ok && status == http.StatusServiceUnavailable {
+				reason, _ = r.(string)
+				if reason == unavailableBusy || reason == unavailableTimeout {
+					lvl = slog.LevelWarn
+				}
+			}
 		}
 		elapsed := time.Since(start)
-		metrics.ObserveRequest(route, c.Request.Method, c.Writer.Status(), elapsed)
-		log.Log(c.Request.Context(), lvl, "http request",
-			"route", route, "method", c.Request.Method, "status", c.Writer.Status(),
+		metrics.ObserveRequest(route, c.Request.Method, status, elapsed)
+		attrs := []any{"route", route, "method", c.Request.Method, "status", status,
 			"latency_ms", millis(elapsed), "error_code", code,
-			"db_queries", stats.Queries(), "db_ms", millis(stats.Duration()))
+			"db_queries", stats.Queries(), "db_ms", millis(stats.Duration())}
+		if reason != "" {
+			attrs = append(attrs, "unavailable", reason)
+		}
+		log.Log(c.Request.Context(), lvl, "http request", attrs...)
 	}
 }
 
@@ -121,7 +137,17 @@ func Recovery(log *slog.Logger) gin.HandlerFunc {
 	}
 }
 
-const ctxErrorCode = "yt.error_code"
+const (
+	ctxErrorCode   = "yt.error_code"
+	ctxUnavailable = "yt.unavailable" // why a 503 SERVICE_UNAVAILABLE was answered, see unavailableReason
+)
+
+// The values of the access log key unavailable (CI-B-036 (4)).
+const (
+	unavailableBusy       = "busy"       // refused on purpose: a full gate or fallback (the error sets Retry-After)
+	unavailableTimeout    = "timeout"    // a deadline ended the wait for a connection or a statement, or the caller left
+	unavailableDependency = "dependency" // anything else: a dependency refused or failed; logged at ERROR
+)
 
 // WriteError renders err as the standard error body. Errors that are not *yterr.Error become 500 INTERNAL, except
 // those that only say a dependency did not answer in time (timedOut): they become 503 SERVICE_UNAVAILABLE.
@@ -134,6 +160,9 @@ func WriteError(c *gin.Context, err error) {
 		e = yterr.ErrUnavailable.Wrap(err)
 	}
 	c.Set(ctxErrorCode, string(e.Code))
+	if e.Status == http.StatusServiceUnavailable && e.Code == oapi.SERVICEUNAVAILABLE {
+		c.Set(ctxUnavailable, unavailableReason(c.Request.Context(), e, err))
+	}
 	for k, v := range e.Headers {
 		c.Header(k, v)
 	}
@@ -152,6 +181,24 @@ func WriteError(c *gin.Context, err error) {
 // Only errors that would otherwise be 500 INTERNAL are mapped; a module's own error keeps its status.
 func timedOut(req context.Context, err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || (errors.Is(err, context.Canceled) && req.Err() != nil)
+}
+
+// unavailableReason says why e, a 503 SERVICE_UNAVAILABLE built from err, was answered, for the level of the access
+// log (docs/conventions.md §4, CI-B-036 (4)). busy: the error sets Retry-After, which a module adds only when it
+// refuses work on purpose because a bound is reached and asks the client to come back (lookup's ErrLookupBusy and
+// claim's ErrSearchBusy, CI-B-035 (1)); a dependency that is down gives no such promise. timeout: the cause is a
+// deadline, or the caller's own context ended while it waited (timedOut): the wait for a pool connection or a
+// statement was cut, which is what load does. dependency: everything else (a refused connection, an unconfigured
+// store, a failed readiness check). Other codes on 503 (AI_UNAVAILABLE) are not classed and stay ERROR.
+func unavailableReason(req context.Context, e *yterr.Error, err error) string {
+	switch {
+	case timedOut(req, err):
+		return unavailableTimeout
+	case e.Headers["Retry-After"] != "":
+		return unavailableBusy
+	default:
+		return unavailableDependency
+	}
 }
 
 // Check is one readiness probe.

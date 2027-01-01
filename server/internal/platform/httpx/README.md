@@ -12,7 +12,7 @@ status, `latency_ms`, `db_queries`, `db_ms`), panic recovery, the standard error
 | an error that would be 500 `INTERNAL` and is a timeout (below) | 503 `SERVICE_UNAVAILABLE` "服务暂时不可用，请稍后重试" |
 
 A timeout (CI-O-016) is an overload, not a bug, so its status (and the `status` label of `http_requests_total`) must
-not say 500. The access log still writes every status ≥ 500 at ERROR, 503 included:
+not say 500 (the level of its access log line: next section). A timeout is:
 - `context.DeadlineExceeded` anywhere in the chain: a deadline ended the wait for a pool connection (pgxpool returns
   the bare context error when `Acquire` gives up) or cut off a running statement (pgconn wraps the context error);
 - `context.Canceled` while the request's own context is done: the client, or Nginx at `proxy_read_timeout` (30 s),
@@ -30,6 +30,29 @@ concurrent requests) assert exact statuses and still catch it; in production `db
 Tests: `TestCI_O_016_WriteErrorMapsTimeouts`, `TestCI_O_016_ClientGoneIsNot500` (unit) and
 `TestCI_O_016_PoolWaitIs503_Integration` (a pool of 2 with both connections held, 12 concurrent reads: all 503, then
 200 once the connections are back).
+
+## Level of the access log line (`AccessLog`; `docs/conventions.md` §4, CI-B-036 (4))
+
+Below 500: INFO. 500 and every other 5xx: ERROR. A 503 `SERVICE_UNAVAILABLE` written by `WriteError` carries the
+key `unavailable`, which says why, and the level follows it:
+
+| `unavailable` | When | Level |
+|---|---|---|
+| `timeout` | a timeout as above (a deadline in the chain, or the caller gone while it waited): no pool connection in time, a statement or fallback search cut off | WARN |
+| `busy` | no timeout, and the error sets `Retry-After`: a module refused the work on purpose because its bound is full (`lookup.ErrLookupBusy`, `claim.ErrSearchBusy`; CI-B-035 (1)) | WARN |
+| `dependency` | any other 503 `SERVICE_UNAVAILABLE`: a refused connection (Redis, PostgreSQL, MinIO), a store that is not configured, a failed `/readyz` check | ERROR |
+
+So a dependency that is really down stays ERROR and the ERROR count still alerts; the load-shedding answers of an
+overload are WARN and are counted by `unavailable`. `Retry-After` is the marker of a planned refusal: a module adds it
+only when it asks the client to come back shortly; a module that adds it to a 503 for a dead dependency would be
+logged as `busy`. Other codes on 503 (`AI_UNAVAILABLE`) have no `unavailable` key and stay ERROR. Limit: a
+dependency that hangs (packets dropped, no refusal) ends each request in a deadline, so those lines say `timeout`;
+what tells it from load is `/readyz` (its own connection, 503 with `failed`, ERROR) and `db_pool_connections`.
+The status, the body, the headers and the metrics (`http_requests_total{status}`) do not depend on the level.
+
+Tests: `TestCI_B_036_ExpectedUnavailableIsWarn`, `TestCI_B_036_PanicAndReadyzStayError` (unit),
+`TestCI_O_016_PoolWaitIs503_Integration` (the 13 pool-wait 503s are WARN `timeout`) and
+`TestCI_B_036_DatabaseDownIsError_Integration` (PostgreSQL refusing connections: ERROR `dependency`).
 
 ## Health
 
