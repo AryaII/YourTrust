@@ -30,7 +30,10 @@ func newGates(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns
 		Admin: auth.Limited(&auth.JWT{Secret: []byte(cfg.JWTSecret), Audience: "admin", Redis: rdb, NS: nsp, Now: clk.Now, Log: log},
 			auth.ActionAdmin, lim, p),
 		Accounts: sqlAccountStatus{Pool: pool},
-		Log:      log,
+		// No account can hold an admin role before the roles table (CI-A-035): every admin operation mounted with
+		// gates.AdminOp answers 403 FORBIDDEN until the admin sign-in brings the reader of that table.
+		Roles: auth.NoAdminRoles{},
+		Log:   log,
 	}
 }
 
