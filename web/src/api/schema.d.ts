@@ -2092,6 +2092,8 @@ export interface components {
             candidates: components["schemas"]["LookupCandidate"][];
             /** @description false for unverifiable pages (E56) */
             can_create: boolean;
+            /** @description true when the similar claims could not be computed now (the gate of similarity queries is full, or the query timed out): `candidates` is empty for that reason, `exact` is complete, `result_type` follows the exact match. The client says that related claims are not available right now, not that nothing was found. Absent or false otherwise (CI-B-036 (1)). */
+            similar_unavailable?: boolean;
             url_hash?: string | null;
         };
         BindSourceRequest: {
