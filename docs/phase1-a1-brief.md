@@ -4,6 +4,21 @@ You are **agent a1** (role **A** in `AGENTS.md`). The contracts (OpenAPI, SQL mi
 
 Read first: `AGENTS.md` (§0 priority order, §1 loop, §3 ownership, §6 definition of done, §8, §9, §10), `docs/conventions.md`, `docs/journal/README.md`, `db/schema-overview.md`, `events/README.md`, `docs/state-machines.md` (bounty machine B1–B17, postings `P-*`, invariants), and in `docs/spec/prd-v1.4.md`: 3.4, FR-AC-3 in 3.7, 5.1, 6, 8.1, 9, 13.3, 13.4. Also `docs/spec/milestone-plan.md` §3 (row M1) and §4 items 3 and 5; its header lists two rules that are stale. Where documents disagree, follow `AGENTS.md` §0; the contract files and CI-022 rank above PRD and plan text. One known case: the PRD E1 row in 11.1 says "balance below reward + 1", which is only the `mode=ai` case; B1 says `mode=human` needs `available ≥ reward + 1 + floor(reward×20/100)`.
 
+## Update (owner, 2027-01-01, 2): #289 is merged; FR-AD-6 and FR-AD-7 are restored for you — a proposal first, then the build
+Owner decision of 2027-01-01: FR-AD-6 (ledger reconcile and adjust) and FR-AD-7 (rule configuration with rollback) are no longer postponed (`docs/deferred.md` row 13); the other 14 stay postponed. a2 and a3 stay on NFR-PERF, so nothing in your work may wait for B or D.
+
+What the repository has today (the owner's reading; check it):
+- There: `ledger.Reconcile` and the daily job, which alert and do not freeze (CI-A-019 (1)); `adminReconcile`, `adminAdjust` and the four `admin…Config` operations in the contract (x-owner A), not built; the tables `approval_requests`, `config_versions`, `audit_logs`, `tickets`; `auth.Admin`, which guards `/admin/api/v1` by the token's audience only.
+- Not there: admin accounts and their roles (no table, no column); `adminLogin`, `adminVerify2fa`, `adminMe` (x-owner B, NFR-SEC); a way to get an admin token outside tests; the role check from `x-roles`; the approval operations (x-owner B, FR-AD-3 and FR-AD-6).
+
+1. **A proposal first, documents only** (one PR with CI-A entries, nothing that needs a decision is built):
+   (a) The smallest admin foundation that FR-AD-6 and FR-AD-7 need: where admin accounts and roles live (a migration: the owner writes it from your proposal); how an admin signs in on the dev stack and what the second step is there (PRD 9: second verification, trusted devices); the role check from `x-roles`; the audit line every admin write leaves. Which B-owned operations you would have to build, and what stays B's.
+   (b) FR-AD-7: put, versions and rollback over `config_params` and `config_versions`; what the "second confirmation" is in the API; how a change reaches the 30 s parameter cache of every process; which parameters must not change at run time.
+   (c) FR-AD-6: the reconcile on demand; an adjustment of up to 500 points posted at once, above 500 an approval by another finance or superadmin (the applicant cannot approve: `ck_approval_requests_distinct`); the posting and its idempotency; the reference to a ticket or an order while tickets are postponed; the freeze of `docs/deferred.md` row 26 (the state, what a frozen account refuses, who unfreezes).
+   (d) An order of PRs, each within the batch rule (at most two items that move points or need a table), and what a4 needs for the pages.
+2. **What needs no decision**, in the same PR or a second one, if you find it can be built before (a) is decided: the role check as one gate driven by a table (operation → roles, checked against `x-roles` of the contract by a test), with tests that on every admin operation that exists a user token gets 403 and no token gets 401.
+3. Do not start `adminAdjust`, the sign-in or any migration before the owner's answer. No feature flips.
+
 ## Update (owner, 2027-01-01): #282 is merged; CI-A-034 is decided — one small PR for `/readyz`
 1. CI-A-034 (1): 503 `SERVICE_UNAVAILABLE` is a common code now (`docs/conventions.md` §4). Nothing to do.
 2. CI-A-034 (2), as you proposed. The `postgres` check of `/readyz` uses one dedicated connection outside the pool (or a pool of one) and answers only "can the database be reached". The three checks run in parallel, so the whole answer takes at most one `YT_READY_TIMEOUT` and stays under the 3 s of the compose healthcheck. The response shape does not change.
