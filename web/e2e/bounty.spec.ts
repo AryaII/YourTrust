@@ -96,6 +96,10 @@ test.describe('悬赏：充值、发布、接单、提交证据、AI 初审、�
 
     await test.step('发起人刷新，看到接单人的评价', async () => {
       await reloadSignedIn(page);
+      // The detail first: a failure here means the bounty did not load, one on the card that it loaded without it
+      // (the card shows only to a party of a completed bounty).
+      await expect(bountyStatus(page)).toHaveText('已完成');
+      await expect(page.getByTestId('rating-card')).toBeVisible();
       await expect(page.getByTestId('rating-theirs')).toContainText('对方的评价：4 星');
     });
   });

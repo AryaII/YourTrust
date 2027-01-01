@@ -600,8 +600,10 @@ while the header still shows the guest, and never cuts off a refresh: before eac
 refresh requests of the old page and the load waits for those in flight, because the refresh token rotates and a
 load that cuts a refresh off leaves a spent cookie (the next refresh gets 401). For the same reason `signIn` writes
 `yt.session_user` with an init script before the site's first script runs, instead of writing it into a page loaded
-as a guest and reloading (likely cause of the host run failure of 2026-12-31). The failure message lists every refresh
-of the loads: status, `aborted(…)` or `held back`. The search spec polls the index from a visitor's page, which calls no
+as a guest and reloading (likely cause of the host run failure of 2026-12-31). Every failure of `reloadSignedIn`
+(also a load where neither header appears) lists, in order, each load's document status (`page 200`), its `commit`
+and every refresh (status, `aborted(…)`, `held back`), then the refreshes still in flight, the marker, the cookie,
+whether the app shell rendered, and the page origin. The search spec polls the index from a visitor's page, which calls no
 refresh. Waiting a minute between two runs still helps. Each run registers its own users (11 in all) and makes its
 own data, with a token from the time and a random part; nothing but the arbitration spec (below) depends on seed data, and nothing on another spec. Helpers
 (`e2e/support.ts`) register through the public `register` route and restore the session from local storage, as a
