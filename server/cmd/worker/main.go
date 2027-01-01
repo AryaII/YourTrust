@@ -103,7 +103,7 @@ func run() error {
 		return cmd(ctx, Deps{Cfg: cfg, Log: log, Pool: pool})
 	}
 
-	probe, err := db.OpenProbe(cfg.PGDSN) // /readyz's own connection, outside the job pool (CI-A-034)
+	probe, err := db.OpenProbe(cfg.PGDSN, cfg.ReadyTimeout) // /readyz's own connection, outside the job pool (CI-A-034)
 	if err != nil {
 		return err
 	}

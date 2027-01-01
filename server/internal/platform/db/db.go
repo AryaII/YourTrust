@@ -5,6 +5,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -38,10 +39,19 @@ type Probe struct{ pool *pgxpool.Pool }
 // OpenProbe creates the probe. It connects lazily: no connection and no error at start, so a process whose database
 // is down still starts and reports 503 on /readyz. It has no statement tracer (the probe is in no request's
 // db_queries).
-func OpenProbe(dsn string) (*Probe, error) {
+//
+// connectTimeout (YT_READY_TIMEOUT) bounds each connection attempt, unless the DSN's connect_timeout is shorter.
+// pgxpool builds a connection on a context cut off from the caller's deadline (puddle cancels it only when the pool
+// closes), so /readyz returns at its deadline while the attempt goes on; without a bound, an attempt to a host that
+// drops packets or accepts and never answers would hold the probe's only slot for minutes, and /readyz would stay
+// 503 after the database is back.
+func OpenProbe(dsn string, connectTimeout time.Duration) (*Probe, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("parse YT_PG_DSN: %w", err)
+	}
+	if connectTimeout > 0 && (cfg.ConnConfig.ConnectTimeout == 0 || cfg.ConnConfig.ConnectTimeout > connectTimeout) {
+		cfg.ConnConfig.ConnectTimeout = connectTimeout
 	}
 	cfg.MaxConns, cfg.MinConns = 1, 0
 	cfg.ConnConfig.RuntimeParams["application_name"] = ProbeApplicationName

@@ -39,13 +39,15 @@ Tests: `TestCI_O_016_WriteErrorMapsTimeouts`, `TestCI_O_016_ClientGoneIsNot500` 
   only, on its own `db.Probe`. The checks run **in parallel** on one deadline of `YT_READY_TIMEOUT` (default 2 s), so
   the answer takes at most one timeout and stays under the 3 s of the compose healthcheck; a check that has not
   succeeded by then counts as failed, also one that ignores its context. Any failure is 503 `SERVICE_UNAVAILABLE`
-  with `details.failed.<name> = "unreachable"`; the response shape did not change.
+  with `details.failed.<name> = "unreachable"`; the response shape did not change. A failed check is logged at WARN;
+  when the caller has already left (the healthcheck at its 3 s), one DEBUG line `readiness caller gone` instead.
 - What `postgres` means: **PostgreSQL can be reached**, nothing more. A full request pool does not make `/readyz`
   fail (it did before CI-A-034, after waiting the timeout); pool saturation is read from the `db_pool_connections`
   metric (`platform/metrics`). The probe connects lazily (a process whose database is down still starts and answers
   503) and comes back by itself after PostgreSQL restarts (`db.Probe.Ping`, `platform/db/README.md`).
 
 Tests: `TestCI_A_034_ReadyzChecksRunInParallel`, `TestCI_A_034_SlowCheckDoesNotPassTimeout`,
-`TestCI_A_034_ReadyzPostgresUnreachable` (refused, and a host that accepts and never answers) (unit);
+`TestCI_A_034_ReadyzPostgresUnreachable` (refused, and a host that accepts and never answers),
+`TestCI_A_034_ProbeConnectAttemptIsBounded` (unit);
 `TestCI_A_034_ReadyzWithPoolFull_Integration`, `TestCI_A_034_ProbeReconnects_Integration` (integration). Before and
 after: `docs/perf/entries/20270101-a-ledger-readyz-probe.md`.

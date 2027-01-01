@@ -14,6 +14,7 @@
 | one check that ignores its context and hangs, timeout 200 ms | no answer (the test was stopped) | 503 in ≈ 200 ms, only that check in `details.failed` | — |
 | PostgreSQL host accepts, never answers, timeout 300 ms | — (the old check took a pool connection: `db.Open` would not have started) | 503 in 301 ms | |
 | PostgreSQL connection refused | — | 503 in < 1 ms | |
+| connect attempt to a host that accepts and never answers, DSN without `connect_timeout` | — | given up when the 300 ms bound ends (without the bound: still open after 5 s, the test's limit) | |
 | first `/readyz` right after the probe's connection was ended (`pg_terminate_backend`) | — | 200 in 8 ms (without the second try of `Probe.Ping`: 503) | |
 
 - not collected: plan, rows, buffers: `SELECT 1`; P95/P99 under load: `/readyz` is not in `perf/config.json`, the healthcheck calls it every 5 s.

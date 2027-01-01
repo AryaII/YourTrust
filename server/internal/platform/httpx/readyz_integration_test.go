@@ -20,7 +20,7 @@ import (
 func probeOnTestDB(t *testing.T) (*pgxpool.Pool, *db.Probe) {
 	t.Helper()
 	base := testenv.PG(t) // skips when YT_TEST_PG_DSN is not set; migrates up
-	probe, err := db.OpenProbe(os.Getenv("YT_TEST_PG_DSN"))
+	probe, err := db.OpenProbe(os.Getenv("YT_TEST_PG_DSN"), 2*time.Second)
 	require.NoError(t, err)
 	t.Cleanup(probe.Close)
 	return base, probe

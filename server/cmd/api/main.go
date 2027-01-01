@@ -238,7 +238,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	rdb := ytredis.New(ytredis.Options{Addr: cfg.RedisAddr, Username: cfg.RedisUsername, Password: cfg.RedisPassword})
 	defer func() { _ = rdb.Close() }()
 
-	probe, err := db.OpenProbe(cfg.PGDSN) // /readyz's own connection, outside the request pool (CI-A-034)
+	probe, err := db.OpenProbe(cfg.PGDSN, cfg.ReadyTimeout) // /readyz's own connection, outside the request pool (CI-A-034)
 	if err != nil {
 		return err
 	}

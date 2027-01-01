@@ -187,15 +187,22 @@ func Health(e *gin.Engine, log *slog.Logger, timeout time.Duration, checks map[s
 				delete(pending, r.name)
 				if r.err != nil {
 					failed[r.name] = "unreachable"
-					log.WarnContext(rctx, "readiness check failed", "check", r.name, "err", r.err.Error())
+					if rctx.Err() == nil { // the caller is still there: a real failure
+						log.WarnContext(rctx, "readiness check failed", "check", r.name, "err", r.err.Error())
+					}
 				}
 			case <-ctx.Done():
 				for name := range pending {
 					failed[name] = "unreachable"
-					log.WarnContext(rctx, "readiness check failed", "check", name, "err", ctx.Err().Error())
+					if rctx.Err() == nil {
+						log.WarnContext(rctx, "readiness check failed", "check", name, "err", ctx.Err().Error())
+					}
 				}
 				break wait
 			}
+		}
+		if rctx.Err() != nil { // the caller (e.g. the healthcheck at its 3 s) left: not a dependency failure
+			log.DebugContext(rctx, "readiness caller gone", "pending", len(pending), "failed", len(failed))
 		}
 		if len(failed) > 0 {
 			WriteError(c, yterr.ErrUnavailable.WithDetails(map[string]any{"failed": failed}))

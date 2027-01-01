@@ -49,6 +49,11 @@ connection (`application_name` `yt-readyz`), outside the request pool and withou
 only "can PostgreSQL be reached"; a full request pool shows in `db_pool_connections`, not here.
 
 - It connects lazily: `OpenProbe` opens no connection and does not fail when the database is down.
+- Each connection attempt is bounded by `YT_READY_TIMEOUT` (the second argument), unless the DSN's
+  `connect_timeout` is shorter. pgxpool connects on a context cut off from the caller's deadline, so `/readyz`
+  returning at its deadline does not end the attempt; without the bound an attempt to a host that drops packets or
+  accepts and never answers would hold the probe's only slot and keep `/readyz` at 503 after the database is back
+  (`TestCI_A_034_ProbeConnectAttemptIsBounded`; the DSN of `.env.example` has no `connect_timeout`).
 - It comes back by itself after a PostgreSQL restart. pgxpool destroys a connection that broke during a statement
   when it is released and pings one idle for more than a second before handing it out; a connection that broke
   less than a second after its last use fails its first statement, so `Probe.Ping` tries once more on a new
