@@ -45,7 +45,7 @@ func (h *harness) getCtx(ctx context.Context, path string) *httptest.ResponseRec
 // TestNfrPerf_SearchFallbackKeepsPoolForOtherRoutes_Integration (CI-O-016): ES is down and every pg_trgm search holds
 // a connection for 0.8 s. 40 guests search in a loop on a pool of 8 connections; meanwhile 12 getClaim and 12
 // newest-claims requests, each with a 2 s deadline, all answer 200, because at most MaxFallbackSearches searches hold a
-// connection. The searches answer 200 or 429 (with Retry-After), nothing else. Without the gate the searches held all
+// connection. The searches answer 200 or 503 (with Retry-After: 1, CI-B-035 (1)), nothing else. Without the gate the searches held all
 // 8 connections and the other requests failed at their deadline (statement timeout 5 s here, so a slow machine does not cut the searches) (checked by hand with Gate nil, see the PR).
 func TestNfrPerf_SearchFallbackKeepsPoolForOtherRoutes_Integration(t *testing.T) {
 	h := newHarnessWith(t, 8, nil, nil, slowFallback(800*time.Millisecond, 5*time.Second, NewFallbackGate(MaxFallbackSearches)))
@@ -75,11 +75,11 @@ func TestNfrPerf_SearchFallbackKeepsPoolForOtherRoutes_Integration(t *testing.T)
 				cancel()
 				mu.Lock()
 				searchCodes[w.Code]++
-				if w.Code == http.StatusTooManyRequests {
+				if w.Code == http.StatusServiceUnavailable {
 					retryAfter[w.Header().Get("Retry-After")]++
 				}
 				mu.Unlock()
-				if w.Code == http.StatusTooManyRequests {
+				if w.Code == http.StatusServiceUnavailable {
 					time.Sleep(20 * time.Millisecond)
 				}
 			}
@@ -116,23 +116,23 @@ func TestNfrPerf_SearchFallbackKeepsPoolForOtherRoutes_Integration(t *testing.T)
 		otherCodes, took[len(took)/2], took[len(took)-1], searchCodes)
 	require.Equal(t, map[string]int{"200": 24}, otherCodes, "getClaim and the newest list starved behind the searches")
 	require.Positive(t, searchCodes[http.StatusOK], "the fallback still answers searches")
-	require.Positive(t, searchCodes[http.StatusTooManyRequests], "searches beyond the bound are refused")
+	require.Positive(t, searchCodes[http.StatusServiceUnavailable], "searches beyond the bound are refused")
 	for code := range searchCodes {
-		require.Contains(t, []int{http.StatusOK, http.StatusTooManyRequests}, code, "only 200 and 429: %v", searchCodes)
+		require.Contains(t, []int{http.StatusOK, http.StatusServiceUnavailable}, code, "only 200 and 503 (no 429: the bound is not a rate limit): %v", searchCodes)
 	}
-	require.Equal(t, map[string]int{"1": searchCodes[http.StatusTooManyRequests]}, retryAfter)
+	require.Equal(t, map[string]int{"1": searchCodes[http.StatusServiceUnavailable]}, retryAfter)
 }
 
 // TestNfrPerf_SearchFallbackStatementTimeout_Integration (CI-O-016): PostgreSQL cancels a fallback statement after
-// PGSearcher.StatementTimeout; the search answers 429 with Retry-After, and the timeout does not stay on the pooled
+// PGSearcher.StatementTimeout; the search answers 503 with Retry-After, and the timeout does not stay on the pooled
 // connection (a pool of 1, so the next request gets the same one).
 func TestNfrPerf_SearchFallbackStatementTimeout_Integration(t *testing.T) {
 	h := newHarnessWith(t, 1, nil, nil, slowFallback(2*time.Second, 100*time.Millisecond, NewFallbackGate(MaxFallbackSearches)))
 	start := time.Now()
 	w, _ := h.search(url.Values{"q": {"疫苗"}})
-	require.Equal(t, http.StatusTooManyRequests, w.Code, w.Body.String())
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
 	require.Equal(t, "1", w.Header().Get("Retry-After"))
-	require.Contains(t, w.Body.String(), `"RATE_LIMITED"`)
+	require.Contains(t, w.Body.String(), `"SERVICE_UNAVAILABLE"`)
 	require.Less(t, time.Since(start), 1500*time.Millisecond, "cut off by statement_timeout, not by the 2 s sleep")
 
 	var st string
