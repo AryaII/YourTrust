@@ -252,7 +252,11 @@ func Health(e *gin.Engine, log *slog.Logger, timeout time.Duration, checks map[s
 			log.DebugContext(rctx, "readiness caller gone", "pending", len(pending), "failed", len(failed))
 		}
 		if len(failed) > 0 {
-			WriteError(c, yterr.ErrUnavailable.WithDetails(map[string]any{"failed": failed}))
+			e := yterr.ErrUnavailable.WithDetails(map[string]any{"failed": failed})
+			if rctx.Err() != nil { // the caller left first: the access log says timeout (WARN), not dependency
+				e = e.Wrap(rctx.Err())
+			}
+			WriteError(c, e)
 			return
 		}
 		c.JSON(http.StatusOK, oapi.Ok{Ok: true})

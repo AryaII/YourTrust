@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"syscall"
 	"testing"
 
@@ -17,6 +18,7 @@ import (
 
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
+	"github.com/AryaII/yourtrust/server/internal/platform/metrics"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
 
@@ -78,9 +80,13 @@ func TestCI_B_036_ExpectedUnavailableIsWarn(t *testing.T) {
 				cancel()
 				req = req.WithContext(ctx)
 			}
+			series := map[string]string{"route": "/x", "method": "GET", "status": strconv.Itoa(tc.status)}
+			before := metrics.Value("http_requests_total", series)
 			w := httptest.NewRecorder()
 			e.ServeHTTP(w, req)
 			require.Equal(t, tc.status, w.Code)
+			// the metric counts the status, whatever the level of the line (conventions §4: metrics do not change)
+			require.Equal(t, before+1, metrics.Value("http_requests_total", series))
 			require.Equal(t, string(tc.code), body(t, w)["code"])
 			require.Equal(t, tc.retryAfter, w.Header().Get("Retry-After"))
 			lines := requestLines(t, &buf)
@@ -104,6 +110,22 @@ func TestCI_B_036_PanicAndReadyzStayError(t *testing.T) {
 	require.Nil(t, lines[0]["unavailable"])
 	require.Equal(t, "error", lines[1]["level"])
 	require.Equal(t, "dependency", lines[1]["unavailable"])
+}
+
+// TestCI_B_036_ReadyzCallerGoneIsWarn: the healthcheck left before the checks ended; that says nothing about the
+// dependency, so the line is WARN unavailable=timeout, not ERROR dependency.
+func TestCI_B_036_ReadyzCallerGoneIsWarn(t *testing.T) {
+	slow := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	e, buf := newTestEngine(map[string]Check{"postgres": slow})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w := httptest.NewRecorder()
+	e.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/readyz", nil).WithContext(ctx))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	lines := requestLines(t, buf)
+	require.Len(t, lines, 1)
+	require.Equal(t, "warn", lines[0]["level"])
+	require.Equal(t, "timeout", lines[0]["unavailable"])
 }
 
 // net0Error stands for a network error that is not a deadline (a refused connection).

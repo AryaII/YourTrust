@@ -43,14 +43,17 @@ key `unavailable`, which says why, and the level follows it:
 | `dependency` | any other 503 `SERVICE_UNAVAILABLE`: a refused connection (Redis, PostgreSQL, MinIO), a store that is not configured, a failed `/readyz` check | ERROR |
 
 So a dependency that is really down stays ERROR and the ERROR count still alerts; the load-shedding answers of an
-overload are WARN and are counted by `unavailable`. `Retry-After` is the marker of a planned refusal: a module adds it
+overload are WARN and can be counted from the log key `unavailable` (it is not a metric label). A `/readyz` whose
+caller (the healthcheck) left before the checks ended reads `timeout`. `Retry-After` is the marker of a planned refusal: a module adds it
 only when it asks the client to come back shortly; a module that adds it to a 503 for a dead dependency would be
 logged as `busy`. Other codes on 503 (`AI_UNAVAILABLE`) have no `unavailable` key and stay ERROR. Limit: a
-dependency that hangs (packets dropped, no refusal) ends each request in a deadline, so those lines say `timeout`;
+dependency that hangs (packets dropped, no refusal) or a PostgreSQL host that cannot be reached (pgconn turns a dial
+timeout into `context.DeadlineExceeded`) ends each request in a deadline, so those lines say `timeout`;
 what tells it from load is `/readyz` (its own connection, 503 with `failed`, ERROR) and `db_pool_connections`.
 The status, the body, the headers and the metrics (`http_requests_total{status}`) do not depend on the level.
 
-Tests: `TestCI_B_036_ExpectedUnavailableIsWarn`, `TestCI_B_036_PanicAndReadyzStayError` (unit),
+Tests: `TestCI_B_036_ExpectedUnavailableIsWarn`, `TestCI_B_036_PanicAndReadyzStayError`, `TestCI_B_036_ReadyzCallerGoneIsWarn` (unit; the first also checks that
+`http_requests_total{status}` counts every case),
 `TestCI_O_016_PoolWaitIs503_Integration` (the 13 pool-wait 503s are WARN `timeout`) and
 `TestCI_B_036_DatabaseDownIsError_Integration` (PostgreSQL refusing connections: ERROR `dependency`).
 
