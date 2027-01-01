@@ -1,0 +1,10 @@
+# 查询未命中占满连接池：闸门 + 60 秒相似缓存 / The lookup miss filled the pool: a gate and a 60 s similar cache (S1 rerun 2027-01-01)
+- agent: b-content
+- feature: NFR-PERF, FR-PL-1 (S1 rerun 2027-01-01; CI-B-036; no flip)
+- type: performance measured; design trade-off
+- context: 中文：负责人重跑 S1，lookupClaims 88% 是 503，getClaim P50 1.5 秒；`SimilarClaims` 每次 190 毫秒，连接池 24/24 全被占用。/ English: in the owner's S1 rerun, 88 % of lookupClaims answered 503 and getClaim's P50 was 1.5 s; `SimilarClaims` took 190 ms per call and the pool was at 24 of 24.
+- problem / decision: 中文：一次未命中要花 80 毫秒 CPU（GIN 返回 2 万个候选，逐个复算相似度），每秒 600 次没有哪种查询改写能扛住。所以做三件事：闸门（每个进程 4 条，满了立即 503 + `Retry-After: 1`）；按片段哈希缓存 60 秒（新说法创建时换代数，立即失效）；同一个键同时只查一次。代价：缓存里同分候选的顺序最多比数据库晚 66 秒；冷启动时有一批 503。/ English: one miss costs 80 ms of CPU (the GIN index returns 20 000 candidates, each rechecked), and no rewrite of the query carries 600 a second. So three things: a gate (4 per process, a full gate answers 503 + `Retry-After: 1` at once); a 60 s cache keyed by a hash of the chunks (a new claim moves the generation, so it is a miss at once); one query per key at a time. Costs: the order among candidates of the same score in the cache can be up to 66 s older than the database; a batch of 503s during the cold start.
+- how found: 中文：进程内路由负载测试，`main` 和本分支用同一个测试文件，各跑 30 秒。改之前下半程三条路由全部 503；改之后其他路由 100% 200，未命中在下半程 100% 200。/ English: an in-process route load test, the same test file on `main` and on this branch, 30 s each. Before, in the second half every request of all three routes was a 503; after, the other routes answered 100 % 200 and the misses 100 % 200 in the second half.
+- fix / choice: 中文：闸门取 4 而不是 8：8 让预热快一点，但所有路由的 P99 都更高。回 200 加「相似暂不可用」标记需要改契约，记在 CI-B-036，没有做。/ English: a gate of 4, not 8: 8 warms up faster but raises every route's P99. A 200 with a "similar unavailable" flag needs a contract change; it is in CI-B-036 and not built.
+- result: `docs/perf/entries/20270101-b-content-lookup-miss-gate-cache-route.md`, `20270101-b-content-similar-large-seed.md`.
+- follow-up: 中文：负责人用新代码重跑 S1；503 记日志的级别（A）。/ English: the owner reruns S1 with this code; the log level of 503 (A).

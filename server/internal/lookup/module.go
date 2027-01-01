@@ -43,7 +43,8 @@ func Module(d Deps) httpx.Module {
 		timeout = DefaultTimeout
 	}
 	h := &handlers{
-		svc: &Service{Claims: d.Claims, Redis: d.Redis, NS: d.NS, Log: d.Log}, cfg: cfg, timeout: timeout,
+		svc: &Service{Claims: d.Claims, Redis: d.Redis, NS: d.NS, Log: d.Log, SimilarGate: NewSimilarGate(MaxSimilarQueries)},
+		cfg: cfg, timeout: timeout,
 		judge: d.Judge,
 	}
 	if h.judge == nil {
