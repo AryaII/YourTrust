@@ -680,7 +680,8 @@ yet. One worker, as for the other specs; wait a minute after the previous run (t
 2. **Seed users for arbitration** (only for `arbitration.spec.ts`; a few seconds). The output goes into a
    git-ignored file, never into the terminal or a log:
    `mkdir -p web/e2e/.data && (umask 077; make -s seed-reviewers > web/e2e/.data/seed-reviewers.txt)`.
-   Expect an empty terminal and a non-empty file. Run it again before each run of this spec, and after sharing anything
+   Expect a non-empty file and no login lines in the terminal (without `YT_PG_DSN` the target uses
+   `docker compose run`, whose progress lines go to stderr and may show). Run it again before each run of this spec, and after sharing anything
    from a failed run of it (its trace holds the seeded passwords). Optional `DOMAIN=<domain>`; the default
    `technology` is what the spec was written against.
 3. **Build the extension for the Nginx of `make up`** (only for `extension.spec.ts`; `npm ci` in `extension/` once,
@@ -688,10 +689,19 @@ yet. One worker, as for the other specs; wait a minute after the previous run (t
    Expect `extension/dist/manifest.json` with `https://localhost:8443/*` as its host permission. Rebuild whenever
    `extension/` changes.
 4. **Run the specs in the official Playwright image** of the version in `web/package.json`
-   (`mcr.microsoft.com/playwright:v1.49.1-noble`), with the clone mounted (the extension spec reads
+   (`mcr.microsoft.com/playwright:v1.49.1-noble`), with the whole clone mounted (the extension spec reads
    `../extension/dist`, the arbitration spec `e2e/.data/`), `web/` as the working directory and the container on
-   the host network, so that `https://localhost:8443` in the browser is the Nginx of `make up`:
-   `E2E_BASE_URL=https://localhost:8443 npx playwright test arbitration.spec.ts telemetry.spec.ts extension.spec.ts`.
+   the host network, so that `https://localhost:8443` in the browser is the Nginx of `make up` (on Docker Desktop,
+   WSL2 included, host networking must be turned on in its settings first; otherwise `localhost` in the container is
+   the container). `web/node_modules` must exist (`npm ci` in `web/`, on the host or in the same image), so that
+   `npx` uses Playwright 1.49.1 and does not fetch another. From the root of the clone:
+
+   ```
+   docker run --rm --network host --ipc=host -v "$PWD":/work -w /work/web \
+     -e E2E_BASE_URL=https://localhost:8443 mcr.microsoft.com/playwright:v1.49.1-noble \
+     npx playwright test arbitration.spec.ts telemetry.spec.ts extension.spec.ts
+   ```
+
    - `telemetry.spec.ts`: a guest, no login; under a minute. On success its annotation `event_id` names the row to
      look for in `telemetry_events`.
    - `extension.spec.ts`: one registration (up to 4 × 60 s if Nginx answers 429), then the panel; a few minutes, at
@@ -700,6 +710,7 @@ yet. One worker, as for the other specs; wait a minute after the previous run (t
    - `arbitration.spec.ts`: two registrations, two logins, the AI pre-check (up to 120 s), the assignment (the worker
      runs once a minute; the spec reloads up to 150 s) and about 20 signed-in loads; expect 10 to 15 minutes, at most
      25 (its timeout). Without the seed file it fails at once and names the command of step 2.
+
 5. **On a failure** pass on the test's output (the `describePage` text: path, header, error box, failed requests),
    not the `trace.zip` of the arbitration spec (it holds the seeded passwords; run step 2 again afterwards). The other
    two traces hold no seeded password, only those of the throwaway users the run registered itself.

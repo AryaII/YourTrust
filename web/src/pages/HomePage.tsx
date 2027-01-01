@@ -105,6 +105,12 @@ function BountyBox() {
       }}
     >
       <Typography.Text strong>悬赏广场</Typography.Text>
+      {/* CI-C-020: a failed minute refresh keeps the rows, with a short line above them (the box's own style). */}
+      {q.isRefetchError && (
+        <Typography.Text type="secondary" data-testid="home-bounties-stale">
+          悬赏暂时刷新不了，下面是上次读到的
+        </Typography.Text>
+      )}
       {q.isPending ? (
         <Spin size="small" />
       ) : q.isLoadingError ? (

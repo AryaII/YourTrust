@@ -18,7 +18,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { errorText, networkError, toUiError } from '../api/errors';
-import { unwrap } from '../api/query';
+import { asUiError, unwrap } from '../api/query';
 import { useSession } from '../auth/useSession';
 import { QueryError, RefetchError } from '../components/QueryError';
 import { useIntentKey } from '../lib/intentKey';
@@ -73,6 +73,16 @@ function OrderStatus({ orderId, onNew }: { orderId: string; onNew: () => void })
   }, [status, qc]);
 
   if (order.isPending) return <Spin />;
+  // A 404 replaces the order, also one on screen: no pay link for an order the server does not know (CI-C-020).
+  if (order.isError && asUiError(order.error).status === 404)
+    return (
+      <div data-testid="topup-missing">
+        <QueryError error={order.error} />
+        <Button type="primary" style={{ marginTop: 12 }} onClick={onNew}>
+          重新下单
+        </Button>
+      </div>
+    );
   if (order.isLoadingError) return <QueryError error={order.error} onRetry={() => void order.refetch()} />;
   const o = order.data;
   // CI-C-020: a failed later read keeps the order on screen, with the bar above it; polling waits for 重试.

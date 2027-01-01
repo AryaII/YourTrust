@@ -4,7 +4,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api, session } from '../api/client';
 import { errorText, networkError, toUiError } from '../api/errors';
-import { unwrap } from '../api/query';
+import { asUiError, unwrap } from '../api/query';
 import { useSession } from '../auth/useSession';
 import { QueryError, RefetchError } from '../components/QueryError';
 import { bountyKey } from '../components/bounty/useBountyAction';
@@ -433,6 +433,8 @@ function ArbitrationCase({ arbitrationId }: { arbitrationId: string }) {
     );
   if (q.isPending) return <Spin />;
   // CI-C-020: the whole-page box only when there is nothing to show; otherwise the bar above the case.
+  // A 404 replaces the case, also one on screen (no vote or statement on a case the server does not show).
+  if (q.isError && asUiError(q.error).status === 404) return <QueryError error={q.error} />;
   if (q.isLoadingError) return <QueryError error={q.error} onRetry={() => void q.refetch()} />;
   if (!v) return null;
 

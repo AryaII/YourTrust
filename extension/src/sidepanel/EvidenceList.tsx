@@ -13,7 +13,7 @@ export type EvidenceState =
   | { kind: 'loading' }
   | { kind: 'error'; error: UiError }
   /** `refetchError`: the last re-read failed; the items are the ones of the read before (CI-C-020). */
-  | { kind: 'ok'; items: Evidence[]; refetchError?: UiError };
+  | { kind: 'ok'; items: Evidence[]; refetchError?: UiError; retrying?: boolean };
 
 /**
  * The 3 newest active evidence items of a claim (FR-PL-2). A new `generation` reads them again (after the panel's
@@ -26,12 +26,14 @@ export function useEvidence(api: Api, claimId: string, generation = 0): Evidence
     let live = true;
     const again = shownFor.current === claimId;
     if (!again) setState({ kind: 'loading' });
+    // A re-read while the bar is up (its 重试): the button spins until the answer.
+    else setState((s) => (s.kind === 'ok' && s.refetchError ? { ...s, retrying: true } : s));
     shownFor.current = claimId;
     // A failed re-read keeps the items on screen (they were right a moment ago) and carries the error for the bar
-    // above them (CI-C-020); a failed first read says why instead of the items.
+    // above them (CI-C-020); a failed first read, or a 404 (the claim is gone), says why instead of the items.
     const failed = (error: UiError) =>
       setState((s) =>
-        again && s.kind === 'ok'
+        again && s.kind === 'ok' && error.status !== 404
           ? { kind: 'ok', items: s.items, refetchError: error }
           : { kind: 'error', error },
       );
@@ -89,7 +91,7 @@ export function EvidenceList({
       message={errorText(state.refetchError)}
       action={
         onRetry && (
-          <Button size="small" onClick={onRetry}>
+          <Button size="small" loading={state.retrying} onClick={onRetry}>
             重试
           </Button>
         )

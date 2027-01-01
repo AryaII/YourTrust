@@ -99,6 +99,33 @@ describe('FR-AC-3 wallet', () => {
     expect(m.to('GET', '/api/v1/wallet/ledger').map((c) => c.query.get('page'))).toEqual(['1', '2']);
   });
 
+  it('CI-C-020 a failed 加载更多 keeps the entries with the bar above them; 重试 asks for page 2 only', async () => {
+    let up = false;
+    const m = signedIn({
+      [WALLET]: () => json(200, BALANCE),
+      [LEDGER]: (c) => {
+        const p = Number(c.query.get('page'));
+        if (p === 2 && !up) return apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用');
+        return json(200, page([ledgerEntry(p)], p, p < 2));
+      },
+    });
+    renderApp('/wallet');
+    const first = await screen.findByText('充值 1');
+    fireEvent.click(screen.getByRole('button', { name: /加载更多/ }));
+    const bar = await within(screen.getByTestId('ledger')).findByTestId(
+      'refetch-error',
+      {},
+      { timeout: 4000 },
+    );
+    expect(bar).toHaveTextContent('服务暂时不可用');
+    expect(bar.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    up = true;
+    fireEvent.click(within(bar).getByRole('button', { name: /重\s*试/ }));
+    expect(await screen.findByText('充值 2')).toBeInTheDocument();
+    expect(screen.queryByTestId('refetch-error')).toBeNull();
+    expect(m.to('GET', '/api/v1/wallet/ledger').filter((c) => c.query.get('page') === '1')).toHaveLength(1);
+  });
+
   it('E14 a guest gets the login prompt and no wallet request is sent', async () => {
     const m = mockFetch({ 'POST /api/v1/events': () => json(202, { accepted: 1 }) });
     renderApp('/wallet');
@@ -206,19 +233,39 @@ describe('FR-AC-3 top-up', { timeout: 20_000 }, () => {
     expect(m.to('GET', '/api/v1/wallet')).toHaveLength(2);
   });
 
-  it('a failed read stops the polling and offers a retry', async () => {
+  it('CI-C-020 a failed poll keeps the order with the bar above it, stops the polling, and 重试 resumes it', async () => {
+    const fail = () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用');
     const m = signedIn({
+      [ORDER]: [() => json(200, topupOrder()), fail, fail, () => json(200, topupOrder({ status: 'paid' }))],
+    });
+    const tick = pollClock();
+    renderApp(`/wallet/topup?order=${ORDER_ID}`);
+    const pending = await screen.findByTestId('topup-pending');
+    await tick(TOPUP_POLL_MS);
+    // the 5xx is retried once (App.tsx) before the page sees it
+    await tick(2000);
+    const bar = await within(pending).findByTestId('refetch-error');
+    expect(bar).toHaveTextContent('服务暂时不可用');
+    expect(within(pending).getByRole('link', { name: /去支付/ })).toBeInTheDocument();
+    const reads = m.to('GET', `/api/v1/topup/${ORDER_ID}`).length;
+    await tick(TOPUP_POLL_MS + 500);
+    expect(m.to('GET', `/api/v1/topup/${ORDER_ID}`)).toHaveLength(reads);
+    fireEvent.click(within(bar).getByRole('button', { name: /重\s*试/ }));
+    expect(await screen.findByTestId('topup-paid')).toBeInTheDocument();
+  });
+
+  it('CI-C-020 a poll answering 404 replaces the order: no pay link, 重新下单', async () => {
+    signedIn({
       [ORDER]: [() => json(200, topupOrder()), () => apiError(404, 'NOT_FOUND', '内容不存在')],
     });
     const tick = pollClock();
     renderApp(`/wallet/topup?order=${ORDER_ID}`);
     expect(await screen.findByTestId('topup-pending')).toBeInTheDocument();
     await tick(TOPUP_POLL_MS);
-    expect(await screen.findByText('内容不存在')).toBeInTheDocument();
-    const reads = m.to('GET', `/api/v1/topup/${ORDER_ID}`).length;
-    await tick(TOPUP_POLL_MS + 500);
-    expect(m.to('GET', `/api/v1/topup/${ORDER_ID}`)).toHaveLength(reads);
-    expect(screen.getByRole('button', { name: /重\s*试/ })).toBeInTheDocument();
+    expect(await screen.findByTestId('topup-missing')).toHaveTextContent('内容不存在');
+    expect(screen.queryByTestId('topup-pending')).toBeNull();
+    expect(screen.queryByRole('link', { name: /去支付/ })).toBeNull();
+    expect(screen.getByRole('button', { name: '重新下单' })).toBeInTheDocument();
   });
 
   it('E44 an order not paid in time is closed: nothing credited, a new order can be made', async () => {
