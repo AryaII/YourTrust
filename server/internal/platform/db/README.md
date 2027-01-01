@@ -41,3 +41,17 @@ outside a request about 4 ns; `BenchmarkTracer`). The measured cost on a loaded 
 `docs/perf/entries/20261229-a-ledger-db-tracer-cost.md`.
 
 The tracer never reads or keeps the SQL text or the arguments.
+
+## Readiness probe (`OpenProbe`, CI-A-034)
+
+`OpenProbe(dsn)` gives the `postgres` check of `/readyz` (`cmd/api`, `cmd/worker`) its own pgx pool of at most one
+connection (`application_name` `yt-readyz`), outside the request pool and without the statement tracer. It answers
+only "can PostgreSQL be reached"; a full request pool shows in `db_pool_connections`, not here.
+
+- It connects lazily: `OpenProbe` opens no connection and does not fail when the database is down.
+- It comes back by itself after a PostgreSQL restart. pgxpool destroys a connection that broke during a statement
+  when it is released and pings one idle for more than a second before handing it out; a connection that broke
+  less than a second after its last use fails its first statement, so `Probe.Ping` tries once more on a new
+  connection while the deadline allows (`TestCI_A_034_ProbeReconnects_Integration` ends the connection with
+  `pg_terminate_backend`, the same FATAL 57P01 a restart sends; without the second try the first `/readyz` after it
+  was 503).

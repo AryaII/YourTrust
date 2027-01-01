@@ -27,6 +27,46 @@ func Open(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	return pool, nil
 }
 
+// ProbeApplicationName is the application_name of the readiness probe's connection (pg_stat_activity).
+const ProbeApplicationName = "yt-readyz"
+
+// Probe is the readiness check of `/readyz` (CI-A-034): its own pool of at most one connection, separate from the
+// request pool, so a full request pool does not make it wait. It answers only "can PostgreSQL be reached"; whether
+// the request pool is saturated is read from db_pool_connections.
+type Probe struct{ pool *pgxpool.Pool }
+
+// OpenProbe creates the probe. It connects lazily: no connection and no error at start, so a process whose database
+// is down still starts and reports 503 on /readyz. It has no statement tracer (the probe is in no request's
+// db_queries).
+func OpenProbe(dsn string) (*Probe, error) {
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("parse YT_PG_DSN: %w", err)
+	}
+	cfg.MaxConns, cfg.MinConns = 1, 0
+	cfg.ConnConfig.RuntimeParams["application_name"] = ProbeApplicationName
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &Probe{pool: pool}, nil
+}
+
+// Ping runs `SELECT 1` on the probe's connection. The connection comes back by itself after PostgreSQL restarts:
+// pgxpool destroys a connection that broke during a statement when it is released, and pings one that was idle for
+// more than a second before handing it out. A connection that broke less than a second after its last use fails
+// the first statement, so a failure is tried once more, on a new connection, while the deadline allows.
+func (p *Probe) Ping(ctx context.Context) error {
+	err := Ping(ctx, p.pool)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	return Ping(ctx, p.pool)
+}
+
+// Close closes the probe's connection.
+func (p *Probe) Close() { p.pool.Close() }
+
 // Ping runs `SELECT 1` (readiness).
 func Ping(ctx context.Context, pool *pgxpool.Pool) error {
 	var one int

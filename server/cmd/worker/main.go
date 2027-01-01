@@ -103,9 +103,15 @@ func run() error {
 		return cmd(ctx, Deps{Cfg: cfg, Log: log, Pool: pool})
 	}
 
+	probe, err := db.OpenProbe(cfg.PGDSN) // /readyz's own connection, outside the job pool (CI-A-034)
+	if err != nil {
+		return err
+	}
+	defer probe.Close()
+
 	e := httpx.NewEngine(log)
 	httpx.Health(e, log, cfg.ReadyTimeout, map[string]httpx.Check{
-		"postgres": func(ctx context.Context) error { return db.Ping(ctx, pool) },
+		"postgres": func(ctx context.Context) error { return probe.Ping(ctx) },
 	})
 	dbg, err := debugsrv.Start(cfg.DebugAddr, log) // pprof on its own listener; nil when YT_DEBUG_ADDR is empty (CI-O-007)
 	if err != nil {

@@ -158,17 +158,43 @@ func timedOut(req context.Context, err error) bool {
 type Check func(ctx context.Context) error
 
 // Health registers GET /healthz (process alive) and GET /readyz (every check passes within timeout).
+// The checks run in parallel on one shared deadline, so the answer takes at most one timeout (CI-A-034; the compose
+// healthcheck allows 3 s, YT_READY_TIMEOUT defaults to 2 s). A check that has not succeeded when the deadline passes
+// counts as failed, also one that ignores its context; it finishes in the background.
 func Health(e *gin.Engine, log *slog.Logger, timeout time.Duration, checks map[string]Check) {
 	e.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, oapi.Ok{Ok: true}) })
 	e.GET("/readyz", func(c *gin.Context) {
-		failed := map[string]string{}
+		rctx := c.Request.Context()
+		ctx, cancel := context.WithTimeout(rctx, timeout)
+		defer cancel()
+		type result struct {
+			name string
+			err  error
+		}
+		results := make(chan result, len(checks)) // buffered: a late check never blocks on send
 		for name, chk := range checks {
-			ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
-			err := chk(ctx)
-			cancel()
-			if err != nil {
-				failed[name] = "unreachable"
-				log.WarnContext(c.Request.Context(), "readiness check failed", "check", name, "err", err.Error())
+			go func(name string, chk Check) { results <- result{name, chk(ctx)} }(name, chk)
+		}
+		failed := map[string]string{}
+		pending := make(map[string]bool, len(checks))
+		for name := range checks {
+			pending[name] = true
+		}
+	wait:
+		for len(pending) > 0 {
+			select {
+			case r := <-results:
+				delete(pending, r.name)
+				if r.err != nil {
+					failed[r.name] = "unreachable"
+					log.WarnContext(rctx, "readiness check failed", "check", r.name, "err", r.err.Error())
+				}
+			case <-ctx.Done():
+				for name := range pending {
+					failed[name] = "unreachable"
+					log.WarnContext(rctx, "readiness check failed", "check", name, "err", ctx.Err().Error())
+				}
+				break wait
 			}
 		}
 		if len(failed) > 0 {
