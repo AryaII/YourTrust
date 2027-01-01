@@ -8,6 +8,22 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2027-01-01, 2): #284 and #288 are merged; one batch of three items — the gateway answered 429 to script chunks (the route gate turns the browser cache off), and CI-C-020 is decided
+If the owner already pasted items 1 to 3 into your window and you built them, skip what is done and say so.
+
+Host facts (bounty.spec.ts alone, one worker; both runs on the helper of #278, the owner's clone was not yet on #284/#288):
+- 14:10: the same failure at `bounty.spec.ts:99`. The gateway's 4xx/5xx of those 27 s: `GET /assets/useBreakpoint-*.js` 429, `GET /assets/index-*.js` 429, `GET /api/v1/me` 429, `GET /api/v1/claims/<id>/ai-summary` 503.
+- 16:16: the same step, this time `support.ts:261` (neither `user-entry` nor `guest-entry`: the app did not start). Requests of that run at the gateway: 230 under `/assets/`, 53 under `/api/`.
+- Static files and the API share `yt_ip` (1200 r/min, burst 100, per address; `infra/nginx/nginx.conf`). A 429 on a script chunk means the page, or a part of it, never renders.
+
+Inference, not proved on the host: `support.ts` calls `page.route` for the refresh gate (#278), and Playwright's documentation of `page.route` says "Enabling routing disables http cache", so every load and reload downloads every chunk again; a few loads close together pass the burst. `bounty.spec.ts` passed on the host on 2026-12-31 18:11, before #278, and has failed at this step in all four runs since.
+1. **Remove the route-based gate** (and anything else that routes) from the e2e helpers, so that the browser cache works as it does for a user. #285 is merged: the server accepts a refresh token again within 10 s after a refresh first used it (CI-O-014), which is the race the gate protected against. Keep `describePage` and `expectOnPage`; collect the refresh statuses with `page.on('response')`. If a case remains that the grace time does not cover, say which and keep the gate only there. Check the inference where you can without a browser: where playwright-core turns the cache off when a route exists, and how many files under `/assets/` one cold load of the built site fetches (entry plus the bounty page).
+2. **`describePage` lists failed requests that are not API calls** too (a script or a style that answered >= 400 or failed): that is what happened here and the message could not show it.
+3. **CI-C-020 is decided, as you proposed** (`docs/conventions.md` §4): a page that already shows data keeps it when a refetch fails and shows the error bar above the title (the server's `message`, a retry); the whole-page error box only for a first read with no data; 404 still replaces the page. The two detail pages first, then check the list pages; `refetchError.test.tsx` changes with it. The same rule in the extension's side panel if it has the same pattern (say what you found). `docs/prototype/` is not changed.
+4. The gateway's limits are not changed in this batch. Unit tests cannot cover item 1; say so in the PR. The owner reruns on the host and counts the requests under `/assets/` again.
+
+After this batch, without waiting for a new brief: (a) in `web/README.md`, the host steps of the three later specs (arbitration, telemetry, extension) as one numbered list the owner's script can follow, with what each needs and how long it takes; (b) a pass over the unit tests that mock `fetch` for pages with a write followed by a refetch, for the new rule. No feature flips.
+
 ## Update (owner, 2027-01-01): #278 is merged; two host runs failed 2 of 6 — make a failure say what the page showed
 Two host runs of the five original specs on main with #278 (one worker):
 - 01:48, started right after merges (the services may have been rebuilding): `bounty.spec.ts:99` (`rating-theirs` not found after `reloadSignedIn(page)` returned), and `shop-certification.spec.ts`, step "用户登录" (`support.ts:261`, `expect(settled)`: neither `user-entry` nor `guest-entry` within 5 s).

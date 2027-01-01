@@ -174,127 +174,103 @@ export async function loginByApi(page: Page, user: TestUser): Promise<void> {
 }
 
 const REFRESH_PATH = '/api/v1/auth/refresh';
-/** Per page: the refresh requests on their way, whether a load is about to start, and what became of each refresh. */
-interface RefreshGate {
+/** Per page: the refresh requests the page has sent and not yet finished, and what became of each refresh. */
+interface RefreshWatch {
   inFlight: Set<object>;
-  loading: boolean;
-  /** The main document of the current load has answered (set by its response, reset when a load starts). */
-  docArrived: boolean;
-  /**
-   * In order: `page 200` (main document answered), `commit` (new document committed), refresh statuses,
-   * `aborted(<error>)` for one cut off, `held back` for one the gate stopped before the server, `route error(…)`.
-   */
+  /** In order: `page 200` (a main document answered), refresh statuses, `aborted(<error>)` for one cut off. */
   log: string[];
 }
-const refreshGates = new WeakMap<Page, RefreshGate>();
-
-/** Errors of a route whose page, context or browser has gone away; any other error in the handler is a bug. */
-const CLOSED = /closed|detached|navigat|cancel/i;
+const refreshWatches = new WeakMap<Page, RefreshWatch>();
 
 const firstLine = (e: unknown): string => (e instanceof Error ? (e.message.split('\n')[0] ?? '') : String(e));
 
 /**
- * Routes the page's refresh requests through Node (once per page; `signIn` and `reloadSignedIn` call it). A request
- * passes the route handler before it reaches the server, so `inFlight` is exact when a load sets `loading`; while
- * `loading` is set, a refresh of the old document is aborted before it leaves the browser and spends no cookie.
- * The flag is cleared when the main frame commits the new document: `framenavigated` after that load's document
- * response (a same-document navigation of the old page, pushState, also fires `framenavigated` and must not clear
- * it). The commit comes before any request of the new document (same CDP session, in order), so the new page's own
- * refresh always goes through. In the log, a `held back` between `page 200` and `commit` is the old document's.
+ * Watches the page's refresh requests with events only (once per page; `signIn` and `reloadSignedIn` call it); it
+ * never routes. Any `page.route` (with a URL filter too) turns request interception on for every request of the page,
+ * and with it Chromium's HTTP cache off (playwright-core 1.49 `crNetworkManager.js`, `Network.setCacheDisabled`):
+ * every reload then downloaded the site's 30 script chunks again, against the per-address Nginx zone `yt_ip`, and a
+ * 429 on a chunk left part of the page unrendered (host run of 2027-01-01 14:10). A user's browser keeps the chunks
+ * (`Cache-Control: immutable`), so the tests must too.
  */
-async function refreshGate(page: Page): Promise<RefreshGate> {
-  const known = refreshGates.get(page);
+function refreshWatch(page: Page): RefreshWatch {
+  const known = refreshWatches.get(page);
   if (known) return known;
-  const gate: RefreshGate = { inFlight: new Set(), loading: false, docArrived: false, log: [] };
-  refreshGates.set(page, gate);
-  const isRefresh = (url: string | URL) => new URL(url).pathname === REFRESH_PATH;
-  await page.route(isRefresh, async (route) => {
-    try {
-      if (gate.loading) {
-        gate.log.push('held back');
-        await route.abort('aborted');
-        return;
-      }
-      gate.inFlight.add(route.request());
-      await route.continue();
-    } catch (e) {
-      gate.inFlight.delete(route.request());
-      gate.log.push(`route error(${firstLine(e)})`);
-      // The page went away while the route was handled: recorded. Anything else is a bug of the helper.
-      if (!CLOSED.test(firstLine(e))) throw e;
-    }
+  // Every page that signs in or reloads signed in also records its failed requests (`describePage`).
+  watchPage(page);
+  const watch: RefreshWatch = { inFlight: new Set(), log: [] };
+  refreshWatches.set(page, watch);
+  const isRefresh = (url: string) => new URL(url).pathname === REFRESH_PATH;
+  page.on('request', (req) => {
+    if (isRefresh(req.url())) watch.inFlight.add(req);
   });
-  page.on('requestfinished', (req) => gate.inFlight.delete(req));
+  page.on('requestfinished', (req) => watch.inFlight.delete(req));
+  // A crashed or closed page sends no more events: a refresh still open would block every later load for 30 s.
+  page.on('crash', () => watch.inFlight.clear());
+  page.on('close', () => watch.inFlight.clear());
   page.on('requestfailed', (req) => {
-    if (gate.inFlight.delete(req)) gate.log.push(`aborted(${req.failure()?.errorText ?? 'unknown'})`);
+    if (watch.inFlight.delete(req)) watch.log.push(`aborted(${req.failure()?.errorText ?? 'unknown'})`);
   });
   page.on('response', (res) => {
-    if (isRefresh(res.url())) gate.log.push(String(res.status()));
+    if (isRefresh(res.url())) watch.log.push(String(res.status()));
     // The main document of each load, so the log shows which refresh belongs to which load (`page 502` while the
     // services restart).
-    else if (res.request().isNavigationRequest() && res.frame() === page.mainFrame()) {
-      gate.log.push(`page ${res.status()}`);
-      gate.docArrived = true;
-    }
+    else if (res.request().isNavigationRequest() && res.frame() === page.mainFrame())
+      watch.log.push(`page ${res.status()}`);
   });
-  page.on('framenavigated', (frame) => {
-    if (frame !== page.mainFrame() || !gate.docArrived) return;
-    gate.docArrived = false;
-    if (gate.loading) gate.log.push('commit');
-    gate.loading = false;
-  });
-  return gate;
+  return watch;
 }
 
 /**
- * Loads the page again, or opens `path`, without cutting off a refresh. The refresh token rotates: the server spends
- * the cookie when it answers, and the browser keeps the new cookie only if the answer arrives. A load that cuts a
- * refresh off leaves a spent cookie, and the next load's refresh gets 401 and signs the user out (likely the host
- * run of 2026-12-31; `src/auth/session.test.ts`, "a reload that cuts off a refresh"). Any request of the page can
- * start a refresh: a guest page that holds the marker, or a signed-in page whose 15-min access token has run out
- * (the arbitration spec runs 25 min). So: hold back new refreshes, wait for the ones on their way, then load.
+ * Loads the page again, or opens `path`, after the refreshes the page has sent have finished. The refresh token
+ * rotates: the server spends the cookie when it answers, and the browser keeps the new cookie only if the answer
+ * arrives. A load that cuts a refresh off used to leave a spent cookie and sign the user out (likely the host run of
+ * 2026-12-31). Since CI-O-014 (#285) the server accepts the spent token again for 10 s after its first use, so the
+ * next load's refresh, which comes well within that, gets a new pair. Waiting for the known refreshes first keeps
+ * the grace time for the rare refresh that starts between this wait and the load (the `request` event comes a moment
+ * after the browser sent it). The grace time counts from the token's first use and does not move (server
+ * `inGrace`). Not covered: a refresh cut off this way whose next refresh does not reach the account service in time,
+ * because it got 429 from Nginx, 502 during a restart or 503, and the 7-s back-off of `reloadSignedIn` plus the next
+ * load then passes the 10 s (or a load hangs that long). With several API instances, clock skew between them
+ * shortens the 10 s. The log then shows `aborted(…)`, a 429 or 5xx, then 401.
  */
-async function loadWithoutCuttingRefresh(page: Page, path: string | undefined): Promise<void> {
-  const gate = await refreshGate(page);
-  gate.loading = true;
-  gate.docArrived = false;
+async function loadAfterRefreshes(page: Page, path: string | undefined): Promise<void> {
+  const watch = refreshWatch(page);
   try {
     await expect
-      .poll(() => gate.inFlight.size, {
+      .poll(() => watch.inFlight.size, {
         message: 'a refresh of this page is still in flight',
         timeout: 30_000,
       })
       .toBe(0);
-    if (path === undefined) await page.reload();
-    else await page.goto(path);
-  } finally {
-    gate.loading = false;
+  } catch (e) {
+    throw new Error(`${firstLine(e)}; ${await describePage(page)}`);
   }
+  if (path === undefined) await page.reload();
+  else await page.goto(path);
 }
 
 /**
  * Loads the page again (or opens `path`) as the signed-in user. The load restores the session through refresh (the
  * cookie); when refresh meets the rate limit or a 5xx the site keeps `yt.session_user` and shows the guest header
  * (`src/auth/session.ts`), so this waits 7 s and loads again, at most 4 times, until the header shows the user. Use
- * it for every reload of a signed-in page instead of a bare `page.reload()`: it never cuts off a refresh (see
- * `loadWithoutCuttingRefresh`). On failure the message lists what became of every refresh of these loads (status,
- * cut off, held back), whether the marker and the cookie were still there, and the page's origin.
+ * it for every reload of a signed-in page instead of a bare `page.reload()`: it waits for the page's refreshes first
+ * (see `loadAfterRefreshes`). On failure the message says what the page showed (`describePage`), with what became of
+ * every refresh of these loads (status, cut off).
  */
 export async function reloadSignedIn(page: Page, path?: string): Promise<void> {
   const user = page.getByTestId('user-entry');
   const settled = user.or(page.getByTestId('guest-entry'));
-  const gate = await refreshGate(page);
-  const from = gate.log.length;
+  const from = refreshWatch(page).log.length;
   const loads = RATE_LIMIT_RETRIES + 1;
   for (let load = 1; load <= loads; load++) {
-    await loadWithoutCuttingRefresh(page, path);
+    await loadAfterRefreshes(page, path);
     try {
       await expect(settled).toBeVisible();
     } catch (e) {
       const first = firstLine(e);
       throw new Error(
         `neither user-entry nor guest-entry after load ${load} of ${loads} (${first}); ` +
-          (await sessionDiagnosis(page, gate, from)),
+          (await describePage(page, from)),
       );
     }
     if (await user.isVisible()) return;
@@ -306,49 +282,220 @@ export async function reloadSignedIn(page: Page, path?: string): Promise<void> {
   }
   await expect(
     user,
-    `still the guest header after ${loads} loads; ${await sessionDiagnosis(page, gate, from)}`,
+    `still the guest header after ${loads} loads; ${await describePage(page, from)}`,
   ).toBeVisible();
 }
 
+/** A ULID (Crockford base32, 26 characters). */
+const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+
 /**
- * What a failing `reloadSignedIn` says: since its start, every main-document status (`page 200`) and every refresh
- * (status, `aborted(…)`, `held back`, `route error(…)`), the refreshes still in flight, the marker, the cookie,
- * whether the app shell rendered at all, and the page's origin. Never throws: a page that cannot be evaluated says so.
+ * A path without its ids and without its query: `/api/v1/bounties/01J…/ratings` → `/api/v1/bounties/:id/ratings`.
+ * The query is dropped whole (a keyword, a URL being looked up); ids are replaced so lines compare across runs. A URL
+ * of another origin than the site (`E2E_BASE_URL`) keeps its origin in front, so it is not read as the site's path.
  */
-async function sessionDiagnosis(page: Page, gate: RefreshGate, from: number): Promise<string> {
-  const log = gate.log.slice(from).join(', ') || 'none';
-  const within2s = <T>(p: Promise<T>) =>
-    Promise.race([
-      p,
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('no answer in 2 s')), 2_000)),
-    ]);
-  let inPage: string;
+export function pathShape(url: string): string {
+  let u: URL;
   try {
-    const p = await within2s(
-      page.evaluate(() => ({
-        marker: localStorage.getItem('yt.session_user') !== null,
-        shell: (document.getElementById('root')?.childElementCount ?? 0) > 0,
-        origin: location.origin,
-        title: document.title,
-      })),
+    u = new URL(url);
+  } catch {
+    return '(not a URL)';
+  }
+  const path = u.pathname
+    .split('/')
+    .map((seg) => (ULID.test(seg) ? ':id' : /^\d+$/.test(seg) ? ':n' : seg))
+    .join('/');
+  return siteOrigin() === null || u.origin === siteOrigin() || u.origin === 'null'
+    ? path
+    : `${u.origin}${path}`;
+}
+
+/** The site's origin from `E2E_BASE_URL`, or null when it is not set (the unit tests). */
+function siteOrigin(): string | null {
+  try {
+    return BACKEND ? new URL(BACKEND).origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The requests of a page that failed, in order: `GET /api/v1/claims/:id 503 SERVICE_UNAVAILABLE`,
+ * `GET /assets/index-Cn8NAG3-.js 429 (script)`, `GET /assets/… failed(net::ERR_CONNECTION_RESET) (script)`.
+ */
+const failedRequests = new WeakMap<Page, FailedRequest[]>();
+/** One failed request; `code` is filled in when the error body of an API answer has been read. */
+interface FailedRequest {
+  line: string;
+  code?: string;
+}
+/** At most this many failures are kept per page, and at most `FAILURES_SHOWN` of them are printed. */
+const FAILURES_KEPT = 50;
+const FAILURES_SHOWN = 12;
+const API_PATH = /^\/(admin\/)?api\//;
+
+/**
+ * Starts recording the page's failed requests: every answer with status >= 400 and every request that failed without
+ * one (`requestfailed`). API calls (`/api/`, `/admin/api/`) and everything else the page loads: a script chunk or a
+ * style that answered 429 leaves part of the page unrendered (host run of 2027-01-01 14:10); those lines end with the
+ * resource type. Only the method, the path shape (no ids, no query), the status, the type and the error `code` of an
+ * API body are kept: never a header, a cookie, a token or a request body. `signIn` and `reloadSignedIn` call it; call
+ * it yourself on a guest page whose failures should be listed. Once per page; later calls do nothing.
+ */
+export function watchPage(page: Page): void {
+  if (failedRequests.has(page)) return;
+  const list: FailedRequest[] = [];
+  failedRequests.set(page, list);
+  const isApi = (url: string) => {
+    try {
+      return API_PATH.test(new URL(url).pathname);
+    } catch {
+      return false;
+    }
+  };
+  const kind = (type: string, url: string) => (isApi(url) ? '' : ` (${type})`);
+  // `data:` and `blob:` come from the page itself, never from the network.
+  const local = (url: string) => /^(data|blob):/.test(url);
+  const push = (line: string): FailedRequest => {
+    const entry: FailedRequest = { line };
+    list.push(entry);
+    if (list.length > FAILURES_KEPT) list.shift();
+    return entry;
+  };
+  page.on('response', (res) => {
+    if (res.status() < 400 || local(res.url())) return;
+    const req = res.request();
+    const entry = push(
+      `${req.method()} ${pathShape(res.url())} ${res.status()}${kind(req.resourceType(), res.url())}`,
     );
-    inPage =
-      `yt.session_user ${p.marker ? 'present' : 'missing'}; ` +
-      `app shell ${p.shell ? 'rendered' : 'NOT rendered'} (title "${p.title}"); page origin ${p.origin}`;
-  } catch (e) {
-    inPage = `page not readable (${firstLine(e)})`;
+    if (!isApi(res.url())) return;
+    // The error body is `{code, message, request_id}` (conventions, errors); only the code is added, to this entry.
+    // Best effort: the body may be gone once the page navigates.
+    res
+      .json()
+      .then((body: unknown) => {
+        const code = (body as { code?: unknown } | null)?.code;
+        if (typeof code === 'string' && /^[A-Z_]{1,64}$/.test(code)) entry.code = code;
+      })
+      .catch(() => undefined);
+  });
+  page.on('requestfailed', (req) => {
+    if (local(req.url())) return;
+    const error = req.failure()?.errorText ?? 'unknown';
+    // A load cancels the old document's requests that are still open (`net::ERR_ABORTED`): for a script, a style or
+    // an image that is the load, not a failure. An API call cut off is kept (a refresh cut off matters).
+    if (!isApi(req.url()) && /ERR_ABORTED/.test(error)) return;
+    push(`${req.method()} ${pathShape(req.url())} failed(${error})${kind(req.resourceType(), req.url())}`);
+  });
+}
+
+/** Resolves like `p`, or rejects after 2 s: a probe of a page that hangs must not hang the failure message. */
+function within2s<T>(p: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('no answer in 2 s')), 2_000);
+  });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * What the page showed, for a failure message: the page address (path shape, no query), the header (the signed-in
+ * user's entry, the guest entry, or neither), whether the error box `query-error` is visible and its text, the
+ * page's failed requests, API calls and script chunks alike (`watchPage`), the refresh log (since `logFrom`, else its
+ * last 20 entries: main document statuses, refresh statuses, `aborted(…)`) and the refreshes in flight, the
+ * session marker, the `yt_rt` cookie (present or missing, never its value), whether the app shell rendered, the title
+ * and the origin. Never throws: a probe that fails says so. Reads no token, cookie value or password.
+ *
+ * Two probes, run at once and each cut off after 2 s (so a hung page costs 2 s, not the test's remaining time): one
+ * `evaluate` reads everything in the page, the other asks the context whether the cookie is there.
+ */
+export async function describePage(page: Page, logFrom?: number): Promise<string> {
+  const parts: string[] = [`url ${pathShape(page.url())}`];
+  const [inPage, cookies] = await Promise.allSettled([
+    within2s(
+      page.evaluate(() => {
+        const visible = (el: Element | null) =>
+          el !== null &&
+          (typeof el.checkVisibility === 'function' ? el.checkVisibility() : el.getClientRects().length > 0);
+        const byId = (id: string) => Array.from(document.querySelectorAll(`[data-testid="${id}"]`));
+        return {
+          user: byId('user-entry').some(visible),
+          guest: byId('guest-entry').some(visible),
+          errors: byId('query-error')
+            .filter(visible)
+            .slice(0, 3)
+            .map((el) => (el as HTMLElement).innerText.trim()),
+          marker: localStorage.getItem('yt.session_user') !== null,
+          shell: (document.getElementById('root')?.childElementCount ?? 0) > 0,
+          origin: location.origin,
+          title: document.title,
+        };
+      }),
+    ),
+    within2s(page.context().cookies()),
+  ]);
+  if (inPage.status === 'fulfilled') {
+    const p = inPage.value;
+    parts.push(
+      p.user ? 'header: user' : p.guest ? 'header: guest' : 'header: neither user nor guest',
+      p.errors.length ? `query-error visible: ${p.errors.map((t) => `"${t}"`).join(', ')}` : 'no query-error',
+    );
+  } else {
+    parts.push(`page not readable (${firstLine(inPage.reason)})`);
   }
-  let cookie: string;
+  const failed = failedRequests.get(page);
+  if (failed === undefined) parts.push('failed requests: not watched');
+  else {
+    const shown = failed.slice(-FAILURES_SHOWN).map((f) => (f.code ? `${f.line} ${f.code}` : f.line));
+    const earlier = failed.length - shown.length;
+    parts.push(
+      `failed requests: [${shown.join(', ') || 'none'}]` + (earlier > 0 ? ` (and ${earlier} earlier)` : ''),
+    );
+  }
+  const watch = refreshWatches.get(page);
+  if (watch) {
+    const log = logFrom === undefined ? watch.log.slice(-20) : watch.log.slice(logFrom);
+    parts.push(
+      `loads and refreshes: [${log.join(', ') || 'none'}]; refreshes in flight: ${watch.inFlight.size}`,
+    );
+  }
+  if (cookies.status === 'fulfilled') {
+    const has = cookies.value.some((c) => c.name === 'yt_rt');
+    parts.push(`yt_rt cookie ${has ? 'present' : 'missing'}`);
+  } else {
+    parts.push(`yt_rt cookie unknown (${firstLine(cookies.reason)})`);
+  }
+  if (inPage.status === 'fulfilled') {
+    const p = inPage.value;
+    parts.push(
+      `yt.session_user ${p.marker ? 'present' : 'missing'}`,
+      `app shell ${p.shell ? 'rendered' : 'NOT rendered'} (title "${p.title}")`,
+      `page origin ${p.origin}`,
+    );
+  }
+  return parts.join('; ');
+}
+
+/**
+ * Runs `check` (the first assertion after a reload or a write) and, when it fails, fails with its message followed
+ * by what the page showed (`describePage`): an element that is not there then says whether the page showed the
+ * error box instead, and which API request failed. `await expectOnPage(page, () => expect(x).toHaveText('…'))`.
+ */
+export async function expectOnPage(page: Page, check: () => Promise<unknown>): Promise<void> {
   try {
-    const has = (await within2s(page.context().cookies())).some((c) => c.name === 'yt_rt');
-    cookie = has ? 'present' : 'missing';
+    await check();
   } catch (e) {
-    cookie = `unknown (${firstLine(e)})`;
+    const add = `\n\nWhat the page showed: ${await describePage(page)}`;
+    if (!(e instanceof Error)) throw new Error(`${String(e)}${add}`);
+    // The original error, rethrown: Playwright takes the failure's location (the spec line) and the matcher's
+    // details from it. The description goes into the message and into the stack's head, before its first frame.
+    e.message += add;
+    if (e.stack) {
+      const at = e.stack.indexOf('\n    at ');
+      e.stack = at >= 0 ? `${e.stack.slice(0, at)}${add}${e.stack.slice(at)}` : `${e.stack}${add}`;
+    }
+    throw e;
   }
-  return (
-    `loads and refreshes: [${log}]; refreshes in flight: ${gate.inFlight.size}; ` +
-    `yt_rt cookie ${cookie}; ${inPage}`
-  );
 }
 
 /**
@@ -368,7 +515,7 @@ async function sessionDiagnosis(page: Page, gate: RefreshGate, from: number): Pr
 export async function signIn(page: Page, user: TestUser, path = '/'): Promise<void> {
   const origin = new URL(test.info().project.use.baseURL ?? BACKEND ?? 'http://e2e.invalid').origin;
   const nonce = Math.random().toString(36).slice(2);
-  await refreshGate(page);
+  refreshWatch(page);
   await page.addInitScript(
     ({ origin, userId, nonce }) => {
       if (location.origin !== origin) return;
@@ -380,7 +527,7 @@ export async function signIn(page: Page, user: TestUser, path = '/'): Promise<vo
     { origin, userId: user.id, nonce },
   );
   await reloadSignedIn(page, path);
-  await expect(page.getByTestId('user-entry')).toContainText(user.nickname);
+  await expectOnPage(page, () => expect(page.getByTestId('user-entry')).toContainText(user.nickname));
 }
 
 /** A second browser (its own storage) for a second user, with the same base URL and TLS setting as `page`. */
@@ -427,7 +574,7 @@ export async function topUpThroughPages(page: Page): Promise<void> {
     await gateway.close();
   });
   await test.step('回到充值页，看到「充值成功」和到账积分', async () => {
-    await expect(page.getByText('充值成功')).toBeVisible({ timeout: 15_000 });
+    await expectOnPage(page, () => expect(page.getByText('充值成功')).toBeVisible({ timeout: 15_000 }));
     await expect(page.getByText('已到账 1000 积分')).toBeVisible();
   });
 }
@@ -462,7 +609,9 @@ export async function createClaimThroughPage(
       }
       await expect(page).toHaveURL(CLAIM_URL, { timeout: 3_000 });
     }).toPass({ timeout: 20_000 });
-    await expect(page.getByRole('heading', { level: 1, name: claim.title })).toBeVisible();
+    await expectOnPage(page, () =>
+      expect(page.getByRole('heading', { level: 1, name: claim.title })).toBeVisible(),
+    );
   });
   return new URL(page.url()).pathname;
 }
@@ -510,8 +659,10 @@ export async function publishHumanBounty(
   await test.step('勾选「不涉及人肉搜索或他人隐私」，点「冻结 N 积分并发布」', async () => {
     await page.getByRole('checkbox', { name: /不涉及人肉搜索或他人隐私/ }).check();
     await page.getByRole('button', { name: /^冻结 \d+ 积分并发布/ }).click();
-    await expect(page).toHaveURL(BOUNTY_URL);
-    await expect(bountyStatus(page)).toHaveText('待接单');
+    await expectOnPage(page, async () => {
+      await expect(page).toHaveURL(BOUNTY_URL);
+      await expect(bountyStatus(page)).toHaveText('待接单');
+    });
   });
   return new URL(page.url()).pathname;
 }
@@ -534,9 +685,11 @@ export async function takeAndSubmitEvidence(
       .click();
     // The hall lists 待接单 by default and reads the list again after taking, so the row goes away and
     // 「去提交证据」 moves to the note above the list: look for it on the whole page.
-    await takerPage.getByRole('main').getByRole('button', { name: '去提交证据' }).click();
-    await expect(takerPage).toHaveURL(new RegExp(`${bounty.path}$`));
-    await expect(bountyStatus(takerPage)).toHaveText('进行中');
+    await expectOnPage(takerPage, async () => {
+      await takerPage.getByRole('main').getByRole('button', { name: '去提交证据' }).click();
+      await expect(takerPage).toHaveURL(new RegExp(`${bounty.path}$`));
+      await expect(bountyStatus(takerPage)).toHaveText('进行中');
+    });
   });
   await test.step('填写一条证据：立场「支持」、证据说明、来源链接，点「提交证据」', async () => {
     const form = takerPage.getByTestId('submit-form');
@@ -544,7 +697,9 @@ export async function takeAndSubmitEvidence(
     await form.getByLabel('证据说明').fill(bounty.note);
     await form.getByLabel('来源链接').fill(`https://example.com/e2e/${bounty.token}/notice`);
     await form.getByRole('button', { name: '提交证据' }).click();
-    await expect(takerPage.getByTestId('action-alert')).toContainText('证据已提交，等待 AI 初审');
+    await expectOnPage(takerPage, () =>
+      expect(takerPage.getByTestId('action-alert')).toContainText('证据已提交，等待 AI 初审'),
+    );
   });
 }
 
@@ -555,16 +710,28 @@ export async function takeAndSubmitEvidence(
 export async function waitForPrecheck(page: Page): Promise<void> {
   await test.step('等 AI 初审（异步）：刷新页面，直到状态变为「待验收」（最多 120 秒）', async () => {
     // Every reload costs one refresh, which is rate limited per address (the guest zone, shared by the whole run),
-    // so the page is loaded every 8 s at most. 120 s: the poll stops one interval before its deadline and each reload may back
-    // off up to 28 s, so this still leaves the AI pre-check at least the 60 s of the first version.
-    await expect
-      .poll(
-        async () => {
-          await reloadSignedIn(page);
-          return (await bountyStatus(page).textContent()) ?? '';
-        },
-        { timeout: 120_000, intervals: [8_000] },
-      )
-      .toBe('待验收');
+    // so the page is loaded every 8 s at most. 120 s: the poll stops one interval (8 s) before its deadline, each
+    // reload may back off up to 28 s and each read waits up to 10 s for the state heading, so this still leaves the
+    // AI pre-check at least 74 s, more than the 60 s of the first version. When the deadline passes during a reload,
+    // that reload still ends in the background while the failure is described; the description only reads the page.
+    await expectOnPage(page, () =>
+      expect
+        .poll(
+          async () => {
+            await reloadSignedIn(page);
+            // A value, never a throw or an endless wait: a load that shows the error box instead of the bounty is
+            // tried again, and the last value says what the page showed.
+            const status = bountyStatus(page);
+            await status.waitFor({ timeout: 10_000 }).catch(() => undefined);
+            if (await status.isVisible()) return (await status.textContent()) ?? '';
+            const err = page.getByTestId('query-error').first();
+            return (await err.isVisible())
+              ? `error box: ${(await err.innerText()).trim()}`
+              : 'no state heading and no error box';
+          },
+          { timeout: 120_000, intervals: [8_000] },
+        )
+        .toBe('待验收'),
+    );
   });
 }

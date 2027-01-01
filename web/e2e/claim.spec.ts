@@ -5,6 +5,7 @@ import {
   needsBackend,
   newBrowserContext,
   registerByApi,
+  expectOnPage,
   reloadSignedIn,
   runToken,
   signIn,
@@ -45,7 +46,7 @@ test.describe('说法：发起、投票、评论、从我的主页再找到它',
       await expect(page.getByText('发起人不能给自己的说法投可信度票')).toBeVisible();
       const like = page.getByTestId('like-column').getByRole('button', { name: buttonName('喜欢') });
       await like.click();
-      await expect(like).toHaveAttribute('aria-pressed', 'true');
+      await expectOnPage(page, () => expect(like).toHaveAttribute('aria-pressed', 'true'));
     });
 
     const other = await newBrowserContext(browser);
@@ -61,7 +62,7 @@ test.describe('说法：发起、投票、评论、从我的主页再找到它',
         const column = voterPage.getByTestId('credibility-column');
         const credible = column.getByRole('button', { name: buttonName('可信') });
         await credible.click();
-        await expect(credible).toHaveAttribute('aria-pressed', 'true');
+        await expectOnPage(voterPage, () => expect(credible).toHaveAttribute('aria-pressed', 'true'));
         await expect(voterPage.getByTestId('vote-stats')).toBeVisible();
         await expect(voterPage.getByTestId('credibility-bar')).toContainText('可信度 · 1 人');
       });
@@ -70,7 +71,9 @@ test.describe('说法：发起、投票、评论、从我的主页再找到它',
         await voterPage.getByRole('tab', { name: /^观点/ }).click();
         await voterPage.getByLabel('评论内容').fill(comment);
         await voterPage.getByRole('button', { name: '发表评论' }).click();
-        await expect(voterPage.getByTestId('comment-section').getByText(comment)).toBeVisible();
+        await expectOnPage(voterPage, () =>
+          expect(voterPage.getByTestId('comment-section').getByText(comment)).toBeVisible(),
+        );
       });
     } finally {
       await other.close();
@@ -90,8 +93,10 @@ test.describe('说法：发起、投票、评论、从我的主页再找到它',
     await test.step('刷新说法页，看到另一位用户的评论，「喜欢」仍是按下的', async () => {
       // The comment list of the first visit is still cached (30 s): a reload reads it again, as a user would.
       await reloadSignedIn(page);
-      await page.getByRole('tab', { name: /^观点/ }).click();
-      await expect(page.getByTestId('comment-section').getByText(comment)).toBeVisible();
+      await expectOnPage(page, async () => {
+        await page.getByRole('tab', { name: /^观点/ }).click({ timeout: 5_000 });
+        await expect(page.getByTestId('comment-section').getByText(comment)).toBeVisible();
+      });
       await expect(
         page.getByTestId('like-column').getByRole('button', { name: buttonName('喜欢') }),
       ).toHaveAttribute('aria-pressed', 'true');

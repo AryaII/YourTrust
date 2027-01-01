@@ -55,6 +55,7 @@ Body for every non-2xx (spec §8 says `{code, message}`; `request_id` and `detai
 - A reference in the request body to something that does not exist (or can no longer be used) is 400 `VALIDATION_FAILED` with rule `exists` on that field; an id in the path that does not exist is 404 (CI-A-032 (2)).
 - A new code needs a line in both clients' fallback lists (`FALLBACK_MESSAGE` of the website and of the extension) in the same PR; `make contract-check` compares them with the enum.
 - Never leak stack traces, SQL, or whether an email exists beyond what the spec shows (E37 does show "already registered").
+- Website and extension: a page that already shows data keeps it when a refetch fails, and shows the error (the server's `message`, a retry) above the content; the whole-page error is for a first read with no data, and a 404 still replaces the page (CI-C-020).
 
 ## 5. Pagination, sorting, filtering
 

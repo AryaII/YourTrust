@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import {
   createClaimThroughPage,
+  expectOnPage,
   nav,
   needsBackend,
   newBrowserContext,
@@ -97,7 +98,7 @@ test.describe('搜索：找到新发起的说法，查不到时显示空状态',
 
     await test.step('用户刷新自己的搜索结果，看到这条说法', async () => {
       await reloadSignedIn(page);
-      await expect(resultHeading(page)).toBeVisible();
+      await expectOnPage(page, () => expect(resultHeading(page)).toBeVisible());
       await expect(page.getByTestId('claim-card').getByRole('link', { name: title })).toBeVisible();
     });
 

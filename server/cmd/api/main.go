@@ -238,9 +238,15 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	rdb := ytredis.New(ytredis.Options{Addr: cfg.RedisAddr, Username: cfg.RedisUsername, Password: cfg.RedisPassword})
 	defer func() { _ = rdb.Close() }()
 
+	probe, err := db.OpenProbe(cfg.PGDSN, cfg.ReadyTimeout) // /readyz's own connection, outside the request pool (CI-A-034)
+	if err != nil {
+		return err
+	}
+	defer probe.Close()
+
 	e := httpx.NewEngine(log)
 	httpx.Health(e, log, cfg.ReadyTimeout, map[string]httpx.Check{
-		"postgres": func(ctx context.Context) error { return db.Ping(ctx, pool) },
+		"postgres": func(ctx context.Context) error { return probe.Ping(ctx) },
 		"redis":    func(ctx context.Context) error { return ytredis.Ping(ctx, rdb) },
 		"kafka":    func(ctx context.Context) error { return kafka.Ping(ctx, cfg.KafkaBrokers) },
 	})

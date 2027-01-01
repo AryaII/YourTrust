@@ -7,6 +7,7 @@ import {
   newBrowserContext,
   publishHumanBounty,
   registerByApi,
+  expectOnPage,
   reloadSignedIn,
   runToken,
   signIn,
@@ -25,7 +26,7 @@ async function rate(page: Page, stars: number, comment: string): Promise<void> {
     .click();
   await card.getByLabel('补充评价').fill(comment);
   await card.getByRole('button', { name: '提交评价' }).click();
-  await expect(card.getByTestId('rating-done')).toContainText(`已评价 ${stars} 星`);
+  await expectOnPage(page, () => expect(card.getByTestId('rating-done')).toContainText(`已评价 ${stars} 星`));
 }
 
 /**
@@ -70,10 +71,12 @@ test.describe('悬赏：充值、发布、接单、提交证据、AI 初审、�
 
       await test.step('发起人刷新悬赏页，看到提交的证据，点「验收通过」并确认', async () => {
         await reloadSignedIn(page);
-        await expect(bountyStatus(page)).toHaveText('待验收');
+        await expectOnPage(page, () => expect(bountyStatus(page)).toHaveText('待验收'));
         await expect(page.getByTestId('submission').first()).toContainText('供水单位已发布检测公告');
         await confirmBountyAction(page, '验收通过');
-        await expect(page.getByTestId('action-alert')).toContainText('已验收通过，赏金已结算给接单人');
+        await expectOnPage(page, () =>
+          expect(page.getByTestId('action-alert')).toContainText('已验收通过，赏金已结算给接单人'),
+        );
         await expect(bountyStatus(page)).toHaveText('已完成');
       });
 
@@ -86,7 +89,7 @@ test.describe('悬赏：充值、发布、接单、提交证据、AI 初审、�
 
       await test.step('接单人刷新，评价发起人 4 星，然后看到发起人的评价', async () => {
         await reloadSignedIn(takerPage);
-        await expect(bountyStatus(takerPage)).toHaveText('已完成');
+        await expectOnPage(takerPage, () => expect(bountyStatus(takerPage)).toHaveText('已完成'));
         await rate(takerPage, 4, `验收及时（端到端测试 ${token}）`);
         await expect(takerPage.getByTestId('rating-theirs')).toContainText('对方的评价：5 星');
       });
@@ -97,10 +100,12 @@ test.describe('悬赏：充值、发布、接单、提交证据、AI 初审、�
     await test.step('发起人刷新，看到接单人的评价', async () => {
       await reloadSignedIn(page);
       // The detail first: a failure here means the bounty did not load, one on the card that it loaded without it
-      // (the card shows only to a party of a completed bounty).
-      await expect(bountyStatus(page)).toHaveText('已完成');
-      await expect(page.getByTestId('rating-card')).toBeVisible();
-      await expect(page.getByTestId('rating-theirs')).toContainText('对方的评价：4 星');
+      // (the card shows only to a party of a completed bounty). Each failure says what the page showed.
+      await expectOnPage(page, async () => {
+        await expect(bountyStatus(page)).toHaveText('已完成');
+        await expect(page.getByTestId('rating-card')).toBeVisible();
+        await expect(page.getByTestId('rating-theirs')).toContainText('对方的评价：4 星');
+      });
     });
   });
 });

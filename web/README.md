@@ -596,14 +596,23 @@ test users come from one address, and every load of a signed-in page calls refre
 (`playwright.config.ts`); `registerByApi` waits on a 429 for its `Retry-After` (Nginx always sends 60 s; 7 s when
 absent) and tries again, at most 4 times;
 and every reload of a signed-in page goes through `reloadSignedIn`, which loads again after 7 s, at most 4 times,
-while the header still shows the guest, and never cuts off a refresh: before each load `page.route` holds back new
-refresh requests of the old page and the load waits for those in flight, because the refresh token rotates and a
-load that cuts a refresh off leaves a spent cookie (the next refresh gets 401). For the same reason `signIn` writes
-`yt.session_user` with an init script before the site's first script runs, instead of writing it into a page loaded
-as a guest and reloading (likely cause of the host run failure of 2026-12-31). Every failure of `reloadSignedIn`
-(also a load where neither header appears) lists, in order, each load's document status (`page 200`), its `commit`
-and every refresh (status, `aborted(…)`, `held back`), then the refreshes still in flight, the marker, the cookie,
-whether the app shell rendered, and the page origin. The search spec polls the index from a visitor's page, which calls no
+while the header still shows the guest, and waits before each load until the page's refreshes have answered. A
+load that cuts a refresh off no longer signs the user out: the server accepts the spent token again for 10 s
+(CI-O-014). **No helper calls `page.route` or `context.route`**: any route turns Chromium's HTTP cache off for the
+whole page, and every reload then fetched the site's 30 script chunks again against the per-address Nginx zone
+`yt_ip`, until a chunk got 429 (host run of 2027-01-01 14:10); the refresh log is collected with `page.on` events.
+`signIn` writes `yt.session_user` with an init script before the site's first script runs, instead of writing it
+into a page loaded as a guest and reloading (likely cause of the host run failure of 2026-12-31). Every failure of
+`reloadSignedIn` (also a load where neither header appears) lists, in order, each load's document status
+(`page 200`) and every refresh (status, `aborted(…)`), then the refreshes still in flight, the marker, the cookie,
+whether the app shell rendered, and the page origin. That text comes from `describePage`, which also gives the page
+path (ids replaced, no query), which header shows (user, guest or neither), whether the error box `query-error` is
+visible and its text, and the page's failed requests: API calls and everything else it loads, such as a script chunk
+(status >= 400 or no answer, but not an asset that a load cancelled; method, path shape, status, resource type and
+API error code only, recorded by
+`watchPage`, which `signIn` and `reloadSignedIn` start). The first assertion after a
+reload or a write in the specs runs inside `expectOnPage(page, …)`, which adds that description to its message, so a
+missing element says what the page showed instead. No token, cookie value or password is ever in it. The search spec polls the index from a visitor's page, which calls no
 refresh. Waiting a minute between two runs still helps. Each run registers its own users (11 in all) and makes its
 own data, with a token from the time and a random part; nothing but the arbitration spec (below) depends on seed data, and nothing on another spec. Helpers
 (`e2e/support.ts`) register through the public `register` route and restore the session from local storage, as a
