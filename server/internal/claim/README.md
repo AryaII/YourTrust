@@ -88,13 +88,14 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   timeout per 10 s instead of one per request. A cancelled request returns its context error without tripping (a
   client cancelling requests must not turn ES off for everyone), and a PostgreSQL error while reading the hits' rows
   (`ErrSearchDatabase`) is returned without tripping and without pg_trgm: the database is what failed, and pg_trgm
-  would ask it for more (CI-O-016). A row read that ran out of its 1 s (a busy pool) answers 429 like a full fallback;
+  would ask it for more (CI-O-016). A row read that ran out of its 1 s (a busy pool) answers 503 like a full fallback;
   any other database error is a 500.
 - **The fallback cannot take the pool** (CI-O-016, NFR-PERF): a keyword search in `PGSearcher` runs inside a gate of
-  `MaxFallbackSearches` (4) places per process; a request that finds it full answers at once with 429 `RATE_LIMITED`,
-  `Retry-After: 1` (`ErrSearchBusy`; the contract's answer for "not now", CI-B-035), it never queues for a connection.
+  `MaxFallbackSearches` (4) places per process; a request that finds it full answers at once with 503 `SERVICE_UNAVAILABLE`,
+  `Retry-After: 1` (`ErrSearchBusy`; CI-B-035 (1): the server cannot take it now, so not 429, which is the rate limit
+  only; 503 is a common code, CI-A-034 (1)), it never queues for a connection.
   Each run has `DefaultFallbackTimeout` (2 s) for its connection wait and statements, and each statement a
-  transaction-local `statement_timeout` of 1 s; running out of either is also 429. A one-character keyword goes to
+  transaction-local `statement_timeout` of 1 s; running out of either is also 503. A one-character keyword goes to
   `PGSearcher` even when ES is up (`ErrSearchNotApplicable`) and is a full scan too, so it passes the same gate. The
   newest-claims list (no keyword) passes without the gate and without the timeout: its page is an index scan and its
   count a sequential scan of 13.5 ms at 172 560 claims (34 times cheaper than one two-character search; a follow-up if

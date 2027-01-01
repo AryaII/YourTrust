@@ -97,9 +97,10 @@ const MaxFallbackSearches = 4
 // DefaultFallbackTimeout bounds one keyword search in the fallback: waiting for a connection and its statements.
 const DefaultFallbackTimeout = 2 * time.Second
 
-// ErrSearchBusy: the fallback is at its bound, or a fallback search ran out of time (CI-O-016). 429 RATE_LIMITED with
-// Retry-After, the answer api/openapi.yaml gives searchClaims for "not now" (CI-B-035).
-var ErrSearchBusy = yterr.ErrRateLimited.WithHeader("Retry-After", "1")
+// ErrSearchBusy: the fallback is at its bound, or a fallback search (or the row reading of an ES search) ran out of
+// time (CI-O-016). 503 SERVICE_UNAVAILABLE with Retry-After: 1 (CI-B-035 (1)): the server cannot take the search
+// now, this user is not asking too often; 429 RATE_LIMITED is the rate limit only.
+var ErrSearchBusy = yterr.ErrUnavailable.WithHeader("Retry-After", "1")
 
 // NewFallbackGate returns the gate of FallbackSearcher with room for n searches.
 func NewFallbackGate(n int) chan struct{} { return make(chan struct{}, n) }
