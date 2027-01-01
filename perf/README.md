@@ -11,11 +11,12 @@ Targets (PRD ch. 9, kept in `config.json` and checked by `TestNfrPerf_TargetsAre
 |---|---|
 | `config.json` | the only source of routes (operationId, method, path), mixes, targets, load profiles (`full`, `smoke`) and seed sizes; `TestNfrPerf_RoutesAreInTheContract` checks every route against `api/openapi.yaml` |
 | `lib.js` | shared k6 code: reads `config.json` and the seed file (`SharedArray`), builds each request variant, thresholds per route |
-| `s1_read.js` | S1: lookup hit 20, lookup miss (pg_trgm "可能相关") 30, claim detail as guest 15 / as a user 10, hot list 15, search 10; ramp 2 min to 2 000 QPS, hold 10 min |
+| `s1_read.js` | S1: lookup hit 20, lookup miss (pg_trgm "可能相关") 30, claim detail as guest 15 / as a user 10, hot list 15, search 10; ramp 2 min to 2 000 QPS, hold 10 min; the skewed claim pick and the judged `claim_page` line (CI-D-021) |
 | `s2_write.js` | S2: like 60, credibility vote 30, comment 10; ramp 1 min to 200 QPS, hold 5 min |
 | `s3_hot_vote.js` | S3: 1 000 different users vote on one claim at the same moment, once each; all 200, P99 < 500 ms, and afterwards the claim's like and dislike counts are exactly what the votes imply (below) |
 | `s3_counts.js` | S3's plan and verdict (no k6 import): the value each voter sends, the expected counts, the comparison; `node perf/s3_counts_check.mjs` checks it without k6 |
 | `summary.js` | the end-of-run text of every scenario (`handleSummary`, no k6 import): per route requests, achieved rate, errors by status, P50/P95/P99/max, every threshold with ✓/✗; `node perf/summary_check.mjs` checks it without k6 |
+| `s1_cache.js` | S1's claim pick (CI-D-021) and its judged `claim_page` cache line (no k6 import); `node perf/s1_cache_check.mjs` checks it without k6 |
 | `cache_stats.sh` | the Redis hits, misses and hit rate of each `make perf` scenario (`INFO stats` before and after; report only, see Commands) |
 | `queries/` | measurement scripts for `make perf-queries` (below): `arbitrations_requested_by.sql` (migration 0018), `notifications_user_read.sql`, `claim_ids_of_batch.sql` (CI-B-027) |
 | `.data/` | (not committed) `seed.json` with live tokens, mode 0600; k6 summaries `<scenario>-<profile>.summary.json`; the entries the two measurement tools write |
@@ -63,10 +64,15 @@ inserted **directly** (the exception of CI-D-014 (5)), not through the API:
   end, with the same `ESIndex.Rebuild` as `make es-reindex` (all claims, the alias moved to the new index). The hot
   list is recomputed from PostgreSQL by the worker's job within a minute, as for any claim.
 
-The seed file then lists all 100 500 claims (about 28 MB; the large ones with `"author": -1`). The hit and miss
-variants pick a claim uniformly from that list, so at this size almost every lookup and detail read is of a claim
-nobody read before (a cold row, an uncached page): the hit sends the claim's bound URL, the miss an unbound URL with
-the claim's topic as the page title. S3 takes user 0, an author of default claims only, as its checker for a large
+The seed file then lists all 100 500 claims (about 28 MB; the large ones with `"author": -1`, after the 500 default
+ones). **How S1 picks a claim** (CI-D-021, decided 2027-01-01): `getClaim` (both variants) and `lookupClaims/hit`
+follow `scenarios.s1_read.claim_pick` of `config.json`: 95 % of the reads on the 500 claims of the default seed (the
+first `seed.claims` of the file), 5 % uniformly on the other 100 000, as real traffic concentrates on a few popular
+claims (architecture 1.1). `lookupClaims/miss` and the S2 writes pick uniformly from the whole list. On a file with
+only the default claims every read lands on them. `make perf SCENARIOS=s1_read CLAIM_PICK=uniform` is the cold-cache
+run of its own: uniform over all 100 500, almost every detail read is of a claim nobody read in the last minute (an
+uncached page; its ceiling is a 23 % hit rate, CI-D-021); it reports P99 and errors as usual and is not judged on
+the hit rate. The hit sends the claim's bound URL, the miss an unbound URL with the claim's topic as the page title. S3 takes user 0, an author of default claims only, as its checker for a large
 claim.
 
 Timing in the a3 sandbox (namespace a3, shared middleware on the owner's host, 2026-12-29, with the evidence of
@@ -124,14 +130,28 @@ healthy (server **and** worker running: the worker indexes claims and builds the
    `targets.write_p99_report_ms` (300 ms); their combined P99 is within 300 ms exactly when it is ≥ 99 %. It has
    no threshold and never fails a run (the pass target stays 500 ms). Per route: the Go driver prints a
    `report only:` line for each write route.
-   **Cache hit rate** (report only, CI-O-009 (1)): after each scenario `make perf` prints
+   **S1's judged cache line** (CI-D-021 (3), `docs/conventions.md` §15): S1's summary ends, after the thresholds
+   verdict, with
+   `cache (s1_read, claim_page, judged; pick: <pick>): hits H, misses M, hit rate R %: passed|FAILED (architecture 13.3: above 90 %)`.
+   H and M are the change of `cache_requests_total{cache="claim_page"}` (`platform/metrics`, one count per
+   `getClaim` page read) from `setup()` to `teardown()`, read by k6 itself from the API server's `/metrics`
+   (`METRICS_URL`, default `http://server:9102/metrics`, the compose network only; `PERF_METRICS=` changes it). Only
+   this line judges the 90 %: NFR-PERF passes when every threshold of the three scenarios passes with the skewed
+   pick and this line says `passed` (strictly above 90 %). It is a printed verdict, not a k6 threshold, so it does
+   not change the exit code. With `CLAIM_PICK=uniform` the line says `report only` and gives no verdict. When
+   `/metrics` cannot be read (metrics off: `YT_METRICS_ADDR` empty; the server restarted during the run) the line
+   says `not collected` and why, and the k6 log has a warning `cache check: …`; the two reads of `/metrics` are not
+   counted in `http_req_failed` or in any route. `node perf/s1_cache_check.mjs` checks the pick, the parsing and the
+   line without k6.
+   **Cache hit rate of the whole Redis instance** (report only, CI-O-009 (1); CI-D-021 (3)): after each scenario `make perf` prints
    `cache (<scenario>, whole Redis instance, report only): hits H, misses M, hit rate R %`: the difference of
    `keyspace_hits` and `keyspace_misses` of `INFO stats` (`perf/cache_stats.sh`, `redis-cli` inside the compose
-   `redis` container) from before the scenario to after it. Architecture 13.3 asks S1 for a rate above 90 %; nothing
-   fails on it. **These are the counters of the whole Redis instance**: every key and every client counts (the
+   `redis` container) from before the scenario to after it. This line judges nothing (architecture 13.3's 90 % is judged by
+   the line above). **These are the counters of the whole Redis instance**: every key and every client counts (the
    server's claim pages, lookup results, hot list and rate-limit counters, the worker's jobs, anybody else on that
-   Redis), so the number is valid only while nothing else uses that Redis during the run. A rate per cache (claim
-   pages, lookups) needs counters in the server itself (the §8 metrics, deferred row 49): not built. When Redis
+   Redis), so the number is valid only while nothing else uses that Redis during the run; `getClaim` also reads the
+   generation key `yt:claim:gen:<id>`, which exists only for an hour after a write, so this line counts extra misses
+   (CI-D-021 (6)). The rate per cache is S1's judged line above. When Redis
    cannot be read the line says `not collected` and why (the agent sandbox has no Docker, and a namespace user may
    not run `INFO`, CI-D-017 (3)).
    **S3 checks the counts** (CI-O-009 (2)). k6 VUs share no memory, so `setup()` decides what each voter sends:

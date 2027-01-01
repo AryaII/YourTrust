@@ -99,6 +99,10 @@ else
 PERF_API     ?= http://server:8080
 endif
 PERF_NETWORK ?= yourtrust_default
+# S1's judged cache line reads cache_requests_total from the API server's /metrics (YT_METRICS_ADDR, compose network
+# only). CLAIM_PICK=uniform is the cold-cache run of CI-D-021 (2); empty: config.json's claim_pick.
+PERF_METRICS ?= http://server:9102/metrics
+CLAIM_PICK   ?=
 K6_IMAGE     := grafana/k6:0.55.0
 SIZE         ?= default
 PERF_SEED    := $(COMPOSE) run --rm --no-deps -u "$$(id -u):$$(id -g)" -v "$(CURDIR)/perf:/perf" worker /app/worker seed-perf \
@@ -126,13 +130,13 @@ else
 	$(PERF_SEED) -tokens-only
 endif
 
-perf: ## (docker) k6: make perf [SCENARIOS="s1_read s2_write s3_hot_vote"] [PROFILE=full|smoke] (NFR-PERF, perf/README.md)
+perf: ## (docker) k6: make perf [SCENARIOS="s1_read s2_write s3_hot_vote"] [PROFILE=full|smoke] [CLAIM_PICK=uniform] (NFR-PERF, perf/README.md)
 	@test -f perf/.data/seed.json || { echo "perf: no perf/.data/seed.json: run make perf-seed first (perf/README.md)"; exit 1; }
 	rc=0; for s in $(SCENARIOS); do \
 	  $(MAKE) --no-print-directory perf-tokens || exit 1; \
 	  before=$$(COMPOSE="$(COMPOSE)" bash perf/cache_stats.sh read || true); \
 	  docker run --rm --network $(PERF_NETWORK) -u "$$(id -u):$$(id -g)" -v "$(CURDIR)/perf:/perf" \
-	    -e PROFILE=$(PROFILE) -e BASE_URL=$(PERF_API) $(K6_IMAGE) run \
+	    -e PROFILE=$(PROFILE) -e BASE_URL=$(PERF_API) -e CLAIM_PICK=$(CLAIM_PICK) -e METRICS_URL=$(PERF_METRICS) $(K6_IMAGE) run \
 	    --summary-export /perf/.data/$$s-$(PROFILE).summary.json /perf/$$s.js || rc=1; \
 	  after=$$(COMPOSE="$(COMPOSE)" bash perf/cache_stats.sh read || true); \
 	  bash perf/cache_stats.sh report "$$s" "$$before" "$$after" || true; \

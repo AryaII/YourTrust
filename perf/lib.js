@@ -6,6 +6,7 @@ import { SharedArray } from 'k6/data';
 import exec from 'k6/execution';
 import { Counter, Rate } from 'k6/metrics';
 import { STATUSES, errMetric, reqMetric, summaryText } from './summary.js';
+import { claimPicker, parseCacheCounters } from './s1_cache.js';
 
 export const CFG = JSON.parse(open('./config.json'));
 const SEED_FILE = __ENV.SEED_FILE || './.data/seed.json';
@@ -58,6 +59,35 @@ export function randomClaim() {
   return CLAIMS[rand(CLAIMS.length)];
 }
 
+// The pick of getClaim and lookupClaims/hit (CI-D-021, s1_cache.js): uniform until a scenario calls useClaimPick;
+// s1_read.js calls it with scenarios.s1_read.claim_pick, so S2 and S3 keep the uniform pick.
+let claimPick = null;
+export function useClaimPick(pick) {
+  claimPick = claimPicker(pick, CLAIMS.length, CFG.seed.claims, __ENV.CLAIM_PICK);
+  return claimPick;
+}
+export function pickedClaim() {
+  return claimPick === null ? randomClaim() : CLAIMS[claimPick.index(Math.random(), Math.random())];
+}
+
+// readCacheCounters reads {hits, misses} of one cache from the API server's /metrics (METRICS_URL, set by make perf;
+// the port is inside the compose network only), or {error}. responseCallback null: this request is not counted in
+// http_req_failed, so a server without metrics cannot fail the error-rate threshold; it has no route tag either.
+export function readCacheCounters(cache) {
+  const url = __ENV.METRICS_URL;
+  if (!url) return { error: 'METRICS_URL is not set (make perf sets it)' };
+  let res;
+  try {
+    res = http.get(url, { responseCallback: null, tags: { name: 'metrics' }, timeout: '10s' });
+  } catch (e) {
+    return { error: `GET ${url}: ${e}` };
+  }
+  if (res.status !== 200) {
+    return { error: `GET ${url} answered ${res.status === 0 ? 'nothing' : res.status}${res.error ? ` (${res.error})` : ''}` };
+  }
+  return parseCacheCounters(res.body, cache);
+}
+
 // Idempotency-Key: 8–64 of [A-Za-z0-9_-], new for each user action (docs/conventions.md §6).
 export function newKey() {
   return `k6-${exec.vu.idInTest}-${exec.vu.iterationInScenario}-${Date.now().toString(36)}-${rand(1e9).toString(36)}`;
@@ -87,11 +117,14 @@ for (const route of Object.keys(CFG.routes)) {
 // handleSummary replaces k6's text summary with the table of summary.js (routes, achieved rate, errors by status,
 // percentiles, every threshold with its verdict); `--summary-export` of `make perf` still writes the JSON. A
 // scenario script re-exports it with the routes of its mix: export const handleSummary = summaryFor(name, mix, plan).
-export function summaryFor(scenario, mix, plan) {
+// after (optional) returns more lines for the end of the text, for example S1's judged cache line.
+export function summaryFor(scenario, mix, plan, after) {
   const routes = [...new Set(mix.map((e) => e.route))];
-  return (data) => ({
-    stdout: summaryText(data, { scenario, routes, plannedPerSecond: plan && plan.seconds ? plan.planned / plan.seconds : undefined }),
-  });
+  return (data) => {
+    let text = summaryText(data, { scenario, routes, plannedPerSecond: plan && plan.seconds ? plan.planned / plan.seconds : undefined });
+    if (after) text += `${after(data).join('\n')}\n`;
+    return { stdout: text };
+  };
 }
 
 // send makes one request of route with the given variant tag, as a guest when token is empty.
@@ -122,7 +155,7 @@ export function request(entry) {
   const { route, variant } = entry;
   switch (`${route}/${variant}`) {
     case 'lookupClaims/hit': { // exact match on a bound page
-      const c = randomClaim();
+      const c = pickedClaim();
       return send(route, variant, { body: { url: c.url, domain_hash: META.domain_hash, title: c.title } });
     }
     case 'lookupClaims/miss': { // an unbound page whose title resembles a claim: the pg_trgm "可能相关" path
@@ -131,9 +164,9 @@ export function request(entry) {
       return send(route, variant, { body: { url, domain_hash: META.domain_hash, title: c.topic } });
     }
     case 'getClaim/guest':
-      return send(route, variant, { params: { claim_id: randomClaim().id } });
+      return send(route, variant, { params: { claim_id: pickedClaim().id } });
     case 'getClaim/user':
-      return send(route, variant, { params: { claim_id: randomClaim().id }, token: voter().token });
+      return send(route, variant, { params: { claim_id: pickedClaim().id }, token: voter().token });
     case 'getHotClaims/guest':
       return send(route, variant, { query: `page=${1 + rand(5)}` });
     case 'searchClaims/guest':
