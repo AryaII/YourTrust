@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>审核中心</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&amp;display=swap">
+<style>body{margin:0}button,input,textarea{font-family:inherit}button{cursor:pointer}a{color:#17557f}a:hover{color:#0d3450}label{font-weight:700;display:flex;flex-direction:column;gap:6px}input,textarea{box-sizing:border-box;border:1px solid #9aa8b4;border-radius:8px;padding:8px 12px;font-weight:400}</style>
+</helmet>
+<div style="width:1280px;height:1000px;background:#fff;color:#17232e;font:14px/1.6 'Noto Sans SC',sans-serif;overflow:hidden">
+  <header style="height:56px;display:flex;align-items:center;justify-content:space-between;padding:0 56px;background:#17324d;color:#fff"><b style="font-size:18px">有据 YourTrust</b><a href="Profile.dc.html" style="color:#fff">返回个人主页</a></header>
+  <div style="padding:28px 56px 0;display:flex;flex-direction:column;gap:14px">
+    <h1 style="margin:0;font-size:28px">审核中心</h1>
+    <div style="display:flex;gap:8px"><sc-for list="{{tabs}}" as="t"><button onClick="{{t.pick}}" style="{{t.style}}">{{t.label}}</button></sc-for></div>
+  </div>
+
+  <sc-if value="{{isTickets}}">
+  <div style="display:flex;gap:40px;padding:20px 56px">
+    <section style="width:400px;flex:none;display:flex;flex-direction:column">
+      <sc-for list="{{list}}" as="t">
+        <button onClick="{{t.pick}}" style="{{t.style}}"><b>{{t.title}}</b><br><span style="color:#5b6873">{{t.meta}}</span><br><span style="{{t.badge}}">{{t.status}}</span></button>
+      </sc-for>
+    </section>
+    <section style="flex:1;display:flex;flex-direction:column;gap:14px;min-width:0">
+      <div><div style="color:#5b6873">{{sel.kind}} · 提交于 {{sel.created}}</div><div style="font-size:20px;font-weight:700">{{sel.title}}</div></div>
+      <div aria-hidden="true" style="display:flex;gap:6px"><div style="{{sel.s1}}"></div><div style="{{sel.s2}}"></div><div style="{{sel.s3}}"></div><div style="{{sel.s4}}"></div><div style="{{sel.s5}}"></div></div>
+      <div style="display:flex;justify-content:space-between;color:#5b6873"><span>已提交</span><span>AI 初筛</span><span>人工审核</span><span>处理结果</span><span>结案</span></div>
+      <div style="font-weight:700">当前：{{sel.now}}</div>
+      <div style="color:#5b6873">到达当前节点 {{sel.stageAt}} · 处理时限 {{sel.due}} · 工单编号 {{sel.no}}</div>
+      <sc-if value="{{sel.hasResult}}"><div style="background:#fdf0d5;border-radius:10px;padding:14px"><b>处理结果</b><br>{{sel.result}}</div></sc-if>
+      <sc-if value="{{sel.canAppeal}}"><div style="display:flex;gap:12px;align-items:center"><button onClick="{{goAppeal}}" style="height:44px;padding:0 20px;border:0;border-radius:8px;background:#17324d;color:#fff;font-weight:700">对结果有异议？提交申诉</button><span style="color:#5b6873">申诉期内可申诉一次；按钮只在可以申诉时出现</span></div></sc-if>
+      <sc-if value="{{sel.appealed}}"><div style="color:#1e6b45;font-weight:700">已提交申诉，进度见对应的申诉工单。</div></sc-if>
+    </section>
+  </div>
+  </sc-if>
+
+  <sc-if value="{{isContact}}">
+  <div style="display:flex;gap:48px;padding:24px 56px">
+    <main style="flex:1;display:flex;flex-direction:column;gap:16px">
+      <div style="font-size:18px;font-weight:700">联系审核团队</div>
+      <label>主题<input aria-label="主题" placeholder="一句话说明你想问什么，2 到 100 个字" value="{{contactSubject}}" onChange="{{setSubject}}" style="height:44px"></label>
+      <label>内容<textarea aria-label="内容" placeholder="写清楚发生了什么，至少 10 个字，最多 1000 个字" onChange="{{setContact}}" style="height:120px">{{contactText}}</textarea></label>
+      <button onClick="{{sendContact}}" style="height:48px;border:0;border-radius:8px;background:#17324d;color:#fff;font-weight:700">发送给审核团队</button>
+      <div role="status" style="color:#a3342a;font-weight:700">{{contactErr}}</div>
+    </main>
+    <aside style="width:340px;flex:none;background:#eef4f8;border-radius:10px;padding:16px;align-self:flex-start;display:flex;flex-direction:column;gap:6px"><b>适合联系审核团队的情况</b><div>举报进度、处理结果看不懂、信誉分有疑问、悬赏纠纷需要人工介入。</div><div>你被处理后对结果不服，请用「提交申诉」，申诉会交给没参与原处理的审核员复核。</div><div>你是举报人、对结果有疑问，在这里说明，举报人不能申诉。</div></aside>
+  </div>
+  </sc-if>
+
+  <sc-if value="{{isArb}}">
+  <div style="display:flex;gap:48px;padding:24px 56px">
+    <main style="flex:1;display:flex;flex-direction:column;gap:16px">
+      <div style="font-size:18px;font-weight:700">申请仲裁</div>
+      <div style="color:#5b6873">仲裁处理悬赏双方的验收争议。对审核团队的处理结果有异议，请用「提交申诉」。</div>
+      <div style="font-weight:700">选择有争议的悬赏</div>
+      <sc-if value="{{noArb}}"><div style="color:#5b6873">目前没有可以申请仲裁的悬赏。</div></sc-if>
+      <div style="display:flex;flex-direction:column;gap:8px"><sc-for list="{{arbItems}}" as="a"><button onClick="{{a.pick}}" style="{{a.style}}"><b>{{a.title}}</b><br><span style="color:#5b6873">{{a.meta}}</span></button></sc-for></div>
+      <label>争议说明<textarea aria-label="争议说明" placeholder="说明争议点和你的主张，至少 10 个字" onChange="{{setArbReason}}" style="height:100px">{{arbReason}}</textarea></label>
+      <button onClick="{{sendArb}}" style="height:48px;border:0;border-radius:8px;background:#17324d;color:#fff;font-weight:700">提交仲裁申请</button>
+      <div role="status" style="color:#a3342a;font-weight:700">{{arbErr}}</div>
+    </main>
+    <aside style="width:340px;flex:none;background:#eef4f8;border-radius:10px;padding:16px;align-self:flex-start;display:flex;flex-direction:column;gap:6px"><b>仲裁规则</b><div>只有接单人可以申请：发起人验收不通过后 48 小时内，你不接受结果时申请。</div><div>每个悬赏只能申请一次，积分在仲裁期间继续冻结。</div><div>调解最多 3 次；48 小时内没回应调解视为接受，没提交陈述视为败诉。</div><div>发起人败诉且双方没有接受调解，需额外支付订单费 20%（10% 补偿接单人，9% 由 3 位仲裁员平分，1% 归平台，各项向下取整，零头归平台）。</div><div>受理后到「仲裁页」陈述，3 名与双方无利益关系的仲裁员裁决。</div></aside>
+  </div>
+  </sc-if>
+
+  <sc-if value="{{isAppeal}}">
+  <div style="display:flex;gap:48px;padding:24px 56px">
+    <main style="flex:1;display:flex;flex-direction:column;gap:16px">
+      <div style="font-size:18px;font-weight:700">提交申诉</div>
+      <div style="font-weight:700">对哪次处理有异议</div>
+      <sc-if value="{{noAppealable}}"><div style="color:#5b6873">目前没有可以申诉的处理。</div></sc-if>
+      <div style="display:flex;flex-direction:column;gap:8px"><sc-for list="{{appealables}}" as="a"><button onClick="{{a.pick}}" style="{{a.style}}"><b>{{a.title}}</b><br><span style="color:#5b6873">{{a.result}}</span></button></sc-for></div>
+      <label>申诉理由<textarea aria-label="申诉理由" placeholder="说明为什么这次处理不对，至少 10 个字" onChange="{{setReason}}" style="height:100px">{{reason}}</textarea></label>
+      <button onClick="{{sendAppeal}}" style="height:48px;border:0;border-radius:8px;background:#17324d;color:#fff;font-weight:700">提交申诉</button>
+      <div role="status" style="color:#a3342a;font-weight:700">{{appealErr}}</div>
+    </main>
+    <aside style="width:340px;flex:none;background:#eef4f8;border-radius:10px;padding:16px;align-self:flex-start;display:flex;flex-direction:column;gap:6px"><b>申诉规则</b><div>申诉只给被处理的一方；举报人对结果有疑问，请用「联系审核团队」。</div><div>每次处理只能申诉一次。</div><div>处理结果出来后 7 天内可以申诉。</div><div>由没参与原处理的审核员复核，结果会通知你。</div><div>申诉期间，处理结果暂时保持不变。</div></aside>
+  </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1000}}'>
+class Component extends DCLogic {
+  constructor(props){
+    super(props);
+    // done：已完成的步骤数（0–5）
+    this.state={tab:'tickets',sel:'T1',next:5,
+      contactSubject:'',contactText:'',contactErr:'',
+      appealFrom:'',reason:'',appealErr:'',arbFrom:'',arbReason:'',arbErr:'',arbDone:[],
+      arbs:[{id:'D1',title:'本市地铁停运通知是否属实？',meta:'我是接单人 · 90 积分 · 发起人验收不通过：证据没有原始链接'}],
+      tickets:[
+        {id:'T1',kind:'我的举报',title:'评论含他人住址',created:'12 月 12 日',done:2,status:'人工审核中',now:'人工审核（排队第 2 位）',ai:['疑似泄露隐私','命中：包含类似门牌号的文本，需要审核员确认是否指向具体个人。'],result:'',canAppeal:false,appealed:false,
+         log:['12 月 12 日 20:10　提交举报','12 月 12 日 20:11　AI 初筛完成，转人工审核']},
+        {id:'T2',kind:'对我的处理',title:'你的评论被折叠',created:'12 月 10 日',done:5,status:'已结案',now:'已结案',ai:['疑似煽动','命中：包含号召聚集的措辞；审核员复核后确认。'],result:'评论已折叠（仍可展开查看），民生核实信誉 −2。',canAppeal:true,appealed:false,
+         log:['12 月 9 日 18:02　被他人举报','12 月 9 日 18:03　AI 初筛完成','12 月 10 日 09:40　审核员确认，折叠并扣信誉','12 月 10 日 09:41　已通知你，申诉期 7 天']},
+        {id:'T3',kind:'咨询',title:'悬赏验收超时是否自动通过？',created:'12 月 8 日',done:5,status:'已回复',now:'已结案',ai:null,result:'审核团队回复：发起人 48 小时内未验收，系统自动通过并结算。',canAppeal:false,appealed:false,
+         log:['12 月 8 日 11:20　提交咨询','12 月 8 日 15:05　审核团队回复：发起人 48 小时内未验收，系统自动通过并结算。']},
+        {id:'T4',kind:'对我的处理',title:'你提交的证据被退回',created:'12 月 6 日',done:5,status:'已结案',now:'已结案',ai:['证据链接无法访问','检测到：链接返回 404；审核员确认后退回。'],result:'证据被退回，不影响信誉分。可以补充有效链接后重新提交。',canAppeal:true,appealed:false,
+         log:['12 月 6 日 10:15　提交证据','12 月 6 日 10:16　AI 初筛：链接无法访问','12 月 6 日 14:30　审核员确认，退回证据']}
+      ]};
+  }
+  chips(key, names){
+    return names.map(([id,label]) => ({label, pick:()=>this.setState({[key]:id}),
+      style:'min-height:44px;padding:0 16px;border-radius:8px;border:1px solid #17324d;'+(this.state[key]===id?'background:#17324d;color:#fff':'background:#fff;color:#17324d')}));
+  }
+  renderVals(){
+    const s=this.state;
+    const sel=s.tickets.find(t=>t.id===s.sel)||s.tickets[0];
+    const bar=(t)=>[1,2,3,4,5].reduce((o,i)=>{o['s'+i]='flex:1;height:8px;border-radius:4px;background:'+(i<=t.done?'#17324d':i===t.done+1?'#e0a526':'#e3e9ee');return o;},{});
+    const badge=st=>'border-radius:6px;padding:0 10px;font-weight:700;display:inline-block;background:'+(st==='已结案'||st==='已回复'?'#dff0e6;color:#1e5c3a':'#fdf0d5;color:#7a4d00');
+    const mk=(kind,title,done,status,now,ai,log,result)=>({kind,title,done,status,now,ai,log,result});
+    const appealables=s.tickets.filter(t=>t.canAppeal&&!t.appealed);
+    const extra={T1:['01JF0ZK3M8Q2R7T9W3Y6V0ABCD','12 月 12 日 20:11','12 月 15 日 20:10'],T2:['01JEV4N7P2H5K8M1Q4T7W0XYZA','12 月 10 日 09:41','12 月 12 日 18:02'],T3:['01JEP9R3S6V8X1Z4B7D0F2GHJK','12 月 8 日 15:05','12 月 10 日 11:20'],T4:['01JEH2K5M8P1R4T7V0X3Z6ABCE','12 月 6 日 14:30','12 月 9 日 10:15']};
+    const ex=extra[sel.id]||['01JF5A8C1E4G7J0M3P6R9TVWXY','刚刚','3 天内'];
+    const setTicket=(id,patch)=>s.tickets.map(t=>t.id===id?{...t,...patch}:t);
+    return {
+      tabs:[['tickets','我的工单'],['contact','联系审核团队'],['appeal','提交申诉'],['arb','申请仲裁']].map(([id,label])=>({label,pick:()=>this.setState({tab:id}),
+        style:'min-height:44px;padding:0 18px;border-radius:8px;border:1px solid #17324d;'+(s.tab===id?'background:#17324d;color:#fff':'background:#fff;color:#17324d')})),
+      isTickets:s.tab==='tickets', isContact:s.tab==='contact', isAppeal:s.tab==='appeal', isArb:s.tab==='arb',
+      list:s.tickets.map(t=>({title:t.title,meta:t.kind+' · '+t.created,status:t.status,badge:badge(t.status),pick:()=>this.setState({sel:t.id}),
+        style:'text-align:left;padding:12px;border:0;border-bottom:1px solid #dfe5ea;color:#17232e;background:'+(t.id===sel.id?'#eef4f8':'#fff')})),
+      sel:{...bar(sel),kind:sel.kind,id:sel.id,created:sel.created,title:sel.title,now:sel.now,
+        no:ex[0],stageAt:ex[1],due:ex[2],
+        hasResult:!!sel.result,result:sel.result,canAppeal:sel.canAppeal&&!sel.appealed,appealed:sel.appealed},
+      goAppeal:()=>this.setState({tab:'appeal',appealFrom:sel.id,appealErr:''}),
+      // 联系审核团队
+      contactSubject:s.contactSubject, setSubject:e=>this.setState({contactSubject:e.target.value,contactErr:''}),
+      contactText:s.contactText, setContact:e=>this.setState({contactText:e.target.value,contactErr:''}), contactErr:s.contactErr,
+      sendContact:()=>{
+        const sub=s.contactSubject.trim();
+        if(sub.length<2||sub.length>100) return this.setState({contactErr:'主题要 2 到 100 个字'});
+        if(s.contactText.trim().length<10) return this.setState({contactErr:'内容至少 10 个字'});
+        if(s.contactText.length>1000) return this.setState({contactErr:'内容最多 1000 个字'});
+        const id='T'+s.next;
+        this.setState({tickets:[{id,kind:'咨询',title:sub,created:'刚刚',done:1,status:'等待回复',now:'人工审核（等待回复）',ai:null,result:'',canAppeal:false,appealed:false,log:[]},...s.tickets],next:s.next+1,sel:id,tab:'tickets',contactSubject:'',contactText:'',contactErr:''});
+      },
+      // 仲裁
+      noArb:s.arbs.filter(a=>!s.arbDone.includes(a.id)).length===0,
+      arbItems:s.arbs.filter(a=>!s.arbDone.includes(a.id)).map(a=>({title:a.title,meta:a.meta,pick:()=>this.setState({arbFrom:a.id,arbErr:''}),
+        style:'text-align:left;padding:12px;border-radius:8px;border:2px solid '+(s.arbFrom===a.id?'#17324d':'#cfd8df')+';background:'+(s.arbFrom===a.id?'#eef4f8':'#fff')+';color:#17232e'})),
+      arbReason:s.arbReason,setArbReason:e=>this.setState({arbReason:e.target.value,arbErr:''}),arbErr:s.arbErr,
+      sendArb:()=>{
+        const it=s.arbs.find(a=>a.id===s.arbFrom&&!s.arbDone.includes(a.id));
+        if(!it) return this.setState({arbErr:'请选择有争议的悬赏'});
+        if(s.arbReason.trim().length<10) return this.setState({arbErr:'请写至少 10 个字，说明争议'});
+        const id='T'+s.next;
+        const t={id,kind:'我的仲裁申请',title:'仲裁：'+it.title,created:'刚刚',done:2,status:'已受理',now:'已受理，请到仲裁页陈述',ai:null,result:'',canAppeal:false,appealed:false,log:['刚刚　提交仲裁申请，悬赏积分继续冻结','刚刚　AI 检查受理条件通过，转入仲裁页']};
+        this.setState({tickets:[t,...s.tickets],next:s.next+1,sel:id,tab:'tickets',arbDone:[...s.arbDone,it.id],arbFrom:'',arbReason:'',arbErr:''});
+      },
+      // 申诉
+      noAppealable:appealables.length===0,
+      appealables:appealables.map(t=>({title:t.title,result:t.result,pick:()=>this.setState({appealFrom:t.id,appealErr:''}),
+        style:'text-align:left;padding:12px;border-radius:8px;border:2px solid '+(s.appealFrom===t.id?'#17324d':'#cfd8df')+';background:'+(s.appealFrom===t.id?'#eef4f8':'#fff')+';color:#17232e'})),
+      reason:s.reason, setReason:e=>this.setState({reason:e.target.value,appealErr:''}),
+      appealErr:s.appealErr,
+      sendAppeal:()=>{
+        if(!s.appealFrom||!appealables.find(t=>t.id===s.appealFrom)) return this.setState({appealErr:'请选择要申诉的处理'});
+        if(s.reason.trim().length<10) return this.setState({appealErr:'请写至少 10 个字，说明理由'});
+        const id='T'+s.next;
+        const from=s.tickets.find(t=>t.id===s.appealFrom);
+        const created={id,kind:'我的申诉',title:'申诉：'+from.title,created:'刚刚',done:2,status:'复核中',now:'人工审核（由未参与原处理的审核员复核）',ai:null,result:'',canAppeal:false,appealed:false,log:['刚刚　提交申诉，原处理结果暂时保持不变','刚刚　已分配给未参与原处理的审核员']};
+        this.setState({tickets:[created,...setTicket(from.id,{appealed:true})],next:s.next+1,sel:id,tab:'tickets',appealFrom:'',reason:'',appealErr:''});
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>
