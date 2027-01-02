@@ -34,9 +34,10 @@ describe('routing skeleton', () => {
     expect(await screen.findByText('说法不存在')).toBeInTheDocument();
   });
 
-  it('renders an admin route', async () => {
+  it('an admin route sends a guest to the admin login', async () => {
+    localStorage.removeItem('yt.admin_session');
     at('/admin/tickets');
-    expect(await screen.findByText('工单')).toBeInTheDocument();
+    expect(await screen.findByText('有据 · 后台登录')).toBeInTheDocument();
   });
 
   it('renders 404 for unknown paths', async () => {
