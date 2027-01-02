@@ -151,11 +151,20 @@ export const routes: AppRoute[] = [
   {
     path: '/tickets',
     name: 'TicketsPage',
-    title: '我的工单',
+    title: '审核中心', // FR-MD-6: 我的工单, 联系审核团队, 提交申诉, 申请仲裁
     area: 'site',
     access: 'user',
     trigger: 'other',
     component: lazy(() => import('./pages/TicketsPage')),
+  },
+  {
+    path: '/reports/new',
+    name: 'ReportPage',
+    title: '举报',
+    area: 'site',
+    access: 'user',
+    trigger: 'other',
+    component: lazy(() => import('./pages/ReportPage')),
   },
   {
     path: '/settings',

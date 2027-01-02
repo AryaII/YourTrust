@@ -1,5 +1,6 @@
 import type { components } from '../../api/schema';
 import type { BountyStatus } from '../../lib/bountyLabels';
+import { formatTime } from '../../lib/time';
 
 type BountyDetail = components['schemas']['BountyDetail'];
 type TimelineItem = components['schemas']['BountyTimelineItem'];
@@ -98,6 +99,9 @@ const PAGE_ACTIONS: BountyDetail['allowed_actions'] = [
 export function waitText(d: BountyDetail): string | null {
   if (d.my_role === 'other') return null;
   if (d.allowed_actions.some((a) => PAGE_ACTIONS.includes(a))) return null;
+  // An AI bounty that the poster rejected waits for the no-reply refund, not for UTrust AI (CI-024): `stateText`
+  // says so, and 「现在轮到接单人」 would promise a reply that never comes.
+  if (d.bounty.mode === 'ai' && d.bounty.status === 'rejected') return null;
   const turn = TURN[d.bounty.status];
   if (!turn || turn === d.my_role) return null;
   return `现在轮到${TURN_LABEL[turn]}，你暂时没有可执行的动作`;
@@ -144,9 +148,13 @@ export function stateText(d: BountyDetail): string | null {
         ? '请在 48 小时内验收：通过，或写明原因后不通过。超时未验收会自动通过并结算。'
         : '等待发起人验收。48 小时内未验收会自动通过并结算。';
     case 'rejected':
+      // UTrust AI neither accepts the result nor requests arbitration (CI-024): the 48 h no-reply scan (B12,
+      // `auto_result_accepted`) refunds the reward, at `due_at` when the answer carries it.
       if (mode === 'ai')
         return poster
-          ? '你已驳回验收，等待接单人回应。'
+          ? `你已驳回验收。UTrust AI 不会回应，也不会申请仲裁；${
+              d.due_at ? `${formatTime(d.due_at)} 后` : '驳回 48 小时后'
+            }赏金会自动退还给你（发布费不退），你不需要再操作。`
           : '发起人验收不通过。你可以接受结果（赏金退还发起人）。';
       return poster
         ? '你已驳回验收，等待接单人回应。接单人可以接受结果，或申请仲裁。'

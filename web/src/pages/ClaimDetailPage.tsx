@@ -29,6 +29,7 @@ import { CommentForm } from '../components/claim/CommentForm';
 import { EvidenceForm } from '../components/claim/EvidenceForm';
 import { ReviewRecord } from '../components/claim/ReviewRecord';
 import { DissentRequest } from '../components/review/DissentRequest';
+import { ReportLink } from '../components/moderation/ReportLink';
 import { TipBox } from '../components/claim/TipBox';
 import { VotePanel } from '../components/claim/VotePanel';
 import { DOMAIN_LABEL, verdictText } from '../lib/claimLabels';
@@ -108,11 +109,14 @@ function EvidenceItem({
   claimId,
   numbers,
   marked,
+  canReport,
 }: {
   e: Evidence;
   claimId: string;
   numbers: number[];
   marked: boolean;
+  /** FR-MD-1: the item is not the reader's own. */
+  canReport: boolean;
 }) {
   const anchor = evidenceAnchor(e.id);
   if (e.status === 'folded') {
@@ -145,12 +149,17 @@ function EvidenceItem({
         </Typography.Text>
       )}
       <MaterialLinks materials={e.materials} />
-      <TipBox claimId={claimId} evidence={e} />
+      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <TipBox claimId={claimId} evidence={e} />
+        </div>
+        <ReportLink type="evidence" id={e.id} text={e.body} shown={canReport} />
+      </div>
     </Item>
   );
 }
 
-function CommentItem({ c }: { c: Comment }) {
+function CommentItem({ c, canReport }: { c: Comment; canReport: boolean }) {
   return (
     <Item testId="comment">
       <Space wrap size={8}>
@@ -158,6 +167,7 @@ function CommentItem({ c }: { c: Comment }) {
           <Typography.Text strong>{c.user.nickname}</Typography.Text>
         </Link>
         <Typography.Text type="secondary">观点，不计入定论 · {formatTime(c.created_at)}</Typography.Text>
+        <ReportLink type="comment" id={c.id} text={c.body} shown={canReport} />
       </Space>
       <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}>
         {c.body}
@@ -337,6 +347,9 @@ export default function ClaimDetailPage() {
   const d = detail.data;
   const c = d.claim;
   const allowed = d.allowed_actions ?? [];
+  // FR-MD-1: `report` in `allowed_actions` is the claim's; an evidence item or an opinion can be reported by any
+  // signed-in reader but its author (the contract ties `report` to the claim only, CI-C-021 (9)).
+  const canReport = (authorId: string) => authorId !== user?.id;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
       <RefetchError query={detail} />
@@ -376,6 +389,15 @@ export default function ClaimDetailPage() {
             savedId={d.my_favourite_id}
             onChanged={() => void qc.invalidateQueries({ queryKey: ['claims', claimId, 'detail'] })}
           />
+          {/* FR-MD-1: 「举报这条说法」 beside 收藏, as `Claim.dc.html` draws it. */}
+          <ReportLink
+            type="claim"
+            id={claimId}
+            text={c.title}
+            label="举报这条说法"
+            strong
+            shown={allowed.includes('report')}
+          />
         </div>
       </div>
       <Row gutter={[40, 24]} wrap>
@@ -405,6 +427,7 @@ export default function ClaimDetailPage() {
                           claimId={claimId}
                           numbers={refNumbers.get(e.id) ?? []}
                           marked={marked === e.id}
+                          canReport={canReport(e.author.id)}
                         />
                       )}
                       form={<EvidenceForm claimId={claimId} allowed={allowed.includes('add_evidence')} />}
@@ -419,7 +442,7 @@ export default function ClaimDetailPage() {
                       testId="comment-section"
                       query={comments}
                       empty="还没有观点"
-                      render={(x) => <CommentItem c={x} />}
+                      render={(x) => <CommentItem c={x} canReport={canReport(x.user.id)} />}
                       form={<CommentForm claimId={claimId} allowed={allowed.includes('comment')} />}
                     />
                   ),

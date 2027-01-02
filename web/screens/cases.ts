@@ -11,6 +11,7 @@ import {
   viewOf,
 } from '../src/test/bounties';
 import { ARB_ID, arbitration, member } from '../src/test/arbitrations';
+import { ticket, ticketPage } from '../src/test/tickets';
 import { USER, tokenPair } from '../src/test/users';
 import type { ChromeStubInit } from './chromeStub';
 import type { Routes } from './router';
@@ -508,6 +509,31 @@ const notice = (
   created_at: at,
   ...over,
 });
+
+/** 我的工单 (FR-MD-3, FR-MD-5): one open report, one decision that can be appealed, one closed inquiry. */
+const TICKETS = ticketPage([
+  ticket(3, {
+    stage: 'ai_screening',
+    status: 'processing',
+    summary: '举报：证据「这张截图是伪造的」',
+    created_at: '2026-12-23T12:00:00Z',
+    due_at: '2026-12-25T12:00:00Z',
+  }),
+  ticket(2, {
+    stage: 'resolved',
+    status: 'done',
+    summary: '你的观点被举报：泄露隐私',
+    result: '已折叠该观点，核实信誉 −10。',
+    can_appeal: true,
+  }),
+  ticket(1, {
+    kind: 'inquiry',
+    stage: 'closed',
+    status: 'done',
+    summary: '咨询：折叠规则',
+    result: '已回复：折叠的内容仍可由作者本人看到。',
+  }),
+]);
 
 const web: ScreenCase[] = [
   {
@@ -1842,6 +1868,30 @@ const web: ScreenCase[] = [
     path: '/rules#ch8',
     routes: {},
     ready: '验收后双方可以互评，评价计入服务评分。',
+  },
+  {
+    file: 'web-report',
+    app: 'web',
+    path: `/reports/new?type=claim&id=${CLAIM_ID}`,
+    signedIn: true,
+    routes: {},
+    ready: '违反了什么规章',
+  },
+  {
+    file: 'web-tickets',
+    app: 'web',
+    path: '/tickets',
+    signedIn: true,
+    routes: { 'GET /api/v1/tickets/mine': { body: { ...TICKETS, has_more: false } } },
+    ready: '处理结果：已折叠该观点，核实信誉 −10。',
+  },
+  {
+    file: 'web-tickets-appeal',
+    app: 'web',
+    path: `/tickets?appeal=${TICKETS.items[1]!.id}`,
+    signedIn: true,
+    routes: { 'GET /api/v1/tickets/mine': { body: TICKETS } },
+    ready: '申诉理由',
   },
   { file: 'web-login-prompt', app: 'web', path: '/wallet', routes: {}, ready: '完整功能请登录' },
   { file: 'web-not-found', app: 'web', path: '/no-such-page', routes: {}, ready: '页面不存在' },
