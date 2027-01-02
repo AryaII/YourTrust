@@ -257,8 +257,14 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   unlisted and folded or strictly below the lowest member of a full list, the ZSET is already the list a rebuild
   would write, and the 100-row `HotClaims` read and the `MULTI`/`EXEC` are skipped (`run.Kept`). This relies on the
   ZSET being exact before the run: a per-process flag (`hotZSetExact`) is set by a successful rebuild and cleared by
-  a failed one, so a new process or a failed write rebuilds first; a ZSET without exactly `hot.top_n` members (empty,
-  short, or longer after `hot.top_n` was lowered) is rebuilt. Measured in `docs/perf/entries/20270102-b-content-hot-event-run.md`. Every
+  a failed one, so a new process or a failed write rebuilds first, and it is cleared before the first `UPDATE` of any run
+  (a failed batch of the minute job leaves PostgreSQL ahead of the ZSET); a ZSET without exactly `hot.top_n` members
+  (empty, short, or longer after `hot.top_n` was lowered) is rebuilt, and so is a list whose lowest member scores 0
+  (a claim created since, at 0 and not consumed by this group, would enter on a rebuild). Limit: the flag cannot see
+  changes made on the Redis side (a Redis restored from an older RDB/AOF, a failover to a lagging replica, a second
+  worker or a hand-written key with exactly `hot.top_n` members); such a list stays until the minute job's rebuild,
+  at most `hot.recompute_seconds`, where before every event rebuilt it. A generation mark next to the key would close
+  this but needs a key name in `docs/conventions.md` §10 (owner). Measured in `docs/perf/entries/20270102-b-content-hot-event-run.md`. Every
   `Recompute` of a process holds one mutex (`hotRecomputeMu`, taken after the parameters are read and before any
   connection is taken): the minute job and the consumer below run in one worker, and two overlapping runs could
   otherwise commit an older snapshot's scores or `EXEC` an older top list after a newer run. Several worker processes

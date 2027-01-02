@@ -1,7 +1,7 @@
 # hot-score-updater: an event run keeps or patches the ZSET instead of re-reading the top 100 and rewriting it when the list cannot change
 - agent, PR: b-content (a2), #NNN (the PR that adds this file)
 - kind: batch (one consumer run per event, docs/conventions.md §15 (c): the per-event statement and Redis rewrite removed where they cannot change the result)
-- commits: before `20cbf0a` (origin/main: `server/internal/claim/hot.go` and `hot_integration_test.go` of that commit) → after `8b356f0`
+- commits: before `20cbf0a` (origin/main: `server/internal/claim/hot.go` and `hot_integration_test.go` of that commit) → after `8b356f0`. The later review fixes (exactly `hot.top_n` members, lowest member above 0, the flag cleared before the first `UPDATE`) add conditions that send the run to the rebuild; in the two measured cases they change no statement and no Redis command, and they were not timed again
 - machine: sandbox a2; shares the dev middleware (PostgreSQL, Redis) with the other agents' sandboxes, load not known
 - data: the a2 namespace test database, shared by every test package: 59 845 normal claims (counted before the runs), more than 100 of them at hot_score 99 from other tests; each case adds its own 100 claims with 50 visible comments each (score 100, the whole top 100) and one target claim. Votes, comments: rows not counted (not collected)
 - command: `cd server && YT_PERF_HOT_RUNS=200 go test -tags integration -count=1 -v -run TestPerfHotEventRun ./internal/claim/` (file `server/internal/claim/hot_event_bench_integration_test.go`, the same file on both sides: it calls only `Recompute`). Each run: one new comment on the target (not timed), then `Recompute(ctx, [target])` timed over real connections, statements counted with `db.WithStats`

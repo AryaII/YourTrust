@@ -4,6 +4,7 @@ package claim
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -149,9 +150,69 @@ func TestFR_CL_1_EventRunPatchesTheList_Integration(t *testing.T) {
 	require.True(t, run.Kept, "exact again after the rebuild")
 	e.requireZSetIsTop(cfg, "after a failed write")
 
-	// 10. More members than hot.top_n (hot.top_n lowered since the last rebuild): rebuilt to hot.top_n members.
+	// 10. Redis down during an event run that changed a row: nothing written to Redis, the flag is cleared, and the
+	// next run with Redis back rebuilds (a failed raise or rebuild, or an UPDATE batch of the minute job that failed,
+	// all leave the flag false).
+	dead := goredis.NewClient(&goredis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, DialTimeout: 100 * time.Millisecond})
+	t.Cleanup(func() { _ = dead.Close() })
+	deadJob := *e.job
+	deadJob.Redis = dead
+	e.comments(base[3], 1, "visible", now)
+	run, err = deadJob.Recompute(ctx, []string{base[3]})
+	require.NoError(t, err, "a Redis failure is not an error (E35)")
+	require.False(t, run.Redis)
+	hotRecomputeMu.Lock()
+	exact := hotZSetExact[HotKey(e.n)]
+	hotRecomputeMu.Unlock()
+	require.False(t, exact, "not known to be exact after a run that changed PostgreSQL and could not write Redis")
+	e.comments(base[3], 1, "visible", now)
+	run, _ = e.recomputeCounted(base[3])
+	require.False(t, run.Kept, "rebuilt once Redis is back")
+	e.requireZSetIsTop(cfg, "after Redis was down")
+
+	// 11. More members than hot.top_n (hot.top_n lowered since the last rebuild): rebuilt to hot.top_n members.
 	require.NoError(t, e.rdb.ZAdd(ctx, HotKey(e.n), goredis.Z{Score: 1e9, Member: "01ZZZZZZZZZZZZZZZZZZZZZZZZ"}).Err())
 	run, _ = e.recomputeCounted(base[2])
 	require.False(t, run.Kept, "a list longer than hot.top_n is not the list a rebuild writes")
 	e.requireZSetIsTop(cfg, "longer than hot.top_n")
+}
+
+// TestFR_CL_1_EventRunFloorZeroRebuilds_Integration: with a full list whose lowest member scores 0, a claim created
+// since the last rebuild (score 0, no event of this group) would enter on a rebuild, so listPatch never keeps such a
+// list, even for a listed claim whose score only goes up. The ZSET is written by hand (the shared database holds more
+// than hot.top_n claims above 0, so a real list at 0 cannot be built there) and removed afterwards.
+func TestFR_CL_1_EventRunFloorZeroRebuilds_Integration(t *testing.T) {
+	e := newHotEnv(t, 0)
+	if e.rdb == nil {
+		t.Skip("YT_TEST_REDIS_ADDR not set")
+	}
+	ctx := context.Background()
+	cfg, err := LoadHotConfig(ctx, e.job.Params)
+	require.NoError(t, err)
+	key := HotKey(e.n)
+	t.Cleanup(func() {
+		hotRecomputeMu.Lock()
+		hotZSetExact[key] = false // the next run of another test rebuilds the hand-written list
+		hotRecomputeMu.Unlock()
+		_ = e.rdb.Del(context.Background(), key).Err()
+	})
+	members := make([]goredis.Z, cfg.TopN)
+	for i := range members {
+		members[i] = goredis.Z{Score: 0, Member: fmt.Sprintf("01FLOORZERO%015d", i)}
+	}
+	members[0].Score = 5
+	require.NoError(t, e.rdb.Del(ctx, key).Err())
+	require.NoError(t, e.rdb.ZAdd(ctx, key, members...).Err())
+
+	listed := members[0].Member.(string)
+	_, ok := e.job.listPatch(ctx, cfg, []hotTouched{{id: listed, normal: true, score: 7}})
+	require.False(t, ok, "lowest member at 0: a new claim may enter, rebuild")
+
+	for i := 1; i < cfg.TopN; i++ {
+		members[i].Score = 1
+	}
+	require.NoError(t, e.rdb.ZAdd(ctx, key, members[1:]...).Err())
+	raise, ok := e.job.listPatch(ctx, cfg, []hotTouched{{id: listed, normal: true, score: 7}})
+	require.True(t, ok, "lowest member above 0: the raise is exact")
+	require.Equal(t, []goredis.Z{{Score: 7, Member: listed}}, raise)
 }

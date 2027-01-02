@@ -196,6 +196,13 @@ func (j *HotJob) Recompute(ctx context.Context, claimIDs []string) (HotRun, erro
 		return run, err
 	}
 	run.Scanned = len(touched)
+	key := HotKey(j.NS)
+	// Whether the ZSET was exact before this run; from the first UPDATE on it is not known to be until a ZSET write
+	// below succeeds (an UPDATE batch that fails leaves the earlier batches committed and the ZSET behind them).
+	exact := hotZSetExact[key]
+	if len(rows) > 0 {
+		hotZSetExact[key] = false
+	}
 	q := claimdb.New(j.Pool)
 	for start := 0; start < len(rows); start += hotUpdateBatch {
 		b := rows[start:min(start+hotUpdateBatch, len(rows))]
@@ -217,14 +224,14 @@ func (j *HotJob) Recompute(ctx context.Context, claimIDs []string) (HotRun, erro
 	if j.Redis == nil {
 		return run, nil
 	}
-	key := HotKey(j.NS)
-	if claimIDs != nil && hotZSetExact[key] {
+	if claimIDs != nil && exact {
 		if raise, ok := j.listPatch(ctx, cfg, touched); ok {
 			var err error
 			if len(raise) > 0 { // XX: only members that are there, in one command (atomic, as writeZSet's MULTI/EXEC)
 				err = j.Redis.ZAddXX(ctx, key, raise...).Err()
 			}
 			if err == nil {
+				hotZSetExact[key] = true
 				run.Kept, run.Redis = true, len(raise) > 0
 				return run, nil
 			}
@@ -255,8 +262,9 @@ func (j *HotJob) Recompute(ctx context.Context, claimIDs []string) (HotRun, erro
 // listPatch decides whether the ZSET can be brought to the top hot.top_n of PostgreSQL after a run over the touched
 // claims without rebuilding it, and returns the members whose score to raise in place (none: the ZSET is already
 // right). The caller knows the ZSET was exact before this run (hotZSetExact); only Recompute writes hot_score, one run
-// at a time; a fold or a restore has its own event, which touches that claim. So the list can change only through a
-// touched claim. The set of the top hot.top_n stays the same when every touched claim either
+// at a time; a fold or a restore has its own event, which touches that claim; a new claim scores 0, which cannot enter
+// a list whose lowest member scores above 0 (with a lowest score of 0 the answer is always a rebuild). So the list can
+// change only through a touched claim. The set of the top hot.top_n stays the same when every touched claim either
 //   - is in the ZSET, is normal, and its score did not go down: it was in the top and ranks no lower than before,
 //     every other member keeps its score, so no one enters or leaves; its new score is the only difference (raise);
 //   - is not in the ZSET, and is not normal or scores strictly below the lowest member of a full list (hot.top_n
@@ -286,6 +294,12 @@ func (j *HotJob) listPatch(ctx context.Context, cfg HotConfig, touched []hotTouc
 		return nil, false
 	}
 	floor := lowest.Val()[0].Score
+	if floor <= 0 {
+		// A claim created since the last rebuild scores 0 without any run (claim.created is not an event of this
+		// group) and, being the newest, ranks above every older 0 member: a rebuild would list it. Only while the
+		// lowest member scores above 0 can no untouched claim enter.
+		return nil, false
+	}
 	for i, t := range touched {
 		zscore, err := scores[i].Result()
 		switch {
