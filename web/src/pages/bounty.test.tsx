@@ -14,6 +14,7 @@ const WALLET = 'GET /api/v1/wallet';
 const CLAIM = `GET /api/v1/claims/${CLAIM_ID}`;
 const KEY = /^[0-9a-f-]{36}$/;
 const HOUR = 60 * 60 * 1000;
+const FROZEN_MESSAGE = '账户积分正在核对，暂时不能使用积分，请联系客服';
 
 function events(calls: Call[], name: string) {
   return calls
@@ -247,6 +248,21 @@ describe('FR-BT-1 publish a bounty', { timeout: 20_000 }, () => {
     expect(alert).toHaveTextContent('余额不足：需要 241 积分，可用 100 积分');
     expect(within(alert).getByRole('link', { name: '去充值' })).toHaveAttribute('href', '/wallet/topup');
     // The balance is read again.
+    await waitFor(() => expect(m.to('GET', '/api/v1/wallet').length).toBeGreaterThan(1));
+  });
+
+  it('ACCOUNT_FROZEN (CI-A-037 (7)): the server message in the publish alert, no top-up link, the wallet read again', async () => {
+    const m = publishPage(5000, {
+      [CREATE]: () => apiError(403, 'ACCOUNT_FROZEN', FROZEN_MESSAGE),
+    });
+    renderApp(PUBLISH);
+    const f = await form();
+    fill(f, { criteria: CRITERIA, reward: '200' });
+    publish(f);
+    const alert = await screen.findByTestId('publish-alert');
+    expect(alert).toHaveTextContent(FROZEN_MESSAGE);
+    expect(within(alert).queryByRole('link', { name: '去充值' })).toBeNull();
+    expect(screen.getByTestId('location')).toHaveTextContent('/bounties/new');
     await waitFor(() => expect(m.to('GET', '/api/v1/wallet').length).toBeGreaterThan(1));
   });
 

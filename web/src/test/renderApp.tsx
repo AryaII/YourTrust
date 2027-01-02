@@ -4,6 +4,7 @@ import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { vi } from 'vitest';
 import { AppRoutes, Providers } from '../App';
 import { session } from '../api/client';
+import { adminSession } from '../admin/client';
 import { routerFuture } from '../routes';
 import { seedAnonId } from './anon';
 
@@ -38,4 +39,5 @@ export function resetAll() {
   sessionStorage.clear();
   seedAnonId();
   session.resetForTests();
+  adminSession.resetForTests();
 }

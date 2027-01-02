@@ -11,6 +11,7 @@ import { AppLayout } from './components/AppLayout';
 import { AuthBridge } from './auth/AuthBridge';
 import { LoginPromptProvider } from './auth/LoginPrompt';
 import { RequireLogin } from './auth/RequireLogin';
+import { AdminHome, AdminLayout } from './admin/AdminLayout';
 
 /**
  * Queries retry once, but never a 4xx: a 401 LOGIN_REQUIRED or 404 will not change on retry, and a retried 401
@@ -65,10 +66,21 @@ export function AppRoutes() {
             ))}
             <Route path="*" element={<NotFoundPage />} />
           </Route>
-          {/* The admin console has its own login (aud=admin, 2FA) and layout; it comes in a later PR. */}
-          {admin.map((r) => (
-            <Route key={r.name} path={r.path} element={<r.component />} />
-          ))}
+          {/* The admin console: its own session (aud=admin), two-step login and layout (CI-A-035, CI-A-038). */}
+          {admin
+            .filter((r) => r.name === 'AdminLoginPage')
+            .map((r) => (
+              <Route key={r.name} path={r.path} element={<r.component />} />
+            ))}
+          <Route element={<AdminLayout />}>
+            <Route path="/admin" element={<AdminHome />} />
+            {admin
+              .filter((r) => r.name !== 'AdminLoginPage')
+              .map((r) => (
+                <Route key={r.name} path={r.path} element={<r.component />} />
+              ))}
+            <Route path="/admin/*" element={<NotFoundPage />} />
+          </Route>
         </Routes>
       </Suspense>
     </LoginPromptProvider>

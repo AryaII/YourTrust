@@ -4,6 +4,7 @@
 #   → 检索的日志 → 删掉大种子
 #   yt-s1.sh          只跑 S1
 #   yt-s1.sh all      S1、S2、S3 都跑（约 40 分钟）
+#   yt-s1.sh uniform  只跑 S1，均匀选取说法（最坏情况：几乎都不命中缓存）。只报告，不算 NFR-PERF 是否通过
 #   加 keep           跑完不删大种子（之后要自己运行 make perf-clean）
 # 压测不通过时后面的步骤照样做完（统计、日志、清理），因为找原因正要用它们。完整输出在 ~/yourtrust-work/logs/。
 # 运行期间数据库很忙：让四个 agent 先停下，浏览器里也不要做测试。
@@ -12,8 +13,9 @@ W="$HOME/yourtrust-work"                                   # 工作目录
 R="${YT_OWNER_REPO:-$W/owner/repo}"                        # 负责人克隆
 LOG="$W/logs"; mkdir -p "$LOG"                             # 日志目录
 WAIT="${YT_S1_WAIT:-60}"                                   # 造完数据后等热榜和搜索索引的秒数
-scen="s1_read"; keep=no
-for arg in "$@"; do case "$arg" in all) scen="s1_read s2_write s3_hot_vote";; keep) keep=yes;; *) echo "用法：yt-s1.sh [all] [keep]"; exit 1;; esac; done
+scen="s1_read"; keep=no; pick=""                           # pick 为空时用 perf/config.json 里的选取方式（偏斜）
+for arg in "$@"; do case "$arg" in all) scen="s1_read s2_write s3_hot_vote";; keep) keep=yes;; uniform) pick=uniform;; *) echo "用法：yt-s1.sh [all|uniform] [keep]"; exit 1;; esac; done
+[ "$pick" = uniform ] && scen="s1_read"                     # 均匀选取只对 S1 有意义，和 all 一起给时只跑 S1
 cd "$R" || { echo "找不到 $R。"; exit 1; }
 t=$(date +%m%d-%H%M)                                       # 日志文件名里的时间
 OUT="$LOG/s1-$t-send.txt"                                  # 要发给 Claude 的内容也存一份
@@ -54,16 +56,17 @@ step 4/9 "等 $WAIT 秒（热榜和搜索索引）"; sleep "$WAIT"
 
 summary() { awk '/^NFR-PERF /{p=1} p{print} /threshold\(s\) failed|every threshold passed/{p=0}' "$1"; grep -E '^cache \(' "$1" || true; }
 step 5/9 "小流量试跑（确认脚本和环境是好的）"
-make perf PROFILE=smoke SCENARIOS="s1_read" > "$LOG/s1-$t-smoke.log" 2>&1; rc_smoke=$?
+make perf PROFILE=smoke SCENARIOS="s1_read" CLAIM_PICK="$pick" > "$LOG/s1-$t-smoke.log" 2>&1; rc_smoke=$?
 if ! grep -q '^NFR-PERF ' "$LOG/s1-$t-smoke.log"; then tail -15 "$LOG/s1-$t-smoke.log"; say "smoke: no summary (exit $rc_smoke)"; echo "试跑没有产生结果，压测工具或环境有问题。完整运行没有做。把上面这几行发给 Claude。"; exit 1; fi
 say "smoke: exit $rc_smoke, $(grep -E 'threshold\(s\) failed|every threshold passed' "$LOG/s1-$t-smoke.log" | tail -1)"
 
 step 6/9 "SQL 统计清零"
 make pg-stat-reset > "$LOG/s1-$t-reset.log" 2>&1 && stat=yes || { stat=no; echo "      清零失败，后面不取 SQL 统计。"; say "pg-stat-reset: failed"; }
 
+[ "$pick" = uniform ] && echo "      这一遍是均匀选取：只报告数字，阈值没过不代表 NFR-PERF 不通过。"
 step 7/9 "完整运行：$scen（每个场景约 12 分钟；可以在 http://localhost:3000 看面板并截图）"
 start=$(date +%s)
-make perf SCENARIOS="$scen" > "$LOG/s1-$t-full.log" 2>&1; rc=$?
+make perf SCENARIOS="$scen" CLAIM_PICK="$pick" > "$LOG/s1-$t-full.log" 2>&1; rc=$?
 mins=$(( ($(date +%s) - start) / 60 + 2 ))                 # 取日志时往回看多少分钟
 echo "      完成，退出码 $rc（0 是全部通过）"
 

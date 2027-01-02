@@ -8,13 +8,22 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2027-01-03): the plan to finish — every admin page now, against the mock server
+The owner's plan of 2027-01-03: finish the twelve features in scope in about three batches (70/72; FR-AD-8 and FR-AD-10 stay postponed), with FR-BT-12 drafted alongside and built right after. Two rules change for this: a batch may hold four or five features when they are alike (lists with one or two actions); and pages are built against the mock server without waiting for the server. Everything else stands: tests first, one PR per coherent piece, a contract issue where the contract is silent.
+Do not wait for a1's sign-in or a2's routes: the admin contract is on main (contract 50), so build the pages against the mock server now, in this order, two or three PRs:
+1. The admin shell and sign-in of the update of 2027-01-02 (3), with `ACCOUNT_FROZEN` and the wallet notice.
+2. Tickets (FR-AD-1, FR-AD-2, with FR-MD-4 and FR-MD-5 on the admin side): the list with filters, claim, batch claim and transfer, escalate, release, the detail with the AI pre-screen block (draw it from `AdminTicket.ai_screening` when present; its shape is CI-O-018 (5) and the contract patch brings it), resolve with the basis (E20: the basis may not copy the AI suggestion; show the server's refusal), view reporter behind a confirm.
+3. Ledger and parameters (FR-AD-6, FR-AD-7): reconcile, adjust with the threshold explained, accounts, freezes and lift, approvals; parameters with `editable`, the confirm dialog (old value, new value, takes effect within about 30 s), the reason, versions and rollback.
+4. Content, arbitrations, users, audit (FR-AD-3, FR-AD-4, FR-AD-5, FR-AD-9): lists with their one or two actions.
+Menus and buttons follow the roles of `adminMe`. These are A's and B's features: you flip nothing; say in each report which page serves which feature and what the mock could not show. The items of the update of 2027-01-02 (4) (the moderation centre layout, two report entries, the 「其他」 rule) and the report spec come after item 2.
+
 ## Update (owner, 2027-01-02, 4): CI-C-021 is decided; the prototype has the moderation centre now (v1.13) — follow it, and add two report entries
 Decisions: the prototype follows the contract (done, `Report.dc.html` v1.13); the detail is optional and required only for 「其他」 (the contract will say so); the AI pre-screen is never shown to a reporter; `TicketView` will get optional `stage_at` and `merged`; your entries on evidence and opinions stay as built.
 After the items of the update below:
 1. `docs/prototype/Moderation.dc.html` is in the repository now (it was in the design all along). Lay 审核中心 out as it draws: four tabs (我的工单, 联系审核团队, 提交申诉, 申请仲裁), the ticket list with a detail pane (five stages, 当前, the times, the result, 申诉 where `can_appeal`). Show `stage_at` and the merged line only when the server sends them. 「对我的处理」 depends on a2's proposal: draw what `listMyTickets` returns today.
 2. Report entries on the bounty page and on a user's profile (`target_type` `bounty` and `user`), as the ones on the claim page.
 3. On the report page: when the category is 「其他」, ask for at least 10 characters before sending (the server will refuse it once the contract patch is in).
-4. Do not copy items 31 and 34 (a) to (e) of `Rules.dc.html` (v1.14) into the web rules page: that rule (FR-BT-12) is not built, and the page must say what the product does today.
+4. (Changed 2027-01-03.) The owner's v1.14 edit of `Rules.dc.html` broke `rules.test.tsx` on main and is withdrawn by contract 53: the file is back to its earlier text, nothing to do on the rules page. If your branch is red on that test, merge main.
 
 ## Update (owner, 2027-01-02, 3): #310 is merged; contract 50 (admin sign-in, roles, adjustments, freezes, parameters) is in — the admin sign-in pages, the frozen-account notice, and a spec for reports
 CI-C-021 has nine points and the owner has not decided them yet (the prototype against the contract, `ai_screening`, report entries on the bounty page and the profile); nothing in this update depends on them.
