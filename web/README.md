@@ -747,7 +747,8 @@ reader opens it, presses 「举报这条说法」, picks 虚假或伪造证据, 
 「举报已提交，编号 …」 and finds exactly one row of that ticket under 「我的工单」; a second reader reports the same claim
 and gets the same ticket id (E16: one open ticket per target), also one row in their list; the first reader reloads
 and still has one row. Three registrations, no seed data. **The entry follows `ClaimDetail.allowed_actions`
-`report`, which today's server does not list (`server/internal/claim/detail.go`, CI-C-023)**: until it does, the
+`report`, which today's server does not list (`server/internal/claim/detail.go`; owner decision CI-C-021 (9): a2
+makes it do so)**: until it does, the
 entry is hidden for signed-in readers and the spec is **skipped** with that reason (Playwright lists it as skipped,
 not failed); it runs by itself once the server lists `report`.
 
@@ -766,8 +767,9 @@ After the other specs or alone; one worker; wait a minute after the previous run
    ```
 
    Expect one test, about a minute (three registrations; up to 4 × 60 s each if Nginx answers 429; at most 10
-   minutes, its timeout). Today: **1 skipped**, with the reason `CI-C-023: the server does not list report …`. That
-   is the expected result until B adds `report` to `allowed_actions`; after that, expect 1 passed.
+   minutes, its timeout). Today: **1 skipped**, with the reason `CI-C-021 (9): the server does not list report …`
+   (it skips after the creator and the first reader have registered). That is the expected result until a2 adds
+   `report` to `allowed_actions`; after that, expect 1 passed.
 
 3. **On a failure** pass on the test's output (the `describePage` text). Its trace holds only the throwaway users the
    run registered itself.

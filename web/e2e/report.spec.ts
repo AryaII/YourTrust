@@ -6,6 +6,7 @@ import {
   needsBackend,
   newBrowserContext,
   registerByApi,
+  reloadSignedIn,
   runToken,
   signIn,
   type TestUser,
@@ -18,8 +19,9 @@ const TICKET_ID = /编号 ([0-9A-HJKMNP-TV-Z]{26})/;
  * sees the ticket under 「我的工单」, and a second reader's report of the same claim joins that ticket (E16: one open
  * ticket per target), so each of them sees one ticket with the same id.
  *
- * The entry beside the claim title follows `ClaimDetail.allowed_actions` `report`. If the server does not list it
- * (CI-C-023), the entry is hidden and the test is skipped with that reason instead of failing at a missing button.
+ * The entry beside the claim title follows `ClaimDetail.allowed_actions` `report`, which the server does not list yet
+ * (owner decision CI-C-021 (9): a2 makes it do so). Until then the entry is hidden and the test is skipped with that
+ * reason instead of failing at a missing button; it runs by itself once the server lists `report`.
  */
 test.describe('举报：从说法页举报，在「我的工单」看到进度，第二人举报合并进同一张工单', () => {
   needsBackend();
@@ -60,7 +62,7 @@ test.describe('举报：从说法页举报，在「我的工单」看到进度�
       await seeOneTicket(secondPage, ticketId, '第二位举报人');
 
       await test.step('第一位举报人刷新「我的工单」，仍只有这一张工单', async () => {
-        await firstPage.reload();
+        await reloadSignedIn(firstPage);
         await seeOneTicket(firstPage, ticketId, '第一位举报人');
       });
     } finally {
@@ -89,7 +91,7 @@ async function reportClaim(
   await expect(page.getByTestId('claim-header')).toBeVisible();
   test.skip(
     (await entry.count()) === 0,
-    'CI-C-023: the server does not list `report` in ClaimDetail.allowed_actions, so 「举报这条说法」 is hidden',
+    'CI-C-021 (9): the server does not list `report` in ClaimDetail.allowed_actions yet, so 「举报这条说法」 is hidden',
   );
   await test.step('点「举报这条说法」，打开举报页，举报对象是这条说法', async () => {
     await entry.click();
