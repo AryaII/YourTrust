@@ -409,7 +409,7 @@ func TestFR_CL_1_EveryClaimScope_Integration(t *testing.T) {
 	e.votes(a, "like", 1, now, now)
 	cfg, err := LoadHotConfig(ctx, e.job.Params)
 	require.NoError(t, err)
-	rows, scanned, err := e.job.read(ctx, cfg, now, nil)
+	rows, touched, err := e.job.read(ctx, cfg, now, nil)
 	require.NoError(t, err)
 	var found *hotRow
 	for i := range rows {
@@ -418,7 +418,7 @@ func TestFR_CL_1_EveryClaimScope_Integration(t *testing.T) {
 		}
 	}
 	require.NotNil(t, found, "every claim is read")
-	require.Greater(t, scanned, 1)
+	require.Greater(t, len(touched), 1)
 	require.InDelta(t, 7.0, found.score, 1e-9, "1 like + 3 comments × 2, no decay")
 	require.Equal(t, [3]int32{1, 3, 0}, [3]int32{found.votes, found.comments, found.evidences})
 	require.True(t, now.Equal(found.last))
