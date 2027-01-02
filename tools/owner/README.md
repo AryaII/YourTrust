@@ -34,7 +34,7 @@ chmod +x ~/yourtrust-work/yt-*.sh             # 加可执行权限
 | `yt-warm.sh python\|all` | 重新下载离线依赖到卷 `yt-deps` / downloads the offline dependencies into the volume `yt-deps` again | agent 报告需要新依赖之后 / after an agent reports a new dependency | 依赖卷更新 / the volume is updated |
 | `yt-e2e.sh [用例]` | 在 Playwright 镜像里对着 `make up` 的系统跑 `web/e2e` 的五条用例 / runs the five specs of `web/e2e` against the running system in the Playwright image | `yt-merged.sh` 之后 / after `yt-merged.sh` | `6 passed` |
 | `yt-qwen.sh <模式>` | 用真实的 Qwen 模型跑评测；密钥每次现输，不显示，不写文件 / runs the evals on the real Qwen model; the key is typed each time, never shown or stored | 提示词或核查逻辑改了之后 / after a prompt or verifier change | 两条横线之间的汇总行 / the summary lines between the two rules |
-| `yt-s1.sh [all] [keep]` | 压测复测：确认容器是最新 main、监控、大种子、试跑、统计清零、完整跑、最费时间的 SQL、日志、清理 / the load rerun: containers at main, monitoring, large seed, smoke profile, statistics reset, full run, top statements, log counts, cleanup | 性能相关的修复合并之后 / after a performance fix is merged | 两条横线之间的内容 / the block between the two rules |
+| `yt-s1.sh [all\|uniform] [keep]` | 压测复测：确认容器是最新 main、监控、大种子、试跑、统计清零、完整跑、最费时间的 SQL、日志、清理 / the load rerun: containers at main, monitoring, large seed, smoke profile, statistics reset, full run, top statements, log counts, cleanup | 性能相关的修复合并之后 / after a performance fix is merged | 两条横线之间的内容 / the block between the two rules |
 
 ## 状态板的结论 / verdicts of the board
 

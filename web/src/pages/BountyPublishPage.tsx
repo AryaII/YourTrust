@@ -330,6 +330,8 @@ export default function BountyPublishPage() {
       const rest = applyFieldErrors(form, e, FIELDS);
       if (rest) setAlert({ text: rest });
       if (e.code === 'CLAIM_FOLDED') void qc.invalidateQueries({ queryKey: ['claims', claimId, 'detail'] });
+      // 403 ACCOUNT_FROZEN (CI-A-037 (7)): the message is shown above; the wallet re-reads frozen_by_reconcile.
+      if (e.code === 'ACCOUNT_FROZEN') void qc.invalidateQueries({ queryKey: ['wallet'] });
     } catch {
       setAlert({ text: networkError().message });
     } finally {
