@@ -69,6 +69,8 @@ function UserEntry() {
             ),
           },
           { key: '/reviews', label: '我的评审' },
+          // FR-MD-6: one entry for tickets, contacting the moderators, appeals and arbitration requests.
+          { key: '/tickets', label: '审核中心' },
           { key: '/settings', label: '设置' },
           { key: '/certifications/new', label: '认证申请' },
           { type: 'divider' },

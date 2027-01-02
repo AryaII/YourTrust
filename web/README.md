@@ -559,7 +559,16 @@ differ.
   (`createReport`). On 201 the page shows 「举报已提交，编号 …」, the ticket's progress and 「去审核中心查看进度」; a
   report on a target that already has one is merged by the server (E16) and the page shows the ticket it answers
   with. Without a valid `type` and `id` the page shows the way to the entries instead of a form.
-- Tests: `src/pages/report.test.tsx` (`describe('FR-MD-1 …')`, E16 in the test name).
+- FR-MD-6, `/tickets` (`TicketsPage`, 审核中心, in the user menu): 我的工单 on the left; on the right 联系审核团队
+  (`contactModerators`: subject 2–100, message 10–1000, checked before sending, `Idempotency-Key` per intent; the
+  new ticket's number and due time, then the list is read again), 提交申诉 (where the appeal button is, the rule of
+  7 days) and 申请仲裁 (on the bounty page; the centre only points there, PRD FR-MD-6). No prototype screen exists
+  for this page (CI-C-021 (5)).
+- FR-MD-3, 我的工单 (`listMyTickets`, 「加载更多」 while `has_more`): each row is `TicketProgress` — kind, the server's
+  summary, status, the steps 已提交 → AI 初筛 → 人工审核 → 处理结果 → 结案 with `stage` as the current one (all done
+  at `closed`), 「提交于」 and, while open, 「处理时限」 (`due_at`), and 「处理结果：…」 when `result` is set.
+- Tests: `src/pages/report.test.tsx` (`describe('FR-MD-1 …')`, E16 in the test name), `src/pages/tickets.test.tsx`
+  (`describe('FR-MD-3 …')`, `describe('FR-MD-6 …')`).
 
 ## Community rules (社区规则)
 
@@ -766,6 +775,7 @@ login prompt, search submit, publish form opened).
 | `/reviews`                                                                                 | `listAssignedReviews` (open, closed), `listEvidences`, `voteReview`                                                                                                                           | –                                                                                                                     |
 | `/arbitrations/:id`                                                                        | `getArbitration`, `getBounty` or `getClaim` (title), `submitStatement`, `respondMediation`, `voteArbitration`, `recuseArbitrator`                                                             | `submitStatement`, `respondMediation`, `recuseArbitrator` (404 `NOT_FOUND` until a1 builds them)                      |
 | `/shop`, profile tab 积分商城                                                              | `getWallet`, `listShop`, `listShopOrders`, `createShopOrder`                                                                                                                                  | `listShop`, `listShopOrders`, `createShopOrder` (a1, FR-AC-4)                                                         |
+| `/tickets`                                                                                 | `listMyTickets`, `contactModerators`                                                                                                                                                          | `listMyTickets`, `contactModerators` (a2, FR-MD-3, FR-MD-6)                                                           |
 | `/reports/new`                                                                             | `createReport`                                                                                                                                                                                | `createReport` (a2, FR-MD-1)                                                                                          |
 | placeholders: `/notifications`, `/favourites`, `/settings`, `/users/:id`, every `/admin/*` | none yet                                                                                                                                                                                      | –                                                                                                                     |
 
