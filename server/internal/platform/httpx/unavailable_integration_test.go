@@ -3,6 +3,7 @@
 package httpx
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AryaII/yourtrust/server/internal/platform/db"
+	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/logging"
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
 )
@@ -35,7 +37,8 @@ func TestCI_O_016_PoolWaitIs503_Integration(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 
-	e := NewEngine(logging.NewTo(&discard{}, "api-server", "info"))
+	logBuf := &lockedBuffer{}
+	e := NewEngine(logging.NewTo(logBuf, "api-server", "info"))
 	read := func(ctx context.Context) error {
 		var one int
 		if err := pool.QueryRow(ctx, "SELECT 1").Scan(&one); err != nil {
@@ -118,11 +121,67 @@ func TestCI_O_016_PoolWaitIs503_Integration(t *testing.T) {
 	e.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/request-ctx", nil).WithContext(cctx))
 	require.Equal(t, http.StatusServiceUnavailable, w.Code)
 
+	// CI-B-036 (4): each of these 503s is expected (no connection in time, or the caller left while waiting), so its
+	// access log line is WARN with unavailable=timeout, never ERROR
+	lines := requestLines(t, logBuf.snapshot())
+	require.Len(t, lines, n+1)
+	for _, l := range lines {
+		require.EqualValues(t, http.StatusServiceUnavailable, l["status"])
+		require.Equal(t, "warn", l["level"], l)
+		require.Equal(t, "timeout", l["unavailable"], l)
+	}
+
 	release()
 	require.Equal(t, http.StatusOK, get("/own-deadline"))
 	require.Equal(t, http.StatusOK, get("/request-ctx"))
 }
 
-type discard struct{}
+// TestCI_B_036_DatabaseDownIsError_Integration: PostgreSQL that refuses connections (a port nobody listens on) is a
+// dependency that is really down: the module's 503 (lookup's shape, ErrUnavailable wrapping the cause) is logged at
+// ERROR with unavailable=dependency, even though the request had a deadline.
+func TestCI_B_036_DatabaseDownIsError_Integration(t *testing.T) {
+	cfg, err := pgxpool.ParseConfig("postgres://nobody:nothing@127.0.0.1:1/none?connect_timeout=2") // gitleaks:allow
+	require.NoError(t, err)
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
 
-func (discard) Write(p []byte) (int, error) { return len(p), nil }
+	logBuf := &lockedBuffer{}
+	e := NewEngine(logging.NewTo(logBuf, "api-server", "info"))
+	e.GET("/lookup", func(c *gin.Context) {
+		var one int
+		if err := pool.QueryRow(c.Request.Context(), "SELECT 1").Scan(&one); err != nil {
+			WriteError(c, yterr.ErrUnavailable.Wrap(err))
+			return
+		}
+		c.Status(http.StatusOK)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	w := httptest.NewRecorder()
+	e.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/lookup", nil).WithContext(ctx))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	lines := requestLines(t, logBuf.snapshot())
+	require.Len(t, lines, 1)
+	require.Equal(t, "error", lines[0]["level"], lines[0])
+	require.Equal(t, "dependency", lines[0]["unavailable"], lines[0])
+}
+
+// lockedBuffer is a log sink that concurrent requests may write to.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+// snapshot returns a copy of what was written so far.
+func (b *lockedBuffer) snapshot() *bytes.Buffer {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return bytes.NewBuffer(append([]byte(nil), b.buf.Bytes()...))
+}
