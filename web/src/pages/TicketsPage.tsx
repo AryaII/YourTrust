@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { Alert, Button, Card, Form, Input, Space, Spin, Typography } from 'antd';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { networkError, toUiError } from '../api/errors';
 import { unwrap } from '../api/query';
@@ -9,6 +9,7 @@ import type { components } from '../api/schema';
 import { applyFieldErrors } from '../auth/formErrors';
 import { useSession } from '../auth/useSession';
 import { QueryError, RefetchError } from '../components/QueryError';
+import { AppealBox } from '../components/moderation/AppealBox';
 import { TicketProgress } from '../components/moderation/TicketProgress';
 import { useIntentKey } from '../lib/intentKey';
 import {
@@ -70,6 +71,9 @@ export default function TicketsPage() {
 
 /** 我的工单: every ticket of the reader, with 「加载更多」 while `has_more`. */
 function MyTickets({ userId }: { userId: string }) {
+  // `?appeal=<ticket id>` opens that ticket's appeal form (a link from a notification about a decision).
+  const [params] = useSearchParams();
+  const appealId = params.get('appeal');
   const list = useInfiniteQuery({
     queryKey: [...MY_TICKETS_KEY, userId],
     queryFn: ({ pageParam }) =>
@@ -99,7 +103,7 @@ function MyTickets({ userId }: { userId: string }) {
             onRetry={list.isFetchNextPageError ? () => void list.fetchNextPage() : undefined}
           />
           {items.map((t) => (
-            <TicketRow key={t.id} t={t} />
+            <TicketRow key={t.id} t={t} appealOpen={t.id === appealId} />
           ))}
           {list.hasNextPage && (
             <Button onClick={() => void list.fetchNextPage()} loading={list.isFetchingNextPage}>
@@ -112,10 +116,13 @@ function MyTickets({ userId }: { userId: string }) {
   );
 }
 
-function TicketRow({ t }: { t: TicketView }) {
+function TicketRow({ t, appealOpen }: { t: TicketView; appealOpen: boolean }) {
   return (
     <div data-testid="ticket-row" data-ticket-id={t.id}>
-      <TicketProgress t={t} />
+      <Space direction="vertical" size={8} style={{ width: '100%' }}>
+        <TicketProgress t={t} />
+        <AppealBox t={t} open={appealOpen} />
+      </Space>
     </div>
   );
 }

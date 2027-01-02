@@ -567,8 +567,16 @@ differ.
 - FR-MD-3, 我的工单 (`listMyTickets`, 「加载更多」 while `has_more`): each row is `TicketProgress` — kind, the server's
   summary, status, the steps 已提交 → AI 初筛 → 人工审核 → 处理结果 → 结案 with `stage` as the current one (all done
   at `closed`), 「提交于」 and, while open, 「处理时限」 (`due_at`), and 「处理结果：…」 when `result` is set.
+- FR-MD-5, 申诉 (`AppealBox`, in each row of 我的工单): 「申诉」 only while the server says `can_appeal` (it applies the
+  7 days and the one appeal); the form says the rule and takes a reason of 10–1000 characters, sent with
+  `createAppeal` and an `Idempotency-Key` per intent. After 201 the list is read again (the appeal is a ticket of its
+  own; 「申诉」 leaves the decided one, the message stays). `APPEAL_NOT_ALLOWED` (E21) shows the server's message,
+  reads the list again and disables the button. `/tickets?appeal=<ticket id>` opens that ticket's form (for a link
+  in a notification). The reviewer of an appeal is not the original handler (E22): the server's rule, the page only
+  says it.
 - Tests: `src/pages/report.test.tsx` (`describe('FR-MD-1 …')`, E16 in the test name), `src/pages/tickets.test.tsx`
-  (`describe('FR-MD-3 …')`, `describe('FR-MD-6 …')`).
+  (`describe('FR-MD-3 …')`, `describe('FR-MD-6 …')`), `src/pages/appeal.test.tsx` (`describe('FR-MD-5 …')`, E21 in the
+  test name).
 
 ## Community rules (社区规则)
 
@@ -775,7 +783,7 @@ login prompt, search submit, publish form opened).
 | `/reviews`                                                                                 | `listAssignedReviews` (open, closed), `listEvidences`, `voteReview`                                                                                                                           | –                                                                                                                     |
 | `/arbitrations/:id`                                                                        | `getArbitration`, `getBounty` or `getClaim` (title), `submitStatement`, `respondMediation`, `voteArbitration`, `recuseArbitrator`                                                             | `submitStatement`, `respondMediation`, `recuseArbitrator` (404 `NOT_FOUND` until a1 builds them)                      |
 | `/shop`, profile tab 积分商城                                                              | `getWallet`, `listShop`, `listShopOrders`, `createShopOrder`                                                                                                                                  | `listShop`, `listShopOrders`, `createShopOrder` (a1, FR-AC-4)                                                         |
-| `/tickets`                                                                                 | `listMyTickets`, `contactModerators`                                                                                                                                                          | `listMyTickets`, `contactModerators` (a2, FR-MD-3, FR-MD-6)                                                           |
+| `/tickets`                                                                                 | `listMyTickets`, `contactModerators`, `createAppeal`                                                                                                                                          | `listMyTickets`, `contactModerators`, `createAppeal` (a2, FR-MD-3, FR-MD-5, FR-MD-6)                                  |
 | `/reports/new`                                                                             | `createReport`                                                                                                                                                                                | `createReport` (a2, FR-MD-1)                                                                                          |
 | placeholders: `/notifications`, `/favourites`, `/settings`, `/users/:id`, every `/admin/*` | none yet                                                                                                                                                                                      | –                                                                                                                     |
 
