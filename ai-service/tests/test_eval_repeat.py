@@ -50,7 +50,14 @@ def test_eval_repeat_aggregate_min_max_median_and_per_sample() -> None:
         "m",
         "own",
     )
-    assert out["figures"]["stance_accuracy"] == {"min": 0.5, "max": 1.0, "median": 0.75, "values": [0.75, 0.5, 1.0]}
+    # wilson95: each run's interval from its summary (yt_ai/evals/interval.py); these summaries carry none
+    assert out["figures"]["stance_accuracy"] == {
+        "min": 0.5,
+        "max": 1.0,
+        "median": 0.75,
+        "values": [0.75, 0.5, 1.0],
+        "wilson95": [None, None, None],
+    }
     # a null figure is left out of the statistics, its value is still listed
     assert out["figures"]["grounded_rate"] == {"min": 0.5, "max": 1.0, "median": 0.75, "values": [None, 1.0, 0.5]}
     # a figure missing in every run: null statistics, no crash
@@ -69,7 +76,13 @@ def test_eval_cli_repeat_tags_every_line_and_closes_with_runs(
     assert [next(k for k in x if k != "run") for x in out[:3]] == ["sample", "sample", "summary"]
     runs = out[-1]["runs"]
     assert set(out[-1]) == {"runs"} and runs["n"] == 3 and runs["task"] == "precheck"
-    assert runs["figures"]["agreement"] == {"min": 0.5, "max": 0.5, "median": 0.5, "values": [0.5, 0.5, 0.5]}
+    assert runs["figures"]["agreement"] == {
+        "min": 0.5,
+        "max": 0.5,
+        "median": 0.5,
+        "values": [0.5, 0.5, 0.5],
+        "wilson95": [[0.0945, 0.9055]] * 3,  # 1 of 2 in each run (report only)
+    }
     assert runs["per_sample"] == {"p-001": "3/3", "p-002": "0/3"}  # the fake always says pass
     assert "SUB" not in json.dumps(out) and "最早来源" not in json.dumps(out)  # ids and numbers only
 

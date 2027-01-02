@@ -154,6 +154,7 @@ class SummaryReport:
     prompt_version: str
     model: str
     results: list[SummarySampleResult] = field(default_factory=list)
+    samples_sha256: str | None = None  # SHA-256 of the evals file (set by the CLI, interval.file_sha256)
 
     def _sum(self, attr: str) -> int:
         return sum(int(getattr(r, attr)) for r in self.results)
@@ -167,6 +168,7 @@ class SummaryReport:
             "task": "summary",
             "prompt_version": self.prompt_version,
             "model": self.model,
+            "samples_sha256": self.samples_sha256,
             "samples": len(self.results),
             "markers": self._sum("markers"),
             "marker_validity": self.marker_validity,

@@ -2602,8 +2602,57 @@
       "test_pattern": {
         "go": "TestNfrPerf"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "03aeec7",
+        "tests": [
+          "TestNfrPerf_CacheHitRateReport",
+          "TestNfrPerf_CleanDropsLargeFromSeedFile",
+          "TestNfrPerf_CompareAlternatesOrder",
+          "TestNfrPerf_CompareClearsCaches_Integration",
+          "TestNfrPerf_CompareClearsOnlyRouteCaches",
+          "TestNfrPerf_CompareMix",
+          "TestNfrPerf_CompareTableColumns",
+          "TestNfrPerf_DriverBuildsEveryVariant",
+          "TestNfrPerf_EntryFields",
+          "TestNfrPerf_HydrateHasItsOwnTime",
+          "TestNfrPerf_K6HelpersWithoutK6",
+          "TestNfrPerf_LookupSimilarLeaderGoneWaitersAnswer",
+          "TestNfrPerf_LookupSimilarOneQueryPerKey",
+          "TestNfrPerf_LookupSimilarPanicIsNotEmpty",
+          "TestNfrPerf_LookupSimilarWaiterLeaves",
+          "TestNfrPerf_Median",
+          "TestNfrPerf_MixesAreConsistent",
+          "TestNfrPerf_ParseScript",
+          "TestNfrPerf_PercentileIsNearestRank",
+          "TestNfrPerf_ProcAndRedisReadings",
+          "TestNfrPerf_QueriesTableColumns",
+          "TestNfrPerf_QueryScriptsParse",
+          "TestNfrPerf_ReadPlan",
+          "TestNfrPerf_ReadServerLog",
+          "TestNfrPerf_RefusedOnDifferentMigrations",
+          "TestNfrPerf_RefusedOutsideDevAndCI",
+          "TestNfrPerf_RoutesAreInTheContract",
+          "TestNfrPerf_RowReadTimeoutIsBusy",
+          "TestNfrPerf_RunsFitTheTokenLife",
+          "TestNfrPerf_SearchFallbackGate",
+          "TestNfrPerf_SearchFallbackKeepsPoolForOtherRoutes_Integration",
+          "TestNfrPerf_SearchFallbackStatementTimeout_Integration",
+          "TestNfrPerf_SearchFallbackTimeout",
+          "TestNfrPerf_SearchTotalFromThePage_Integration",
+          "TestNfrPerf_SeedClaimsAreValid",
+          "TestNfrPerf_SeedIsLargeEnough",
+          "TestNfrPerf_SeedLargeClaimsAreValid",
+          "TestNfrPerf_SeedLargeEvidenceIsValid",
+          "TestNfrPerf_SeedLarge_Integration",
+          "TestNfrPerf_SeedPerf_Integration",
+          "TestNfrPerf_SeedRefusedInProduction",
+          "TestNfrPerf_StatsByRoute",
+          "TestNfrPerf_TargetsAreThePRD"
+        ],
+        "output": "make test-fr FR=NFR-PERF on 03aeec7 (sandbox a3): go TestNfrPerf passed=43 failed=0 skipped=2 ok; the two skips are the opt-in measurement tests TestNfrPerf_Baseline_Integration (needs YT_PERF_BASE_URL, a running API) and TestNfrPerf_LookupMissLoad_Integration (YT_PERF_LOOKUP_LOAD=1). The k6 report (PRD 9): the owner's two runs of tools/owner/yt-s1.sh all on the host, 2027-01-02 13:23 on main b4e79ba (#306) and 16:01 on main after #304 (no sha given; by the commit times 699c9f3, same server code as 10844a1 and b4e79ba), large seed 100 500 claims, profile full, skewed pick (CI-D-021), each scenario once per sitting, every threshold passed, exit 0 (run 1 / run 2): S1 750 s, 1 349 999 requests, 1800.0/s mean incl. ramps (with 0 dropped iterations this equals the offered 2000/s plateau; computed, not reported), 0 errors, 0 dropped; P99 ms lookupClaims 11.9 / 9.6, getClaim 4.1 / 4.0, getHotClaims 3.3 / 2.9, searchClaims 6.9 / 6.6; claim_page hit rate 93.28 % / 93.22 % (> 90 %). S2 375 s, 67 499 / 67 500 requests, 180.0/s, 0 errors, 0 dropped; P99 ms castVote 8.0 / 9.2, createComment 9.1 / 11.5; report_write_within_300ms 100 %. S3 1000 votes on one claim, 0 errors, count mismatch 0, castVote P50 154.5 / 132.1 ms, P99 251.1 / 234.7 ms. Entry: docs/perf/entries/20270102-d-ai-nfr-perf-owner-runs.md",
+        "journal": "docs/journal/entries/20270102-2000-d-ai-nfr-perf-flip.md"
+      }
     }
   ]
 }

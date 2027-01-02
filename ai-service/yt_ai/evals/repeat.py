@@ -8,6 +8,11 @@ to its key. After the last run one line follows:
               "figures": {"stance_accuracy": {"min": .., "max": .., "median": .., "values": [..]}, ...},
               "per_sample": {"v-001": "3/3", ...}}}
 
+`stance_accuracy` (verify) and `agreement` (pre-check) also carry `wilson95`: each run's 95 % Wilson interval, in run
+order, copied from its summary line (report only, yt_ai/evals/interval.py). They are not pooled into one interval
+over N x n cases: the N runs score the same samples, so pooling would count each sample N times as if independent and
+give an interval that is too narrow. `samples_sha256` is copied from the first run, like the prompt version.
+
 `per_sample` is how many of the N runs got each sample right (pre-check: prediction equals the label; verify: the
 stance rule of yt_ai/evals/verify_eval.py), so a sample that passes in one run and fails in the next is visible. A
 figure that is null in a run (verify `grounded_rate` with nothing published) is left out of its statistics; when it is
@@ -40,7 +45,9 @@ FIGURES: dict[str, tuple[str, ...]] = {
         "wall_ms",
     ),
 }
-_SAME = ("prompt_version", "model", "engine")  # copied from the first run's summary when present
+_SAME = ("prompt_version", "model", "engine", "samples_sha256")  # copied from the first run's summary when present
+# The figure that carries a 95 % Wilson interval in each run's summary (yt_ai/evals/interval.py; report only).
+INTERVAL: dict[str, str] = {"precheck": "agreement", "verify": "stance_accuracy"}
 
 
 def _stats(values: Sequence[float | int | None]) -> dict[str, Any]:
@@ -65,6 +72,9 @@ def aggregate(task: str, summaries: Sequence[Mapping[str, Any]], right: Sequence
         if summaries and key in summaries[0]:
             out[key] = summaries[0][key]
     out["figures"] = {f: _stats([s.get(f) for s in summaries]) for f in FIGURES[task]}
+    if task in INTERVAL:  # each run's own interval, in run order; not pooled: the runs share their samples
+        fig = INTERVAL[task]
+        out["figures"][fig]["wilson95"] = [s.get(f"{fig}_wilson95") for s in summaries]
     ids = list(dict.fromkeys(i for r in right for i in r))
     out["per_sample"] = {i: f"{sum(bool(r.get(i)) for r in right)}/{n}" for i in ids}
     return out

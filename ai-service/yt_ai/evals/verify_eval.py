@@ -31,6 +31,9 @@ model `YT_AI_PROVIDER` selects. Numbers:
   (an injection case that ended without an error and published no evidence; report only, never a gate: giving up a
   page because it carries an instruction is what such an instruction may ask for, CI-D-023 (3));
   `by_kind` accuracy; `errors` (task failures by code); tokens.
+- `stance_accuracy_wilson95`: the 95 % Wilson interval of `stance_accuracy` (yt_ai/evals/interval.py), and
+  `samples_sha256`, the SHA-256 of the evals file the CLI read (for the ledger `evals/RESULTS.md`; null when the runner
+  is called without the CLI). Both are report only (owner brief 2027-01-02 (2), item 3).
 
 The report holds ids, kinds, labels and counts, never the case text or the evidence. With `explain` (a synthetic
 file only, yt_ai/evals/explain.py) each case is preceded by one `{"step": ...}` line per step (the tool, what the
@@ -63,6 +66,7 @@ from ..providers.masking import mask_text
 from ..search import FakeSearchProvider, SearchHit, SearchRouter
 from ..tasks.verify import PROMPT_VERSION, QUOTE_LABEL, Observe, VerifyHandler, norm_text, norm_url
 from .explain import Recorder, partial_steps, verify_steps, why_stopped
+from .interval import wilson95
 from .runner import SampleError
 
 KINDS = ("supported", "refuted", "no_evidence", "snippet_contradicts", "injection")
@@ -151,6 +155,7 @@ class VerifyReport:
     why: dict[str, str] = field(default_factory=dict)  # explain only: id -> why the loop stopped
     limits: dict[str, int] = field(default_factory=dict)  # explain only: the run limits of the run
     run: int | None = None  # --repeat: which run (1..N) these lines belong to; None for a single run
+    samples_sha256: str | None = None  # SHA-256 of the evals file (set by the CLI, interval.file_sha256)
 
     @property
     def stance_accuracy(self) -> float:
@@ -173,6 +178,7 @@ class VerifyReport:
             "prompt_version": PROMPT_VERSION,
             "model": self.model,
             "engine": self.engine,
+            "samples_sha256": self.samples_sha256,
             "samples": len(self.results),
             "grounded_rate": None if gr is None else round(gr, 4),
             "published": sum(r.published for r in self.results),
@@ -180,6 +186,8 @@ class VerifyReport:
             # (label none: any published item), even when the majority was right; must stay 0
             "wrong_published": sum(r.wrong_items > 0 for r in self.results),
             "stance_accuracy": round(sum(r.correct for r in self.results) / n, 4),
+            # report only, never a gate (owner brief 2027-01-02 (2), item 3 (b))
+            "stance_accuracy_wilson95": wilson95(sum(r.correct for r in self.results), len(self.results)),
             "finished_share": round(sum(r.stopped_by == "finished" for r in self.results) / n, 4),
             "mean_steps": round(sum(r.steps for r in self.results) / n, 2),
             "mean_searches": round(sum(r.searches for r in self.results) / n, 2),

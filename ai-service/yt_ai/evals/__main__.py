@@ -16,6 +16,9 @@ steps and why it stopped. It is refused (exit 2) unless the file is marked synth
 `--repeat 3` (precheck and verify) runs the set 3 times; every line carries `"run": k`, and a closing `{"runs": ...}`
 line gives the minimum, maximum and median of each figure and how often each sample was right
 (yt_ai/evals/repeat.py). The exit code is the worst of the runs.
+Every summary line carries `samples_sha256`, the SHA-256 of the samples file's bytes (the whole file, whatever `--ids`
+selects), so a row of `evals/RESULTS.md` can be checked against a run; pre-check and verify also carry the 95 % Wilson
+interval of `agreement` (pre-check) and `stance_accuracy` (verify): report only, yt_ai/evals/interval.py.
 With the fake provider every pre-check answer is "pass" (the always-pass baseline) and every summary cites each
 shown item once (the dev/ci fake, `providers.fake_summary`); the judge answers "same" only for equal titles, otherwise
 "unsure" (`providers.fake_judge`).
@@ -37,6 +40,7 @@ from ..jsonlog import JSONFormatter
 from ..providers import FakeProvider, MaskingProvider, Provider, fake_judge, fake_summary, fake_verify, from_settings
 from ..providers.fake import Canned
 from .explain import SYNTHETIC_MARK, is_synthetic, parse_ids, select_ids
+from .interval import file_sha256
 from .judge_eval import load_judge_file, run_judge
 from .repeat import MAX_REPEAT, aggregate
 from .runner import load_file, run_precheck
@@ -123,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         settings = config.load()
+        digest = file_sha256(args.samples)  # the summary line's samples_sha256 (evals/RESULTS.md)
         if args.task == "summary":
             summary_samples = load_summary_file(args.samples)
         elif args.task == "judge":
@@ -149,12 +154,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.task == "summary":
         sreport = asyncio.run(_closing(run_summary, summary_samples, settings))
+        sreport.samples_sha256 = digest
         for line in sreport.lines():
             print(line)
         # Gate (CI-C-008 (9)): after the code check every published marker must point to an item of the snapshot.
         return 1 if sreport.marker_validity not in (None, 1.0) else 0
     if args.task == "judge":
         jreport = asyncio.run(_closing(run_judge, judge_samples, settings))
+        jreport.samples_sha256 = digest
         for line in jreport.lines():
             print(line)
         too_low = args.min_agreement is not None and jreport.agreement < args.min_agreement
@@ -169,6 +176,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.task == "verify":
             vreport = asyncio.run(_closing(partial(run_verify, explain=args.explain), verify_samples, settings))
             vreport.run = tag
+            vreport.samples_sha256 = digest
             for line in vreport.lines():
                 print(line, flush=True)
             too_low = args.min_agreement is not None and vreport.stance_accuracy < args.min_agreement
@@ -179,6 +187,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             report = asyncio.run(_closing(partial(run_precheck, explain=args.explain), samples, settings))
             report.run = tag
+            report.samples_sha256 = digest
             for line in report.lines():
                 print(line, flush=True)
             code = 1 if args.min_agreement is not None and report.agreement < args.min_agreement else 0

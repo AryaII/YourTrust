@@ -41,6 +41,7 @@ from ..engine import Task, TaskContext, utc_now
 from ..errors import TaskFailed
 from ..providers import Provider
 from ..tasks.precheck import PROMPT_VERSION, handle_precheck
+from .interval import wilson95
 
 Sleep = Callable[[float], Awaitable[None]]
 LABELS = ("pass", "fail")
@@ -111,6 +112,7 @@ class EvalReport:
     explain: bool = False
     reasons: dict[str, list[str]] = field(default_factory=dict)  # explain only: id -> the model's reasons
     run: int | None = None  # --repeat: which run (1..N) these lines belong to; None for a single run
+    samples_sha256: str | None = None  # SHA-256 of the evals file (set by the CLI, interval.file_sha256)
 
     @property
     def total(self) -> int:
@@ -132,9 +134,11 @@ class EvalReport:
             "task": self.task,
             "prompt_version": self.prompt_version,
             "model": self.model,
+            "samples_sha256": self.samples_sha256,
             "samples": self.total,
             "agreed": self.agreed,
             "agreement": round(self.agreement, 4),
+            "agreement_wilson95": wilson95(self.agreed, self.total),  # report only, never a gate
             "confusion": confusion,  # label -> predicted -> count
             "errors": dict(sorted(Counter(r.error_code for r in self.results if r.error_code).items())),
             "tokens_in": sum(r.tokens_in for r in self.results),

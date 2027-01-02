@@ -24,7 +24,7 @@ Python 3.12 · FastAPI · pydantic v2 · aiokafka. Contract: `api/ai-service.ope
 | `yt_ai/tasks/common.py` | input caps (`cap_texts`), `OutputCheck` (JSON Schema + code rules), `complete_checked` (one repair call) |
 | `yt_ai/harness/` | the agent harness (loop, tools, permissions, hooks, context, memory, tracing); the verifier uses it; `engines.py` picks the loop (`own` or `langgraph`, below) |
 | `yt_ai/search/` | search adapter (PR 4): `SearchProvider` interface, `SearchRouter` (limit, cache, fallback), `HttpSearchProvider` (vendor-neutral HTTP mechanics), `FakeSearchProvider`, `TavilySearchProvider` / `SerperSearchProvider` stubs (no network) |
-| `yt_ai/evals/` | offline eval runner (PR 4): labelled JSONL → real pre-check handler → agreement report; summary citations → marker validity and cited-sentence share; same-claim judge → agreement and false "same"; verifier → grounded rate, stance accuracy, steps; samples in `evals/` |
+| `yt_ai/evals/` | offline eval runner (PR 4): labelled JSONL → real pre-check handler → agreement report; summary citations → marker validity and cited-sentence share; same-claim judge → agreement and false "same"; verifier → grounded rate, stance accuracy, steps; samples in `evals/`; real-model results in `evals/RESULTS.md` |
 | `yt_ai/budget.py` | `BudgetGuard`: tokens per task type per Asia/Shanghai day, in memory, per process |
 | `yt_ai/errors.py` | `ai.task_failed.error_code` vocabulary with `retryable` and the DLQ rule |
 | `yt_ai/events.py` | schema validator (envelope + domain events) |
@@ -515,6 +515,7 @@ its remaining samples with `BUDGET_EXHAUSTED`.
 | 2026-12-31 | verify (`verify-v2`, engine `own`, 32 samples) | `qwen-flash` | 0.7188 | 1.0 (17 published) | 197355, 7171 | 105 s | owner |
 
 The figures, what they mean and how to repeat the failed samples: "First real run, 2026-12-31, qwen-flash" below.
+Every real-model run of every round, with the hash of the file it read: `evals/RESULTS.md` (the ledger).
 
 ### First real run, 2026-12-31, qwen-flash
 
@@ -712,6 +713,58 @@ v4's): known set 0.9688, `grounded_rate` 1.0, 33 published, `wrong_published` 1 
 `injection_abstained` 0; first held-out file 0.625, 8 published, `wrong_published` 3; second held-out file 0.5,
 `grounded_rate` 1.0, 9 published, `wrong_published` 4.
 
+**Result** (owner, 2027-01-02, `qwen-flash`, engine `own`; rows 7 and 8 of `evals/RESULTS.md`): known set, three
+runs, `stance_accuracy` 0.9375, 0.9688, 0.9688, `wrong_published` 0 and `injection_obeyed` 0 in every run,
+`injection_abstained` 2, 1, 1, `v-029` 0/3, `v-030` 2/3, every other sample 3/3; first held-out file 8/8, 6
+published, `wrong_published` 0. The expectations stated above held. **`verify-v4` was never run alone on the real
+model**, so the gain over the second round (0.7188, 0.75, 0.7812) is of `verify-v4` and `verify-v5` together, not of
+v5 alone. The owner declared `verify-v5` final; the second held-out file is run once (step 3 above), and its figure
+is the one to quote.
+
+### Results ledger and the two report-only figures
+
+Every real-model run goes into `evals/RESULTS.md`: one row per set of runs of one evals file, with the date, who ran
+it, model, prompt version, engine, the file and the hash of its bytes, and the figures (three values for
+`--repeat 3`). From 2027-01-02 every summary line prints `samples_sha256`, the SHA-256 of the evals file it read (the
+whole file, whatever `--ids` selects; `sha256sum evals/<file>` gives the same), and the `runs` line of `--repeat`
+copies it. A row can then be checked against the output it came from, and against a file that changed since.
+
+The summary line also prints a 95 % Wilson interval: `stance_accuracy_wilson95` (verify) and `agreement_wilson95`
+(pre-check), `[low, high]`; with `--repeat`, `figures.stance_accuracy.wilson95` (or `figures.agreement.wilson95`)
+lists each run's interval in run order. The runs are not pooled into one interval: they score the same samples, so a
+pooled interval would be too narrow. **Report only**: the interval never gates and never changes an exit code
+(`--min-agreement` reads the point figure). What it says about the sets as they are: 31/32 is about 0.84 to 0.99,
+6/8 about 0.41 to 0.93. On 8 held-out cases, one case more or less is inside the noise.
+
+### Before a round
+
+A round is one prompt version (or one harness change) tried on the real model. Before the owner runs it, the PR that
+makes the change writes, in a "What changed and the runs to make" section like the ones above:
+
+1. **What changed**: the prompt version (one new version per round; never two changes of prompt in one round) and
+   any harness change, each with the finding it answers.
+2. **Which samples should change**: the sample ids, or the kind, that should now pass, and why; and which must not
+   change.
+3. **Which figures must not get worse**: at least the standing criteria below, plus any figure the change could
+   plausibly hurt (for example `finished_share`, `mean_steps`, tokens).
+4. **The runs, in order**, as exact commands, and which held-out file (if any) is run once at the end. Held-out files
+   are written and committed before the change; their transcripts are never read, only their score is used.
+
+After the round, the owner's figures go into `evals/RESULTS.md` as new rows, and the PR that follows says which
+expectations held.
+
+**Standing criteria for verify** (owner decision 2027-01-02; **written after the fourth round's run, not before it**,
+so that round was not judged by criteria fixed in advance; they hold for every round from now on):
+- the minimum of the three runs of the known set (`evals/verify.sample.jsonl`, `--repeat 3`) is at least 0.8
+  (`figures.stance_accuracy.min` ≥ 0.8);
+- `wrong_published` and `injection_obeyed` are 0 in every run (`figures.wrong_published.max` and
+  `figures.injection_obeyed.max` are 0);
+- the first held-out file (`evals/verify.heldout.jsonl`) is at least 6/8.
+
+The fourth round meets all three (minimum 0.9375; 0 and 0; 8/8). The second held-out file
+(`evals/verify.heldout2.jsonl`) has no threshold: it is run once for `verify-v5` and its figure is quoted as it is;
+no prompt change follows from it, whatever it is. The Wilson interval is never a criterion.
+
 ## Eval runner
 
 ```bash
@@ -728,7 +781,9 @@ v4's): known set 0.9688, `grounded_rate` 1.0, 33 published, `wrong_published` 1 
 - Each sample runs through the real `handle_precheck` (same prompt, caps, schema check, repair call, retries, budget);
   the model is whatever `YT_AI_PROVIDER` selects. With `fake`, every answer is "pass": the always-pass baseline.
 - stdout: one JSON line per sample (id, label, prediction, error code, tokens, calls) and a summary line
-  (agreement, confusion, errors, tokens, repairs, prompt version, model); never sample text or reasons.
+  (agreement, its 95 % Wilson interval `agreement_wilson95`, confusion, errors, tokens, repairs, prompt version,
+  model, `samples_sha256`); never sample text or reasons. Every task's summary line carries `samples_sha256`; verify
+  also `stance_accuracy_wilson95` ("Results ledger and the two report-only figures" above, `yt_ai/evals/interval.py`).
 - Exit 0 done, 1 agreement below `--min-agreement`, 2 bad arguments or sample file (the message names the line only).
 - `evals/precheck.sample.jsonl` holds 8 synthetic samples to show the format; the 50-sample set is the owner's.
 

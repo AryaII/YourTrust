@@ -3,6 +3,9 @@
 Owner: agent D (a3) for the scripts (AGENTS.md §3, from 2026-12-27); the owner runs the k6 report on the host
 (NFR-PERF flips on that run, end of phase 3).
 
+**NFR-PERF passed** on the owner's two k6 runs of 2027-01-02 (main `b4e79ba` and main after #304, large seed,
+skewed pick, S1, S2 and S3 once each per sitting, every threshold met, exit 0): `docs/perf/entries/20270102-d-ai-nfr-perf-owner-runs.md`.
+
 Targets (PRD ch. 9, kept in `config.json` and checked by `TestNfrPerf_TargetsAreThePRD`): read P99 ≤ 200 ms
 (claim detail, hot list, plus search and the plugin lookup), write P99 ≤ 500 ms, read peak 2 000 QPS, error rate
 < 0.1 %.
