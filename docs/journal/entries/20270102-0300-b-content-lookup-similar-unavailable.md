@@ -1,0 +1,10 @@
+# 查询没算相似时回 200 和 similar_unavailable，不再 503 / A lookup without its similar step answers 200 with similar_unavailable, not 503 (CI-B-036 (1))
+- agent: b-content
+- feature: FR-PL-1, NFR-PERF (CI-B-036 (1); no flip)
+- type: deviation (contract change by the owner); bug found and fixed in my own test
+- context: 中文：闸门满或相似查询超时时，整个侧边栏原来收到 503。/ English: a full gate or a timed-out similarity query used to fail the whole side panel with 503.
+- problem / decision: 中文：哪些错误算"没算相似"：闸门满、`context.DeadlineExceeded`、`pgconn.Timeout`、请求自己的期限已过（等别人的查询、读缓存的候选也算）。数据库的其他错误、查询 panic、读不到绑定的说法仍是 503。闸门满不记日志，超时记一行 WARN。/ English: what counts as "no similar step": a full gate, `context.DeadlineExceeded`, `pgconn.Timeout`, or the request's own deadline passed (the wait for another lookup's query and the read of cached candidates included). Other database errors, a panic in the query and an unreadable binding list stay 503. A full gate logs nothing; a timeout logs one WARN line.
+- how found: 中文：新单元测试"已取消的请求仍是 503"挂死：相似查询的领头者故意不跟随请求取消，只在期限结束时停；测试的 context 没有期限。生产里每次查询都有 2 秒期限，所以删掉这个用例（客户端已走，答案无人看）。/ English: a new unit test "a cancelled request stays 503" hung: the similar query's leader deliberately ignores its request's cancellation and stops only at the deadline, and the test context had none. In production every lookup has a 2 s deadline, so the case was dropped (the client is gone; nobody reads the answer).
+- fix / choice: 中文：`ErrLookupBusy` 变成模块内部的哨兵错误；带标记的回答不写相似缓存（只存完成的查询）。/ English: `ErrLookupBusy` is now a sentinel inside the module; an answer with the flag writes nothing to the similar cache (only a finished query is stored).
+- result: 中文：压测（唯一标题）503 从 11 535 → 0，改为 11 640 个 200u；其他路由 100% 200。/ English: load run (unique titles) 503 11 535 → 0, now 11 640 × 200u; the other routes 100 % 200. `docs/perf/entries/20270102-b-content-lookup-similar-unavailable-route.md`.
+- follow-up: 中文：插件显示文字（a4，CI-B-036 (1)）；503 的日志级别（a1，(4)）。/ English: the side-panel text (a4); the log level of 503 (a1, (4)).

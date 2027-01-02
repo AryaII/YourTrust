@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	goredis "github.com/redis/go-redis/v9"
 
 	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
@@ -161,7 +162,19 @@ func (s *Service) Lookup(ctx context.Context, cfg Config, in Input) (oapi.Lookup
 	}
 	cands, err := s.similar(ctx, SimilarQuery{TitleChunks: tc, SnippetChunks: sc, Threshold: cfg.Threshold, Limit: cfg.MaxCandidates})
 	if err != nil {
-		return res, unavailable(err)
+		if !similarSkipped(err) {
+			return res, unavailable(err)
+		}
+		// CI-B-036 (1): the gate is full or the similar step ran out of time. 200 with what there is: result_type
+		// follows the exact match (none here: an exact match has returned above), candidates empty, can_create as
+		// is. The client says that related claims are not available now, not that nothing was found. Nothing is
+		// cached for this answer: the similar cache stores only a finished query (similar.go).
+		if !errors.Is(err, ErrLookupBusy) {
+			s.warn(ctx, "lookup similar step timed out, answering without candidates", err)
+		}
+		unavail := true
+		res.SimilarUnavailable = &unavail
+		return res, nil
 	}
 	for i, c := range cands {
 		if i == cfg.MaxCandidates || c.Similarity < cfg.Threshold { // defence in depth: E29 never shows a low score
@@ -176,14 +189,19 @@ func (s *Service) Lookup(ctx context.Context, cfg Config, in Input) (oapi.Lookup
 	return res, nil
 }
 
-// unavailable maps a database failure or the lookup timeout to 503 (E13: the side panel shows 暂时无法查询). A full
-// similar gate (ErrLookupBusy) passes unchanged, so its Retry-After stays.
-func unavailable(err error) error {
-	if errors.Is(err, ErrLookupBusy) {
-		return err
-	}
-	return yterr.ErrUnavailable.Wrap(err)
+// similarSkipped reports whether the similar step failed because it could not run now rather than because the
+// database failed: the gate was full (ErrLookupBusy), or the step ran out of time (its query with the pool wait, the
+// wait for another lookup's query of the same page, or the read of cached candidates). Such a lookup answers 200 with
+// similar_unavailable (CI-B-036 (1)). A panic in the query or any other database error stays 503 (E13).
+// The error itself decides, not ctx.Err(): a database error or a panic that happens to arrive after the deadline is
+// still a failure (review of this PR).
+func similarSkipped(err error) bool {
+	return errors.Is(err, ErrLookupBusy) || errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err)
 }
+
+// unavailable maps a database failure or the lookup timeout outside the similar step to 503 (E13: the side panel
+// shows 暂时无法查询).
+func unavailable(err error) error { return yterr.ErrUnavailable.Wrap(err) }
 
 // boundIDs returns the claim ids bound to urlHash: from Redis when cached, else from PostgreSQL, then cached.
 // PostgreSQL stays the truth for everything that changes without a binding (folded state, counters, hot score):

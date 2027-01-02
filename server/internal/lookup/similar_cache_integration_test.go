@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/AryaII/yourtrust/server/internal/platform/ids"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 	"github.com/AryaII/yourtrust/server/internal/platform/testenv"
 )
@@ -88,6 +89,45 @@ func TestFR_PL_1_SimilarCache_Integration(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, oapi.LookupResponseResultTypeNone, r.ResultType)
 	require.Equal(t, 4, f.similarN)
+}
+
+// TestFR_PL_1_SimilarUnavailableNotCached_Integration (CI-B-036 (1)): an answer with similar_unavailable (gate full,
+// or the similar step timed out) is not stored as an empty similar answer, and the empty binding list of the URL is
+// cached as usual (that part was read). The next lookup of the same page, with the gate free, runs the query and
+// shows the candidates.
+func TestFR_PL_1_SimilarUnavailableNotCached_Integration(t *testing.T) {
+	rdb, n := testenv.Redis(t)
+	ctx := context.Background()
+	a := summaryOf("网传某地公交票价明天起上涨三成", false)
+	f := &fakeClaims{claims: map[string]oapi.ClaimSummary{a.Id: a}, similar: []Candidate{{Claim: a, Similarity: 0.6, Basis: BasisTitle}}}
+	gate := NewSimilarGate(1)
+	s := &Service{Claims: f, Redis: rdb, NS: n, SimilarGate: gate}
+	in := Input{Title: "网传某地公交票价明天起上涨三成 " + ids.NewULID()} // a page of its own: the namespace outlives a run
+	tc, sc := Chunks(in.Title, "")
+	key := SimilarKey(n, similarKeyOf(SimilarQuery{TitleChunks: tc, SnippetChunks: sc, Threshold: defaultCfg.Threshold,
+		Limit: defaultCfg.MaxCandidates}))
+
+	gate <- struct{}{} // full
+	r, err := s.Lookup(ctx, defaultCfg, in)
+	require.NoError(t, err)
+	require.True(t, r.SimilarUnavailable != nil && *r.SimilarUnavailable)
+	require.Zero(t, rdb.Exists(ctx, key).Val(), "gate full: nothing stored")
+
+	f.blockSimilar = true
+	<-gate // free; the query now runs out of time
+	tctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	r, err = s.Lookup(tctx, defaultCfg, in)
+	cancel()
+	require.NoError(t, err)
+	require.True(t, r.SimilarUnavailable != nil && *r.SimilarUnavailable)
+	require.Zero(t, rdb.Exists(ctx, key).Val(), "timed out: nothing stored")
+
+	f.blockSimilar = false
+	r, err = s.Lookup(ctx, defaultCfg, in)
+	require.NoError(t, err)
+	require.Nil(t, r.SimilarUnavailable)
+	require.Equal(t, []string{a.Id}, candIDs(r.Candidates), "the next lookup shows the candidates")
+	require.EqualValues(t, 1, rdb.Exists(ctx, key).Val(), "and stores them")
 }
 
 // racingSimilar lets a writer commit a claim and call ForgetSimilar after the similar query read PostgreSQL but before

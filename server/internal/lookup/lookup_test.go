@@ -24,15 +24,17 @@ import (
 
 // fakeClaims is an in-memory lookup.Claims that records what it was asked.
 type fakeClaims struct {
-	mu       sync.Mutex
-	bound    map[string][]string          // url_hash → claim ids
-	claims   map[string]oapi.ClaimSummary // id → claim (Status folded is left out by Summaries)
-	similar  []Candidate
-	err      error
-	block    bool // wait for the context to end (a hung database)
-	boundN   int
-	similarN int
-	lastQ    SimilarQuery
+	mu      sync.Mutex
+	bound   map[string][]string          // url_hash → claim ids
+	claims  map[string]oapi.ClaimSummary // id → claim (Status folded is left out by Summaries)
+	similar []Candidate
+	err     error
+	block   bool // wait for the context to end (a hung database)
+	// blockSimilar: only Similar waits for the context to end (a slow similarity query on a healthy database)
+	blockSimilar bool
+	boundN       int
+	similarN     int
+	lastQ        SimilarQuery
 }
 
 func (f *fakeClaims) wait(ctx context.Context) error {
@@ -71,6 +73,10 @@ func (f *fakeClaims) Similar(ctx context.Context, q SimilarQuery) ([]Candidate, 
 	f.similarN++
 	f.lastQ = q
 	f.mu.Unlock()
+	if f.blockSimilar {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if err := f.wait(ctx); err != nil {
 		return nil, err
 	}

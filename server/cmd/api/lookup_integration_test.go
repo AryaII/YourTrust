@@ -338,8 +338,8 @@ func TestFR_PL_1_E13_DatabaseDown_Integration(t *testing.T) {
 // TestFR_PL_1_PoolOfTwo_Integration (AGENTS.md §8): with a pool of 2 connections, 12 concurrent lookups (6 exact,
 // 6 through the similar step, which opens a read-only transaction) all finish; a second connection taken while a
 // transaction is open would deadlock here. The exact ones answer 200. The similar ones have six different snippets,
-// so six queries against lookup.MaxSimilarQueries (4) places: each answers 200 or, when it found the gate full, the
-// gate's 503 with Retry-After: 1 (S1 rerun 2027-01-01); at least MaxSimilarQueries of them answer 200.
+// so six queries against lookup.MaxSimilarQueries (4) places: each answers 200, with its candidates or, when it found
+// the gate full, with similar_unavailable=true (CI-B-036 (1)); at least MaxSimilarQueries of them have candidates.
 func TestFR_PL_1_PoolOfTwo_Integration(t *testing.T) {
 	testenv.PG(t)
 	cfg, err := pgxpool.ParseConfig(os.Getenv("YT_TEST_PG_DSN"))
@@ -365,7 +365,10 @@ func TestFR_PL_1_PoolOfTwo_Integration(t *testing.T) {
 			if i%2 == 1 {
 				kind = "similar"
 			}
-			done <- fmt.Sprintf("%s %d %s %s", kind, w.Code, w.Header().Get("Retry-After"), w.Body.String()[:min(len(w.Body.String()), 40)])
+			if strings.Contains(w.Body.String(), `"similar_unavailable":true`) {
+				kind += "-unavailable"
+			}
+			done <- fmt.Sprintf("%s %d %s", kind, w.Code, w.Body.String()[:min(len(w.Body.String()), 40)])
 		}(i)
 	}
 	timeout := time.After(20 * time.Second)
@@ -377,7 +380,7 @@ func TestFR_PL_1_PoolOfTwo_Integration(t *testing.T) {
 			case strings.HasPrefix(s, "exact 200 "):
 			case strings.HasPrefix(s, "similar 200 "):
 				similarOK++
-			case strings.HasPrefix(s, "similar 503 1 ") && strings.Contains(s, "SERVICE_UNAVAILABLE"):
+			case strings.HasPrefix(s, "similar-unavailable 200 "):
 			default:
 				t.Fatalf("unexpected answer: %s", s)
 			}

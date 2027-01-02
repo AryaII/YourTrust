@@ -46,14 +46,23 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
      empties the whole similar cache, so with claims created every N seconds an entry lives about N seconds (at most
      60 s); S1 creates none.
   2. **One query per key in a process** (`flightGroup`, architecture 9.6 "回源用 singleflight"): lookups of the same
-     page that miss together wait for the first one's answer; a waiter leaves at its own deadline (503). The first
+     page that miss together wait for the first one's answer; a waiter leaves at its own deadline (200 with
+     `similar_unavailable`, part 3). The first
      one's query keeps its request's deadline but not its cancellation (a closed side panel does not fail the
      waiters), and a panic in it gives the waiters a 503, never an empty answer.
   3. **A gate**: at most `MaxSimilarQueries` (4) similar queries per process in PostgreSQL; a lookup that finds it
-     full answers at once with 503 `SERVICE_UNAVAILABLE`, `Retry-After: 1` (`ErrLookupBusy`, E13 暂时无法查询), and
-     never queues for a connection. The exact match is answered before the gate and never refused by it.
+     full never queues for a connection. The exact match is answered before the gate and never refused by it.
+  **Without the similar step (CI-B-036 (1)).** A full gate, or a similar step that runs out of the 2 s lookup time
+  (its query with the pool wait, the wait for another lookup's query, or the read of cached candidates), answers
+  **200**: `exact` as usual (empty: an exact match has answered before this step), `candidates` empty,
+  `similar_unavailable: true`, `result_type` `none`, `can_create` unchanged, `url_hash` as usual. The side panel
+  then says that related claims are not available now, not "nothing found". The full gate logs nothing, a timeout
+  one WARN line. Such an answer is never cached as an empty similar answer (only a finished query is stored). Any
+  other failure of the step (a database error, a panic in the query) and a failed read of the bound claims stay 503
+  `SERVICE_UNAVAILABLE` (E13). Before 2027-01-02 the full gate answered 503 with `Retry-After: 1`.
   Measured: `docs/perf/entries/20270101-b-content-similar-large-seed.md` (the statement) and
-  `20270101-b-content-lookup-miss-gate-cache-route.md` (the route mix before and after). What the contract would have
+  `20270101-b-content-lookup-miss-gate-cache-route.md` (the route mix before and after);
+  `20270102-b-content-lookup-similar-unavailable-route.md` (the status counts before and after CI-B-036 (1)). What the contract would have
   to say for a lookup answered without its similar step, and the options not built: `docs/contract-issues.md`
   CI-B-036.
 - **Why chunks.** `similarity(title, snippet)` of a 20-character claim title and a 500-character snippet is far under
@@ -84,8 +93,9 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
   A lookup without a URL, or of an unverifiable domain (answered before the bindings), reads no cache and counts nothing (`TestNfrCache_MetricsLookupBindings_Integration`).
 - **Errors.** 400 `VALIDATION_FAILED` per field (`domain_hash` pattern, `url` over 2048 characters or not http(s),
   `title` over 200, `snippet` over 500 characters). A URL whose normalised form grows past 2048 characters is treated
-  as not sent (E24). A database or config error, or the 2 s lookup timeout, is 503 `SERVICE_UNAVAILABLE` (E13); a
-  full similar gate is the same 503 with `Retry-After: 1`.
+  as not sent (E24). A database or config error, or the 2 s lookup timeout before the similar step, is 503
+  `SERVICE_UNAVAILABLE` (E13); a full similar gate or a similar step out of time is 200 with `similar_unavailable`
+  (above).
 - **Privacy.** The snippet and title are used for this query only: never stored, never logged, never echoed in an
   error (`TestFR_PL_1_SnippetNeverLogged`).
 - **Binding** (`bindClaimSource`, FR-PL-5) is served by module `claim`, which owns `claim_sources`; see
@@ -120,12 +130,15 @@ Contracts: PRD 3.1 / 13.1 (FR-PL-1 to FR-PL-5), architecture 9.6, `docs/conventi
 - Integration (`cmd/api/lookup_integration_test.go`, production wiring): `TestFR_PL_1_ExactMatch_Integration`,
   `_E26_AllFoldedIsMiss_`, `_RelatedByTitleAndSnippet_`, `_E29_BelowThresholdIsNone_`, `_E25_URLOnly_`,
   `_E26_ManyFoldedBindings_`, `_CacheAndNewBinding_`, `_E13_RedisDown_`, `_E13_DatabaseDown_`,
-  `_PoolOfTwo_Integration` (the similar lookups there may meet the gate: 200 or its 503), `_SimilarCacheNewClaim_Integration`
+  `_PoolOfTwo_Integration` (the similar lookups there may meet the gate: 200 with candidates or with
+  `similar_unavailable`), `_SimilarCacheNewClaim_Integration`
   (createClaim makes the cached similar answer a miss); `internal/lookup/cache_integration_test.go`:
   `TestFR_PL_1_CacheRaceKeepsNewBinding_Integration`.
-- The similar step (`similar_test.go`, `similar_cache_integration_test.go`): `TestNfrPerf_LookupSimilarGate` (a full
-  gate answers 503 + `Retry-After: 1` at once, the exact match still answers, a freed place is used again),
-  `_LookupSimilarGateOverHTTP`, `_LookupSimilarOneQueryPerKey`, `_LookupSimilarWaiterLeaves`,
+- The similar step (`similar_test.go`, `similar_cache_integration_test.go`): `TestFR_PL_1_SimilarUnavailable_GateFull` (a full
+  gate answers 200 with `similar_unavailable` at once, the exact match still answers without it, a freed place is
+  used again), `_GateFullOverHTTP` (no Retry-After, no ERROR line), `_Timeout` (also a bound URL whose claims are all
+  folded; WARN), `_OtherErrorsStay503`, `_SimilarUnavailableNotCached_Integration`;
+  `TestNfrPerf_LookupSimilarOneQueryPerKey`, `_LookupSimilarWaiterLeaves`,
   `_LookupSimilarLeaderGoneWaitersAnswer`, `_LookupSimilarPanicIsNotEmpty`;
   `TestFR_PL_1_SimilarCache_Integration` (hit without the query, cached order, fresh counters, folded left out, no page
   text in Redis, TTL, `ForgetSimilar`, another threshold, an empty answer), `_SimilarCacheRaceKeepsNewClaim_Integration`,

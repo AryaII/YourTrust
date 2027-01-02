@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	yterr "github.com/AryaII/yourtrust/server/internal/platform/errors"
 	"github.com/AryaII/yourtrust/server/internal/platform/metrics"
 	"github.com/AryaII/yourtrust/server/internal/platform/oapi"
 )
@@ -33,9 +32,10 @@ import (
 //     generation), so the entries live about as long as the time between two new claims, at most similarTTL.
 //  2. One query per key at a time in a process (flightGroup): lookups of the same page that miss together wait for
 //     the first one's answer instead of each running it.
-//  3. A gate (SimilarGate, MaxSimilarQueries places per process): a lookup that finds it full answers at once with
-//     503 SERVICE_UNAVAILABLE and Retry-After: 1 (ErrLookupBusy; E13 暂时无法查询), it never queues for a
-//     connection. The exact match of a bound URL is answered before the gate and never refused by it.
+//  3. A gate (SimilarGate, MaxSimilarQueries places per process): a lookup that finds it full does not queue for a
+//     connection; it answers at once with 200, no candidates and similar_unavailable=true (ErrLookupBusy inside the
+//     module; CI-B-036 (1)), and so does a lookup whose similar step ran out of time. The exact match of a bound URL
+//     is answered before the gate and never refused by it.
 
 // MaxSimilarQueries is how many similar-step queries one process runs in PostgreSQL at one time: far below the pool
 // (24 connections in the load test), so the other routes still find a connection while every lookup misses. One
@@ -46,9 +46,9 @@ const MaxSimilarQueries = 4
 // NewSimilarGate returns a gate for Service.SimilarGate with room for n queries.
 func NewSimilarGate(n int) chan struct{} { return make(chan struct{}, n) }
 
-// ErrLookupBusy: the similar step is at its bound (MaxSimilarQueries). 503 SERVICE_UNAVAILABLE, the contract's
-// answer for a lookup that cannot be served now (E13), with Retry-After: 1 as for the search fallback (CI-B-035 (1)).
-var ErrLookupBusy = yterr.ErrUnavailable.WithHeader("Retry-After", "1")
+// ErrLookupBusy: the similar step is at its bound (MaxSimilarQueries). It never reaches the client: Lookup answers
+// 200 with similar_unavailable=true instead (CI-B-036 (1); before that decision it was 503 with Retry-After: 1).
+var ErrLookupBusy = errors.New("lookup: similar gate full")
 
 // SimilarCacheName is the similar step's cache in cache_requests_total{cache} (docs/conventions.md §8).
 const SimilarCacheName = "lookup_similar"
