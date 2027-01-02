@@ -208,3 +208,40 @@ func TestValidNS(t *testing.T) {
 	_, err := load("api-server", env(map[string]string{"YT_PG_DSN": "x", "YT_NS": "Bad"}))
 	require.Error(t, err)
 }
+
+// TestNfrSec_AdminTOTPKey (CI-A-035 (2)): YT_ADMIN_TOTP_KEY follows the rules of YT_CERT_DETAIL_KEY and is a key of
+// its own: base64 of 32 bytes; empty in dev or ci gives the development key and a warning; empty elsewhere, or a bad
+// value anywhere, is an error that never names the value.
+func TestNfrSec_AdminTOTPKey(t *testing.T) {
+	good := base64.StdEncoding.EncodeToString([]byte("fedcba9876543210fedcba9876543210")) // gitleaks:allow
+	for _, e := range []string{"dev", "ci"} {
+		c, err := load("api-server", env(map[string]string{"YT_PG_DSN": "x", "YT_ENV": e}))
+		require.NoError(t, err)
+		k, warn, err := c.AdminTOTPKeyBytes()
+		require.NoError(t, err, e)
+		require.Equal(t, []byte(DevAdminTOTPKey), k, e)
+		require.Len(t, k, 32)
+		require.NotEqual(t, DevCertDetailKey, DevAdminTOTPKey, "one key per purpose")
+		require.NotEmpty(t, warn, e)
+	}
+	for _, e := range []string{"prod", "", "staging"} {
+		c, err := load("api-server", env(map[string]string{"YT_PG_DSN": "x", "YT_ENV": e}))
+		require.NoError(t, err)
+		_, _, err = c.AdminTOTPKeyBytes()
+		require.Error(t, err, "empty key outside dev and ci: refuse to start (%q)", e)
+		c, err = load("api-server", env(map[string]string{"YT_PG_DSN": "x", "YT_ENV": e, "YT_ADMIN_TOTP_KEY": good}))
+		require.NoError(t, err)
+		k, warn, err := c.AdminTOTPKeyBytes()
+		require.NoError(t, err, e)
+		require.Equal(t, []byte("fedcba9876543210fedcba9876543210"), k) // gitleaks:allow
+		require.Empty(t, warn)
+	}
+	short := base64.StdEncoding.EncodeToString([]byte("sixteen-byte-key")) // gitleaks:allow
+	for _, bad := range []string{short, "not base64 !!", good + "AA"} {
+		c, err := load("api-server", env(map[string]string{"YT_PG_DSN": "x", "YT_ENV": "dev", "YT_ADMIN_TOTP_KEY": bad}))
+		require.NoError(t, err)
+		_, _, err = c.AdminTOTPKeyBytes()
+		require.Error(t, err, bad)
+		require.NotContains(t, err.Error(), bad)
+	}
+}

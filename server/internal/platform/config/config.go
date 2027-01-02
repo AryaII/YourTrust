@@ -57,6 +57,33 @@ type Config struct {
 	// package): base64 of the 32-byte AES-256-GCM key of certifications.detail_enc. Secret, never logged. Read it with
 	// CertDetailKeyBytes.
 	CertDetailKey string
+	// AdminTOTPKey is YT_ADMIN_TOTP_KEY (CI-A-035 (2), migration 0022): base64 of the 32-byte AES-256-GCM key that
+	// seals admin_second_factors.secret_enc. A key of its own, never YT_CERT_DETAIL_KEY. Secret, never logged. Read it
+	// with AdminTOTPKeyBytes.
+	AdminTOTPKey string
+}
+
+// DevAdminTOTPKey is the fixed key of admin_second_factors.secret_enc when YT_ADMIN_TOTP_KEY is empty and YT_ENV is
+// dev or ci. It is public (it is in the repository): a TOTP secret sealed with it is not protected.
+const DevAdminTOTPKey = "yourtrust-dev-admin-totp-key-32b" // gitleaks:allow
+
+// AdminTOTPKeyBytes returns the key of admin_second_factors.secret_enc by the rules of CertDetailKeyBytes: standard
+// base64 of exactly 32 bytes; empty in dev or ci gives DevAdminTOTPKey and a warning to log once; empty in any other
+// environment, or a malformed value anywhere, is an error and the API server refuses to start. Neither the warning
+// nor the error contains the value.
+func (c Config) AdminTOTPKeyBytes() (key []byte, warning string, err error) {
+	v := strings.TrimSpace(c.AdminTOTPKey)
+	if v == "" {
+		if c.Production {
+			return nil, "", errors.New("YT_ADMIN_TOTP_KEY is required outside dev and ci: base64 of a 32-byte key (openssl rand -base64 32)")
+		}
+		return []byte(DevAdminTOTPKey), "YT_ADMIN_TOTP_KEY is empty: admin TOTP secrets are sealed with the public development key", nil
+	}
+	k, err := base64.StdEncoding.DecodeString(v)
+	if err != nil || len(k) != 32 {
+		return nil, "", errors.New("YT_ADMIN_TOTP_KEY must be standard base64 of exactly 32 bytes")
+	}
+	return k, "", nil
 }
 
 // DevCertDetailKey is the fixed AES-256 key of certifications.detail_enc when YT_CERT_DETAIL_KEY is empty and YT_ENV
@@ -120,6 +147,7 @@ func load(svc string, get func(string) string) (Config, error) {
 		DebugAddr:      strings.TrimSpace(get("YT_DEBUG_ADDR")),
 		MetricsAddr:    strings.TrimSpace(get("YT_METRICS_ADDR")),
 		CertDetailKey:  get("YT_CERT_DETAIL_KEY"),
+		AdminTOTPKey:   get("YT_ADMIN_TOTP_KEY"),
 	}
 	var err error
 	if c.ShutdownTimeout, err = duration(get, "YT_SHUTDOWN_TIMEOUT", 15*time.Second); err != nil {

@@ -194,3 +194,22 @@ func TestNfrSec_HasRoleAndCopies(t *testing.T) {
 	require.Equal(t, []Role{RoleOps}, RolesFromContext(ctx), "WithRoles keeps a copy")
 	require.Empty(t, RolesFromContext(context.Background()))
 }
+
+// TestNfrSec_PermittedOperations: AdminMe.permissions is exactly the operations whose roles meet the caller's (the
+// same table as the gate), sorted; no role → none.
+func TestNfrSec_PermittedOperations(t *testing.T) {
+	require.Empty(t, PermittedOperations(nil))
+	fin := PermittedOperations([]Role{RoleFinance})
+	require.True(t, sort.StringsAreSorted(fin))
+	require.Contains(t, fin, "adminAdjust")
+	require.Contains(t, fin, "adminMe")
+	require.NotContains(t, fin, "adminAuditLogs")
+	require.NotContains(t, fin, "adminListConfig")
+	for _, op := range fin {
+		allowed, _ := OperationRoles(op)
+		require.True(t, HasRole([]Role{RoleFinance}, allowed...), op)
+	}
+	require.Len(t, PermittedOperations([]Role{RoleSuperadmin}), len(operationRoles), "superadmin is in every x-roles")
+	require.True(t, ValidRole(RoleOps))
+	require.False(t, ValidRole("root"))
+}

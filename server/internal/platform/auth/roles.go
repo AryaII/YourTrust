@@ -92,6 +92,26 @@ func OperationRoles(operationID string) ([]Role, bool) {
 	return slices.Clone(r), ok
 }
 
+// PermittedOperations returns, sorted, every operation of the admin API that an account with roles may call:
+// AdminMe.permissions (CI-A-035 (3)), so the console hides what the gate would refuse. An account with no role gets
+// none.
+func PermittedOperations(roles []Role) []string {
+	out := []string{}
+	if len(roles) == 0 {
+		return out
+	}
+	for op, allowed := range operationRoles {
+		if HasRole(roles, allowed...) {
+			out = append(out, op)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// ValidRole reports whether r is one of the four admin roles.
+func ValidRole(r Role) bool { return slices.Contains(AllRoles, r) }
+
 // RoleSource reads the admin roles of an account. Roles can change at any time, so they are read on every request
 // and never trusted from the token (docs/conventions.md §7). An account with no role is not an admin: an empty
 // result, not an error. Called in the middleware, before any handler transaction is open.
