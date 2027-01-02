@@ -64,6 +64,34 @@ describe('NFR-SEC admin session (CI-A-035 (2))', () => {
     expect(storage.getItem(ADMIN_SESSION_KEY)).toBeNull();
   });
 
+  it('without Web Locks a refused refresh (another tab won the race) is tried once more', async () => {
+    const m = mockFetch({
+      'POST /admin/api/v1/auth/refresh': [
+        () => apiError(401, 'UNAUTHENTICATED', 'x'),
+        () => json(200, adminTokenPair(2)),
+      ],
+    });
+    const { s, storage } = setup();
+    storage.setItem(ADMIN_SESSION_KEY, ADMIN.id);
+    await s.init();
+    expect(s.getState().status).toBe('admin');
+    expect(m.to('POST', '/admin/api/v1/auth/refresh')).toHaveLength(2);
+  });
+
+  it('with Web Locks a 401 on refresh is final (one request)', async () => {
+    const m = mockFetch({ 'POST /admin/api/v1/auth/refresh': () => apiError(401, 'UNAUTHENTICATED', 'x') });
+    const storage = memoryStore();
+    const locks = { request: (_: string, fn: () => Promise<boolean>) => fn() } as unknown as Pick<
+      LockManager,
+      'request'
+    >;
+    const s = new AdminSession({ storage, baseUrl: BASE, locks });
+    storage.setItem(ADMIN_SESSION_KEY, ADMIN.id);
+    await s.init();
+    expect(s.signOutReason()).toBe('expired');
+    expect(m.to('POST', '/admin/api/v1/auth/refresh')).toHaveLength(1);
+  });
+
   it('a transient refresh failure (503) keeps the marker for the next try', async () => {
     mockFetch({ 'POST /admin/api/v1/auth/refresh': () => apiError(503, 'SERVICE_UNAVAILABLE', 'x') });
     const { s, storage } = setup();

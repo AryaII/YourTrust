@@ -80,19 +80,34 @@ async function reportClaim(
   title: string,
   detail: string,
 ): Promise<string> {
+  // The last signed-in answer of getClaim this page received: its allowed_actions decide the entry.
+  const detailPath = `/api/v1${claimPath}`;
+  let actions: string[] | null = null;
+  page.on('response', (r) => {
+    if (r.request().method() !== 'GET' || r.status() !== 200) return;
+    if (new URL(r.url()).pathname !== detailPath || !r.request().headers()['authorization']) return;
+    r.json()
+      .then((b: { allowed_actions?: string[] }) => {
+        actions = b.allowed_actions ?? [];
+      })
+      .catch(() => undefined);
+  });
   await test.step(`${user.nickname} 登录，打开这条说法`, async () => {
     await signIn(page, user, claimPath);
     await expectOnPage(page, () =>
       expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible(),
     );
   });
-  const entry = page.getByTestId('report-claim');
-  // The header is drawn with its buttons; once the title is visible the entry is there or left out on purpose.
-  await expect(page.getByTestId('claim-header')).toBeVisible();
+  await expect
+    .poll(() => actions, { message: 'a signed-in getClaim answer on the claim page' })
+    .not.toBeNull();
+  // Skip only when the server leaves `report` out; when it lists `report`, a missing entry is a failure.
   test.skip(
-    (await entry.count()) === 0,
+    !(actions as string[] | null)!.includes('report'),
     'CI-C-021 (9): the server does not list `report` in ClaimDetail.allowed_actions yet, so 「举报这条说法」 is hidden',
   );
+  const entry = page.getByTestId('report-claim');
+  await expectOnPage(page, () => expect(entry).toBeVisible());
   await test.step('点「举报这条说法」，打开举报页，举报对象是这条说法', async () => {
     await entry.click();
     await expect(page).toHaveURL(/\/reports\/new\?type=claim&id=[0-9A-HJKMNP-TV-Z]{26}$/);

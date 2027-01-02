@@ -615,7 +615,9 @@ differ.
 anchor link per chapter, `#ch1` … `#ch13`), the text on the right (13 chapters, items numbered 1 to 52 across them,
 the table of chapter 10). The text is in `src/lib/rules.ts`, copied word for word from the prototype; when the
 owner changes the prototype (item 33 on ratings, `docs/deferred.md` row 50) that file follows; a test compares it
-with `docs/prototype/Rules.dc.html` item by item, so a prototype change fails CI until it is copied. No request. Tests:
+with `docs/prototype/Rules.dc.html` item by item, so a prototype change fails CI until it is copied. Exception (owner brief 2027-01-02 (4) item 4): items
+31 and 34 (a) to (e) of prototype v1.14 describe the review of an AI bounty's result (FR-BT-12), which is not built;
+the page keeps today's text and the test only checks that the prototype's item starts with it. No request. Tests:
 `src/pages/rules.test.tsx`; screenshot cases `web-rules`, `web-rules-chapter`.
 
 ## Guest gate (FR-AC-8)
@@ -697,7 +699,7 @@ its message, so a missing element says what the page showed instead; so does the
 spinner's label in front of its accessible name (「loading 喜 欢」), so `buttonName` (and the 发起 locator) allow that
 prefix (`BUSY_PREFIX`, `e2e/busy.test.ts`); an exact name used to miss the button for as long as the click's requests
 ran (host run of 2027-01-01 23:44). No token, cookie value or password is ever in it. The search spec polls the index from a visitor's page, which calls no
-refresh. Waiting a minute between two runs still helps. Each run registers its own users (14 in all, 3 of them in the report spec) and makes its
+refresh. Waiting a minute between two runs still helps. Each run registers its own users (14 in all, 3 of them in the report spec; 13 while that spec skips after its second registration) and makes its
 own data, with a token from the time and a random part; nothing but the arbitration spec (below) depends on seed data, and nothing on another spec. Helpers
 (`e2e/support.ts`) register through the public `register` route and restore the session from local storage, as a
 reload does; the account spec uses the forms. No `/internal/` route, no database or Redis. Each user action is one
@@ -845,8 +847,8 @@ login prompt, search submit, publish form opened).
 | `/reviews`                                                                                     | `listAssignedReviews` (open, closed), `listEvidences`, `voteReview`                                                                                                                           | –                                                                                                                     |
 | `/arbitrations/:id`                                                                            | `getArbitration`, `getBounty` or `getClaim` (title), `submitStatement`, `respondMediation`, `voteArbitration`, `recuseArbitrator`                                                             | `submitStatement`, `respondMediation`, `recuseArbitrator` (404 `NOT_FOUND` until a1 builds them)                      |
 | `/shop`, profile tab 积分商城                                                                  | `getWallet`, `listShop`, `listShopOrders`, `createShopOrder`                                                                                                                                  | `listShop`, `listShopOrders`, `createShopOrder` (a1, FR-AC-4)                                                         |
-| `/tickets`                                                                                     | `listMyTickets`, `contactModerators`, `createAppeal`                                                                                                                                          | `listMyTickets`, `contactModerators`, `createAppeal` (a2, FR-MD-3, FR-MD-5, FR-MD-6)                                  |
-| `/reports/new`                                                                                 | `createReport`                                                                                                                                                                                | `createReport` (a2, FR-MD-1)                                                                                          |
+| `/tickets`                                                                                     | `listMyTickets`, `contactModerators`, `createAppeal`                                                                                                                                          | `contactModerators`, `createAppeal` (a2, FR-MD-5, FR-MD-6; `listMyTickets` is on main since #311)                     |
+| `/reports/new`                                                                                 | `createReport`                                                                                                                                                                                | –                                                                                                                     |
 | `/admin/login`, the console shell (every `/admin/*`)                                           | `adminLogin`, `adminVerify2fa`, `adminRefresh`, `adminLogout`, `adminMe`                                                                                                                      | all five (a1, PR 2)                                                                                                   |
 | placeholders: `/notifications`, `/favourites`, `/settings`, `/users/:id`, the `/admin/*` pages | none yet                                                                                                                                                                                      | –                                                                                                                     |
 

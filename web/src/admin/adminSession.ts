@@ -198,29 +198,34 @@ export class AdminSession {
   }
 
   private async doRefresh(): Promise<boolean> {
-    if (!this.storage.getItem(ADMIN_SESSION_KEY)) {
-      this.clear('other-tab');
+    // Without Web Locks two tabs can refresh with the same cookie at once and the loser gets 401: try once more, the
+    // winner's answer has usually replaced the cookie by then (as the website's session does). With Web Locks
+    // refreshes across tabs are serialised and a 401 is final.
+    const tries = this.locks ? 1 : 2;
+    for (let attempt = 0; attempt < tries; attempt++) {
+      if (!this.storage.getItem(ADMIN_SESSION_KEY)) {
+        this.clear('other-tab');
+        return false;
+      }
+      const res = await this.raw
+        .POST('/admin/api/v1/auth/refresh', { body: { refresh_token: '' } })
+        .catch(() => null);
+      if (res?.data) {
+        this.signIn(res.data);
+        return true;
+      }
+      const status = res?.response.status;
+      if (status === 401) continue;
+      if (status === 403) {
+        const code = (res?.error as { code?: unknown } | undefined)?.code;
+        this.clear(code === 'ACCOUNT_BANNED' ? 'banned' : 'forbidden');
+        return false;
+      }
+      // network, 429, 5xx: transient, the cookie is kept; without an admin in memory the login page is shown
+      if (this.state.status === 'loading') this.set({ status: 'guest', admin: null });
       return false;
     }
-    const res = await this.raw
-      .POST('/admin/api/v1/auth/refresh', { body: { refresh_token: '' } })
-      .catch(() => null);
-    if (res?.data) {
-      this.signIn(res.data);
-      return true;
-    }
-    const status = res?.response.status;
-    if (status === 401) {
-      this.clear('expired');
-      return false;
-    }
-    if (status === 403) {
-      const code = (res?.error as { code?: unknown } | undefined)?.code;
-      this.clear(code === 'ACCOUNT_BANNED' ? 'banned' : 'forbidden');
-      return false;
-    }
-    // network, 429, 5xx: transient, the cookie is kept; without an admin in memory the login page is shown
-    if (this.state.status === 'loading') this.set({ status: 'guest', admin: null });
+    this.clear('expired');
     return false;
   }
 

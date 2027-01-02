@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Button, Layout, Menu, Result, Space, Spin, Tag, Typography } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
@@ -35,14 +35,23 @@ export function AdminLayout() {
   }, [me.data]);
 
   useEffect(() => {
+    // 403: no admin role left. A 401 is not handled here: a refused refresh already signed the session out, and a
+    // transient one (503, 429, network) keeps the cookie, so the menu of the last answer stays (review finding 1).
     const status = (me.error as { status?: number } | null)?.status;
     if (status === 403) adminSession.signOut('forbidden');
-    else if (status === 401) adminSession.signOut('expired');
   }, [me.error]);
 
+  const lastAdmin = useRef<string | null>(adminId);
   useEffect(() => {
-    // No data of one admin is left for the next one.
-    if (adminId === null) qc.removeQueries({ queryKey: ['admin'] });
+    // No data of one admin is left for the next one: a logout, or a switch to another admin in another tab.
+    if (lastAdmin.current !== adminId) {
+      // Everything under ['admin'] except the new admin's own adminMe, which is already being read.
+      qc.removeQueries({
+        queryKey: ['admin'],
+        predicate: (q) => !(q.queryKey[1] === 'me' && q.queryKey[2] === adminId && adminId !== null),
+      });
+    }
+    lastAdmin.current = adminId;
   }, [adminId, qc]);
 
   if (state.status === 'loading') {

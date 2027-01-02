@@ -208,6 +208,71 @@ describe('NFR-SEC admin console session and navigation (CI-A-035 (2), (3))', { t
     expect(localStorage.getItem(ADMIN_SESSION_KEY)).toBeNull();
   });
 
+  it('a refresh refused with 403 ACCOUNT_BANNED shows 「账号已被封禁」 on the login page', async () => {
+    server({ [REFRESH]: () => apiError(403, 'ACCOUNT_BANNED', '账号已被封禁') });
+    rememberAdmin();
+    renderApp('/admin/tickets');
+    expect(await screen.findByTestId('admin-notice')).toHaveTextContent('账号已被封禁');
+    expect(localStorage.getItem(ADMIN_SESSION_KEY)).toBeNull();
+  });
+
+  it('an expired access token while refresh answers 503: the admin stays signed in (the cookie still holds)', async () => {
+    let now = Date.now();
+    const realNow = Date.now;
+    Date.now = () => now;
+    try {
+      const m = server({
+        [REFRESH]: [
+          () => json(200, adminTokenPair(8)),
+          () => apiError(503, 'SERVICE_UNAVAILABLE', '服务暂时不可用'),
+        ],
+        [ME]: (c) =>
+          c.auth === 'Bearer admin-access-8' && now < expiresAt
+            ? json(200, ADMIN)
+            : apiError(401, 'UNAUTHENTICATED', '请重新登录'),
+      });
+      const expiresAt = now + 900_000;
+      rememberAdmin();
+      const view = renderApp('/admin/tickets');
+      await screen.findByTestId('admin-layout');
+      await waitFor(() => expect(m.to('GET', '/admin/api/v1/me')).toHaveLength(1));
+      // 16 minutes later the token has expired and refresh is down; a new adminMe read fails with 401.
+      now += 16 * 60_000;
+      view.unmount();
+      renderApp('/admin/content');
+      await waitFor(() => expect(m.to('POST', '/admin/api/v1/auth/refresh').length).toBeGreaterThan(1));
+      await screen.findByTestId('admin-layout');
+      expect(screen.queryByTestId('admin-notice')).toBeNull();
+      expect(localStorage.getItem(ADMIN_SESSION_KEY)).toBe(ADMIN.id);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it("another tab signs in as another admin: this tab follows, with that admin's menu", async () => {
+    const OTHER = {
+      ...ADMIN,
+      id: '01HZ8K3M5Q7R9T1V3X5Z7B9B2B',
+      nickname: '财务小李',
+      roles: ['finance' as const],
+      menus: ['ledger'],
+    };
+    const m = server({
+      [REFRESH]: [() => json(200, adminTokenPair(9)), () => json(200, adminTokenPair(10, OTHER))],
+      [ME]: (c) => json(200, c.auth === 'Bearer admin-access-10' ? OTHER : ADMIN),
+    });
+    rememberAdmin();
+    renderApp('/admin/tickets');
+    await screen.findByTestId('admin-layout');
+    localStorage.setItem(ADMIN_SESSION_KEY, OTHER.id);
+    adminSession.syncFromStorage(ADMIN_SESSION_KEY);
+    await waitFor(() => expect(screen.getByTestId('admin-header')).toHaveTextContent('财务小李'));
+    expect(screen.getByTestId('admin-no-access')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(m.to('GET', '/admin/api/v1/me').some((c) => c.auth === 'Bearer admin-access-10')).toBe(true),
+    );
+  });
+
   it('adminMe 403 FORBIDDEN (no admin role left) signs out', async () => {
     server({
       [REFRESH]: () => json(200, adminTokenPair(5)),
