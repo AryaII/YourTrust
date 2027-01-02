@@ -8,6 +8,14 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2027-01-02, 4): CI-C-021 is decided; the prototype has the moderation centre now (v1.13) — follow it, and add two report entries
+Decisions: the prototype follows the contract (done, `Report.dc.html` v1.13); the detail is optional and required only for 「其他」 (the contract will say so); the AI pre-screen is never shown to a reporter; `TicketView` will get optional `stage_at` and `merged`; your entries on evidence and opinions stay as built.
+After the items of the update below:
+1. `docs/prototype/Moderation.dc.html` is in the repository now (it was in the design all along). Lay 审核中心 out as it draws: four tabs (我的工单, 联系审核团队, 提交申诉, 申请仲裁), the ticket list with a detail pane (five stages, 当前, the times, the result, 申诉 where `can_appeal`). Show `stage_at` and the merged line only when the server sends them. 「对我的处理」 depends on a2's proposal: draw what `listMyTickets` returns today.
+2. Report entries on the bounty page and on a user's profile (`target_type` `bounty` and `user`), as the ones on the claim page.
+3. On the report page: when the category is 「其他」, ask for at least 10 characters before sending (the server will refuse it once the contract patch is in).
+4. Do not copy items 31 and 34 (a) to (e) of `Rules.dc.html` (v1.14) into the web rules page: that rule (FR-BT-12) is not built, and the page must say what the product does today.
+
 ## Update (owner, 2027-01-02, 3): #310 is merged; contract 50 (admin sign-in, roles, adjustments, freezes, parameters) is in — the admin sign-in pages, the frozen-account notice, and a spec for reports
 CI-C-021 has nine points and the owner has not decided them yet (the prototype against the contract, `ai_screening`, report entries on the bounty page and the profile); nothing in this update depends on them.
 1. Admin console, against the mock server: the two sign-in steps (`adminLogin`, then `adminVerify2fa` with the code and the 「信任这台设备」 choice; 403 `UNTRUSTED_DEVICE` explained), `adminRefresh` and `adminLogout`, and the menu built from `AdminTokenPair.admin` / `adminMe` roles. Cookie mode with the header `X-YT-Client: web`; the refresh token never reaches script. The prototype has no admin screens: use the layout of what is in `web/src/pages/admin` today and say so in the report.

@@ -18,32 +18,28 @@
       <h1 style="margin:0;font-size:28px">举报</h1>
 
       <sc-if value="{{formOpen}}">
-        <div style="font-weight:700">举报什么</div>
-        <div style="display:flex;gap:8px"><sc-for list="{{targets}}" as="t"><button onClick="{{t.pick}}" style="{{t.style}}">{{t.label}}</button></sc-for></div>
+        <div style="font-weight:700">举报对象</div>
         <div style="background:#eef4f8;border-radius:10px;padding:12px">{{targetText}}</div>
+        <div style="color:#5b6873">举报对象由你点「举报」的位置决定。要举报别的内容，请回到那条内容旁边点「举报」。</div>
         <div style="font-weight:700">违反了什么规章</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap"><sc-for list="{{reasons}}" as="r"><button onClick="{{r.pick}}" style="{{r.style}}">{{r.label}}</button></sc-for></div>
-        <label>具体说明<textarea aria-label="具体说明" placeholder="指出违规的地方，至少 10 个字" onChange="{{setDetail}}" style="height:96px">{{detail}}</textarea></label>
-        <label>相关链接或截图地址（选填）<input aria-label="相关链接" placeholder="粘贴链接" value="{{link}}" onChange="{{setLink}}" style="height:44px"></label>
+        <label>具体说明（选填；选「其他」时必填）<textarea aria-label="具体说明" placeholder="指出违规的地方，最多 1000 个字；选「其他」时至少 10 个字" onChange="{{setDetail}}" style="height:96px">{{detail}}</textarea></label>
         <button onClick="{{submit}}" style="height:48px;border:0;border-radius:8px;background:#a3342a;color:#fff;font-weight:700">提交举报</button>
         <div role="status" style="color:#a3342a;font-weight:700">{{err}}</div>
       </sc-if>
 
       <sc-if value="{{done}}">
-        <div style="background:#dff0e6;border-radius:10px;padding:16px"><b>举报已提交，编号 R-20261213-001</b><br>你可以随时在审核中心查看进度。</div>
-        <section style="border:1px solid #cfd8df;border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:8px">
-          <b>AI 初筛判定</b>
-          <div style="font-size:16px;font-weight:700">{{verdict}}</div>
-          <div>{{basis}}</div>
-          <div style="color:#5b6873">AI 只给出初筛意见，是否处理由审核员决定。</div>
-        </section>
+        <div style="background:#dff0e6;border-radius:10px;padding:16px"><b>举报已提交</b><br>工单编号 01JF0ZK3M8Q2R7T9W3Y6V0ABCD<br>你可以随时在审核中心查看进度。</div>
+        <sc-if value="{{merged}}"><div style="background:#eef4f8;border-radius:10px;padding:12px">这条内容已经有人举报过，你的举报已并入同一张工单。</div></sc-if>
         <section style="display:flex;flex-direction:column;gap:6px"><b>审核进度</b>
-          <div>✔ 已提交</div>
-          <div>✔ AI 初筛已完成</div>
-          <div><b>▶ 人工审核：排队中</b></div>
+          <div>✔ 已提交 · 12-13 10:02</div>
+          <div><b>▶ AI 初筛：进行中</b> · 12-13 10:02 到达</div>
+          <div style="color:#5b6873">○ 人工审核</div>
           <div style="color:#5b6873">○ 处理结果</div>
           <div style="color:#5b6873">○ 结案</div>
+          <div style="color:#5b6873">处理时限 12-16 10:02</div>
         </section>
+        <button onClick="{{toggleMerged}}" style="align-self:flex-start;border:0;background:none;color:#5b6873;text-decoration:underline;padding:0">（演示）切换「已合并到已有工单」的提示</button>
         <div style="display:flex;gap:12px"><a href="Moderation.dc.html" style="display:inline-flex;align-items:center;min-height:44px;padding:0 20px;border-radius:8px;background:#17324d;color:#fff;text-decoration:none;font-weight:700">去审核中心查看进度</a><button onClick="{{again}}" style="height:44px;padding:0 20px;border:1px solid #17324d;border-radius:8px;background:#fff;color:#17324d">再举报一条</button></div>
       </sc-if>
     </main>
@@ -55,7 +51,7 @@
         <div>内容经审核认定违规后，会被折叠并扣核实信誉；情节严重（泄露隐私、违法）的才会删除。</div>
       </section>
       <section style="border:1px solid #cfd8df;border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:6px"><b>举报之后</b>
-        <div>1. AI 初筛：判断可能违反哪条规章</div>
+        <div>1. AI 初筛：给审核员一个参考意见，你和被举报方都看不到</div>
         <div>2. 审核员复核：由人决定怎么处理</div>
         <div>3. 通知你结果；被处理的一方可以申诉</div>
       </section>
@@ -65,41 +61,26 @@
 </x-dc>
 <script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":960}}'>
 class Component extends DCLogic {
-  constructor(props){ super(props); this.state={target:'comment',reason:'',detail:'',link:'',err:'',done:false}; }
+  constructor(props){ super(props); this.state={reason:'',detail:'',err:'',done:false,merged:false}; }
   chips(key, names){
     return names.map(([id,label]) => ({label, pick:()=>this.setState({[key]:id,err:''}),
       style:'min-height:44px;padding:0 16px;border-radius:8px;border:1px solid #17324d;'+(this.state[key]===id?'background:#17324d;color:#fff':'background:#fff;color:#17324d')}));
   }
   renderVals(){
     const s=this.state;
-    const T={
-      claim:'说法：本市本周末全城停水 48 小时',
-      comment:'评论：林同学 · “小区门口通知照片，时间与公告一致。[2]”',
-      bounty:'悬赏：停水的具体范围和时间是什么？（200 积分）',
-      user:'用户：周记者'
-    };
-    const R={
-      fake:['疑似虚假或伪造证据','检测到：链接内容与评论所述不一致，需要审核员核对原文。'],
-      violence:['疑似暴力或煽动','检测到：包含号召聚集或攻击性措辞，需要审核员判断语境。'],
-      privacy:['疑似泄露隐私或人肉搜索','检测到：包含类似门牌号、手机号的文本，需要审核员确认是否指向具体个人。'],
-      ad:['疑似广告或灰产引流','检测到：含站外导流链接，需要审核员核对。'],
-      abuse:['疑似刷分或刷票','检测到：同一网络在短时间内集中投票，需要审核员结合账号记录判断。'],
-      other:['未识别到明确违规','AI 没有命中具体规章，已转给审核员处理。']
-    };
-    const v=R[s.reason]||R.other;
     return {
-      formOpen:!s.done, done:s.done, err:s.err, detail:s.detail, link:s.link,
-      targets:this.chips('target',[['claim','这条说法'],['comment','一条评论'],['bounty','一个悬赏'],['user','一个用户']]),
-      targetText:T[s.target],
-      reasons:this.chips('reason',[['fake','虚假或伪造证据'],['violence','暴力或煽动'],['privacy','泄露隐私或人肉搜索'],['ad','广告或灰产'],['abuse','刷分或刷票'],['other','其他']]),
-      setDetail:e=>this.setState({detail:e.target.value,err:''}), setLink:e=>this.setState({link:e.target.value}),
+      formOpen:!s.done, done:s.done, err:s.err, detail:s.detail, merged:s.merged,
+      targetText:'观点：林同学 · “小区门口通知照片，时间与公告一致。[2]”',
+      reasons:this.chips('reason',[['fake_evidence','虚假或伪造证据'],['privacy_leak','泄露隐私或人肉搜索'],['vote_manipulation','刷分或刷票'],['violence_incitement','暴力或煽动'],['ad_spam','广告或灰产'],['malicious_report','恶意举报'],['other','其他']]),
+      setDetail:e=>this.setState({detail:e.target.value,err:''}),
       submit:()=>{
         if(!s.reason) return this.setState({err:'请选择违反了什么规章'});
-        if(s.detail.trim().length<10) return this.setState({err:'请写至少 10 个字，说明违规的地方'});
+        if(s.detail.length>1000) return this.setState({err:'具体说明最多 1000 个字'});
+        if(s.reason==='other' && s.detail.trim().length<10) return this.setState({err:'选「其他」时请写至少 10 个字，说明违规的地方'});
         this.setState({done:true,err:''});
       },
-      verdict:v[0], basis:v[1],
-      again:()=>this.setState({done:false,reason:'',detail:'',link:'',err:''})
+      toggleMerged:()=>this.setState({merged:!s.merged}),
+      again:()=>this.setState({done:false,reason:'',detail:'',err:'',merged:false})
     };
   }
 }
