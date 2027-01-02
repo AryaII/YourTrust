@@ -7,6 +7,7 @@ import type { SessionState } from '../auth/session';
 import { getAnonId, onAnonIdReplaced, resetAnonId, type LoginTrigger } from '../lib/telemetry';
 import {
   LOOKUP_TIMEOUT_MS,
+  MSG_SIMILAR_UNAVAILABLE,
   MSG_UNAVAILABLE,
   MSG_UNSUPPORTED,
   cachedLookup,
@@ -525,6 +526,25 @@ function Result({
         </div>
       );
     case 'none':
+      if (data.similar_unavailable) {
+        // CI-B-036 (1): the exact match is complete (none bound), but the related claims could not be computed now.
+        // Not 「暂无说法」: that would send the user to start a claim that may already exist. 「重新查询」 below asks
+        // again (the answer is not reused); `can_create` is unchanged, so the entry stays, without the invite line.
+        return (
+          <>
+            <div style={{ ...COLUMN, gap: 8 }}>
+              <Typography.Text style={TITLE}>这个网页还没有关联说法</Typography.Text>
+              <Alert
+                data-testid="similar-unavailable"
+                type="warning"
+                showIcon
+                message={MSG_SIMILAR_UNAVAILABLE}
+              />
+            </div>
+            {createForm('发起核实')}
+          </>
+        );
+      }
       return (
         <>
           <div style={{ ...COLUMN, gap: 4 }}>

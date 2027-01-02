@@ -96,6 +96,9 @@ after a write, the home list's minute refresh, a poll, 加载更多) keeps what 
     exact 「这个网页已关联 N 条说法」; related 「这个网页还没有关联说法，以下是可能相关的」 (with similarity); none
     「这个网页还没有关联说法」 + 「暂无说法」; related and none outline the guide box with the URL as source;
     unverifiable 「暂不核实」, and no guide box when `can_create` is false (E56).
+    `similar_unavailable` (CI-B-036 (1)) on a none answer: 「这个网页还没有关联说法」 + 「可能相关暂时不可用，请稍后重试」
+    with 重试 (not 「暂无说法」), and the guide box is not outlined; that answer is not kept for the default 30 s,
+    so coming back to the URL asks again.
   - 悬赏广场: `listBounties` with `page_size=3` and no `status` (every state, newest first): title (cut at 40),
     「N 积分 · 状态」, 「查看全部悬赏」. A failure there shows one line and never hides the claim list.
   - Each result kind returns its two columns from the same place in the tree in every state, so the side column is
@@ -114,6 +117,8 @@ after a write, the home list's minute refresh, a poll, 加载更多) keeps what 
   title, domain, optional URL. While the user types, after a 400 ms pause, the page runs the existing lookups
   (`searchClaims` for the title, `lookupClaims` for the URL) and lists what they find above the submit button
   (「已有相似说法，先看看」, E30); the button then reads 「仍然发起」. A submit before the title lookup answered
+  waits for it and stops if it found anything. A URL answer with `similar_unavailable` (CI-B-036 (1)) adds
+  「可能相关暂时不可用，请稍后重试」 with 重试 under the list, and is not kept for the 60 s the other answers are.
   waits for it and stops if it found anything. A failed lookup never blocks creating; the server rule is
   unchanged. One `Idempotency-Key` per content; a retry of the same content reuses it. Laid out as the prototype
   `docs/prototype/Create.dc.html`: the `h1` 发起核实 and its line, then two columns. Left: 说法标题 (one line, with
