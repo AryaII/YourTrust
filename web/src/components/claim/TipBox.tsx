@@ -120,7 +120,8 @@ export function TipBox({ claimId, evidence }: { claimId: string; evidence: Evide
       // A 4xx was refused without effect: the amount may change again.
       keys.done();
       setUncertain(null);
-      if (e.code === 'INSUFFICIENT_BALANCE') void wallet.refetch();
+      // ACCOUNT_FROZEN (CI-A-037 (7)): the wallet re-reads frozen_by_reconcile; the note shows the server's message.
+      if (e.code === 'INSUFFICIENT_BALANCE' || e.code === 'ACCOUNT_FROZEN') void wallet.refetch();
       const serverSaid = isApiError(error) && error.message !== '';
       setNote({ ok: false, text: authorNotTippable(error) && !serverSaid ? NOT_TIPPABLE : errorText(e) });
     } catch {

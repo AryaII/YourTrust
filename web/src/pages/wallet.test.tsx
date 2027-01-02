@@ -48,6 +48,28 @@ function loginPrompts(calls: Call[]) {
 const BALANCE = { available: 1234, frozen: 241, updated_at: '2026-12-22T09:00:00Z' };
 
 describe('FR-AC-3 wallet', () => {
+  it('frozen_by_reconcile (CI-A-037 (7)): a notice with the contract message; none when false or absent', async () => {
+    signedIn({
+      [WALLET]: [() => json(200, { ...BALANCE, frozen_by_reconcile: true })],
+      [LEDGER]: () => json(200, page([])),
+    });
+    renderApp('/wallet');
+    const notice = await screen.findByTestId('account-frozen');
+    expect(notice).toHaveTextContent('账户积分正在核对，暂时不能使用积分，请联系客服');
+    expect(notice).toHaveTextContent('收到的积分照常入账');
+    expect(screen.getByTestId('available')).toHaveTextContent('1234');
+  });
+
+  it.each([false, undefined])('no frozen notice when frozen_by_reconcile is %s', async (flag) => {
+    signedIn({
+      [WALLET]: () => json(200, { ...BALANCE, ...(flag === undefined ? {} : { frozen_by_reconcile: flag }) }),
+      [LEDGER]: () => json(200, page([])),
+    });
+    renderApp('/wallet');
+    await screen.findByTestId('available');
+    expect(screen.queryByTestId('account-frozen')).toBeNull();
+  });
+
   it('shows available and frozen points as whole numbers, and the ledger with signs', async () => {
     const m = signedIn({
       [WALLET]: () => json(200, BALANCE),

@@ -177,7 +177,11 @@ export function ShopPanel({
       if (e.code === 'INSUFFICIENT_BALANCE') {
         void wallet.refetch();
         setNote({ ok: false, text: errorText(e), topup: true });
-      } else setNote({ ok: false, text: errorText(e) });
+      } else {
+        // 403 ACCOUNT_FROZEN (CI-A-037 (7)): the server's message; the wallet re-reads frozen_by_reconcile.
+        if (e.code === 'ACCOUNT_FROZEN') void wallet.refetch();
+        setNote({ ok: false, text: errorText(e) });
+      }
     } catch {
       setNote({ ok: false, text: `${networkError().message}。${SHOP_UNKNOWN}` });
       reread();

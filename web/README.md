@@ -227,6 +227,12 @@ so the value stays as typed and the field rule refuses it.
 - `/wallet` (login only): available and frozen points (`getWallet`), entries to top up and to publish, and the
   ledger (`listLedger`) newest first with 「加载更多」. Accounts are credit-normal (conventions §3): a credit is
   `+`, a debit `−`; each line says 可用 or 冻结.
+- Reconciliation freeze (CI-A-037 (7), contract 50): while `Wallet.frozen_by_reconcile` is true the wallet shows the
+  contract's message 「账户积分正在核对，暂时不能使用积分，请联系客服」 and that income still arrives. When
+  `createBounty`, `tipEvidence` or `createShopOrder` answers 403 `ACCOUNT_FROZEN`, the server's message is shown where
+  that flow shows its other refusals (the publish alert, the tip note, the shop note; no 去充值) and the wallet is
+  read again. Tests: `wallet.test.tsx`, `bounty.test.tsx`, `claimPrototype.test.tsx`, `shop.test.tsx` (`ACCOUNT_FROZEN`
+  in the test name).
 - `/wallet/topup` (login only): quick tiers 10, 50, 100, 500 CNY (default 100) or another whole amount 10 to 5000
   (E42); 1 CNY = 10 points. 「确认支付」 calls `createTopup` with an `Idempotency-Key` and is disabled until the
   answer. The order id goes into `?order=`; the page shows 「去支付」 (the order's `pay_url`, resolved against this
