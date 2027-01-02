@@ -1,5 +1,5 @@
 -- 0022_admin_foundation.up.sql — 后台地基：后台角色、二次验证、受信任设备、调账记录、对账冻结、参数历史补全
--- PROPOSAL by agent a1 (docs/proposals/admin-0022/, brief update 2027-01-02 (2)); the owner copies it into db/migrations/.
+-- Drafted by agent a1 and proven on a scratch schema (up, down, up; #309); moved here unchanged by the owner (contract 50).
 -- Decisions: CI-A-035 (admin accounts, TOTP, trusted devices, refresh tokens), CI-A-036 (config history and reason),
 -- CI-A-037 (ledger_adjustments, ledger_freezes), notes 1 to 10 of the #303 report.
 -- Nothing here moves points. New tables: 5 (45 -> 50). New config_params rows: 1 (94 -> 95).

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # make smoke — health of the running compose stack (owner's host or CI; needs Docker):
-#   every service healthy, /healthz through Nginx (also after recreating server and web alone), /yt-materials/ through Nginx answered by MinIO, 45 tables + default telemetry partition + seed rows (config, system ledger accounts),
+#   every service healthy, /healthz through Nginx (also after recreating server and web alone), /yt-materials/ through Nginx answered by MinIO, 50 tables + default telemetry partition + seed rows (config, system ledger accounts),
 #   7 Kafka topics + .dlq, Kafka produce/consume round trip, MinIO bucket, Elasticsearch green.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -106,11 +106,11 @@ recreate_reaches web /
 # 3. PostgreSQL: schema and seed (counts from db/schema-overview.md)
 q() { "${C[@]}" exec -T postgres sh -c 'psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' sh "$1"; }
 tables=$(q "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind in ('r','p') and not c.relispartition")
-[ "$tables" = 45 ] && pass "postgres: 45 tables" || fail "postgres: $tables tables (want 45)"
+[ "$tables" = 50 ] && pass "postgres: 50 tables" || fail "postgres: $tables tables (want 50)"
 part=$(q "select count(*) from pg_class where relname='telemetry_events_default' and relispartition")
 [ "$part" = 1 ] && pass "postgres: telemetry_events_default partition" || fail "postgres: default telemetry partition missing"
 cfg=$(q "select count(*) from config_params")
-[ "$cfg" = 94 ] && pass "postgres: 94 config_params" || fail "postgres: $cfg config_params (want 94)"
+[ "$cfg" = 95 ] && pass "postgres: 95 config_params" || fail "postgres: $cfg config_params (want 95)"
 # system accounts only (owner_type platform/external, seeded by 0002): user accounts are created at registration, so the
 # total row count grows with use (integration finding 2). Expect exactly the three seeded rows, ids and kinds included.
 acc=$(q "select string_agg(id||':'||owner_type||':'||kind, ' ' order by id) from ledger_accounts where owner_type <> 'user'")

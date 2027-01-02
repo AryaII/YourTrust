@@ -105,7 +105,7 @@ func TestNfrSec_AdminRoleTableMatchesContract(t *testing.T) {
 		_, ok := ops[id]
 		require.True(t, ok, "operationRoles has %s, which is not a token-guarded admin operation of the contract", id)
 	}
-	require.ElementsMatch(t, []string{"adminLogin", "adminVerify2fa"}, open, "the sign-in operations take no token")
+	require.ElementsMatch(t, []string{"adminLogin", "adminVerify2fa", "adminRefresh"}, open, "the sign-in operations take no token")
 	for _, id := range open {
 		_, ok := OperationRoles(id)
 		require.False(t, ok, "%s takes no token and must not be role-gated", id)

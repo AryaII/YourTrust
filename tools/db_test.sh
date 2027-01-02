@@ -12,8 +12,8 @@ up
 tables=$("${P[@]}" -c "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind in ('r','p') and not c.relispartition")
 cfg=$("${P[@]}" -c "select count(*) from config_params")
 echo "tables=$tables config_params=$cfg"
-[ "$tables" = "45" ] || { echo "expected 45 tables"; exit 1; }
-[ "$cfg" = "94" ] || { echo "expected 94 config_params"; exit 1; }
+[ "$tables" = "50" ] || { echo "expected 50 tables"; exit 1; }
+[ "$cfg" = "95" ] || { echo "expected 95 config_params"; exit 1; }
 down
 left=$("${P[@]}" -c "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind in ('r','p','v','S')")
 [ "$left" = "0" ] || { echo "down migrations left $left tables"; exit 1; }

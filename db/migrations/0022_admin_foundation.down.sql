@@ -1,5 +1,5 @@
 -- 0022_admin_foundation.down.sql — 回滚 0022（开发和测试环境使用）
--- PROPOSAL by agent a1; the owner copies it into db/migrations/.
+-- Drafted by agent a1 and proven on a scratch schema (#309); moved here unchanged by the owner (contract 50).
 
 -- config_versions is append-only (trg_config_versions_append_only rejects DELETE, note 1 of #303), so the trigger is
 -- disabled around the delete, as 0002's down migration does. Removed: the back-filled version-1 rows of 0022 (by id)

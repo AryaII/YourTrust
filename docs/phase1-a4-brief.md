@@ -8,6 +8,13 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2027-01-02, 3): #310 is merged; contract 50 (admin sign-in, roles, adjustments, freezes, parameters) is in — the admin sign-in pages, the frozen-account notice, and a spec for reports
+CI-C-021 has nine points and the owner has not decided them yet (the prototype against the contract, `ai_screening`, report entries on the bounty page and the profile); nothing in this update depends on them.
+1. Admin console, against the mock server: the two sign-in steps (`adminLogin`, then `adminVerify2fa` with the code and the 「信任这台设备」 choice; 403 `UNTRUSTED_DEVICE` explained), `adminRefresh` and `adminLogout`, and the menu built from `AdminTokenPair.admin` / `adminMe` roles. Cookie mode with the header `X-YT-Client: web`; the refresh token never reaches script. The prototype has no admin screens: use the layout of what is in `web/src/pages/admin` today and say so in the report.
+2. `ACCOUNT_FROZEN` (new in contract 50): when `createBounty`, `tipEvidence` or `createShopOrder` answers it, show the contract's message where the page shows its other refusals; on the wallet page show a notice when `Wallet.frozen_by_reconcile` is true. Tests for the three flows and the notice.
+3. A Playwright spec for reports against the real server, now that FR-MD-1 and FR-MD-3 are on main: report a claim from its page, see the ticket under 「我的工单」, report it again as a second user and see one ticket. Put the host steps in `web/README.md` as for the other specs.
+The other admin pages (parameters, approvals, adjustments and freezes, tickets) come after a1's PR 2 and the owner's decisions; do not start them.
+
 ## Update (owner, 2027-01-02, 2): #304 is merged; the five specs passed together on the host; B's report and moderation features are restored — their pages now
 Facts from the host: `yt-e2e.sh` at 16:25 on 2027-01-02, main after #304: 6 passed (42.3 s), the first full pass of the five specs since #301.
 Owner decision of 2027-01-02: the eleven postponed features of B are back in scope (deferred row 13), and a2 builds the user side first. This is your next work and comes before item 3 of the update below; the admin pages still wait for the admin contract.

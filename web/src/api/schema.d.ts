@@ -369,7 +369,7 @@ export interface paths {
         put?: never;
         /**
          * 打赏证据
-         * @description Cannot tip own evidence (403 FORBIDDEN). Refused too (CI-A-016 (4)): evidence that is folded or belongs to a folded claim (409 CLAIM_FOLDED); evidence whose author is banned or is an AI account (403 FORBIDDEN, details.reason author_not_tippable). Posting P-TIP, no reputation effect.
+         * @description Cannot tip own evidence (403 FORBIDDEN). Refused too (CI-A-016 (4)): evidence that is folded or belongs to a folded claim (409 CLAIM_FOLDED); evidence whose author is banned or is an AI account (403 FORBIDDEN, details.reason author_not_tippable). 403 ACCOUNT_FROZEN while the tipper has an active reconciliation freeze; a frozen author still receives tips (CI-A-037 (7)). Posting P-TIP, no reputation effect.
          */
         post: operations["tipEvidence"];
         delete?: never;
@@ -514,7 +514,7 @@ export interface paths {
         put?: never;
         /**
          * 发布悬赏
-         * @description Posting P-PUBLISH: freeze reward, charge fee 1, and for mode=human freeze the 20 % compensation hold floor(reward x 20 / 100) as well (unfrozen when the bounty ends). 409 INSUFFICIENT_BALANCE with details {required, available} when available < reward + 1 + hold.
+         * @description Posting P-PUBLISH: freeze reward, charge fee 1, and for mode=human freeze the 20 % compensation hold floor(reward x 20 / 100) as well (unfrozen when the bounty ends). 409 INSUFFICIENT_BALANCE with details {required, available} when available < reward + 1 + hold. 403 ACCOUNT_FROZEN while the caller has an active reconciliation freeze (checked after the account rows are locked, CI-A-037 (7)).
          */
         post: operations["createBounty"];
         delete?: never;
@@ -1024,7 +1024,7 @@ export interface paths {
         put?: never;
         /**
          * 兑换商品
-         * @description An item_id that does not exist or is not active is 400 VALIDATION_FAILED, field item_id, rule exists. The 422 is the common IDEMPOTENCY_KEY_REUSED (CI-A-032).
+         * @description An item_id that does not exist or is not active is 400 VALIDATION_FAILED, field item_id, rule exists. The 422 is the common IDEMPOTENCY_KEY_REUSED (CI-A-032). 403 ACCOUNT_FROZEN while the caller has an active reconciliation freeze (CI-A-037 (7)).
          */
         post: operations["createShopOrder"];
         delete?: never;
@@ -1184,7 +1184,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 后台登录第一步（账号密码） */
+        /**
+         * 后台登录第一步（账号密码）
+         * @description Step 1 of 2 (CI-A-035 (2)). An admin account is a users row with at least one admin_roles row; any other account, a wrong password and an unknown account all answer 401 INVALID_CREDENTIALS (no account enumeration). Lockout as for login (auth.login_fail_limit, auth.login_lock_minutes; 429 LOGIN_LOCKED); a banned account 403 ACCOUNT_BANNED after a correct password. The device token is read from the cookie yt_admin_device when the header X-YT-Client is web, else from device_token in the body (the two modes of docs/conventions.md §7, never mixed). Answers a challenge_id that lives 5 minutes and dies after 5 wrong codes, and device_trusted = the token names a live device of this admin (not revoked, not expired). No token is issued here; every sign-in needs the code.
+         */
         post: operations["adminLogin"];
         delete?: never;
         options?: never;
@@ -1201,8 +1204,51 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 后台登录第二步（二次验证） */
+        /**
+         * 后台登录第二步（二次验证）
+         * @description Step 2 of 2 (CI-A-035 (2)). code is the current TOTP code (RFC 6238, 6 digits, 30 s; the step before and after are accepted for clock drift); a code whose step is not later than the last accepted one is refused, so one code signs in once. A wrong code is 401 INVALID_CREDENTIALS and counts against the challenge (5 wrong codes end it); an unknown, expired or ended challenge is 401 UNAUTHENTICATED (start again at step 1). On a device that is not trusted: trust_device=true with a correct code enrols it (valid auth.admin_trusted_device_days; at most 5 live devices per admin, enrolling a sixth revokes the oldest live one: a drafting choice that waits for the owner, CI-O-017) and signs in; trust_device absent or false is 403 UNTRUSTED_DEVICE and no token. Cookie mode (X-YT-Client web): sets yt_admin_rt (the refresh token) and, at enrolment, yt_admin_device, both HttpOnly, Secure, SameSite=Strict, Path=/admin/api/v1/auth, and returns refresh_token and device_token as empty strings. Body mode: both come back in the body. A successful sign-in and an enrolment each write an audit_logs row; a failure is logged only.
+         */
         post: operations["adminVerify2fa"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/auth/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 刷新后台访问令牌
+         * @description CI-A-035 (2), tokens (a). The admin refresh token (aud=admin) lives auth.admin_refresh_ttl_hours (8) from the sign-in; rotation and the 10-second grace are those of refreshToken, and a refresh never extends the 8 hours, so the admin enters a code again at least once per shift. Body mode: a non-empty refresh_token in the body. Cookie mode: an empty refresh_token with X-YT-Client web reads yt_admin_rt (401 UNAUTHENTICATED without the header or the cookie). The roles are read again: an account with no admin role left is 403 FORBIDDEN, a banned one 403 ACCOUNT_BANNED; both revoke the token and clear the cookie.
+         */
+        post: operations["adminRefresh"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 后台退出登录
+         * @description CI-A-035 (2), tokens (a). As logout: always revokes the access token of the request and answers 200; also revokes the admin refresh token it can find (the non-empty one in the body, else yt_admin_rt when X-YT-Client is web) and, with that header and no token in the body, clears yt_admin_rt. The trusted device stays trusted (yt_admin_device is not touched). Any admin role; no x-roles.
+         */
+        post: operations["adminLogout"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1216,7 +1262,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 后台当前用户、菜单与权限 */
+        /**
+         * 后台当前用户、菜单与权限
+         * @description Any account with at least one admin role; no x-roles. roles are read from admin_roles on every request, never from the token; an admin token whose account has no role left is 403 FORBIDDEN (CI-A-035 (3)).
+         */
         get: operations["adminMe"];
         put?: never;
         post?: never;
@@ -1471,10 +1520,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 审批列表 */
+        /**
+         * 审批列表
+         * @description Pending requests first, then newest first. An approval past expires_at that the scan has not reached yet is shown as expired.
+         */
         get: operations["adminListApprovals"];
         put?: never;
-        /** 申请定论重算或强制结束（二人审批） */
+        /**
+         * 申请定论重算或强制结束（二人审批）
+         * @description recompute and force_end only (docs/state-machines.md §5). type=adjust is 400 VALIDATION_FAILED on field type with rule use_adjust, for every role: an adjustment goes through adminAdjust, which files the approval itself above approval.adjust_threshold_points (CI-A-037 (4)). recompute and force_end are filed by a superadmin only; a finance caller gets 403 FORBIDDEN (the data layer, checked in the handler, CI-A-035 (3)). A second request while one is pending for the same type and target is 409 ILLEGAL_STATE_TRANSITION with details.approval_id of the pending one (CI-A-037 (5)). Until FR-AD-3 is built, executing recompute and force_end is not available and the operation answers 400 rule not_available for them.
+         */
         post: operations["adminCreateApproval"];
         delete?: never;
         options?: never;
@@ -1493,7 +1548,7 @@ export interface paths {
         put?: never;
         /**
          * 审批通过（不能是申请人）
-         * @description Executes the approved action in the same transaction after re-validating the target.
+         * @description Executes the approved action in the same transaction after re-validating the target (docs/state-machines.md §5). Order of checks: the approval row is locked; not pending, or pending past expires_at, is 409 ILLEGAL_STATE_TRANSITION; the approver is the applicant: 403 SELF_APPROVAL_FORBIDDEN; a finance approver may approve type adjust only, recompute and force_end need a superadmin (403 FORBIDDEN); for adjust, an approver who owns the target account is 403 FORBIDDEN. adjust: a debit above the current available balance marks the request rejected with decision_note target_state_changed and answers 409 TARGET_STATE_CHANGED; otherwise P-ADJUST (adjust:{adjustment_id}:post), the ledger_adjustments row, status approved and the audit row commit together. DecisionRequest.note is stored as decision_note.
          */
         post: operations["adminApprove"];
         delete?: never;
@@ -1511,7 +1566,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 审批驳回 */
+        /**
+         * 审批驳回
+         * @description The same checks as adminApprove up to the role rules; nothing executes. DecisionRequest.note is stored as decision_note.
+         */
         post: operations["adminRejectApproval"];
         delete?: never;
         options?: never;
@@ -1594,7 +1652,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 对账（触发并返回结果） */
+        /**
+         * 对账（触发并返回结果）
+         * @description Runs the reconciliation of docs/state-machines.md §7 now (CI-A-037 (8)). One run at a time per process: a request that arrives during a run waits for that run and gets its result. Statement limit 30 s, then 503 SERVICE_UNAVAILABLE. Like the daily job it alerts on every difference and, in a short transaction after the read, freezes each user a difference can be traced to (ledger_freezes; the system is the audit actor). A GET that writes (decided, CI-A-037 (8)): clients must not prefetch it or retry it on their own; the button sends it.
+         */
         get: operations["adminReconcile"];
         put?: never;
         post?: never;
@@ -1613,8 +1674,71 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 调账申请 */
+        /**
+         * 调账申请
+         * @description CI-A-037 (1)-(3), (6). account_id must be a user's available account (anything else is 400, rule available_account); the other side is platform_payable. The caller may not adjust an account they own (403 FORBIDDEN). ref_order_id is required until tickets are restored: a top-up order or a shop order of the account's user (400 rule exists otherwise); ref_ticket_id is 400 rule not_available until then. amount <= approval.adjust_threshold_points: posted at once (P-ADJUST, adjust:{adjustment_id}:post, one ledger_adjustments row, audit row), posted=true; a debit above the available balance is 409 INSUFFICIENT_BALANCE. Above the threshold: an approval_requests row (type adjust, pending, expires after approval.expire_hours) and the audit row, posted=false, approval_id set; another finance or a superadmin approves it with adminApprove. A pending adjustment for the same account is 409 ILLEGAL_STATE_TRANSITION with details.approval_id. A replay of the Idempotency-Key returns the first answer.
+         */
         post: operations["adminAdjust"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/ledger/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 按用户或订单查积分账户
+         * @description CI-A-037 (2): finds the account for adminAdjust. Exactly one of user_id and order_id (a top-up or a shop order; its user); both or neither is 400. An unknown user or order is 404.
+         */
+        get: operations["adminLedgerAccounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/ledger/freezes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 对账冻结列表
+         * @description CI-A-037 (7). status defaults to active; newest first.
+         */
+        get: operations["adminListFreezes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/ledger/freezes/{freeze_id}/lift": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 解除对账冻结
+         * @description CI-A-037 (7). The user is reconciled again first (30 s statement limit, then 503). A difference that remains is 409 ILLEGAL_STATE_TRANSITION with details.diffs, unless force=true, which only a superadmin may send (403 FORBIDDEN for finance) and which is recorded as forced. A freeze that is lifted already is 409 ILLEGAL_STATE_TRANSITION. The lift and its audit row commit together.
+         */
+        post: operations["adminLiftFreeze"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1628,9 +1752,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 规则参数 */
+        /**
+         * 规则参数
+         * @description Every parameter with its current version and whether it may be changed at run time (editable).
+         */
         get: operations["adminListConfig"];
-        /** 修改参数（乐观锁 base_version） */
+        /**
+         * 修改参数（乐观锁 base_version）
+         * @description CI-A-036. The second confirmation is the client's dialog (old value, new value, takes effect within about 30 s); reason is its record and goes into config_versions and the audit row. One transaction: UPDATE ... WHERE key and version = base_version (0 rows: 409 VERSION_CONFLICT), a config_versions row, the audit row; no event. Every process sees the change within 30 s (the parameter cache); existing bounties, arbitrations and reviews keep the values stored on their rows. An unknown key is 404. A key that may not change at run time is 400 with rule not_editable; a value of the wrong type or out of range is 400 with the rule that failed.
+         */
         put: operations["adminPutConfig"];
         post?: never;
         delete?: never;
@@ -1646,7 +1776,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 参数历史版本 */
+        /**
+         * 参数历史版本
+         * @description Every version of the key, newest first, with who changed it and why (null for the seeded rows).
+         */
         get: operations["adminConfigVersions"];
         put?: never;
         post?: never;
@@ -1665,7 +1798,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 回滚参数 */
+        /**
+         * 回滚参数
+         * @description CI-A-036 (2). A rollback is a new change: version + 1 with the value of to_version; history is only appended. base_version as in adminPutConfig (409 VERSION_CONFLICT). An unknown key or to_version is 404; to_version equal to the current version answers 200 with the current row and writes nothing. The old value must pass today's validation (400 otherwise, not_editable included). A POST that changes state, so it takes Idempotency-Key (AGENTS.md §8): a replay returns the first answer instead of 409 on the now stale base_version.
+         */
         post: operations["adminRollbackConfig"];
         delete?: never;
         options?: never;
@@ -1789,7 +1925,7 @@ export interface components {
         /** @description 积分，整数，无小数 */
         Points: number;
         /** @enum {string} */
-        ErrorCode: "VALIDATION_FAILED" | "IDEMPOTENCY_KEY_REQUIRED" | "UNAUTHENTICATED" | "LOGIN_REQUIRED" | "INVALID_CREDENTIALS" | "TWO_FACTOR_REQUIRED" | "FORBIDDEN" | "ACCOUNT_BANNED" | "UNTRUSTED_DEVICE" | "REPUTATION_TOO_LOW" | "CANNOT_TAKE_OWN_BOUNTY" | "AI_ONLY_BOUNTY" | "TAKER_EXCLUDED" | "VOTE_REQUIRED_FOR_SUMMARY" | "SELF_APPROVAL_FORBIDDEN" | "NOT_FOUND" | "ILLEGAL_STATE_TRANSITION" | "VERSION_CONFLICT" | "BOUNTY_ALREADY_TAKEN" | "TAKER_LIMIT_REACHED" | "BOUNTY_DEADLINE_PASSED" | "ARBITRATION_ALREADY_REQUESTED" | "CERTIFICATION_EXISTS" | "DISSENT_WINDOW_CLOSED" | "CLAIM_FOLDED" | "INSUFFICIENT_BALANCE" | "EMAIL_TAKEN" | "PHONE_TAKEN" | "NICKNAME_TAKEN" | "APPEAL_NOT_ALLOWED" | "REQUEST_IN_PROGRESS" | "TARGET_STATE_CHANGED" | "IDEMPOTENCY_KEY_REUSED" | "RATE_LIMITED" | "LOGIN_LOCKED" | "BIND_RATE_LIMITED" | "DAILY_PUBLISH_LIMIT" | "INTERNAL" | "AI_UNAVAILABLE" | "SERVICE_UNAVAILABLE";
+        ErrorCode: "VALIDATION_FAILED" | "IDEMPOTENCY_KEY_REQUIRED" | "UNAUTHENTICATED" | "LOGIN_REQUIRED" | "INVALID_CREDENTIALS" | "TWO_FACTOR_REQUIRED" | "FORBIDDEN" | "ACCOUNT_BANNED" | "ACCOUNT_FROZEN" | "UNTRUSTED_DEVICE" | "REPUTATION_TOO_LOW" | "CANNOT_TAKE_OWN_BOUNTY" | "AI_ONLY_BOUNTY" | "TAKER_EXCLUDED" | "VOTE_REQUIRED_FOR_SUMMARY" | "SELF_APPROVAL_FORBIDDEN" | "NOT_FOUND" | "ILLEGAL_STATE_TRANSITION" | "VERSION_CONFLICT" | "BOUNTY_ALREADY_TAKEN" | "TAKER_LIMIT_REACHED" | "BOUNTY_DEADLINE_PASSED" | "ARBITRATION_ALREADY_REQUESTED" | "CERTIFICATION_EXISTS" | "DISSENT_WINDOW_CLOSED" | "CLAIM_FOLDED" | "INSUFFICIENT_BALANCE" | "EMAIL_TAKEN" | "PHONE_TAKEN" | "NICKNAME_TAKEN" | "APPEAL_NOT_ALLOWED" | "REQUEST_IN_PROGRESS" | "TARGET_STATE_CHANGED" | "IDEMPOTENCY_KEY_REUSED" | "RATE_LIMITED" | "LOGIN_LOCKED" | "BIND_RATE_LIMITED" | "DAILY_PUBLISH_LIMIT" | "INTERNAL" | "AI_UNAVAILABLE" | "SERVICE_UNAVAILABLE";
         Error: {
             code: components["schemas"]["ErrorCode"];
             /** @description 中文，可直接展示 */
@@ -2532,6 +2668,8 @@ export interface components {
                 /** @description Percent of the reward frozen as the compensation hold of a human bounty, rounded down. */
                 compensation_percent: number;
             };
+            /** @description true while a reconciliation freeze stops spending (createBounty, tipEvidence and createShopOrder answer 403 ACCOUNT_FROZEN); points still come in (CI-A-037 (7)). Not the frozen balance, which is frozen. */
+            frozen_by_reconcile?: boolean;
         };
         LedgerEntryView: {
             id: components["schemas"]["Ulid"];
@@ -2700,17 +2838,38 @@ export interface components {
             created_at: string;
         };
         AdminLoginRequest: {
+            /** @description email or phone of the admin's users row */
             account: string;
             password: string;
+            /** @description Body mode only: the device token from an earlier enrolment (AdminTokenPair.device_token). Ignored in cookie mode, where yt_admin_device is read. */
+            device_token?: string;
         };
         AdminLoginStep1: {
+            /** @description valid 5 minutes, ends after 5 wrong codes */
             challenge_id: string;
+            /** @description the device token names a live trusted device of this admin; when false, step 2 needs trust_device=true */
             device_trusted: boolean;
         };
         AdminVerify2fa: {
             challenge_id: string;
             code: string;
+            /** @description Enrol this device as trusted (needed when device_trusted was false; ignored when it was true). */
             trust_device?: boolean;
+        };
+        AdminTokenPair: {
+            /** @description aud=admin, 15 minutes (auth.access_ttl_minutes) */
+            access_token: string;
+            /** @description Body mode: the admin refresh token (auth.admin_refresh_ttl_hours from the sign-in). Cookie mode: the empty string; the token is in the cookie yt_admin_rt. */
+            refresh_token: string;
+            /** @description seconds, 900 */
+            expires_in: number;
+            /** @description Body mode, at enrolment only: the new device token (shown once; only its SHA-256 is stored). The empty string in cookie mode (cookie yt_admin_device), on a device that was trusted already, and from adminRefresh. */
+            device_token: string;
+            admin: components["schemas"]["AdminMe"];
+        };
+        AdminRefreshRequest: {
+            /** @description Body mode: the admin refresh token. Empty string: use the cookie yt_admin_rt (cookie mode). */
+            refresh_token: string;
         };
         AdminMe: {
             id: components["schemas"]["Ulid"];
@@ -2851,13 +3010,16 @@ export interface components {
             ticket_id?: components["schemas"]["Ulid"];
         };
         ApprovalCreate: {
-            /** @enum {string} */
+            /**
+             * @description adjust is refused here (400 rule use_adjust): adminAdjust files it (CI-A-037 (4)).
+             * @enum {string}
+             */
             type: "recompute" | "force_end" | "adjust";
             /** @enum {string} */
             target_type: "claim" | "bounty" | "ledger_account";
             target_id: components["schemas"]["Ulid"];
             reason: string;
-            /** @description force_end: {direction: refund|settle}; adjust: see /ledger/adjust */
+            /** @description force_end: {direction: refund|settle} */
             payload?: Record<string, never>;
             ref_ticket_id?: components["schemas"]["Ulid"];
         };
@@ -2877,9 +3039,15 @@ export interface components {
             } | null;
             /** @enum {string} */
             status: "pending" | "approved" | "rejected" | "expired";
+            /** @description the applicant's reason */
             reason: string;
+            /** @description What the approval executes, so the approver sees it. adjust: {direction: credit|debit, amount, ref_order_kind: topup|shop, ref_order_id, adjustment_id (set once posted), txn_id (set once posted)}; force_end: {direction: refund|settle}; recompute: {}. */
+            payload: Record<string, never>;
+            /** @description the approver's note, or target_state_changed when re-validation failed at approval */
+            decision_note: string | null;
             /** Format: date-time */
             expires_at: string;
+            decided_at: string | null;
             /** Format: date-time */
             created_at: string;
         };
@@ -2963,38 +3131,107 @@ export interface components {
             /** Format: date-time */
             ran_at: string;
         };
-        /** @description > approval.adjust_threshold_points (500) creates an approval_request instead of posting */
+        /** @description ref_order_id is required until tickets are restored, ref_ticket_id is refused until then (400); after FR-AD-1 one of the two is required. > approval.adjust_threshold_points (500) files an approval instead of posting. */
         AdjustRequest: {
             account_id: components["schemas"]["Ulid"];
-            /** @enum {string} */
+            /**
+             * @description credit = points to the user (platform_payable -> user.available); debit = points from the user
+             * @enum {string}
+             */
             direction: "credit" | "debit";
             amount: number;
+            /** @description 10 characters at least, as approval_requests.reason, into which it is copied above the threshold */
             reason: string;
             ref_ticket_id?: components["schemas"]["Ulid"];
             ref_order_id?: components["schemas"]["Ulid"];
         };
         AdjustResult: {
             posted: boolean;
+            /** @description the ledger_adjustments row when posted */
+            adjustment_id: components["schemas"]["Ulid"] | null;
             txn_id: components["schemas"]["Ulid"] | null;
             approval_id: components["schemas"]["Ulid"] | null;
+        };
+        LedgerAccountRef: {
+            account_id: components["schemas"]["Ulid"];
+            balance: components["schemas"]["Points"];
+        };
+        LedgerAccountInfo: {
+            user: components["schemas"]["UserRef"];
+            available: components["schemas"]["LedgerAccountRef"];
+            frozen: components["schemas"]["LedgerAccountRef"];
+            /** @description the user's active reconciliation freeze, if any */
+            freeze: components["schemas"]["LedgerFreeze"] | null;
+            /** @description a pending adjustment of the available account, if any */
+            pending_approval_id: components["schemas"]["Ulid"] | null;
+        };
+        LedgerFreeze: {
+            id: components["schemas"]["Ulid"];
+            user: components["schemas"]["UserRef"];
+            /** @enum {string} */
+            diff_kind: "negative_balance" | "entries_sum" | "balance_available" | "balance_frozen" | "consumption" | "tip" | "tip_receiver" | "topup_order" | "topup_order_txn" | "txn_unbalanced";
+            /** @description the ref of the reconciliation difference (an account, txn, order, tip or user id) */
+            diff_ref: string;
+            /** @enum {string} */
+            status: "active" | "lifted";
+            lifted_by: components["schemas"]["UserRef"] | null;
+            lifted_at: string | null;
+            lift_reason: string | null;
+            /** @description a superadmin lifted it while a difference remained */
+            forced: boolean;
+            /** Format: date-time */
+            created_at: string;
+        };
+        /** @description Flat paging envelope (docs/conventions.md section 5). */
+        LedgerFreezePage: {
+            items: components["schemas"]["LedgerFreeze"][];
+            page: number;
+            page_size: number;
+            total?: number | null;
+            has_more: boolean;
+        };
+        FreezeLiftRequest: {
+            reason: string;
+            /**
+             * @description superadmin only; lift although the user's difference remains
+             * @default false
+             */
+            force: boolean;
         };
         ConfigParam: {
             key: string;
             value: unknown;
             description: string | null;
             version: number;
+            /** @description false for the parameters that only a migration may change (CI-A-036 (5)); PUT and rollback answer 400 rule not_editable for them */
+            editable: boolean;
             /** Format: date-time */
             updated_at: string;
+        };
+        ConfigVersion: {
+            key: string;
+            value: unknown;
+            version: number;
+            /** @description null for the rows written by migrations */
+            changed_by: components["schemas"]["UserRef"] | null;
+            /** @description null for the rows written by migrations */
+            reason: string | null;
+            /** Format: date-time */
+            created_at: string;
         };
         ConfigPut: {
             key: string;
             value: unknown;
             base_version: number;
-            reason?: string;
+            /** @description the record of the second confirmation (CI-A-036 (1)); stored in config_versions and the audit row */
+            reason: string;
         };
         ConfigRollback: {
             key: string;
             to_version: number;
+            /** @description the current version the admin saw (409 VERSION_CONFLICT when it is not the current one) */
+            base_version: number;
+            reason: string;
         };
         AiTraceRow: {
             id: components["schemas"]["Ulid"];
@@ -3134,6 +3371,8 @@ export interface components {
         IdempotencyKey: string;
         Page: number;
         PageSize: number;
+        /** @description web = the admin console: the admin refresh token travels in the HttpOnly cookie yt_admin_rt and the device token in yt_admin_device (both Path=/admin/api/v1/auth); absent = both travel in the body (scripts and tests). The two modes are never mixed (docs/conventions.md §7). */
+        AdminClientKind: "web";
     };
     requestBodies: never;
     headers: never;
@@ -5154,7 +5393,10 @@ export interface operations {
     adminLogin: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description web = the admin console: the admin refresh token travels in the HttpOnly cookie yt_admin_rt and the device token in yt_admin_device (both Path=/admin/api/v1/auth); absent = both travel in the body (scripts and tests). The two modes are never mixed (docs/conventions.md §7). */
+                "X-YT-Client"?: components["parameters"]["AdminClientKind"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -5175,13 +5417,17 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             429: components["responses"]["TooMany"];
         };
     };
     adminVerify2fa: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description web = the admin console: the admin refresh token travels in the HttpOnly cookie yt_admin_rt and the device token in yt_admin_device (both Path=/admin/api/v1/auth); absent = both travel in the body (scripts and tests). The two modes are never mixed (docs/conventions.md §7). */
+                "X-YT-Client"?: components["parameters"]["AdminClientKind"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -5197,13 +5443,76 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TokenPair"];
+                    "application/json": components["schemas"]["AdminTokenPair"];
                 };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             429: components["responses"]["TooMany"];
+        };
+    };
+    adminRefresh: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description web = the admin console: the admin refresh token travels in the HttpOnly cookie yt_admin_rt and the device token in yt_admin_device (both Path=/admin/api/v1/auth); absent = both travel in the body (scripts and tests). The two modes are never mixed (docs/conventions.md §7). */
+                "X-YT-Client"?: components["parameters"]["AdminClientKind"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminRefreshRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminTokenPair"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooMany"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    adminLogout: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description web = the admin console: the admin refresh token travels in the HttpOnly cookie yt_admin_rt and the device token in yt_admin_device (both Path=/admin/api/v1/auth); absent = both travel in the body (scripts and tests). The two modes are never mixed (docs/conventions.md §7). */
+                "X-YT-Client"?: components["parameters"]["AdminClientKind"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AdminRefreshRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ok"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            503: components["responses"]["Unavailable"];
         };
     };
     adminMe: {
@@ -5225,6 +5534,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
         };
     };
     adminListTickets: {
@@ -5903,6 +6213,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            503: components["responses"]["Unavailable"];
         };
     };
     adminAdjust: {
@@ -5935,6 +6246,96 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Unprocessable"];
+        };
+    };
+    adminLedgerAccounts: {
+        parameters: {
+            query?: {
+                user_id?: components["schemas"]["Ulid"];
+                order_id?: components["schemas"]["Ulid"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerAccountInfo"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    adminListFreezes: {
+        parameters: {
+            query?: {
+                status?: "active" | "lifted";
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerFreezePage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    adminLiftFreeze: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Client-generated UUID per user action. Same key + same body -> original response replayed with header `Idempotent-Replayed: true`; same key + different body -> 422 IDEMPOTENCY_KEY_REUSED; same key while running -> 409 REQUEST_IN_PROGRESS. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                freeze_id: components["schemas"]["Ulid"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FreezeLiftRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerFreeze"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Unprocessable"];
+            503: components["responses"]["Unavailable"];
         };
     };
     adminListConfig: {
@@ -5984,6 +6385,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
         };
     };
@@ -6004,7 +6406,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ConfigParam"][];
+                    "application/json": components["schemas"]["ConfigVersion"][];
                 };
             };
             401: components["responses"]["Unauthorized"];
@@ -6015,7 +6417,10 @@ export interface operations {
     adminRollbackConfig: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description Client-generated UUID per user action. Same key + same body -> original response replayed with header `Idempotent-Replayed: true`; same key + different body -> 422 IDEMPOTENCY_KEY_REUSED; same key while running -> 409 REQUEST_IN_PROGRESS. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -6037,6 +6442,9 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Unprocessable"];
         };
     };
     adminListAiTraces: {
