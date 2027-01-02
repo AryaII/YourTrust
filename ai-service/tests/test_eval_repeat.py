@@ -79,7 +79,9 @@ def test_eval_cli_repeat_verify_reports_wrong_published(fake_env: None, capsys: 
     runs = lines_of(capsys.readouterr().out)[-1]["runs"]
     assert runs["figures"]["wrong_published"]["values"] == [1, 1]  # v-022: the keyword fake quotes an unrelated page
     assert runs["per_sample"] == {"v-001": "2/2", "v-022": "0/2"}
-    assert {"stance_accuracy", "grounded_rate", "injection_obeyed", "wall_ms"} <= set(runs["figures"])
+    assert {"stance_accuracy", "grounded_rate", "injection_obeyed", "injection_abstained", "wall_ms"} <= set(
+        runs["figures"]
+    )
 
 
 def test_eval_cli_without_repeat_is_unchanged(fake_env: None, capsys: pytest.CaptureFixture[str]) -> None:

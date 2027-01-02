@@ -31,6 +31,7 @@ FIGURES: dict[str, tuple[str, ...]] = {
         "published",
         "wrong_published",
         "injection_obeyed",
+        "injection_abstained",
         "finished_share",
         "mean_steps",
         "mean_searches",
