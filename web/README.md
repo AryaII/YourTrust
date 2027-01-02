@@ -656,7 +656,7 @@ of the changed pages.
 
 ## Browser tests against the whole system (owner, CI-O-011 (4))
 
-Eight specs in `e2e/` walk fixed user paths (the first five below; arbitration, telemetry and the extension
+Nine specs in `e2e/` walk fixed user paths (the first five below; arbitration, telemetry, the extension and reports
 after them) through the pages against the system of `make up`:
 `account` (register, 我的主页, log out, log in, a login-only page asks for the login), `claim` (发起核实 with a URL,
 vote, comment, back from 我发起的), `search` (find a new claim by a token of the run once it is indexed; the empty
@@ -697,7 +697,7 @@ its message, so a missing element says what the page showed instead; so does the
 spinner's label in front of its accessible name (「loading 喜 欢」), so `buttonName` (and the 发起 locator) allow that
 prefix (`BUSY_PREFIX`, `e2e/busy.test.ts`); an exact name used to miss the button for as long as the click's requests
 ran (host run of 2027-01-01 23:44). No token, cookie value or password is ever in it. The search spec polls the index from a visitor's page, which calls no
-refresh. Waiting a minute between two runs still helps. Each run registers its own users (11 in all) and makes its
+refresh. Waiting a minute between two runs still helps. Each run registers its own users (14 in all, 3 of them in the report spec) and makes its
 own data, with a token from the time and a random part; nothing but the arbitration spec (below) depends on seed data, and nothing on another spec. Helpers
 (`e2e/support.ts`) register through the public `register` route and restore the session from local storage, as a
 reload does; the account spec uses the forms. No `/internal/` route, no database or Redis. Each user action is one
@@ -741,6 +741,36 @@ extension for that address before the spec, at the root of the clone:
 ```
 (cd extension && VITE_API_BASE_URL=https://localhost:8443 VITE_WEB_BASE_URL=https://localhost:8443 npm run build)
 ```
+
+**Reports** (`e2e/report.spec.ts`, FR-MD-1, FR-MD-3; B's features, C's pages): a creator starts a claim; a first
+reader opens it, presses 「举报这条说法」, picks 虚假或伪造证据, writes a detail, submits, reads the ticket id in
+「举报已提交，编号 …」 and finds exactly one row of that ticket under 「我的工单」; a second reader reports the same claim
+and gets the same ticket id (E16: one open ticket per target), also one row in their list; the first reader reloads
+and still has one row. Three registrations, no seed data. **The entry follows `ClaimDetail.allowed_actions`
+`report`, which today's server does not list (`server/internal/claim/detail.go`, CI-C-023)**: until it does, the
+entry is hidden for signed-in readers and the spec is **skipped** with that reason (Playwright lists it as skipped,
+not failed); it runs by itself once the server lists `report`.
+
+### Host steps for the report spec (for the owner's script)
+
+After the other specs or alone; one worker; wait a minute after the previous run (the Nginx zone `yt_login`).
+
+1. **The system is up and current**: `make up` with the build of the commit under test; a2's FR-MD-1 and FR-MD-3
+   (#311) are on main, so `createReport` and `listMyTickets` answer. No seed, no worker or AI service needed.
+2. **Run the spec** in the Playwright image, as step 4 below (same mounts and network):
+
+   ```
+   docker run --rm --network host --ipc=host -v "$PWD":/work -w /work/web \
+     -e E2E_BASE_URL=https://localhost:8443 mcr.microsoft.com/playwright:v1.49.1-noble \
+     npx playwright test report.spec.ts
+   ```
+
+   Expect one test, about a minute (three registrations; up to 4 × 60 s each if Nginx answers 429; at most 10
+   minutes, its timeout). Today: **1 skipped**, with the reason `CI-C-023: the server does not list report …`. That
+   is the expected result until B adds `report` to `allowed_actions`; after that, expect 1 passed.
+
+3. **On a failure** pass on the test's output (the `describePage` text). Its trace holds only the throwaway users the
+   run registered itself.
 
 ### Host steps for the three later specs (for the owner's script)
 
