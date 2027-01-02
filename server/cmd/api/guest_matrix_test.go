@@ -189,9 +189,9 @@ func checkErrorBody(t *testing.T, c *contract, r mountedRoute, w *httptest.Respo
 // token with 401 UNAUTHENTICATED. Guest-callable operations never answer LOGIN_REQUIRED. No database or Redis is
 // configured: a login-only route that reached its handler would panic or answer something else.
 // refreshCredential are guest-callable operations that authenticate by a refresh token in the body or the cookie
-// (CI-O-012 (2)). The walkers send none (`{}` is cookie mode without X-YT-Client: web), so their 401
-// UNAUTHENTICATED refuses that credential, never a bearer token; the cookie tests are in internal/account.
-var refreshCredential = map[string]bool{"refreshToken": true}
+// (CI-O-012 (2); adminRefresh, CI-A-035). The walkers send none (`{}` is cookie mode without X-YT-Client: web), so their 401
+// UNAUTHENTICATED refuses that credential, never a bearer token; the cookie tests are in internal/account and internal/adminauth.
+var refreshCredential = map[string]bool{"refreshToken": true, "adminRefresh": true}
 
 func TestFR_AC_8_E14_GuestWritesNeedLogin(t *testing.T) {
 	c := loadContract(t)

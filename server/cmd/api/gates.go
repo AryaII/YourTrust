@@ -26,20 +26,31 @@ func newGates(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns
 	lim auth.RateLimiter) auth.Gates {
 	p := params.New(pool, clk)
 	return auth.Gates{
-		User: auth.Limited(userJWT(cfg, rdb, nsp, clk, log), auth.ActionUser, lim, p),
-		Admin: auth.Limited(&auth.JWT{Secret: []byte(cfg.JWTSecret), Audience: "admin", Redis: rdb, NS: nsp, Now: clk.Now, Log: log},
-			auth.ActionAdmin, lim, p),
+		User:     auth.Limited(userJWT(cfg, rdb, nsp, clk, log), auth.ActionUser, lim, p),
+		Admin:    auth.Limited(adminJWT(cfg, rdb, nsp, clk, log), auth.ActionAdmin, lim, p),
 		Accounts: sqlAccountStatus{Pool: pool},
-		Roles:    adminRoleSource,
+		Roles:    roleSource(pool),
 		Log:      log,
 	}
 }
 
-// adminRoleSource is where AdminOp reads the caller's admin roles. No account can hold an admin role before the roles
-// table (CI-A-035), so every admin operation mounted with gates.AdminOp answers 403 FORBIDDEN until the admin sign-in
-// brings the reader of that table. A variable so that the route walk (admin_roles_integration_test.go) can grant
-// roles per route; nothing else assigns it.
-var adminRoleSource auth.RoleSource = auth.NoAdminRoles{}
+// adminRoleSource overrides where AdminOp reads the caller's admin roles; nil (always, outside tests) means admin_roles
+// through module adminauth (adminRoleReader), read on every request (CI-A-035 (3)). A variable only so that the route
+// walk (admin_roles_integration_test.go) can grant roles per route; nothing else assigns it.
+var adminRoleSource auth.RoleSource
+
+func roleSource(pool *pgxpool.Pool) auth.RoleSource {
+	if adminRoleSource != nil {
+		return adminRoleSource
+	}
+	return adminRoleReader(pool)
+}
+
+// adminJWT is the access-token verifier of aud admin without the per-user limit. newGates wraps it in auth.Limited;
+// adminLogout takes it bare, as logout takes userJWT.
+func adminJWT(cfg config.Config, rdb *goredis.Client, nsp ns.NS, clk clock.Clock, log *slog.Logger) *auth.JWT {
+	return &auth.JWT{Secret: []byte(cfg.JWTSecret), Audience: "admin", Redis: rdb, NS: nsp, Now: clk.Now, Log: log}
+}
 
 // userJWT is the access-token verifier of aud user without the per-user limit. newGates wraps it in auth.Limited;
 // logout takes it bare (CI-O-012 (1)): a user whose bucket is full can still log out, and every other check of the

@@ -123,3 +123,11 @@ sql:
         <<: *gogen
         package: moderationdb
         out: internal/moderation/moderationdb
+  - engine: postgresql
+    schema: ../db/migrations
+    queries: internal/adminauth/queries
+    gen:
+      go:
+        <<: *gogen
+        package: adminauthdb
+        out: internal/adminauth/adminauthdb
