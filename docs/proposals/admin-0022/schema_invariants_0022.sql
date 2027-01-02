@@ -79,6 +79,9 @@ SELECT pg_temp.expect_error('missing txn', $$INSERT INTO ledger_adjustments (id,
 SELECT pg_temp.expect_error('adjustments are append-only (update)', $$UPDATE ledger_adjustments SET amount = 1 WHERE id = '01HZZZZZZZZZZZZZZZZZZZJ001'$$);
 SELECT pg_temp.expect_error('adjustments are append-only (delete)', $$DELETE FROM ledger_adjustments WHERE id = '01HZZZZZZZZZZZZZZZZZZZJ001'$$);
 
+UPDATE approval_requests SET decision_note = 'target_state_changed' WHERE id = '01HZZZZZZZZZZZZZZZZZZZP101';
+SELECT pg_temp.expect_error('decision note over 500 characters', $$UPDATE approval_requests SET decision_note = repeat('x', 501) WHERE id = '01HZZZZZZZZZZZZZZZZZZZP101'$$);
+
 -- 5 ledger_freezes
 INSERT INTO ledger_freezes (id, user_id, diff_kind, diff_ref) VALUES
   ('01HZZZZZZZZZZZZZZZZZZZF001','01HZZZZZZZZZZZZZZZZZZZA004','balance_available','01HZZZZZZZZZZZZZZZZZZZA004');

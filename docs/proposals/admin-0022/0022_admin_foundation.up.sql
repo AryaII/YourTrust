@@ -118,6 +118,12 @@ CREATE TRIGGER trg_admin_second_factors_touch BEFORE UPDATE ON admin_second_fact
 CREATE TRIGGER trg_ledger_freezes_touch BEFORE UPDATE ON ledger_freezes
   FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
 
+-- ───────────────────────── approval decision note (found while drafting, not in the decisions) ─────────────────────────
+-- DecisionRequest.note and the 'target_state_changed' of docs/state-machines.md §5 have no column today: reason is the
+-- applicant's (>= 10 characters) and must not be overwritten. Shown as Approval.decision_note.
+ALTER TABLE approval_requests ADD COLUMN decision_note text
+  CONSTRAINT ck_approval_requests_decision_note CHECK (decision_note IS NULL OR char_length(decision_note) <= 500);
+
 -- ───────────────────────── parameter history (CI-A-036 (2), (3), notes 1, 2 and 8) ─────────────────────────
 -- The reason of ConfigPut and ConfigRollback (required by the API, 5 to 200 characters), shown in the versions list.
 -- Rows written before this migration (and the back-filled rows below) have none. config_versions stays append-only:

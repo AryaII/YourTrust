@@ -18,6 +18,8 @@ DELETE FROM config_params WHERE id = '01CFG000000000000000000095';
 UPDATE config_params SET description = '[PROPOSED] 后台受信任设备有效期；规格未写'
  WHERE id = '01CFG000000000000000000079';
 
+ALTER TABLE approval_requests DROP COLUMN IF EXISTS decision_note;
+
 DROP TABLE IF EXISTS ledger_freezes;
 DROP TABLE IF EXISTS ledger_adjustments;
 DROP TABLE IF EXISTS admin_devices;
