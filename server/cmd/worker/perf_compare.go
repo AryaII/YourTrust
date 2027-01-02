@@ -100,6 +100,9 @@ func perfMix(cfg perfConfig, scenario string, routes []string) ([]perfMixEntry, 
 			if n == "s3_hot_vote" { // all-at-once, not a rate: its single entry repeats s2's like
 				continue
 			}
+			if cfg.Scenarios[n].ReportOnly { // S6, S7, S8 repeat S1's and S2's entries with other weights
+				continue
+			}
 			for _, e := range cfg.Scenarios[n].Mix {
 				if (e.Route == want || e.name() == want) && !slices.ContainsFunc(mix, func(m perfMixEntry) bool { return m.name() == e.name() }) {
 					mix, found = append(mix, e), true

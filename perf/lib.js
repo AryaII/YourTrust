@@ -74,18 +74,25 @@ export function pickedClaim() {
 // the port is inside the compose network only), or {error}. responseCallback null: this request is not counted in
 // http_req_failed, so a server without metrics cannot fail the error-rate threshold; it has no route tag either.
 export function readCacheCounters(cache) {
+  const r = metricsText();
+  return r.error ? r : parseCacheCounters(r.text, cache);
+}
+
+// metricsText is one GET of the API server's /metrics: {text} or {error}. Not counted in http_req_failed and in no
+// route (responseCallback null, no route tag); S1's cache check and the probe of S6/S7/S8 (observed.js) use it.
+export function metricsText(timeout = '10s') {
   const url = __ENV.METRICS_URL;
   if (!url) return { error: 'METRICS_URL is not set (make perf sets it)' };
   let res;
   try {
-    res = http.get(url, { responseCallback: null, tags: { name: 'metrics' }, timeout: '10s' });
+    res = http.get(url, { responseCallback: null, tags: { name: 'metrics' }, timeout });
   } catch (e) {
     return { error: `GET ${url}: ${e}` };
   }
   if (res.status !== 200) {
     return { error: `GET ${url} answered ${res.status === 0 ? 'nothing' : res.status}${res.error ? ` (${res.error})` : ''}` };
   }
-  return parseCacheCounters(res.body, cache);
+  return { text: res.body };
 }
 
 // Idempotency-Key: 8–64 of [A-Za-z0-9_-], new for each user action (docs/conventions.md §6).

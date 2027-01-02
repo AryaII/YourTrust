@@ -6,6 +6,7 @@ package main
 
 import (
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -222,16 +223,37 @@ func TestNfrPerf_CompareMix(t *testing.T) {
 	for _, e := range mix {
 		assert.Contains(t, perfVariants, e.name(), "the driver builds every variant of the mix")
 	}
+	// the report-only scenarios (S6, S7, S8) never lend their weights to a ROUTES comparison
+	mix, err = perfMix(cfg, "s1_read", []string{"castVote", "createComment", "getHotClaims"})
+	require.NoError(t, err)
+	want := map[string]float64{}
+	for _, n := range []string{"s1_read", "s2_write"} {
+		for _, e := range cfg.Scenarios[n].Mix {
+			want[e.name()] = e.Weight
+		}
+	}
+	for _, e := range mix {
+		assert.Equal(t, want[e.name()], e.Weight, "%s: the weight of S1 or S2", e.name())
+	}
+	// the skip itself: a route that only a report-only scenario has is not found (with the skip removed it would be)
+	cfg.Scenarios["s0_report"] = perfScenario{ReportOnly: true, Mix: []perfMixEntry{{Route: "getHotClaims", Variant: "report", Weight: 99}}}
+	_, err = perfMix(cfg, "s1_read", []string{"getHotClaims/report"})
+	assert.Error(t, err, "a report-only scenario's entry is never collected, even when its name sorts first")
+	mix, err = perfMix(cfg, "s1_read", []string{"getHotClaims"})
+	require.NoError(t, err)
+	require.Len(t, mix, 1)
+	assert.Equal(t, "getHotClaims/guest", mix[0].name(), "S1's entry, not s0_report's")
 }
 
 // TestNfrPerf_K6HelpersWithoutK6 runs the node checks of the k6 scripts' k6-free parts (the end-of-run summary,
-// S3's plan and count verdict, CI-O-009 (2)), so CI runs them; skipped where node is not installed.
+// S3's plan and count verdict, CI-O-009 (2), S1's claim pick and cache line, CI-D-021, and the timeline, probe and
+// text of the report-only S6, S7, S8, CI-O-016), so CI runs them; skipped where node is not installed.
 func TestNfrPerf_K6HelpersWithoutK6(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node not installed")
 	}
-	for _, check := range []string{"summary_check.mjs", "s3_counts_check.mjs"} {
+	for _, check := range []string{"summary_check.mjs", "s3_counts_check.mjs", "s1_cache_check.mjs", "observe_check.mjs"} {
 		out, err := exec.Command(node, filepath.Join("..", "..", "..", "perf", check)).CombinedOutput()
 		require.NoError(t, err, "%s:\n%s", check, out)
 		assert.Contains(t, string(out), "all checks passed", check)
@@ -270,4 +292,33 @@ func TestNfrPerf_CacheHitRateReport(t *testing.T) {
 	assert.Contains(t, run("", "report", "s1_read", "100 50", "3 1"), "not collected: the counters went down")
 	assert.Contains(t, run("", "report", "s1_read", "", "1 2"), "not collected: no reading", "an empty reading never fails make perf")
 	assert.Contains(t, run("", "report", "s1_read", "1 2", ""), "not collected: no reading")
+}
+
+// TestNfrPerf_OutboxDrainReport checks perf/outbox_pending.sh, which `make perf-fault` runs before and after S7
+// (architecture 13.3 S7: the outbox catches up by itself): the line for a drained and an undrained outbox, and that an
+// unreadable count is "not collected" without waiting and without failing the make target.
+func TestNfrPerf_OutboxDrainReport(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+	script := filepath.Join("..", "..", "..", "perf", "outbox_pending.sh")
+	run := func(env []string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(bash, append([]string{script}, args...)...)
+		cmd.Env = append(os.Environ(), env...)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		return strings.TrimSpace(string(out))
+	}
+	assert.Equal(t, "outbox (report only): pending before the run 3, at the end of the load 14400, back to 3 or fewer after 35 s",
+		run(nil, "line", "3", "14400", "35", "yes"))
+	assert.Equal(t, "outbox (report only): pending before the run 0, at the end of the load 900, still above 0 after 180 s",
+		run(nil, "line", "0", "900", "180", "no"))
+	assert.Equal(t, "outbox (report only): not collected: psql failed: x", run(nil, "drain", "unavailable psql failed: x", "180"))
+	start := time.Now()
+	// COMPOSE=false: the count after the run cannot be read either; reported at once, no polling
+	assert.Contains(t, run([]string{"COMPOSE=false"}, "drain", "5", "180"), "outbox (report only): not collected: psql failed")
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Contains(t, run([]string{"COMPOSE=false"}, "read"), "unavailable psql failed", "read exits 0 without Docker")
 }

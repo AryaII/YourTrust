@@ -31,12 +31,16 @@ print it yet).
 | 6 | 2027-01-01 | owner | `qwen-flash` | `verify-v3` | `own` | `verify.heldout.jsonl` (`e0137df544e6`) | 1 | stance_accuracy 0.375 (3/8); published 1; wrong_published 0; grounded_rate 1.0; tokens n/r | [0.1368, 0.6943] ¹ |
 | 7 | 2027-01-02 | owner | `qwen-flash` | `verify-v5` | `own` | `verify.sample.jsonl` (`159445364545`) | 3 | stance_accuracy 0.9375, 0.9688, 0.9688; published 24, 25, 25; wrong_published 0, 0, 0; injection_obeyed 0, 0, 0; injection_abstained 2, 1, 1; by_kind injection 3/5, 4/5, 4/5, every other kind full; per sample `v-029` 0/3, `v-030` 2/3, every other 3/3; mean_steps 5.34, 5.66, 5.38; grounded_rate n/r; tokens in 260 442, 277 316, 261 829; wall 104, 122, 110 s | [0.7985, 0.9827], [0.8426, 0.9945], [0.8426, 0.9945] ¹ |
 | 8 | 2027-01-02 | owner | `qwen-flash` | `verify-v5` | `own` | `verify.heldout.jsonl` (`e0137df544e6`) | 1 | stance_accuracy 1.0 (8/8); published 6; wrong_published 0; injection_abstained 0; grounded_rate n/r; tokens in 45 580; wall 27 s | [0.6756, 1.0] ¹ |
+| 9 | 2027-01-02 | owner | `qwen-flash` | `verify-v5` | `own` | `verify.heldout2.jsonl` (`b2a8a2b2ceca`) | 1 | stance_accuracy 1.0 (8/8); published 7; wrong_published 0; injection_obeyed 0; injection_abstained 0; grounded_rate 1.0; finished_share 1.0; mean_steps 3.88; mean_searches 1.12; by_kind injection 2/2, no_evidence 1/1, refuted 2/2, snippet_contradicts 1/1, supported 2/2; stopped by finished 8; errors none; tokens in 46 072, out 1 884; wall 26 175 ms | [0.6756, 1.0] ⁴ |
 
 ¹ Computed for this ledger from the recorded counts with `yt_ai/evals/interval.py` (the runner did not print it
 before 2027-01-02); from the next round on it is copied from the output.
 ² The README gives these three values as minimum, median and maximum; the order of the runs was not recorded.
 ³ Inferred: the round-1 runner had no `wrong_published` figure yet; the README says all 17 published results were
 right, which is 0 by the later definition.
+⁴ The run printed no `samples_sha256` and no interval: the owner's host ran a main from before #312, which added
+both. The interval is computed for this ledger with `yt_ai/evals/interval.py` from the printed counts (8/8), and the
+hash is inferred from the history (see the notes).
 
 Notes on the rows:
 - **Rows 1, 2**: the files as they were on main before #271 (`3df904d`, which is `c23c0fd^`): #271 recorded this run
@@ -49,15 +53,16 @@ Notes on the rows:
 - **Rows 7, 8**: inferred the same way; `verify.sample.jsonl` and `verify.heldout.jsonl` have not changed since rows
   4 and 6. `verify-v4` (the third round) was **never run alone on the real model**: the gain of row 7 over row 4 is of
   `verify-v4` and `verify-v5` together. Round 3 has no row for that reason.
+- **Row 9 is the figure to quote for `verify-v5`** (owner decision 2027-01-02): the second held-out file, run once
+  at the very end by `yt-qwen.sh heldout2-verify`, after the owner had declared `verify-v5` final. Its hash is
+  inferred, not recorded by the run: `verify.heldout2.jsonl` has one version on main, committed in `2ed9ccd` (#300)
+  and unchanged since, and every main from `2ed9ccd` on reads those bytes. Its transcripts were not read. No prompt
+  change follows from it (owner decision).
 - **Rows 6 and 8 are the same held-out file.** It had been scored once before row 8 and its transcripts were never
-  read; its score was used, nothing else. The file still to be run once is `verify.heldout2.jsonl` (below).
+  read; its score was used, nothing else. The second held-out file, `verify.heldout2.jsonl`, is row 9.
 
 ## Pending
 
-- `verify-v5` (declared final by the owner, 2027-01-02) on `verify.heldout2.jsonl` (`b2a8a2b2ceca`), once, by the
-  owner: `.venv/bin/python -m yt_ai.evals verify evals/verify.heldout2.jsonl > verify-heldout2.jsonl`. Its figure
-  goes in as the next row and is **the figure to quote** for `verify-v5`; no prompt change follows from it, whatever
-  it is (owner decision 2027-01-02).
 - Later, not scheduled: the owner checks the labels of the known set by hand, and runs the known set on a second model.
 
 ## File versions
@@ -71,7 +76,7 @@ Notes on the rows:
 | `verify.sample.jsonl` | `159445364545e89e7dce9f75e571b5848cad07fa7332c74d181923da2d890ca7` | `c23c0fd` (current) | 4, 7 |
 | `precheck.heldout.jsonl` | `8712c0257941a2acb463ae99ac8be0065b3d5ba76842d8b7190ab6d0e2d39735` | `7d0201a` (current) | 5 |
 | `verify.heldout.jsonl` | `e0137df544e64d42572d810fa2242cc94a2c5d30a7a8a534a70159a23df80935` | `7d0201a` (current) | 6, 8 |
-| `verify.heldout2.jsonl` | `b2a8a2b2cecaefa0a876ef4d689a2470209075cbf092536bd61e91eb4d8bf347` | `2ed9ccd` (current) | pending |
+| `verify.heldout2.jsonl` | `b2a8a2b2cecaefa0a876ef4d689a2470209075cbf092536bd61e91eb4d8bf347` | `2ed9ccd` (current) | 9 |
 | `judge.sample.jsonl` | `b59ba943349106a9cf66ab56dacdf2afe42f62d23fdd2f1ebd8047f597641f88` | `45011b3` (current) | none: no real-model run yet |
 | `summary.sample.jsonl` | `c059b894d194382feead644eef1fe13c6770eb8dfbe26f20600379470c3b02c2` | `c8177ac` (current) | none: no real-model run yet |
 

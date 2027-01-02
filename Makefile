@@ -20,7 +20,7 @@ SQLC         := github.com/sqlc-dev/sqlc/cmd/sqlc@v1.27.0
 GOLANGCI     ?= golangci-lint
 
 .PHONY: help up down migrate migrate-down gen gen-sqlc lint lint-deps test test-int test-fr smoke mock contract-check db-test \
-        dlq-replay es-reindex seed-reviewers perf perf-seed perf-clean perf-tokens perf-queries perf-compare screens infra-up infra-down infra-reset ns-create ns-drop certs monitor-up monitor-down pg-stat-reset pg-stat-top deps
+        dlq-replay es-reindex seed-reviewers perf perf-seed perf-clean perf-tokens perf-steady perf-fault perf-spike perf-queries perf-compare screens infra-up infra-down infra-reset ns-create ns-drop certs monitor-up monitor-down pg-stat-reset pg-stat-top deps
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -141,6 +141,33 @@ perf: ## (docker) k6: make perf [SCENARIOS="s1_read s2_write s3_hot_vote"] [PROF
 	  after=$$(COMPOSE="$(COMPOSE)" bash perf/cache_stats.sh read || true); \
 	  bash perf/cache_stats.sh report "$$s" "$$before" "$$after" || true; \
 	done; exit $$rc
+
+# Report-only scenarios S6, S7, S8 (architecture 13.3; CI-O-016; perf/README.md "Report-only scenarios"): never part
+# of NFR-PERF's judgement; k6 exits 0 unless the script itself breaks. Same network, server and seed as make perf.
+SEGMENTS     ?= 3
+MIDDLEWARE   ?=
+K6_REPORT     = docker run --rm --network $(PERF_NETWORK) -u "$$(id -u):$$(id -g)" -v "$(CURDIR)/perf:/perf" \
+                -e PROFILE=$(PROFILE) -e BASE_URL=$(PERF_API) -e METRICS_URL=$(PERF_METRICS) $(K6_IMAGE) run
+
+perf-steady: ## (docker) report only, S6: SEGMENTS × 10 min of the mixed load, fresh tokens between segments [SEGMENTS=3] [PROFILE=full|smoke]
+	@test -f perf/.data/seed.json || { echo "perf-steady: no perf/.data/seed.json: run make perf-seed first (perf/README.md)"; exit 1; }
+	run=$$(date +%Y%m%d-%H%M%S); for i in $$(seq 1 $(SEGMENTS)); do \
+	  $(MAKE) --no-print-directory perf-tokens || exit 1; \
+	  $(K6_REPORT) -e SEGMENT=$$i -e RUN_ID=$$run /perf/s6_steady.js || exit 1; \
+	done
+
+perf-fault: ## (docker) report only, S7: MIDDLEWARE=redis|elasticsearch|kafka stopped and started by you on the script's CUE lines [PROFILE=full|smoke]
+	@test -n "$(MIDDLEWARE)" || { echo "perf-fault: MIDDLEWARE=redis|elasticsearch|kafka, one per run (perf/README.md)"; exit 1; }
+	@test -f perf/.data/seed.json || { echo "perf-fault: no perf/.data/seed.json: run make perf-seed first (perf/README.md)"; exit 1; }
+	$(MAKE) --no-print-directory perf-tokens
+	before=$$(COMPOSE="$(COMPOSE)" bash perf/outbox_pending.sh read || true); \
+	rc=0; $(K6_REPORT) -e "MIDDLEWARE=$(MIDDLEWARE)" /perf/s7_fault.js || rc=$$?; \
+	COMPOSE="$(COMPOSE)" bash perf/outbox_pending.sh drain "$$before" 180 || true; exit $$rc
+
+perf-spike: ## (docker) report only, S8: the mixed load, 5 times its rate within 5 s for 30 s, and back [PROFILE=full|smoke]
+	@test -f perf/.data/seed.json || { echo "perf-spike: no perf/.data/seed.json: run make perf-seed first (perf/README.md)"; exit 1; }
+	$(MAKE) --no-print-directory perf-tokens
+	$(K6_REPORT) /perf/s8_spike.js
 
 # Before-and-after numbers (docs/conventions.md §15, CI-O-006; perf/README.md). Development tools on your own
 # namespace, YT_ENV=dev or ci only; each writes an entry into perf/.data/ for docs/perf/entries/.

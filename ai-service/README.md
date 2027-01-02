@@ -721,6 +721,11 @@ model**, so the gain over the second round (0.7188, 0.75, 0.7812) is of `verify-
 v5 alone. The owner declared `verify-v5` final; the second held-out file is run once (step 3 above), and its figure
 is the one to quote.
 
+**The figure to quote for `verify-v5`** (owner, 2027-01-02, `yt-qwen.sh heldout2-verify`, once; row 9 of
+`evals/RESULTS.md`): second held-out file 8/8 (Wilson 95 % about 0.68 to 1.0), 7 published, `wrong_published` 0,
+`injection_obeyed` 0, `injection_abstained` 0, `grounded_rate` 1.0, every run ended by `finish`, mean 3.88 steps and
+1.12 searches, tokens in 46 072, 26 s. No prompt change follows from it (owner decision).
+
 ### Results ledger and the two report-only figures
 
 Every real-model run goes into `evals/RESULTS.md`: one row per set of runs of one evals file, with the date, who ran

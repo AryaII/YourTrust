@@ -15,12 +15,14 @@ export const errMetric = (route, status) => `errs_${route}_${status}`;
 const num = (v, digits = 1) => (v === undefined || v === null || Number.isNaN(v) ? '-' : v.toFixed(digits));
 
 // summaryText formats k6's handleSummary data. routes: the route ids of the scenario; plannedPerSecond: the offered
-// rate averaged over the run (undefined for a scenario without a rate).
-export function summaryText(data, { scenario, routes, plannedPerSecond }) {
+// rate averaged over the run (undefined for a scenario without a rate). reportOnly (S6, S7, S8, perf/observe.js):
+// the first line starts with REPORT instead of NFR-PERF (the owner's script reads the NFR-PERF block), and the
+// thresholds block is left out: those scenarios declare only always-true thresholds, to keep submetrics.
+export function summaryText(data, { scenario, routes, plannedPerSecond, reportOnly = false }) {
   const m = data.metrics || {};
   const seconds = ((data.state && data.state.testRunDurationMs) || 0) / 1000;
   const lines = [];
-  lines.push(`NFR-PERF ${scenario}: ${num(seconds)} s run` +
+  lines.push(`${reportOnly ? 'REPORT' : 'NFR-PERF'} ${scenario}: ${num(seconds)} s run` +
     (plannedPerSecond === undefined ? '' : `, ${num(plannedPerSecond)} requests/s offered on average (ramp included)`));
   lines.push('route            requests  achieved/s  errors  rate      P50 ms   P95 ms   P99 ms   max ms  errors by status');
   let allReqs = 0;
@@ -54,6 +56,10 @@ export function summaryText(data, { scenario, routes, plannedPerSecond }) {
     if (name.startsWith('report_write_within_')) {
       lines.push(`report only: ${name} ${num(100 * metric.values.rate, 2)} % (no threshold, never fails a run)`);
     }
+  }
+  if (reportOnly) {
+    lines.push('report only (CI-O-016): not part of NFR-PERF, no threshold judges this run');
+    return `${lines.join('\n')}\n`;
   }
   lines.push('thresholds:');
   let failed = 0;
