@@ -443,3 +443,40 @@ describe('FR-BT-3 接单条件 before taking (CI-D-007 (4), DetailTaker.dc.html)
     expect(takeCondition(viewOf('open', 'other', ['take']), false, undefined, '健康领域')).toBeNull();
   });
 });
+
+describe('FR-BT-11 a rejected UTrust AI bounty waits for the no-reply refund (CI-024, owner 2027-01-02)', () => {
+  const ai = { mode: 'ai' as const };
+  const noHold = { hold_state: 'none' as const, compensation_hold: 0 };
+
+  it('stateText: UTrust AI does not reply; the reward comes back automatically at due_at', () => {
+    expect(
+      stateText(viewOf('rejected', 'poster', [], { ...noHold, due_at: '2026-12-25T08:00:00Z' }, ai)),
+    ).toBe(
+      '你已驳回验收。UTrust AI 不会回应，也不会申请仲裁；2026/12/25 16:00 后赏金会自动退还给你（发布费不退），你不需要再操作。',
+    );
+    // without the time in the answer: the rule's 48 hours
+    expect(stateText(viewOf('rejected', 'poster', [], { ...noHold, due_at: null }, ai))).toBe(
+      '你已驳回验收。UTrust AI 不会回应，也不会申请仲裁；48 小时后赏金会自动退还给你（发布费不退），你不需要再操作。',
+    );
+    // a human bounty is unchanged: the taker can still reply
+    expect(stateText(viewOf('rejected', 'poster', []))).toBe(
+      '你已驳回验收，等待接单人回应。接单人可以接受结果，或申请仲裁。',
+    );
+  });
+
+  it('waitText: no 「现在轮到接单人」 for an AI bounty in 验收不通过; a human bounty keeps it', () => {
+    expect(waitText(viewOf('rejected', 'poster', [], noHold, ai))).toBeNull();
+    expect(waitText(viewOf('rejected', 'poster', []))).toBe('现在轮到接单人，你暂时没有可执行的动作');
+  });
+
+  it('the page: the poster reads the refund line and no turn line', async () => {
+    const panel = await show(
+      viewOf('rejected', 'poster', [], { ...noHold, due_at: '2026-12-25T08:00:00Z' }, ai),
+    );
+    expect(within(panel).getByTestId('state-text')).toHaveTextContent(
+      'UTrust AI 不会回应，也不会申请仲裁；2026/12/25 16:00 后赏金会自动退还给你',
+    );
+    expect(screen.queryByTestId('wait-text')).toBeNull();
+    expect(panel).not.toHaveTextContent('等待接单人回应');
+  });
+});
