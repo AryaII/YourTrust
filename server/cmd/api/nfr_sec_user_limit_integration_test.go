@@ -111,7 +111,7 @@ func TestNfrSec_UserLimit_EveryAuthenticatedRoute_Integration(t *testing.T) {
 		}
 		w, eb := call(e, r.Method, concretePath(r.Path), "Bearer "+u)
 		switch {
-		case r.Admin():
+		case r.Admin() && !r.Op.Guest: // the admin sign-in operations (security: []) take no token: open below
 			require.Equal(t, http.StatusForbidden, w.Code, "%s", r)
 		case acceptsBearer(c, r.Op):
 			limited++

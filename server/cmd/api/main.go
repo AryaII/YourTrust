@@ -26,6 +26,7 @@ import (
 	"github.com/AryaII/yourtrust/server/cmd/internal/adapters"
 	"github.com/AryaII/yourtrust/server/internal/account"
 	"github.com/AryaII/yourtrust/server/internal/admin"
+	"github.com/AryaII/yourtrust/server/internal/adminauth"
 	"github.com/AryaII/yourtrust/server/internal/ai"
 	"github.com/AryaII/yourtrust/server/internal/arbitration"
 	"github.com/AryaII/yourtrust/server/internal/bounty"
@@ -82,7 +83,7 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 			Counts: claim.SummaryCounts{Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Votes: claimVotes{}, Log: log}}},
 	}
 	reviews := review.NewService(rd) // also module claim's ReviewEntry: C1 after a createEvidence commit (FR-RV-1)
-	return modules(account.Deps{
+	mods := modules(account.Deps{
 		Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Verifier: verifier, Gates: gates, Log: log, JWTSecret: []byte(cfg.JWTSecret),
 		LogoutVerifier: userJWT(cfg, rdb, nsp, clk, log),
 		IPLimit:        limiter, Reviews: accountReviews{}, Authors: accountAuthors{pool: pool}, Unread: accountUnread{pool: pool},
@@ -108,6 +109,7 @@ func wire(cfg config.Config, pool *pgxpool.Pool, rdb *goredis.Client, nsp ns.NS,
 		Materials: bountyMaterials{mats},
 	}, rd, reviews, telemetryDeps(cfg, pool, nsp, clk, gates, log), notification.Deps{Pool: pool, Clock: clk, Gates: gates, Log: log},
 		moderation.Deps{Pool: pool, Redis: rdb, NS: nsp, Clock: clk, Gates: gates, Log: log, Targets: moderationTargets{}})
+	return append(mods, adminauth.Module(adminAuthDeps(cfg, pool, rdb, nsp, clk, log, gates, limiter)))
 }
 
 func main() {
@@ -136,6 +138,8 @@ func run(args []string) error {
 	switch cmd {
 	case "serve":
 		return serve(ctx, cfg, log)
+	case "admin-create":
+		return adminCreate(ctx, cfg, log, args[1:], os.Stdin, os.Stdout)
 	case "migrate":
 		if len(args) != 2 {
 			return errors.New("usage: api migrate up|down|version")
@@ -147,7 +151,7 @@ func run(args []string) error {
 		log.Info("migrate "+args[1], "result", out)
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q (serve | migrate up|down|version)", cmd)
+		return fmt.Errorf("unknown command %q (serve | migrate up|down|version | admin-create)", cmd)
 	}
 }
 
@@ -221,6 +225,20 @@ func checkCertDetailKey(cfg config.Config, log *slog.Logger) error {
 	return nil
 }
 
+// checkAdminTOTPKey refuses to start on a bad YT_ADMIN_TOTP_KEY, or an empty one outside dev and ci, and logs one
+// WARN when dev or ci falls back to the development key (config.AdminTOTPKeyBytes, CI-A-035 (2)). Neither carries the
+// value.
+func checkAdminTOTPKey(cfg config.Config, log *slog.Logger) error {
+	_, warn, err := cfg.AdminTOTPKeyBytes()
+	if err != nil {
+		return err
+	}
+	if warn != "" {
+		log.Warn(warn)
+	}
+	return nil
+}
+
 func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err := checkSecrets(cfg); err != nil {
 		return err
@@ -229,6 +247,9 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 	if err := checkCertDetailKey(cfg, log); err != nil {
+		return err
+	}
+	if err := checkAdminTOTPKey(cfg, log); err != nil {
 		return err
 	}
 	pool, err := db.Open(ctx, cfg.PGDSN)

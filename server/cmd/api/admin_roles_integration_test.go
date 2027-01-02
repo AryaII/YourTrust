@@ -29,11 +29,11 @@ type grantedRoles struct{ roles []auth.Role }
 
 func (g *grantedRoles) Roles(context.Context, string) ([]auth.Role, error) { return g.roles, nil }
 
-// adminAccessToken signs a valid aud=admin access token for a random account, as the admin sign-in will (CI-A-035).
-func adminAccessToken(t *testing.T, now time.Time) string {
+// adminAccessToken signs a valid aud=admin access token for userID, as the admin sign-in does (CI-A-035).
+func adminAccessToken(t *testing.T, userID string, now time.Time) string {
 	t.Helper()
 	s, err := jwt.NewWithClaims(jwt.SigningMethodHS256, auth.Claims{Kind: "human", RegisteredClaims: jwt.RegisteredClaims{
-		Subject: ids.NewULID(), Audience: jwt.ClaimStrings{"admin"}, ID: ids.NewULID(),
+		Subject: userID, Audience: jwt.ClaimStrings{"admin"}, ID: ids.NewULID(),
 		ExpiresAt: jwt.NewNumericDate(now.Add(15 * time.Minute)),
 	}}).SignedString([]byte(testSecret))
 	require.NoError(t, err)
@@ -59,12 +59,12 @@ func contractRoles(t *testing.T, c *contract, op string) []auth.Role {
 // roleViolations calls one admin route with a valid admin token under three grants and returns what is wrong: no
 // role → must be 403 FORBIDDEN; every role outside the operation's x-roles → 403 FORBIDDEN; each single role of its
 // x-roles → neither 401 nor 403 (the gate let it through; what the handler answers then is not this test's).
-func roleViolations(t *testing.T, e http.Handler, src *grantedRoles, method, path string, allowed []auth.Role, tok string) []string {
+func roleViolations(t *testing.T, e http.Handler, src *grantedRoles, method, path string, allowed []auth.Role, tok func() string) []string {
 	t.Helper()
 	var out []string
 	want403 := func(name string, roles []auth.Role) {
 		src.roles = roles
-		w, eb := call(e, method, path, "Bearer "+tok)
+		w, eb := call(e, method, path, "Bearer "+tok())
 		if w.Code != http.StatusForbidden || eb.Code != "FORBIDDEN" {
 			out = append(out, fmt.Sprintf("%s: got %d %s, want 403 FORBIDDEN", name, w.Code, eb.Code))
 		}
@@ -81,7 +81,7 @@ func roleViolations(t *testing.T, e http.Handler, src *grantedRoles, method, pat
 	}
 	for _, r := range allowed {
 		src.roles = []auth.Role{r}
-		w, eb := call(e, method, path, "Bearer "+tok)
+		w, eb := call(e, method, path, "Bearer "+tok())
 		if w.Code == http.StatusUnauthorized || w.Code == http.StatusForbidden {
 			out = append(out, fmt.Sprintf("role %s of x-roles: got %d %s, want the gate to let it through", r, w.Code, eb.Code))
 		}
@@ -93,8 +93,8 @@ func roleViolations(t *testing.T, e http.Handler, src *grantedRoles, method, pat
 // AdminOp applies before the roles can read its parameter): every mounted route of the admin API refuses an admin
 // token without a role and with only the roles outside its x-roles, and lets each role of its x-roles through. So a
 // route mounted with the bare token gate (AdminOnly) or with another operation's id fails. The subtest "the walk
-// discriminates" proves that on probe routes, because no admin route is mounted yet (the walk of the real engine
-// checks 0 routes until the admin modules arrive).
+// discriminates" proves that on probe routes. The real engine mounts adminMe and adminLogout (module adminauth) today;
+// the walk fails if it checks none.
 func TestNfrSec_AdminRoutesNeedTheirRoles_Integration(t *testing.T) {
 	pool := testenv.PG(t)
 	rdb, n := testenv.Redis(t)
@@ -105,7 +105,9 @@ func TestNfrSec_AdminRoutesNeedTheirRoles_Integration(t *testing.T) {
 	prev := adminRoleSource
 	adminRoleSource = src
 	t.Cleanup(func() { adminRoleSource = prev })
-	tok := adminAccessToken(t, clk.Now())
+	user := testenv.NewUser(t, pool, "human") // a real account: adminMe reads its nickname
+	// one token per call: adminLogout revokes the token it is given
+	tok := func() string { return adminAccessToken(t, user, clk.Now()) }
 
 	t.Run("the walk discriminates", func(t *testing.T) {
 		g := newGates(cfg, pool, rdb, n, clk, logging.NewTo(io.Discard, "api-server", "error"),
@@ -137,4 +139,5 @@ func TestNfrSec_AdminRoutesNeedTheirRoles_Integration(t *testing.T) {
 		require.Empty(t, roleViolations(t, e, src, r.Method, concretePath(r.Path), contractRoles(t, c, r.Op.ID), tok), "%s", r)
 	}
 	t.Logf("%d mounted admin routes checked", checked)
+	require.GreaterOrEqual(t, checked, 2, "adminMe and adminLogout at least")
 }
