@@ -8,6 +8,16 @@ Read before you write code (read-only): `docs/spec/prd-v1.4.md` (§3, §13, FR-A
 `docs/conventions.md` (errors, auth, URL normalisation), `api/openapi.yaml`, `web/README.md`, `extension/README.md`.
 The clickable prototype linked from the PRD is not reachable from the sandbox: build from the PRD text.
 
+## Update (owner, 2027-01-02, 2): #304 is merged; the five specs passed together on the host; B's report and moderation features are restored — their pages now
+Facts from the host: `yt-e2e.sh` at 16:25 on 2027-01-02, main after #304: 6 passed (42.3 s), the first full pass of the five specs since #301.
+Owner decision of 2027-01-02: the eleven postponed features of B are back in scope (deferred row 13), and a2 builds the user side first. This is your next work and comes before item 3 of the update below; the admin pages still wait for the admin contract.
+One batch, against the mock server, pages as in `docs/prototype/` where it has them:
+1. FR-MD-1: the report entry on the claim page and the report page (`createReport`).
+2. FR-MD-3 and FR-MD-6: the moderation centre — my tickets and their progress (`listMyTickets`), contact the moderators (`contactModerators`).
+3. FR-MD-5: the appeal entry and its form (`createAppeal`).
+These are B's features with C supporting: you flip nothing. Say in the report which page belongs to which feature, so a2's flip can cite it. Where the prototype and the contract disagree, build to the contract and write a `CI-C-*` entry. No e2e spec in this batch: it comes when a2's PR 1 is on main.
+4. A small item from the owner's own use of the site (2027-01-02). On an AI bounty (`mode=ai`) whose result the poster rejected, the page says 「你已驳回验收，等待接单人回应」 and 「现在轮到接单人」, and nothing happens. UTrust AI neither accepts the result nor requests arbitration (`docs/state-machines.md`, AI bounties, CI-024): the no-reply scan refunds the bounty when the 48 h pass. For `mode=ai` in the state `rejected`, tell the poster that: UTrust AI does not reply, and the points come back automatically, with the time if the answer carries it. Copy only, with a test; the rule does not change (whether an AI bounty should be refunded at once is an open owner question).
+
 ## Update (owner, 2027-01-02): #301 is merged; CI-B-036 and CI-A-038 are decided — the extension's message, then the admin pages when the contract is in
 Host: `claim.spec.ts` alone passed on 2027-01-02 01:46 (7.2 s; the slowest API request of that run took 0.046 s), so the failure of 23:44 did not repeat and no slow request was seen. The five specs together have not been rerun since #301; the owner does that next and sends what `describePage` prints if a step fails.
 1. **CI-B-036 (1)**: `LookupResponse.similar_unavailable` (optional boolean) is in the contract. When it is true the side panel shows the exact matches as usual and, in place of the related claims, that related claims are not available right now and to try again; it does not show "nothing found, start a verification" for that reason alone. The website's create-claim page, if it uses the same answer, follows. Unit tests for both.
