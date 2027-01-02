@@ -33,11 +33,13 @@ const (
 var AllRoles = []Role{RoleModerator, RoleSuperadmin, RoleFinance, RoleOps}
 
 // operationRoles is who may call each operation of the admin API that needs a token: the operation's x-roles in
-// api/openapi.yaml, and AllRoles for an operation without x-roles (adminMe: any admin account). The sign-in
-// operations (adminLogin, adminVerify2fa: security []) take no token and are not here. A test compares this table
-// with the contract in both directions, so an operation added to the contract fails the build until it is here.
+// api/openapi.yaml, and AllRoles for an operation without x-roles (adminMe, adminLogout: any admin account). The
+// sign-in operations (adminLogin, adminVerify2fa, adminRefresh: security []) take no token and are not here. A test
+// compares this table with the contract in both directions, so an operation added to the contract fails the build
+// until it is here.
 var operationRoles = map[string][]Role{
-	"adminMe": AllRoles,
+	"adminMe":     AllRoles,
+	"adminLogout": AllRoles,
 
 	"adminListTickets":    {RoleModerator, RoleSuperadmin},
 	"adminGetTicket":      {RoleModerator, RoleSuperadmin},
@@ -65,8 +67,11 @@ var operationRoles = map[string][]Role{
 	"adminListUsers":          {RoleModerator, RoleSuperadmin},
 	"adminPenalizeUser":       {RoleModerator, RoleSuperadmin},
 
-	"adminReconcile": {RoleFinance, RoleSuperadmin},
-	"adminAdjust":    {RoleFinance, RoleSuperadmin},
+	"adminReconcile":      {RoleFinance, RoleSuperadmin},
+	"adminAdjust":         {RoleFinance, RoleSuperadmin},
+	"adminLedgerAccounts": {RoleFinance, RoleSuperadmin},
+	"adminListFreezes":    {RoleFinance, RoleSuperadmin},
+	"adminLiftFreeze":     {RoleFinance, RoleSuperadmin},
 
 	"adminListConfig":     {RoleOps, RoleSuperadmin},
 	"adminPutConfig":      {RoleOps, RoleSuperadmin},

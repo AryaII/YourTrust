@@ -353,6 +353,7 @@ const (
 // Defines values for ErrorCode.
 const (
 	ACCOUNTBANNED               ErrorCode = "ACCOUNT_BANNED"
+	ACCOUNTFROZEN               ErrorCode = "ACCOUNT_FROZEN"
 	AIONLYBOUNTY                ErrorCode = "AI_ONLY_BOUNTY"
 	AIUNAVAILABLE               ErrorCode = "AI_UNAVAILABLE"
 	APPEALNOTALLOWED            ErrorCode = "APPEAL_NOT_ALLOWED"
@@ -448,6 +449,26 @@ const (
 const (
 	LedgerEntryViewDirectionCredit LedgerEntryViewDirection = "credit"
 	LedgerEntryViewDirectionDebit  LedgerEntryViewDirection = "debit"
+)
+
+// Defines values for LedgerFreezeDiffKind.
+const (
+	LedgerFreezeDiffKindBalanceAvailable LedgerFreezeDiffKind = "balance_available"
+	LedgerFreezeDiffKindBalanceFrozen    LedgerFreezeDiffKind = "balance_frozen"
+	LedgerFreezeDiffKindConsumption      LedgerFreezeDiffKind = "consumption"
+	LedgerFreezeDiffKindEntriesSum       LedgerFreezeDiffKind = "entries_sum"
+	LedgerFreezeDiffKindNegativeBalance  LedgerFreezeDiffKind = "negative_balance"
+	LedgerFreezeDiffKindTip              LedgerFreezeDiffKind = "tip"
+	LedgerFreezeDiffKindTipReceiver      LedgerFreezeDiffKind = "tip_receiver"
+	LedgerFreezeDiffKindTopupOrder       LedgerFreezeDiffKind = "topup_order"
+	LedgerFreezeDiffKindTopupOrderTxn    LedgerFreezeDiffKind = "topup_order_txn"
+	LedgerFreezeDiffKindTxnUnbalanced    LedgerFreezeDiffKind = "txn_unbalanced"
+)
+
+// Defines values for LedgerFreezeStatus.
+const (
+	LedgerFreezeStatusActive LedgerFreezeStatus = "active"
+	LedgerFreezeStatusLifted LedgerFreezeStatus = "lifted"
 )
 
 // Defines values for LookupCandidateBasis.
@@ -662,10 +683,35 @@ const (
 	VoteRequestValuePartlyCredible VoteRequestValue = "partly_credible"
 )
 
+// Defines values for AdminClientKind.
+const (
+	AdminClientKindWeb AdminClientKind = "web"
+)
+
 // Defines values for ClientKind.
 const (
 	ClientKindPlugin ClientKind = "plugin"
 	ClientKindWeb    ClientKind = "web"
+)
+
+// Defines values for AdminLoginParamsXYTClient.
+const (
+	AdminLoginParamsXYTClientWeb AdminLoginParamsXYTClient = "web"
+)
+
+// Defines values for AdminLogoutParamsXYTClient.
+const (
+	AdminLogoutParamsXYTClientWeb AdminLogoutParamsXYTClient = "web"
+)
+
+// Defines values for AdminRefreshParamsXYTClient.
+const (
+	AdminRefreshParamsXYTClientWeb AdminRefreshParamsXYTClient = "web"
+)
+
+// Defines values for AdminVerify2faParamsXYTClient.
+const (
+	AdminVerify2faParamsXYTClientWeb AdminVerify2faParamsXYTClient = "web"
 )
 
 // Defines values for AdminListBountiesParamsStatus.
@@ -685,6 +731,12 @@ const (
 const (
 	AdminListClaimsParamsStatusFolded AdminListClaimsParamsStatus = "folded"
 	AdminListClaimsParamsStatusNormal AdminListClaimsParamsStatus = "normal"
+)
+
+// Defines values for AdminListFreezesParamsStatus.
+const (
+	AdminListFreezesParamsStatusActive AdminListFreezesParamsStatus = "active"
+	AdminListFreezesParamsStatusLifted AdminListFreezesParamsStatus = "lifted"
 )
 
 // Defines values for LoginParamsXYTClient.
@@ -707,8 +759,8 @@ const (
 
 // Defines values for RegisterParamsXYTClient.
 const (
-	Plugin RegisterParamsXYTClient = "plugin"
-	Web    RegisterParamsXYTClient = "web"
+	RegisterParamsXYTClientPlugin RegisterParamsXYTClient = "plugin"
+	RegisterParamsXYTClientWeb    RegisterParamsXYTClient = "web"
 )
 
 // Defines values for ListBountiesParamsStatus.
@@ -763,13 +815,17 @@ const (
 	ListAssignedReviewsParamsStatusOpen   ListAssignedReviewsParamsStatus = "open"
 )
 
-// AdjustRequest > approval.adjust_threshold_points (500) creates an approval_request instead of posting
+// AdjustRequest ref_order_id is required until tickets are restored, ref_ticket_id is refused until then (400); after FR-AD-1 one of the two is required. > approval.adjust_threshold_points (500) files an approval instead of posting.
 type AdjustRequest struct {
 	// AccountId 26-char ULID (docs/conventions.md §1)
-	AccountId Ulid                   `json:"account_id"`
-	Amount    int                    `json:"amount"`
+	AccountId Ulid `json:"account_id"`
+	Amount    int  `json:"amount"`
+
+	// Direction credit = points to the user (platform_payable -> user.available); debit = points from the user
 	Direction AdjustRequestDirection `json:"direction"`
-	Reason    string                 `json:"reason"`
+
+	// Reason 10 characters at least, as approval_requests.reason, into which it is copied above the threshold
+	Reason string `json:"reason"`
 
 	// RefOrderId 26-char ULID (docs/conventions.md §1)
 	RefOrderId *Ulid `json:"ref_order_id,omitempty"`
@@ -778,14 +834,16 @@ type AdjustRequest struct {
 	RefTicketId *Ulid `json:"ref_ticket_id,omitempty"`
 }
 
-// AdjustRequestDirection defines model for AdjustRequest.Direction.
+// AdjustRequestDirection credit = points to the user (platform_payable -> user.available); debit = points from the user
 type AdjustRequestDirection string
 
 // AdjustResult defines model for AdjustResult.
 type AdjustResult struct {
-	ApprovalId *Ulid `json:"approval_id"`
-	Posted     bool  `json:"posted"`
-	TxnId      *Ulid `json:"txn_id"`
+	// AdjustmentId the ledger_adjustments row when posted
+	AdjustmentId *Ulid `json:"adjustment_id"`
+	ApprovalId   *Ulid `json:"approval_id"`
+	Posted       bool  `json:"posted"`
+	TxnId        *Ulid `json:"txn_id"`
 }
 
 // AdminArbitrationPage Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000, hot list).
@@ -863,14 +921,21 @@ type AdminClaimRow struct {
 
 // AdminLoginRequest defines model for AdminLoginRequest.
 type AdminLoginRequest struct {
-	Account  string `json:"account"`
-	Password string `json:"password"`
+	// Account email or phone of the admin's users row
+	Account string `json:"account"`
+
+	// DeviceToken Body mode only: the device token from an earlier enrolment (AdminTokenPair.device_token). Ignored in cookie mode, where yt_admin_device is read.
+	DeviceToken *string `json:"device_token,omitempty"`
+	Password    string  `json:"password"`
 }
 
 // AdminLoginStep1 defines model for AdminLoginStep1.
 type AdminLoginStep1 struct {
-	ChallengeId   string `json:"challenge_id"`
-	DeviceTrusted bool   `json:"device_trusted"`
+	// ChallengeId valid 5 minutes, ends after 5 wrong codes
+	ChallengeId string `json:"challenge_id"`
+
+	// DeviceTrusted the device token names a live trusted device of this admin; when false, step 2 needs trust_device=true
+	DeviceTrusted bool `json:"device_trusted"`
 }
 
 // AdminMe defines model for AdminMe.
@@ -885,6 +950,28 @@ type AdminMe struct {
 
 // AdminMeRoles defines model for AdminMe.Roles.
 type AdminMeRoles string
+
+// AdminRefreshRequest defines model for AdminRefreshRequest.
+type AdminRefreshRequest struct {
+	// RefreshToken Body mode: the admin refresh token. Empty string: use the cookie yt_admin_rt (cookie mode).
+	RefreshToken string `json:"refresh_token"`
+}
+
+// AdminTokenPair defines model for AdminTokenPair.
+type AdminTokenPair struct {
+	// AccessToken aud=admin, 15 minutes (auth.access_ttl_minutes)
+	AccessToken string  `json:"access_token"`
+	Admin       AdminMe `json:"admin"`
+
+	// DeviceToken Body mode, at enrolment only: the new device token (shown once; only its SHA-256 is stored). The empty string in cookie mode (cookie yt_admin_device), on a device that was trusted already, and from adminRefresh.
+	DeviceToken string `json:"device_token"`
+
+	// ExpiresIn seconds, 900
+	ExpiresIn int `json:"expires_in"`
+
+	// RefreshToken Body mode: the admin refresh token (auth.admin_refresh_ttl_hours from the sign-in). Cookie mode: the empty string; the token is in the cookie yt_admin_rt.
+	RefreshToken string `json:"refresh_token"`
+}
 
 // AdminUserPage Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000, hot list).
 type AdminUserPage struct {
@@ -912,7 +999,9 @@ type AdminUserRow struct {
 type AdminVerify2fa struct {
 	ChallengeId string `json:"challenge_id"`
 	Code        string `json:"code"`
-	TrustDevice *bool  `json:"trust_device,omitempty"`
+
+	// TrustDevice Enrol this device as trusted (needed when device_trusted was false; ignored when it was true).
+	TrustDevice *bool `json:"trust_device,omitempty"`
 }
 
 // AiDisableRequest defines model for AiDisableRequest.
@@ -1016,11 +1105,20 @@ type Approval struct {
 		Id       Ulid   `json:"id"`
 		Nickname string `json:"nickname"`
 	} `json:"approver"`
-	CreatedAt time.Time `json:"created_at"`
-	ExpiresAt time.Time `json:"expires_at"`
+	CreatedAt time.Time  `json:"created_at"`
+	DecidedAt *time.Time `json:"decided_at"`
+
+	// DecisionNote the approver's note, or target_state_changed when re-validation failed at approval
+	DecisionNote *string   `json:"decision_note"`
+	ExpiresAt    time.Time `json:"expires_at"`
 
 	// Id 26-char ULID (docs/conventions.md §1)
-	Id     Ulid           `json:"id"`
+	Id Ulid `json:"id"`
+
+	// Payload What the approval executes, so the approver sees it. adjust: {direction: credit|debit, amount, ref_order_kind: topup|shop, ref_order_id, adjustment_id (set once posted), txn_id (set once posted)}; force_end: {direction: refund|settle}; recompute: {}.
+	Payload map[string]interface{} `json:"payload"`
+
+	// Reason the applicant's reason
 	Reason string         `json:"reason"`
 	Status ApprovalStatus `json:"status"`
 
@@ -1035,7 +1133,7 @@ type ApprovalStatus string
 
 // ApprovalCreate defines model for ApprovalCreate.
 type ApprovalCreate struct {
-	// Payload force_end: {direction: refund|settle}; adjust: see /ledger/adjust
+	// Payload force_end: {direction: refund|settle}
 	Payload *map[string]interface{} `json:"payload,omitempty"`
 	Reason  string                  `json:"reason"`
 
@@ -1045,13 +1143,15 @@ type ApprovalCreate struct {
 	// TargetId 26-char ULID (docs/conventions.md §1)
 	TargetId   Ulid                     `json:"target_id"`
 	TargetType ApprovalCreateTargetType `json:"target_type"`
-	Type       ApprovalCreateType       `json:"type"`
+
+	// Type adjust is refused here (400 rule use_adjust): adminAdjust files it (CI-A-037 (4)).
+	Type ApprovalCreateType `json:"type"`
 }
 
 // ApprovalCreateTargetType defines model for ApprovalCreate.TargetType.
 type ApprovalCreateTargetType string
 
-// ApprovalCreateType defines model for ApprovalCreate.Type.
+// ApprovalCreateType adjust is refused here (400 rule use_adjust): adminAdjust files it (CI-A-037 (4)).
 type ApprovalCreateType string
 
 // ApprovalPage Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000, hot list).
@@ -1607,25 +1707,46 @@ type CommentPage struct {
 
 // ConfigParam defines model for ConfigParam.
 type ConfigParam struct {
-	Description *string     `json:"description"`
-	Key         string      `json:"key"`
-	UpdatedAt   time.Time   `json:"updated_at"`
-	Value       interface{} `json:"value"`
-	Version     int         `json:"version"`
+	Description *string `json:"description"`
+
+	// Editable false for the parameters that only a migration may change (CI-A-036 (5)); PUT and rollback answer 400 rule not_editable for them
+	Editable  bool        `json:"editable"`
+	Key       string      `json:"key"`
+	UpdatedAt time.Time   `json:"updated_at"`
+	Value     interface{} `json:"value"`
+	Version   int         `json:"version"`
 }
 
 // ConfigPut defines model for ConfigPut.
 type ConfigPut struct {
-	BaseVersion int         `json:"base_version"`
-	Key         string      `json:"key"`
-	Reason      *string     `json:"reason,omitempty"`
-	Value       interface{} `json:"value"`
+	BaseVersion int    `json:"base_version"`
+	Key         string `json:"key"`
+
+	// Reason the record of the second confirmation (CI-A-036 (1)); stored in config_versions and the audit row
+	Reason string      `json:"reason"`
+	Value  interface{} `json:"value"`
 }
 
 // ConfigRollback defines model for ConfigRollback.
 type ConfigRollback struct {
-	Key       string `json:"key"`
-	ToVersion int    `json:"to_version"`
+	// BaseVersion the current version the admin saw (409 VERSION_CONFLICT when it is not the current one)
+	BaseVersion int    `json:"base_version"`
+	Key         string `json:"key"`
+	Reason      string `json:"reason"`
+	ToVersion   int    `json:"to_version"`
+}
+
+// ConfigVersion defines model for ConfigVersion.
+type ConfigVersion struct {
+	// ChangedBy null for the rows written by migrations
+	ChangedBy *UserRef  `json:"changed_by"`
+	CreatedAt time.Time `json:"created_at"`
+	Key       string    `json:"key"`
+
+	// Reason null for the rows written by migrations
+	Reason  *string     `json:"reason"`
+	Value   interface{} `json:"value"`
+	Version int         `json:"version"`
 }
 
 // ContactRequest defines model for ContactRequest.
@@ -1797,6 +1918,13 @@ type FoldRequest struct {
 	TicketId *Ulid `json:"ticket_id,omitempty"`
 }
 
+// FreezeLiftRequest defines model for FreezeLiftRequest.
+type FreezeLiftRequest struct {
+	// Force superadmin only; lift although the user's difference remains
+	Force  *bool  `json:"force,omitempty"`
+	Reason string `json:"reason"`
+}
+
 // JudgeRequest defines model for JudgeRequest.
 type JudgeRequest struct {
 	CandidateIds []Ulid  `json:"candidate_ids"`
@@ -1822,6 +1950,30 @@ type JudgeResponseResult string
 
 // JudgeResponseVerdict Always present when result=ok (CI-D-011 (1)). same = `same_claim_id` names the candidate; different = none of the candidates; unsure = the AI cannot tell, the user decides. A page that discusses the same assertion, supporting or refuting it, is the same claim; a page that only reports a contrary fact without discussing the assertion is different (CI-D-012).
 type JudgeResponseVerdict string
+
+// LedgerAccountInfo defines model for LedgerAccountInfo.
+type LedgerAccountInfo struct {
+	Available LedgerAccountRef `json:"available"`
+
+	// Freeze the user's active reconciliation freeze, if any
+	Freeze *LedgerFreeze    `json:"freeze"`
+	Frozen LedgerAccountRef `json:"frozen"`
+
+	// PendingApprovalId a pending adjustment of the available account, if any
+	PendingApprovalId *Ulid `json:"pending_approval_id"`
+
+	// User Public user reference
+	User UserRef `json:"user"`
+}
+
+// LedgerAccountRef defines model for LedgerAccountRef.
+type LedgerAccountRef struct {
+	// AccountId 26-char ULID (docs/conventions.md §1)
+	AccountId Ulid `json:"account_id"`
+
+	// Balance 积分，整数，无小数
+	Balance Points `json:"balance"`
+}
 
 // LedgerEntryView defines model for LedgerEntryView.
 type LedgerEntryView struct {
@@ -1850,6 +2002,43 @@ type LedgerEntryViewAccountKind string
 
 // LedgerEntryViewDirection defines model for LedgerEntryView.Direction.
 type LedgerEntryViewDirection string
+
+// LedgerFreeze defines model for LedgerFreeze.
+type LedgerFreeze struct {
+	CreatedAt time.Time            `json:"created_at"`
+	DiffKind  LedgerFreezeDiffKind `json:"diff_kind"`
+
+	// DiffRef the ref of the reconciliation difference (an account, txn, order, tip or user id)
+	DiffRef string `json:"diff_ref"`
+
+	// Forced a superadmin lifted it while a difference remained
+	Forced bool `json:"forced"`
+
+	// Id 26-char ULID (docs/conventions.md §1)
+	Id         Ulid               `json:"id"`
+	LiftReason *string            `json:"lift_reason"`
+	LiftedAt   *time.Time         `json:"lifted_at"`
+	LiftedBy   *UserRef           `json:"lifted_by"`
+	Status     LedgerFreezeStatus `json:"status"`
+
+	// User Public user reference
+	User UserRef `json:"user"`
+}
+
+// LedgerFreezeDiffKind defines model for LedgerFreeze.DiffKind.
+type LedgerFreezeDiffKind string
+
+// LedgerFreezeStatus defines model for LedgerFreeze.Status.
+type LedgerFreezeStatus string
+
+// LedgerFreezePage Flat paging envelope (docs/conventions.md section 5).
+type LedgerFreezePage struct {
+	HasMore  bool           `json:"has_more"`
+	Items    []LedgerFreeze `json:"items"`
+	Page     int            `json:"page"`
+	PageSize int            `json:"page_size"`
+	Total    *int           `json:"total"`
+}
 
 // LedgerPage Flat paging envelope (docs/conventions.md section 5). total is null when the source cannot count cheaply (ES beyond 10 000, hot list).
 type LedgerPage struct {
@@ -2585,6 +2774,13 @@ type UserMeCertificationsType string
 // UserMeKind defines model for UserMe.Kind.
 type UserMeKind string
 
+// UserRef Public user reference
+type UserRef struct {
+	// Id 26-char ULID (docs/conventions.md §1)
+	Id       Ulid   `json:"id"`
+	Nickname string `json:"nickname"`
+}
+
 // VersionRequest defines model for VersionRequest.
 type VersionRequest struct {
 	Version int `json:"version"`
@@ -2617,9 +2813,15 @@ type Wallet struct {
 	} `json:"bounty_fees,omitempty"`
 
 	// Frozen 积分，整数，无小数
-	Frozen    Points    `json:"frozen"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Frozen Points `json:"frozen"`
+
+	// FrozenByReconcile true while a reconciliation freeze stops spending (createBounty, tipEvidence and createShopOrder answer 403 ACCOUNT_FROZEN); points still come in (CI-A-037 (7)). Not the frozen balance, which is frozen.
+	FrozenByReconcile *bool     `json:"frozen_by_reconcile,omitempty"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
+
+// AdminClientKind defines model for AdminClientKind.
+type AdminClientKind string
 
 // ClientKind defines model for ClientKind.
 type ClientKind string
@@ -2713,6 +2915,48 @@ type AdminAuditLogsParams struct {
 	PageSize *PageSize `form:"page_size,omitempty" json:"page_size,omitempty"`
 }
 
+// AdminLoginParams defines parameters for AdminLogin.
+type AdminLoginParams struct {
+	// XYTClient web = the admin console: the admin refresh token travels in the HttpOnly cookie yt_admin_rt and the device token in yt_admin_device (both Path=/admin/api/v1/auth); absent = both travel in the body (scripts and tests). The two modes are never mixed (docs/conventions.md §7).
+	XYTClient *AdminLoginParamsXYTClient `json:"X-YT-Client,omitempty"`
+}
+
+// AdminLoginParamsXYTClient defines parameters for AdminLogin.
+type AdminLoginParamsXYTClient string
+
+// AdminLogoutParams defines parameters for AdminLogout.
+type AdminLogoutParams struct {
+	// XYTClient web = the admin console: the admin refresh token travels in the HttpOnly cookie yt_admin_rt and the device token in yt_admin_device (both Path=/admin/api/v1/auth); absent = both travel in the body (scripts and tests). The two modes are never mixed (docs/conventions.md §7).
+	XYTClient *AdminLogoutParamsXYTClient `json:"X-YT-Client,omitempty"`
+}
+
+// AdminLogoutParamsXYTClient defines parameters for AdminLogout.
+type AdminLogoutParamsXYTClient string
+
+// AdminRefreshParams defines parameters for AdminRefresh.
+type AdminRefreshParams struct {
+	// XYTClient web = the admin console: the admin refresh token travels in the HttpOnly cookie yt_admin_rt and the device token in yt_admin_device (both Path=/admin/api/v1/auth); absent = both travel in the body (scripts and tests). The two modes are never mixed (docs/conventions.md §7).
+	XYTClient *AdminRefreshParamsXYTClient `json:"X-YT-Client,omitempty"`
+}
+
+// AdminRefreshParamsXYTClient defines parameters for AdminRefresh.
+type AdminRefreshParamsXYTClient string
+
+// AdminVerify2faParams defines parameters for AdminVerify2fa.
+type AdminVerify2faParams struct {
+	// XYTClient web = the admin console: the admin refresh token travels in the HttpOnly cookie yt_admin_rt and the device token in yt_admin_device (both Path=/admin/api/v1/auth); absent = both travel in the body (scripts and tests). The two modes are never mixed (docs/conventions.md §7).
+	XYTClient *AdminVerify2faParamsXYTClient `json:"X-YT-Client,omitempty"`
+}
+
+// AdminVerify2faParamsXYTClient defines parameters for AdminVerify2fa.
+type AdminVerify2faParamsXYTClient string
+
+// AdminRollbackConfigParams defines parameters for AdminRollbackConfig.
+type AdminRollbackConfigParams struct {
+	// IdempotencyKey Client-generated UUID per user action. Same key + same body -> original response replayed with header `Idempotent-Replayed: true`; same key + different body -> 422 IDEMPOTENCY_KEY_REUSED; same key while running -> 409 REQUEST_IN_PROGRESS.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
 // AdminListBountiesParams defines parameters for AdminListBounties.
 type AdminListBountiesParams struct {
 	Q        *string                        `form:"q,omitempty" json:"q,omitempty"`
@@ -2735,8 +2979,30 @@ type AdminListClaimsParams struct {
 // AdminListClaimsParamsStatus defines parameters for AdminListClaims.
 type AdminListClaimsParamsStatus string
 
+// AdminLedgerAccountsParams defines parameters for AdminLedgerAccounts.
+type AdminLedgerAccountsParams struct {
+	UserId  *Ulid `form:"user_id,omitempty" json:"user_id,omitempty"`
+	OrderId *Ulid `form:"order_id,omitempty" json:"order_id,omitempty"`
+}
+
 // AdminAdjustParams defines parameters for AdminAdjust.
 type AdminAdjustParams struct {
+	// IdempotencyKey Client-generated UUID per user action. Same key + same body -> original response replayed with header `Idempotent-Replayed: true`; same key + different body -> 422 IDEMPOTENCY_KEY_REUSED; same key while running -> 409 REQUEST_IN_PROGRESS.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// AdminListFreezesParams defines parameters for AdminListFreezes.
+type AdminListFreezesParams struct {
+	Status   *AdminListFreezesParamsStatus `form:"status,omitempty" json:"status,omitempty"`
+	Page     *Page                         `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *PageSize                     `form:"page_size,omitempty" json:"page_size,omitempty"`
+}
+
+// AdminListFreezesParamsStatus defines parameters for AdminListFreezes.
+type AdminListFreezesParamsStatus string
+
+// AdminLiftFreezeParams defines parameters for AdminLiftFreeze.
+type AdminLiftFreezeParams struct {
 	// IdempotencyKey Client-generated UUID per user action. Same key + same body -> original response replayed with header `Idempotent-Replayed: true`; same key + different body -> 422 IDEMPOTENCY_KEY_REUSED; same key while running -> 409 REQUEST_IN_PROGRESS.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
@@ -3107,6 +3373,12 @@ type AdminReassignArbitratorJSONRequestBody = ReassignRequest
 // AdminLoginJSONRequestBody defines body for AdminLogin for application/json ContentType.
 type AdminLoginJSONRequestBody = AdminLoginRequest
 
+// AdminLogoutJSONRequestBody defines body for AdminLogout for application/json ContentType.
+type AdminLogoutJSONRequestBody = AdminRefreshRequest
+
+// AdminRefreshJSONRequestBody defines body for AdminRefresh for application/json ContentType.
+type AdminRefreshJSONRequestBody = AdminRefreshRequest
+
 // AdminVerify2faJSONRequestBody defines body for AdminVerify2fa for application/json ContentType.
 type AdminVerify2faJSONRequestBody = AdminVerify2fa
 
@@ -3124,6 +3396,9 @@ type AdminRestoreClaimJSONRequestBody = FoldRequest
 
 // AdminAdjustJSONRequestBody defines body for AdminAdjust for application/json ContentType.
 type AdminAdjustJSONRequestBody = AdjustRequest
+
+// AdminLiftFreezeJSONRequestBody defines body for AdminLiftFreeze for application/json ContentType.
+type AdminLiftFreezeJSONRequestBody = FreezeLiftRequest
 
 // AdminBatchClaimJSONRequestBody defines body for AdminBatchClaim for application/json ContentType.
 type AdminBatchClaimJSONRequestBody = BatchClaimRequest

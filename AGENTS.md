@@ -50,8 +50,8 @@ yourself**: write the problem to `docs/contract-issues.md` and carry on with som
 |---|---|---|
 | `db/migrations/`, `api/`, `events/`, `docs/state-machines.md`, `docs/conventions.md` | **Human owner** | contracts, see rule 1 |
 | `server/internal/platform/` | **A** (created in phase 0) | config, logging, db pool, outbox, idempotency, clock. B/D ask A or open a PR for the owner to merge |
-| `server/internal/ledger/`, `server/internal/bounty/` (+ `arbitration/` in P1) | **A** | points ledger, bounty state machine, timeout scans |
-| `server/internal/account/`, `claim/`, `vote/`, `lookup/` (+ `review/`, `moderation/`, `admin/`, `notification/` in P1/P2) | **B** | auth, claims, evidence, votes, hot list, page association |
+| `server/internal/ledger/`, `server/internal/bounty/`, `server/internal/adminauth/`, `server/internal/approval/` (+ `arbitration/` in P1) | **A** | points ledger, bounty state machine, timeout scans; admin sign-in, second factor and trusted devices (`adminLogin`, `adminVerify2fa`, `adminRefresh`, `adminLogout`, `adminMe`) and the four approval operations (CI-A-035 (5)) |
+| `server/internal/account/`, `claim/`, `vote/`, `lookup/` (+ `review/`, `moderation/`, `admin/`, `notification/` in P1/P2) | **B** | auth, claims, evidence, votes, hot list, page association; `admin/` is FR-AD-1 to FR-AD-5 and FR-AD-9 (admin sign-in and approvals are A's) |
 | `server/cmd/worker/` | A (outbox relay, timeout scans, reconcile)  (outbox relay and ai-task-dispatcher: D, a3, since 2026-12-22) and B (cache/ES consumers) — separate files | one `main`, each module registers via `Register(...)` |
 | `ai-service/` | **D** | FastAPI, model adapter, search adapter, evals |
 | `web/`, `extension/` | **C** | React + TS; generated API client from `api/openapi.yaml`. From 2026-12-25, **D** (a3) may also change the page files that an Update in its brief names, to bring them in line with `docs/prototype/`; everything shared (theme, layout, navigation, shared components, test setup, `web/screens/`, `extension/`) stays with C, and D asks C for changes there |

@@ -57,6 +57,7 @@ export const FALLBACK_MESSAGE: Record<ErrorCode, string> = {
   TWO_FACTOR_REQUIRED: '需要二次验证',
   FORBIDDEN: '没有权限',
   ACCOUNT_BANNED: '账号已被封禁',
+  ACCOUNT_FROZEN: '账户积分正在核对，暂时不能使用积分，请联系客服',
   UNTRUSTED_DEVICE: '设备未被信任',
   REPUTATION_TOO_LOW: '信誉不足',
   CANNOT_TAKE_OWN_BOUNTY: '不能接自己发布的悬赏',
