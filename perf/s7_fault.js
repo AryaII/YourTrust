@@ -7,7 +7,7 @@
 // Run: make perf-fault MIDDLEWARE=redis|elasticsearch|kafka [PROFILE=smoke]; one middleware per run.
 import { CFG, PROFILE } from './lib.js';
 import { summaryText } from './summary.js';
-import { bucketNames, bucketRows, bucketTable, observationThresholds, phaseRows, phaseTable, recovery, recoveryLine, routeObservations } from './observe.js';
+import { bucketNames, bucketRows, bucketTable, observationThresholds, phaseRows, phaseTable, recovery, recoveryLimits, recoveryLine, routeObservations } from './observe.js';
 import { cueStep, loadStep, probeStep, reportConfig, reportOptions, reportSetup } from './observed.js';
 
 const NAME = 's7_fault';
@@ -44,7 +44,8 @@ export function cue() {
 
 export function handleSummary(data) {
   const m = data.metrics || {};
-  const t = { maxErrorRate: CFG.targets.max_error_rate, p99Ms: CFG.targets.read_p99_ms };
+  const byPhase = phaseRows(m, phases, routes);
+  const t = recoveryLimits(byPhase.find((r) => r.name === 'before'), CFG.targets);
   const buckets = bucketRows(m, plan.seconds, profile.bucket_s);
   const firstErr = buckets.find((b) => b.errs > 0);
   const lines = [
@@ -52,7 +53,7 @@ export function handleSummary(data) {
       `${profile.cues.map((c) => `${c.action} at second ${c.at_s}`).join(', ')}. The phases assume the commands ran on ` +
       'their cue; the buckets show when errors really began and ended.',
     ...routeObservations(m, routes, CFG),
-    ...phaseTable(phaseRows(m, phases, routes)),
+    ...phaseTable(byPhase),
     `first bucket with errors: ${firstErr ? `second ${firstErr.from_s}` : 'none'}`,
     ...bucketTable(buckets),
     recoveryLine(recovery(buckets, profile.recover_from_s, t), profile.recover_from_s, 'the start cue', t),

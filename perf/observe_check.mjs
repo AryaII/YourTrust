@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   PROBE, bucketAt, bucketNames, bucketRows, bucketTable, checkTimeline, driftLine, observationThresholds,
-  parseServerGauges, phaseAt, phaseRows, phaseTable, recovery, recoveryLine, routeObservations, windowPhases,
+  parseServerGauges, phaseAt, phaseRows, phaseTable, recovery, recoveryLimits, recoveryLine, routeObservations, windowPhases,
 } from './observe.js';
 
 const cfg = JSON.parse(readFileSync(new URL('./config.json', import.meta.url), 'utf8'));
@@ -12,6 +12,8 @@ const seconds = (p) => p.stages.reduce((s, x) => s + x.duration_s, 0);
 // ── timeline ──
 assert.deepEqual(windowPhases(600, 300), [{ name: 'w1', from_s: 0, to_s: 300 }, { name: 'w2', from_s: 300, to_s: 600 }]);
 assert.deepEqual(windowPhases(30, 20).map((p) => p.to_s), [20, 30], 'the last window is cut at the end of the run');
+assert.deepEqual(windowPhases(600, 300, 10), [{ name: 'w1', from_s: 10, to_s: 300 }, { name: 'w2', from_s: 300, to_s: 600 }],
+  'S6: the first window starts after the ramp');
 const ph = [{ name: 'before', from_s: 30, to_s: 180 }, { name: 'stopped', from_s: 180, to_s: 300 }];
 assert.equal(phaseAt(ph, 10), 'outside');
 assert.equal(phaseAt(ph, 30), 'before');
@@ -146,6 +148,15 @@ assert.equal(rec2.recovered, false);
 assert.match(recoveryLine(rec2, 20, 'the start cue', t), /no, not by the end of the run: the last bucket \(second 50\)/);
 put('b005', 0, 0, undefined); // no answers at all is not a recovery
 assert.equal(recovery(bucketRows(bm, 60, 10), 20, t).recovered, false);
+// the recovery bar comes from the before phase: a mixed load whose writes make P99 300 ms at rest is not "never
+// recovered"; a quiet baseline keeps the targets
+assert.deepEqual(recoveryLimits({ p99: 300, rate: 0.002 }, cfg.targets), { p99Ms: 450, maxErrorRate: 0.004 });
+assert.deepEqual(recoveryLimits({ p99: 12, rate: 0 }, cfg.targets), { p99Ms: 200, maxErrorRate: 0.001 });
+assert.deepEqual(recoveryLimits(undefined, cfg.targets), { p99Ms: 200, maxErrorRate: 0.001 });
+put('b005', 4000, 0, 300);
+assert.equal(recovery(bucketRows(bm, 60, 10), 20, t).recovered, false, 'P99 300 over the bar of a quiet baseline');
+assert.equal(recovery(bucketRows(bm, 60, 10), 20, recoveryLimits({ p99: 300, rate: 0 }, cfg.targets)).recovered, true,
+  'the same bucket against a baseline of 300 ms');
 assert.match(bucketTable(br).join('\n'), /^\s+10\s+4000\s+3000\s+75\.00 %\s+3000\.0$/m);
 
 // drift over S6's windows

@@ -16,12 +16,14 @@ import { loadStep, probeStep, reportConfig, reportOptions, reportSetup } from '.
 const NAME = 's6_steady';
 const cfg = reportConfig(NAME);
 const { profile, plan, routes } = cfg;
-const phases = windowPhases(plan.seconds, profile.window_s);
+// w1 starts after the ramp (the first stage), so a cold start does not skew the drift line
+const phases = windowPhases(plan.seconds, profile.window_s, profile.stages[0].duration_s);
 
 const SEGMENT = Number(__ENV.SEGMENT || '1');
 const RUN_ID = __ENV.RUN_ID || 'single';
 const DATA_DIR = __ENV.DATA_DIR || '/perf/.data';
 if (!Number.isInteger(SEGMENT) || SEGMENT < 1) throw new Error(`SEGMENT=${__ENV.SEGMENT}: a whole number from 1`);
+if (SEGMENT > 1 && !__ENV.RUN_ID) throw new Error('SEGMENT above 1 needs the RUN_ID of segment 1 (make perf-steady sets both)');
 if (!/^[A-Za-z0-9_-]{1,40}$/.test(RUN_ID)) throw new Error(`RUN_ID=${RUN_ID}: letters, digits, _ and - only`);
 const segmentFile = (n) => `${DATA_DIR}/${NAME}-${RUN_ID}-seg${n}.json`;
 

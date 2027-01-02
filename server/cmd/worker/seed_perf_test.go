@@ -140,7 +140,9 @@ func TestNfrPerf_MixesAreConsistent(t *testing.T) {
 // TestNfrPerf_ReportScenariosAreConsistent: S6, S7 and S8 (architecture 13.3; CI-O-016) are report only, use the
 // mixed load of architecture S6 (70 % reads, 20 % votes, 10 % other: comments) built from variants both tools know,
 // stay well inside the per-user limits at their peak, name only compose services for S7, declare no threshold of
-// their own (observe.js keeps submetrics with always-true ones) and never stop a container from k6.
+// their own (observe.js keeps submetrics with always-true ones) and never stop a container from k6. The thresholds
+// the shared observed.js passes are checked by perf/observe_check.mjs (every one is `>=0`), which
+// TestNfrPerf_K6HelpersWithoutK6 runs; this test only keeps the three scripts from adding any of their own.
 func TestNfrPerf_ReportScenariosAreConsistent(t *testing.T) {
 	c := loadPerfConfig(t)
 	compose, err := os.ReadFile(filepath.Join("..", "..", "..", "docker-compose.yml"))

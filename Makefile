@@ -161,7 +161,7 @@ perf-fault: ## (docker) report only, S7: MIDDLEWARE=redis|elasticsearch|kafka st
 	@test -f perf/.data/seed.json || { echo "perf-fault: no perf/.data/seed.json: run make perf-seed first (perf/README.md)"; exit 1; }
 	$(MAKE) --no-print-directory perf-tokens
 	before=$$(COMPOSE="$(COMPOSE)" bash perf/outbox_pending.sh read || true); \
-	rc=0; $(K6_REPORT) -e MIDDLEWARE=$(MIDDLEWARE) /perf/s7_fault.js || rc=$$?; \
+	rc=0; $(K6_REPORT) -e "MIDDLEWARE=$(MIDDLEWARE)" /perf/s7_fault.js || rc=$$?; \
 	COMPOSE="$(COMPOSE)" bash perf/outbox_pending.sh drain "$$before" 180 || true; exit $$rc
 
 perf-spike: ## (docker) report only, S8: the mixed load, 5 times its rate within 5 s for 30 s, and back [PROFILE=full|smoke]

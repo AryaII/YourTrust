@@ -226,9 +226,19 @@ cannot be read, the k6 log has one warning `probe: …` and the server table is 
 | more | every window of the whole run and a `drift` line: P99, RSS, heap and goroutines of the first and last window and in how many steps each rose | a table per 10 s bucket, `first bucket with errors`, `recovered by itself`, and the outbox line | a table per 5 s bucket and `recovered by itself` |
 
 `recovered by itself (report only): yes, from second X, N s after …` is the first bucket from which every later bucket
-answered with an error rate under 0.1 % and a P99 of all routes at most 200 ms (`targets.max_error_rate` and
-`read_p99_ms`, the stricter target: the targets of `config.json`, not a new criterion); `no, not by the end of the run`
-names the last bucket's numbers. S7 counts from the start cue, S8 from the end of the spike.
+answered with an error rate under the larger of 0.1 % (`targets.max_error_rate`) and twice the `before` phase's,
+and a P99 of all routes at most the larger of 200 ms (`read_p99_ms`) and 1.5 times the `before` phase's P99. The bar
+comes from the run's own baseline because the mix has writes (target 500 ms): a fixed 200 ms would call a healthy
+server "not recovered" whenever its writes are slower than that at rest. `no, not by the end of the run` names the
+last bucket's numbers. S7 counts from the start cue, S8 from the end of the spike. In the smoke profiles a bucket has
+about 100 requests, so one error is 1 %: read their recovery line with that in mind.
+
+**Dropped iterations** (requests k6 could not start because every VU was busy, for example while requests hang on a
+stopped dependency) are printed as one total for the run, not per phase; a phase whose `req/s` is below the offered
+rate shows where they fell.
+
+S6's first window of each segment starts after the 10 s ramp (it is 290 s long), so the drift line does not start
+from a cold window.
 
 **Why S6 runs in segments.** The seed's tokens live 15 minutes (`account.MaxAccessTTL`) and k6 cannot reload them
 during a run, so `make perf-steady` runs `s6_steady.js` `SEGMENTS` times, signing fresh tokens before each. The

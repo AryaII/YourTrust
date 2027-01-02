@@ -6,7 +6,7 @@
 // gauges. Exit code 0 unless the script itself breaks. Run: make perf-spike [PROFILE=smoke].
 import { CFG, PROFILE } from './lib.js';
 import { summaryText } from './summary.js';
-import { bucketNames, bucketRows, bucketTable, observationThresholds, phaseRows, phaseTable, recovery, recoveryLine, routeObservations } from './observe.js';
+import { bucketNames, bucketRows, bucketTable, observationThresholds, phaseRows, phaseTable, recovery, recoveryLimits, recoveryLine, routeObservations } from './observe.js';
 import { loadStep, probeStep, reportConfig, reportOptions, reportSetup } from './observed.js';
 
 const NAME = 's8_spike';
@@ -32,13 +32,14 @@ export function probe() {
 
 export function handleSummary(data) {
   const m = data.metrics || {};
-  const t = { maxErrorRate: CFG.targets.max_error_rate, p99Ms: CFG.targets.read_p99_ms };
+  const byPhase = phaseRows(m, phases, routes);
+  const t = recoveryLimits(byPhase.find((r) => r.name === 'before'), CFG.targets);
   const buckets = bucketRows(m, plan.seconds, profile.bucket_s);
   const stages = profile.stages.map((s) => `${s.duration_s} s to ${s.qps}/s`).join(', ');
   const lines = [
     `profile ${PROFILE}: ${stages}`,
     ...routeObservations(m, routes, CFG),
-    ...phaseTable(phaseRows(m, phases, routes)),
+    ...phaseTable(byPhase),
     ...bucketTable(buckets),
     recoveryLine(recovery(buckets, profile.recover_from_s, t), profile.recover_from_s, 'the end of the spike', t),
   ];

@@ -8,13 +8,24 @@ const num = (v, digits = 1) => (v === undefined || v === null || Number.isNaN(v)
 
 // ── timeline ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-// windowPhases cuts a run of `seconds` into phases w1, w2, … of windowS seconds (S6: P99 per 5 minutes).
-export function windowPhases(seconds, windowS) {
+// windowPhases cuts a run of `seconds` into phases w1, w2, … of windowS seconds (S6: P99 per 5 minutes). The first
+// window starts after skipS (the ramp), so a cold start does not skew the drift line; it is that much shorter.
+export function windowPhases(seconds, windowS, skipS = 0) {
   const out = [];
-  for (let from = 0, k = 1; from < seconds; from += windowS, k += 1) {
-    out.push({ name: `w${k}`, from_s: from, to_s: Math.min(from + windowS, seconds) });
+  for (let end = windowS, k = 1; end - windowS < seconds; end += windowS, k += 1) {
+    const from = Math.max(end - windowS, skipS);
+    if (from < Math.min(end, seconds)) out.push({ name: `w${k}`, from_s: from, to_s: Math.min(end, seconds) });
   }
   return out;
+}
+
+// recoveryLimits: the bar a bucket must meet to count as recovered, from the run's own "before" phase, so that a
+// mixed load (writes have the 500 ms target) or a slow baseline does not read as "not recovered": P99 at most the
+// larger of 1.5 × before's P99 and the read target; error rate under the larger of the target and 2 × before's.
+export function recoveryLimits(before, targets) {
+  const p99 = before && before.p99 !== undefined ? before.p99 : 0;
+  const rate = before && before.rate !== undefined ? before.rate : 0;
+  return { p99Ms: Math.max(1.5 * p99, targets.read_p99_ms), maxErrorRate: Math.max(targets.max_error_rate, 2 * rate) };
 }
 
 // phaseAt is the name of the phase that holds second s of the scenario, or 'outside' (the warm-up before the
@@ -179,7 +190,7 @@ export function bucketTable(rows) {
 }
 
 // recovery: the first bucket at or after fromS from which every later bucket answered requests with an error rate
-// under maxErrorRate and a P99 at most p99Ms (the targets of config.json, not a new criterion). An observation.
+// under maxErrorRate and a P99 at most p99Ms (recoveryLimits: from the before phase and the targets). An observation.
 export function recovery(rows, fromS, { maxErrorRate, p99Ms }) {
   const after = rows.filter((r) => r.from_s >= fromS);
   const good = (r) => r.reqs > 0 && r.rate < maxErrorRate && r.p99 !== undefined && r.p99 <= p99Ms;
@@ -194,7 +205,8 @@ export function recovery(rows, fromS, { maxErrorRate, p99Ms }) {
 }
 
 export function recoveryLine(rec, fromS, what, { maxErrorRate, p99Ms }) {
-  const rule = `every later bucket with answers, error rate under ${num(100 * maxErrorRate, 2)} % and P99 at most ${p99Ms} ms`;
+  const rule = `every later bucket with answers, error rate under ${num(100 * maxErrorRate, 2)} % and P99 at most ${num(p99Ms)} ms ` +
+    '(the larger of the target and 2 × the before phase\'s error rate; of the read target and 1.5 × its P99)';
   return rec.recovered
     ? `recovered by itself (report only): yes, from second ${rec.at_s}, ${rec.after_s} s after ${what} (second ${fromS}): ${rule}`
     : `recovered by itself (report only): no, not by the end of the run: ${rec.why} (rule: ${rule})`;

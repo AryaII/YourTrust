@@ -235,6 +235,14 @@ func TestNfrPerf_CompareMix(t *testing.T) {
 	for _, e := range mix {
 		assert.Equal(t, want[e.name()], e.Weight, "%s: the weight of S1 or S2", e.name())
 	}
+	// the skip itself: a route that only a report-only scenario has is not found (with the skip removed it would be)
+	cfg.Scenarios["s0_report"] = perfScenario{ReportOnly: true, Mix: []perfMixEntry{{Route: "getHotClaims", Variant: "report", Weight: 99}}}
+	_, err = perfMix(cfg, "s1_read", []string{"getHotClaims/report"})
+	assert.Error(t, err, "a report-only scenario's entry is never collected, even when its name sorts first")
+	mix, err = perfMix(cfg, "s1_read", []string{"getHotClaims"})
+	require.NoError(t, err)
+	require.Len(t, mix, 1)
+	assert.Equal(t, "getHotClaims/guest", mix[0].name(), "S1's entry, not s0_report's")
 }
 
 // TestNfrPerf_K6HelpersWithoutK6 runs the node checks of the k6 scripts' k6-free parts (the end-of-run summary,
