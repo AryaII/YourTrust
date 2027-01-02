@@ -21,6 +21,9 @@ Targets (PRD ch. 9, kept in `config.json` and checked by `TestNfrPerf_TargetsAre
 | `summary.js` | the end-of-run text of every scenario (`handleSummary`, no k6 import): per route requests, achieved rate, errors by status, P50/P95/P99/max, every threshold with ✓/✗; `node perf/summary_check.mjs` checks it without k6 |
 | `s1_cache.js` | S1's claim pick (CI-D-021) and its judged `claim_page` cache line (no k6 import); `node perf/s1_cache_check.mjs` checks it without k6 |
 | `cache_stats.sh` | the Redis hits, misses and hit rate of each `make perf` scenario (`INFO stats` before and after; report only, see Commands) |
+| `s6_steady.js`, `s7_fault.js`, `s8_spike.js` | the **report-only** scenarios S6 (a long steady run), S7 (one middleware stopped and started), S8 (a spike); never part of NFR-PERF (below) |
+| `observe.js`, `observed.js` | their shared parts: timeline, tags, always-true thresholds and text (`observe.js`, no k6 import; `node perf/observe_check.mjs` checks it without k6), and the k6 side: config, probe of `/metrics`, cues (`observed.js`) |
+| `outbox_pending.sh` | S7's outbox line: pending `outbox_events` before the run and whether they drain back after it (`make perf-fault` runs it) |
 | `queries/` | measurement scripts for `make perf-queries` (below): `arbitrations_requested_by.sql` (migration 0018), `notifications_user_read.sql`, `claim_ids_of_batch.sql` (CI-B-027) |
 | `.data/` | (not committed) `seed.json` with live tokens, mode 0600; k6 summaries `<scenario>-<profile>.summary.json`; the entries the two measurement tools write |
 
@@ -191,6 +194,95 @@ YT_PERF_BASE_URL=http://127.0.0.1:18080 YT_PERF_SCENARIO=s1_read YT_PERF_QPS=100
 
 It prints, per route and per request variant, the requests, the achieved rate, the errors by status and the
 percentiles. The driver itself is `server/cmd/worker/perf_driver.go`, shared with `make perf-compare`.
+
+## Report-only scenarios: S6 steady, S7 fault, S8 spike (CI-O-016)
+
+Three more scenarios of architecture 13.3, **report only** (owner decision 2027-01-02, CI-O-016): they are never
+part of NFR-PERF's judgement, they declare no threshold that can fail (only always-true ones, `>=0`, which make k6
+keep the per-phase and per-bucket numbers), every comparison with a target is printed as `observation: …`, and k6
+exits 0 unless the script itself breaks (a broken config, a missing seed, expired tokens). Their summary starts with
+`REPORT <scenario>:`, never `NFR-PERF `, so the owner's `yt-s1.sh` does not pick them up, and ends with
+`end of REPORT <scenario>`. Same prerequisites, network, server and seed as `make perf` (Commands below); the
+large seed is not needed.
+
+**The load** of all three is architecture S6's mix, `scenarios.s6_steady.mix` of `config.json`: 70 % reads (lookup
+hit 20, miss 15, detail as guest 15, as a user 10, hot list 5, search 5), 20 % votes (like 12, credibility 8), 10 %
+comments; the claim pick of S1 (CI-D-021), the writes uniform. S7 and S8 take it by `mix_from`.
+
+**What each reports.** Per route over the run (the table of `summary.js`, then one `observation:` line per route
+against its target and one for the error rate); then a table per phase: requests, achieved rate, errors, error rate,
+P50 and P99 of all routes; then the server per phase, from the API server's `/metrics` every `probe_s` seconds: the
+maximum of RSS (`process_resident_memory_bytes`), heap in use (`go_memstats_heap_inuse_bytes`), goroutines
+(`go_goroutines`), connections in use against the pool's limit (`db_pool_connections`), and in how many samples every
+connection was in use. **The pool's waiting count is not exported** (`platform/metrics` exports the connections by
+state only): the samples at the limit are the closest reading, and CI-D-024 asks for the count. When `/metrics`
+cannot be read, the k6 log has one warning `probe: …` and the server table is empty.
+
+| | `make perf-steady` (S6) | `make perf-fault MIDDLEWARE=…` (S7) | `make perf-spike` (S8) |
+|---|---|---|---|
+| load | 400/s (the writes, 120/s, are 60 % of the write peak, as architecture S6 asks) | 400/s | 300/s, then within 5 s 1 500/s (5 times) for 30 s, then back in 5 s |
+| length (full) | `SEGMENTS` × 10 min, default 3 = 30 min (`SEGMENTS=6`: the hour of architecture S6) | 10 min | 5 min |
+| phases | windows of 5 minutes | before 30–180 s, stopped 180–300 s, restarted 300–360 s, settled 360–600 s | before 30–120 s, spike 120–160 s, after 160–300 s |
+| more | every window of the whole run and a `drift` line: P99, RSS, heap and goroutines of the first and last window and in how many steps each rose | a table per 10 s bucket, `first bucket with errors`, `recovered by itself`, and the outbox line | a table per 5 s bucket and `recovered by itself` |
+
+`recovered by itself (report only): yes, from second X, N s after …` is the first bucket from which every later bucket
+answered with an error rate under 0.1 % and a P99 of all routes at most 200 ms (`targets.max_error_rate` and
+`read_p99_ms`, the stricter target: the targets of `config.json`, not a new criterion); `no, not by the end of the run`
+names the last bucket's numbers. S7 counts from the start cue, S8 from the end of the spike.
+
+**Why S6 runs in segments.** The seed's tokens live 15 minutes (`account.MaxAccessTTL`) and k6 cannot reload them
+during a run, so `make perf-steady` runs `s6_steady.js` `SEGMENTS` times, signing fresh tokens before each. The
+server keeps running; the load pauses for the seconds a segment change takes (the token signing and the start of
+k6), and the minutes in the table leave those pauses out. Each segment writes its windows to
+`perf/.data/s6_steady-<run>-seg<N>.json` and reads those of the earlier segments of the same run, so **the last
+segment's summary has the whole run**; a segment that failed is named (`no windows from segment(s) …`).
+
+**S7: you stop and start the middleware, not the script.** k6 never stops a container. One middleware per run:
+`MIDDLEWARE=redis`, `elasticsearch` or `kafka` (the compose service of the same name). The k6 log prints, in
+the terminal where `make perf-fault` runs:
+
+```
+CUE in 10 s (at second 180): docker compose stop redis
+CUE NOW (second 180): docker compose stop redis
+CUE in 10 s (at second 300): docker compose start redis
+CUE NOW (second 300): docker compose start redis
+```
+
+Run each command **in a second terminal, in the repository folder, when its `CUE NOW` line appears** (the seconds
+count from the start of the load, after k6's setup). The phases assume the commands ran on their cue; if one ran
+late, the bucket table still shows when the errors began and ended. What to expect, from architecture 11.3, not
+measured yet: Redis stopped, reads fall back to PostgreSQL and the rate limits to the process; Elasticsearch
+stopped, search degrades and the lookup miss keeps its PostgreSQL path; Kafka stopped, the writes still succeed and
+the outbox grows, then drains. Before the run `make perf-fault` reads the pending rows of `outbox_events`; after k6 ends
+it reads them every 5 s for up to 180 s and prints `outbox (report only): pending before the run B, at the end of the
+load E, back to B or fewer after N s` (or `still above B after 180 s`, or `not collected: …`). It is a count of rows,
+read with the container's own `psql` (no password leaves the container). Wait until the middleware is healthy
+again (`docker compose ps`) before the next run. Not covered here: ai-service (architecture S7 names it too; the
+routes of this mix do not call it) and whether the search index catches up with the writes made while
+Elasticsearch was stopped.
+
+**S8** measures the API server under the spike. k6 calls the server directly, as every scenario here does, so the
+edge's rate limit (architecture S8: "Nginx limits") is not part of it: one load machine is one address, which the
+edge caps at 20 requests a second. At the spike the writes are 450/s, over the 200/s write peak, on purpose; comments
+stay about 4.5 per voter per minute (the limit is 10), so a 429 is not expected.
+
+### Commands (owner, on the host), and the lines to send back
+
+Prerequisites: as for `make perf` (`make up` healthy, `make perf-seed` done, `YT_ENV=dev`). Smoke first:
+`make perf-steady PROFILE=smoke SEGMENTS=2`, `make perf-fault PROFILE=smoke MIDDLEWARE=redis` (cues at seconds 30 and
+50), `make perf-spike PROFILE=smoke`: each prints its `REPORT` block and exits 0.
+
+1. `make perf-steady` (about 31 minutes) → three `REPORT s6_steady` blocks. **Send back** the last block, from the
+   line `REPORT s6_steady:` to `end of REPORT s6_steady segment 3` (it holds every window and the `drift` line).
+2. `make perf-fault MIDDLEWARE=redis` (about 11 minutes with the outbox wait), then the same with
+   `MIDDLEWARE=elasticsearch` and `MIDDLEWARE=kafka`, one at a time, with the commands of the `CUE NOW` lines. **Send
+   back** per run: the block from `REPORT s7_fault:` to `end of REPORT s7_fault`, the `outbox (report only):` line,
+   and the seconds at which you actually ran the two commands if they were not on the cue.
+3. `make perf-spike` (about 5 minutes). **Send back** the block from `REPORT s8_spike:` to `end of REPORT s8_spike`.
+
+If it fails: as for `make perf` above. `MIDDLEWARE=…: one of redis, elasticsearch, kafka` → the value is not a key of
+`scenarios.s7_fault.services`. A segment that fails stops `make perf-steady`; its earlier segments' files stay in
+`perf/.data/`.
 
 ## Before-and-after numbers: `make perf-queries` and `make perf-compare` (CI-O-006)
 

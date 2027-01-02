@@ -34,5 +34,11 @@ assert.match(out, /2 threshold\(s\) failed/);
 const empty = summaryText({ metrics: {} }, { scenario: 's3_hot_vote', routes: ['castVote'] });
 assert.match(empty, /every threshold passed/);
 assert.doesNotMatch(empty, /requests\/s offered/);
+// report-only scenarios (S6, S7, S8): another first word, no thresholds block, no verdict line
+const rep = summaryText(data, { scenario: 's7_fault', routes: ['getClaim', 'castVote'], plannedPerSecond: 50, reportOnly: true });
+assert.match(rep, /^REPORT s7_fault: 40\.0 s run/);
+assert.doesNotMatch(rep, /^NFR-PERF |thresholds:|threshold\(s\) failed|every threshold passed|[✓✗]/m);
+assert.match(rep, /^castVote\s+800\s+20\.0\s+6\s+0\.75 %/m);
+assert.match(rep, /report only \(CI-O-016\): not part of NFR-PERF/);
 console.log(out);
 console.log('summary_check: all checks passed');

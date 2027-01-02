@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -133,6 +134,82 @@ func TestNfrPerf_MixesAreConsistent(t *testing.T) {
 		}
 		assert.Contains(t, sc.Profiles, "full", name)
 		assert.Contains(t, sc.Profiles, "smoke", name)
+	}
+}
+
+// TestNfrPerf_ReportScenariosAreConsistent: S6, S7 and S8 (architecture 13.3; CI-O-016) are report only, use the
+// mixed load of architecture S6 (70 % reads, 20 % votes, 10 % other: comments) built from variants both tools know,
+// stay well inside the per-user limits at their peak, name only compose services for S7, declare no threshold of
+// their own (observe.js keeps submetrics with always-true ones) and never stop a container from k6.
+func TestNfrPerf_ReportScenariosAreConsistent(t *testing.T) {
+	c := loadPerfConfig(t)
+	compose, err := os.ReadFile(filepath.Join("..", "..", "..", "docker-compose.yml"))
+	require.NoError(t, err)
+	voters := float64(c.Seed.Users - c.Seed.Authors)
+	for _, name := range []string{"s6_steady", "s7_fault", "s8_spike"} {
+		sc, ok := c.Scenarios[name]
+		require.True(t, ok, name)
+		assert.True(t, sc.ReportOnly, "%s is report only", name)
+		assert.Equal(t, "mixed", sc.Kind, name)
+		raw, err := os.ReadFile(filepath.Join(perfDir, name+".js"))
+		require.NoError(t, err, "a script per scenario")
+		script := string(raw)
+		assert.Contains(t, script, "reportOnly: true", "%s: the summary says REPORT, not NFR-PERF", name)
+		assert.NotContains(t, script, "thresholds:", "%s: no threshold of its own", name)
+		assert.NotContains(t, script, "k6/x/", "%s: no k6 extension (it could run a command)", name)
+		mix := c.mix(name)
+		require.NotEmpty(t, mix, name)
+		var reads, votes, comments, auth, total float64
+		for _, e := range mix {
+			r, ok := c.Routes[e.Route]
+			require.True(t, ok, "%s: route %s", name, e.Route)
+			assert.Contains(t, perfVariants, e.name(), name)
+			assert.Positive(t, e.Weight, name)
+			total += e.Weight
+			switch {
+			case r.Kind == "read":
+				reads += e.Weight
+			case e.Route == "castVote":
+				votes += e.Weight
+			default:
+				comments += e.Weight
+			}
+			if !r.Guest || e.Variant == "user" {
+				auth += e.Weight
+			}
+		}
+		assert.Equal(t, []float64{0.7, 0.2, 0.1}, []float64{reads / total, votes / total, comments / total}, "%s: architecture S6's mix", name)
+		for _, pname := range []string{"full", "smoke"} {
+			p, ok := sc.Profiles[pname]
+			require.True(t, ok, "%s/%s", name, pname)
+			assert.Positive(t, p.ProbeS, "%s/%s probe_s", name, pname)
+			perVoter := p.peak() * 60 / voters // requests per voter per minute at the peak, all of the mix
+			assert.LessOrEqual(t, perVoter*votes/total, 15.0, "%s/%s: votes per voter per minute, half of the limit 30", name, pname)
+			assert.LessOrEqual(t, perVoter*comments/total, 5.0, "%s/%s: comments per voter per minute, half of the limit 10", name, pname)
+			assert.LessOrEqual(t, perVoter*auth/total, 300.0, "%s/%s: user requests per voter per minute, half of 600", name, pname)
+		}
+	}
+	// S6: windows of 5 minutes, and a segment of whole windows; the 30 minutes come from make perf-steady SEGMENTS=3
+	s6 := c.Scenarios["s6_steady"].Profiles["full"]
+	assert.Equal(t, 300.0, s6.WindowS)
+	assert.Zero(t, int(s6.seconds())%int(s6.WindowS))
+	mk, err := os.ReadFile(filepath.Join("..", "..", "..", "Makefile"))
+	require.NoError(t, err)
+	m := regexp.MustCompile(`(?m)^SEGMENTS\s+\?=\s*(\d+)$`).FindSubmatch(mk)
+	require.NotNil(t, m, "Makefile: SEGMENTS ?= N")
+	segments, _ := strconv.Atoi(string(m[1]))
+	assert.Equal(t, 1800.0, float64(segments)*s6.seconds(), "make perf-steady: 30 minutes by default")
+	// S7: each MIDDLEWARE value is a compose service; the cues stop, then start
+	s7 := c.Scenarios["s7_fault"]
+	assert.ElementsMatch(t, []string{"redis", "elasticsearch", "kafka"}, slices.Collect(maps.Keys(s7.Services)), "owner brief 2027-01-02 (3): Redis, Elasticsearch, Kafka")
+	for k, svc := range s7.Services {
+		assert.Regexp(t, regexp.MustCompile(`(?m)^  `+regexp.QuoteMeta(svc)+`:$`), string(compose), "%s: compose service %s", k, svc)
+	}
+	for pname, p := range s7.Profiles {
+		require.Len(t, p.Cues, 2, pname)
+		assert.Equal(t, "stop", p.Cues[0].Action, pname)
+		assert.Equal(t, "start", p.Cues[1].Action, pname)
+		assert.Less(t, p.Cues[0].AtS, p.Cues[1].AtS, pname)
 	}
 }
 

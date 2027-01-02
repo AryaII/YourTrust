@@ -36,6 +36,20 @@ type perfScenario struct {
 	Kind     string                 `json:"kind"`
 	Mix      []perfMixEntry         `json:"mix"`
 	Profiles map[string]perfProfile `json:"profiles"`
+	// The report-only scenarios S6, S7, S8 (CI-O-016; perf/observe.js): never part of NFR-PERF's judgement. MixFrom
+	// takes another scenario's mix; Services maps S7's MIDDLEWARE values to compose services.
+	ReportOnly bool              `json:"report_only"`
+	MixFrom    string            `json:"mix_from"`
+	Services   map[string]string `json:"services"`
+}
+
+// mix is the scenario's own mix, or the one of MixFrom.
+func (c perfConfig) mix(name string) []perfMixEntry {
+	sc := c.Scenarios[name]
+	if len(sc.Mix) == 0 && sc.MixFrom != "" {
+		return c.Scenarios[sc.MixFrom].Mix
+	}
+	return sc.Mix
 }
 
 type perfMixEntry struct {
@@ -54,6 +68,14 @@ type perfProfile struct {
 	} `json:"stages"`
 	MaxVUs          int `json:"max_vus"`
 	ConcurrentUsers int `json:"concurrent_users"`
+	// report-only scenarios (perf/observe.js checks the timeline itself; the Go test the rest)
+	WindowS float64 `json:"window_s"`
+	BucketS float64 `json:"bucket_s"`
+	ProbeS  float64 `json:"probe_s"`
+	Cues    []struct {
+		AtS    float64 `json:"at_s"`
+		Action string  `json:"action"`
+	} `json:"cues"`
 }
 
 // seconds is the length of an arrival-rate profile (perf/lib.js arrivalRate).

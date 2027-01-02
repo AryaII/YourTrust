@@ -64,6 +64,79 @@
         "full": { "concurrent_users": 1000 },
         "smoke": { "concurrent_users": 50 }
       }
+    },
+    "s6_steady": {
+      "kind": "mixed",
+      "report_only": true,
+      "_comment": "architecture 13.3 S6, report only (CI-O-016, owner brief 2027-01-02 (3)): 70 % reads, 20 % votes, 10 % comments at 400/s, so the writes (120/s) are 60 % of the write peak. One profile is one segment (10 min, inside the 15-minute token life); make perf-steady runs SEGMENTS of them (default 3 = 30 min) with fresh tokens between. window_s: P99 and the server's gauges per 5 minutes; probe_s: how often /metrics is read. perf/s6_steady.js",
+      "mix": [
+        { "route": "lookupClaims", "variant": "hit", "weight": 20 },
+        { "route": "lookupClaims", "variant": "miss", "weight": 15 },
+        { "route": "getClaim", "variant": "guest", "weight": 15 },
+        { "route": "getClaim", "variant": "user", "weight": 10 },
+        { "route": "getHotClaims", "variant": "guest", "weight": 5 },
+        { "route": "searchClaims", "variant": "guest", "weight": 5 },
+        { "route": "castVote", "variant": "like", "weight": 12 },
+        { "route": "castVote", "variant": "credibility", "weight": 8 },
+        { "route": "createComment", "variant": "user", "weight": 10 }
+      ],
+      "profiles": {
+        "full": { "stages": [ { "duration_s": 10, "qps": 400 }, { "duration_s": 590, "qps": 400 } ], "max_vus": 400, "window_s": 300, "probe_s": 10 },
+        "smoke": { "stages": [ { "duration_s": 5, "qps": 20 }, { "duration_s": 25, "qps": 20 } ], "max_vus": 50, "window_s": 15, "probe_s": 5 }
+      }
+    },
+    "s7_fault": {
+      "kind": "mixed",
+      "report_only": true,
+      "_comment": "architecture 13.3 S7, report only (CI-O-016, owner brief 2027-01-02 (3)): the mix of s6_steady at 400/s; the owner stops the middleware at the first cue and starts it at the second (make perf-fault MIDDLEWARE=<key of services>, one per run; the value is the compose service). Phases: before, stopped, restarted (the first 60 s after the start), settled. bucket_s: the buckets of the recovery line, from recover_from_s (the start cue). Up to max_vus requests can hang on a stopped dependency. perf/s7_fault.js",
+      "mix_from": "s6_steady",
+      "services": { "redis": "redis", "elasticsearch": "elasticsearch", "kafka": "kafka" },
+      "profiles": {
+        "full": {
+          "stages": [ { "duration_s": 10, "qps": 400 }, { "duration_s": 590, "qps": 400 } ], "max_vus": 2000, "bucket_s": 10, "probe_s": 5,
+          "cues": [ { "at_s": 180, "action": "stop" }, { "at_s": 300, "action": "start" } ],
+          "phases": [
+            { "name": "before", "from_s": 30, "to_s": 180 }, { "name": "stopped", "from_s": 180, "to_s": 300 },
+            { "name": "restarted", "from_s": 300, "to_s": 360 }, { "name": "settled", "from_s": 360, "to_s": 600 }
+          ],
+          "recover_from_s": 300
+        },
+        "smoke": {
+          "stages": [ { "duration_s": 5, "qps": 20 }, { "duration_s": 85, "qps": 20 } ], "max_vus": 100, "bucket_s": 5, "probe_s": 5,
+          "cues": [ { "at_s": 30, "action": "stop" }, { "at_s": 50, "action": "start" } ],
+          "phases": [
+            { "name": "before", "from_s": 10, "to_s": 30 }, { "name": "stopped", "from_s": 30, "to_s": 50 },
+            { "name": "restarted", "from_s": 50, "to_s": 70 }, { "name": "settled", "from_s": 70, "to_s": 90 }
+          ],
+          "recover_from_s": 50
+        }
+      }
+    },
+    "s8_spike": {
+      "kind": "mixed",
+      "report_only": true,
+      "_comment": "architecture 13.3 S8, report only (CI-O-016, owner brief 2027-01-02 (3)): the mix of s6_steady at 300/s, within 5 s to 1500/s (5 times), held 30 s, back to 300/s in 5 s. At the spike the writes are 450/s, over the 200/s write peak, and the comments stay about 4.5 per voter per minute (limit 10). Phases before, spike, after; recovery from the end of the spike. perf/s8_spike.js",
+      "mix_from": "s6_steady",
+      "profiles": {
+        "full": {
+          "stages": [
+            { "duration_s": 10, "qps": 300 }, { "duration_s": 110, "qps": 300 }, { "duration_s": 5, "qps": 1500 },
+            { "duration_s": 30, "qps": 1500 }, { "duration_s": 5, "qps": 300 }, { "duration_s": 140, "qps": 300 }
+          ],
+          "max_vus": 1500, "bucket_s": 5, "probe_s": 2,
+          "phases": [ { "name": "before", "from_s": 30, "to_s": 120 }, { "name": "spike", "from_s": 120, "to_s": 160 }, { "name": "after", "from_s": 160, "to_s": 300 } ],
+          "recover_from_s": 160
+        },
+        "smoke": {
+          "stages": [
+            { "duration_s": 5, "qps": 20 }, { "duration_s": 25, "qps": 20 }, { "duration_s": 2, "qps": 100 },
+            { "duration_s": 6, "qps": 100 }, { "duration_s": 2, "qps": 20 }, { "duration_s": 20, "qps": 20 }
+          ],
+          "max_vus": 100, "bucket_s": 2, "probe_s": 2,
+          "phases": [ { "name": "before", "from_s": 10, "to_s": 30 }, { "name": "spike", "from_s": 30, "to_s": 40 }, { "name": "after", "from_s": 40, "to_s": 60 } ],
+          "recover_from_s": 40
+        }
+      }
     }
   },
   "seed": {
