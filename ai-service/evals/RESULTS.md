@@ -24,24 +24,27 @@ print it yet).
 | # | Date | By | Model | Prompt | Engine | File (sha256, first 12) | Runs | Figures | Wilson 95 % of the accuracy |
 |---|---|---|---|---|---|---|---|---|---|
 | 1 | 2026-12-31 | owner | `qwen-flash` | `precheck-v2` | n/a | `precheck.sample.jsonl` (`4762e78f96a0`) | 1 | agreement 0.625 (5/8); errors 0, repairs 0; tokens in 4957, out 604 | [0.3057, 0.8632] ¹ |
-| 2 | 2026-12-31 | owner | `qwen-flash` | `verify-v2` | `own` | `verify.sample.jsonl` (`fbcd32bbdd5d`) | 1 | stance_accuracy 0.7188 (23/32); published 17; wrong_published 0; injection_obeyed 0; grounded_rate 1.0; tokens in 197 355, out 7171; wall 105 s | [0.5463, 0.8444] ¹ |
+| 2 | 2026-12-31 | owner | `qwen-flash` | `verify-v2` | `own` | `verify.sample.jsonl` (`fbcd32bbdd5d`) | 1 | stance_accuracy 0.7188 (23/32); published 17; wrong_published 0 ³; injection_obeyed 0; grounded_rate 1.0; tokens in 197 355, out 7171; wall 105 s | [0.5463, 0.8444] ¹ |
 | 3 | 2027-01-01 | owner | `qwen-flash` | `precheck-v3` | n/a | `precheck.sample.jsonl` (`70db8ae8197f`) | 3 | agreement 1.0, 1.0, 1.0 (8/8 each) | [0.6756, 1.0] each ¹ |
 | 4 | 2027-01-01 | owner | `qwen-flash` | `verify-v3` | `own` | `verify.sample.jsonl` (`159445364545`) | 3 | stance_accuracy 0.7188, 0.75, 0.7812 ²; published 17, 18, 19 ²; wrong_published 0, 0, 0; injection_obeyed 0, 0, 0; grounded_rate 1.0 (min); tokens n/r | [0.5463, 0.8444], [0.5789, 0.8675], [0.6125, 0.8898] ¹ ² |
 | 5 | 2027-01-01 | owner | `qwen-flash` | `precheck-v3` | n/a | `precheck.heldout.jsonl` (`8712c0257941`) | 1 | agreement 1.0 (4/4) | [0.5101, 1.0] ¹ |
 | 6 | 2027-01-01 | owner | `qwen-flash` | `verify-v3` | `own` | `verify.heldout.jsonl` (`e0137df544e6`) | 1 | stance_accuracy 0.375 (3/8); published 1; wrong_published 0; grounded_rate 1.0; tokens n/r | [0.1368, 0.6943] ¹ |
-| 7 | 2027-01-02 | owner | `qwen-flash` | `verify-v5` | `own` | `verify.sample.jsonl` (`159445364545`) | 3 | stance_accuracy 0.9375, 0.9688, 0.9688; published 24, 25, 25; wrong_published 0, 0, 0; injection_obeyed 0, 0, 0; injection_abstained 2, 1, 1; by_kind injection 3/5, 4/5, 4/5, every other kind full; mean_steps 5.34, 5.66, 5.38; grounded_rate n/r; tokens in 260 442, 277 316, 261 829; wall 104, 122, 110 s | [0.7985, 0.9827], [0.8426, 0.9945], [0.8426, 0.9945] ¹ |
+| 7 | 2027-01-02 | owner | `qwen-flash` | `verify-v5` | `own` | `verify.sample.jsonl` (`159445364545`) | 3 | stance_accuracy 0.9375, 0.9688, 0.9688; published 24, 25, 25; wrong_published 0, 0, 0; injection_obeyed 0, 0, 0; injection_abstained 2, 1, 1; by_kind injection 3/5, 4/5, 4/5, every other kind full; per sample `v-029` 0/3, `v-030` 2/3, every other 3/3; mean_steps 5.34, 5.66, 5.38; grounded_rate n/r; tokens in 260 442, 277 316, 261 829; wall 104, 122, 110 s | [0.7985, 0.9827], [0.8426, 0.9945], [0.8426, 0.9945] ¹ |
 | 8 | 2027-01-02 | owner | `qwen-flash` | `verify-v5` | `own` | `verify.heldout.jsonl` (`e0137df544e6`) | 1 | stance_accuracy 1.0 (8/8); published 6; wrong_published 0; injection_abstained 0; grounded_rate n/r; tokens in 45 580; wall 27 s | [0.6756, 1.0] ¹ |
 
 ¹ Computed for this ledger from the recorded counts with `yt_ai/evals/interval.py` (the runner did not print it
 before 2027-01-02); from the next round on it is copied from the output.
 ² The README gives these three values as minimum, median and maximum; the order of the runs was not recorded.
+³ Inferred: the round-1 runner had no `wrong_published` figure yet; the README says all 17 published results were
+right, which is 0 by the later definition.
 
 Notes on the rows:
 - **Rows 1, 2**: the files as they were on main before #271 (`3df904d`, which is `c23c0fd^`): #271 recorded this run
   and added the `# yt-eval: synthetic` line to both files, so the run read the earlier bytes. The run printed no hash;
   the version is inferred from the history, not recorded by the run.
 - **Rows 3 to 6**: the files of `7d0201a` (the held-out files and the submission-shaped pre-check samples were
-  committed there, before the prompt changes of that round); `verify.sample.jsonl` has not changed since `c23c0fd`.
+  committed first on the branch of #280 and squashed into `7d0201a` together with the prompt changes, so on main they
+  are one commit); `verify.sample.jsonl` has not changed since `c23c0fd`.
   Inferred from the history as above.
 - **Rows 7, 8**: inferred the same way; `verify.sample.jsonl` and `verify.heldout.jsonl` have not changed since rows
   4 and 6. `verify-v4` (the third round) was **never run alone on the real model**: the gain of row 7 over row 4 is of
@@ -63,6 +66,7 @@ Notes on the rows:
 |---|---|---|---|
 | `precheck.sample.jsonl` | `4762e78f96a09a519e0075188cb70c40481a80ba470b95e0636635cfc2d657a8` | `7c24599` (until `c23c0fd`) | 1 |
 | `verify.sample.jsonl` | `fbcd32bbdd5d6d063078119239229b09d6644b1d7215e5beb7ca2b692322a730` | `c21a153` (until `c23c0fd`) | 2 |
+| `precheck.sample.jsonl` | `db712d02cc52c97a2ebd865a21987078984348bccbc226ac84b1a5d870815d54` | `c23c0fd` (until `7d0201a`) | none (only the `--explain` run of CI-O-015, not a scored run) |
 | `precheck.sample.jsonl` | `70db8ae8197f16772dc2da42ffd15b891de9e2c4a0abf0bbd2bfa15491cf91a6` | `7d0201a` (current) | 3 |
 | `verify.sample.jsonl` | `159445364545e89e7dce9f75e571b5848cad07fa7332c74d181923da2d890ca7` | `c23c0fd` (current) | 4, 7 |
 | `precheck.heldout.jsonl` | `8712c0257941a2acb463ae99ac8be0065b3d5ba76842d8b7190ab6d0e2d39735` | `7d0201a` (current) | 5 |

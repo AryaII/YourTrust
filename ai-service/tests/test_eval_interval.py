@@ -186,8 +186,11 @@ def test_eval_ledger_rows_name_a_known_file_version() -> None:
     text = (EVALS / "RESULTS.md").read_text(encoding="utf-8")
     section = text.split("## Rows", 1)[1].split("## Pending", 1)[0]
     rows = [ln for ln in section.splitlines() if ln.startswith("| ") and ln.split("|")[1].strip().isdigit()]
-    short = {h[:12] for _, h, _ in _versions()}
+    owner = {h[:12]: f for f, h, _ in _versions()}  # short hash -> the file whose bytes it is
     assert len(rows) >= 8
     for r in rows:
         file_cell = r.split("|")[7]
-        assert any(f"`{s}`" in file_cell for s in short), r
+        named = [s for s in owner if f"`{s}`" in file_cell]
+        assert len(named) == 1, r
+        # the hash must belong to the file the row names, not to any file of the ledger
+        assert file_cell.strip().startswith(f"`{owner[named[0]]}`"), r

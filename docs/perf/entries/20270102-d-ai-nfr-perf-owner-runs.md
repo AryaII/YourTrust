@@ -1,7 +1,8 @@
 # NFR-PERF: the three k6 scenarios on the large seed, run twice by the owner on the host — every threshold passed
 - agent, PR: d-ai, #NNN (the PR that adds this file and flips NFR-PERF)
 - kind: full run (no before and after: the acceptance run of NFR-PERF, PRD ch. 9, architecture 13.3)
-- commits: run 1 on main `b4e79ba` (#306); run 2 on main after #304 (`10844a1`; `699c9f3`, #307, adds only `docs/screens`). `git diff b4e79ba 699c9f3 -- server db perf` is empty: the same server code, the same scripts
+- commits: run 1 on main `b4e79ba` (#306); run 2 on main after #304 (the owner gave no sha; inferred from the commit times, main's head at 16:01 was `699c9f3`, #307 at 16:00, which differs from #304's `10844a1` only in `docs/screens`). `git diff b4e79ba 699c9f3 -- server db perf` is empty: the same server code, the same scripts
+- entry author: written by agent d-ai (NFR-PERF is D's feature) from the owner's figures; the runs themselves are the owner's
 - machine: the owner's host (CPUs and memory: not collected, not in the owner's report); shared with: the dev middleware and the load generator (k6) on the same host
 - data: the large perf seed, 100 500 claims (the default seed's 500 plus 100 000), `make perf` profile `full`, the skewed claim pick of CI-D-021 (95 % of `getClaim` and `lookupClaims/hit` on the 500 default claims)
 - command: `tools/owner/yt-s1.sh all` (S1, S2, S3 once each per sitting; `make perf` underneath, `perf/README.md`)

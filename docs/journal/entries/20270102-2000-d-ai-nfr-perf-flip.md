@@ -6,4 +6,4 @@
 - result: 中文：S1、S2、S3 所有阈值两次都通过：读 P99 最高 11.9 ms（目标 200），写 P99 最高 11.5 ms（目标 500），S3 P99 251.1 ms 且计数无差，`claim_page` 命中率 93.28 % / 93.22 %。English: every threshold of S1, S2 and S3 passed both times: read P99 at most 11.9 ms (target 200), write P99 at most 11.5 ms (target 500), S3 P99 251.1 ms with exact counts, `claim_page` hit rate 93.28 % / 93.22 %.
 - numbers: 中文：见 `docs/perf/entries/20270102-d-ai-nfr-perf-owner-runs.md`。English: `docs/perf/entries/20270102-d-ai-nfr-perf-owner-runs.md`.
 - limits: 中文：60 s 相似缓存承接 S1 的 400 个标题；只跑了倾斜选取，均匀选取没跑；每次每个场景只跑一次。English: the 60 s similar cache answers S1's 400 titles; only the skewed pick ran, not the uniform one; one run per scenario per sitting.
-- follow-up: 中文：`HotClaims`、`HotInputs`、`VoteActivity` 每次写入都跑一次（约 68 480 次），原因还没人读代码确认。English: `HotClaims`, `HotInputs` and `VoteActivity` ran once per write (about 68 480 times); nobody has read the code for why.
+- follow-up: 中文：`HotClaims`、`HotInputs`、`VoteActivity` 各跑了约 68 480 次，约等于 S2 和 S3 的写入数；原因还没人读代码确认。English: `HotClaims`, `HotInputs` and `VoteActivity` each ran about 68 480 times, about the number of writes of S2 and S3; nobody has read the code for why.
