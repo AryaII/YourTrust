@@ -100,9 +100,17 @@ describe('社区规则 /rules (Rules.dc.html)', () => {
     expect(all(/<a href="#ch\d+"[^>]*>([^<]*)<\/a>/g).map(([t]) => t)).toEqual(
       RULE_CHAPTERS.map((c) => c.title),
     );
-    expect(all(/<li value="(\d+)"[^>]*>([^<]*)<\/li>/g)).toEqual(
-      RULE_CHAPTERS.flatMap((c) => c.items.map((text, i) => [String(c.start + i), text])),
-    );
+    // Items 31 and 34 of the prototype (v1.14) add the review of an AI bounty's result (FR-BT-12), which is not
+    // built: the page keeps today's text (owner brief 2027-01-02 (4) item 4), and the prototype's item must start
+    // with it. Every other item is word for word. The text before a nested list (34 (a) to (e)) is the item's own.
+    const NOT_BUILT = new Set(['31', '34']);
+    const proto = all(/<li value="(\d+)"[^>]*>([^<]*)/g);
+    const page = RULE_CHAPTERS.flatMap((c) => c.items.map((text, i) => [String(c.start + i), text]));
+    expect(proto.map(([n]) => n)).toEqual(page.map(([n]) => n));
+    for (const [i, [n, text]] of page.entries()) {
+      if (NOT_BUILT.has(n!)) expect(proto[i]![1]!.startsWith(text!), `item ${n}`).toBe(true);
+      else expect(proto[i]![1], `item ${n}`).toBe(text);
+    }
     const table = RULE_CHAPTERS.find((c) => c.table)!.table!;
     expect(all(/<th[^>]*>([^<]*)<\/th>/g).map(([t]) => t)).toEqual([...table.head]);
     expect(all(/<td[^>]*>([^<]*)<\/td>/g).map(([t]) => t)).toEqual(table.rows.flat());
