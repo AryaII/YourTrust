@@ -23,7 +23,7 @@ After the items of the update below:
 1. `docs/prototype/Moderation.dc.html` is in the repository now (it was in the design all along). Lay 审核中心 out as it draws: four tabs (我的工单, 联系审核团队, 提交申诉, 申请仲裁), the ticket list with a detail pane (five stages, 当前, the times, the result, 申诉 where `can_appeal`). Show `stage_at` and the merged line only when the server sends them. 「对我的处理」 depends on a2's proposal: draw what `listMyTickets` returns today.
 2. Report entries on the bounty page and on a user's profile (`target_type` `bounty` and `user`), as the ones on the claim page.
 3. On the report page: when the category is 「其他」, ask for at least 10 characters before sending (the server will refuse it once the contract patch is in).
-4. Do not copy items 31 and 34 (a) to (e) of `Rules.dc.html` (v1.14) into the web rules page: that rule (FR-BT-12) is not built, and the page must say what the product does today.
+4. (Changed 2027-01-03.) The owner's v1.14 edit of `Rules.dc.html` broke `rules.test.tsx` on main and is withdrawn by contract 53: the file is back to its earlier text, nothing to do on the rules page. If your branch is red on that test, merge main.
 
 ## Update (owner, 2027-01-02, 3): #310 is merged; contract 50 (admin sign-in, roles, adjustments, freezes, parameters) is in — the admin sign-in pages, the frozen-account notice, and a spec for reports
 CI-C-021 has nine points and the owner has not decided them yet (the prototype against the contract, `ai_screening`, report entries on the bounty page and the profile); nothing in this update depends on them.
