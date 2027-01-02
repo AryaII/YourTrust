@@ -146,6 +146,14 @@ type HotRun struct {
 	Updated int  // claims rows whose derived columns changed
 	Listed  int  // claims in the ZSET
 	Redis   bool // the ZSET was written
+	Kept    bool // no rebuild: the ZSET was left as it is, or only raised the scores of touched members (listPatch)
+}
+
+// hotTouched is what a run knows about each claim it read, after the recompute (listPatch).
+type hotTouched struct {
+	id     string
+	normal bool    // status 'normal': only normal claims are in the list
+	score  float64 // hot_score after this run
 }
 
 // hotRow is one claim's recomputed derived columns.
@@ -163,9 +171,17 @@ type hotRow struct {
 // worker processes are not covered (one worker in compose; README "Hot list").
 var hotRecomputeMu sync.Mutex
 
+// hotZSetExact holds, per ZSET key, whether this process's last write of the ZSET succeeded, so that the ZSET is the
+// top hot.top_n of PostgreSQL as of that write, changed since only by the patches of listPatch.
+// Guarded by hotRecomputeMu. A new process, or a failed write, starts from false: the next run rebuilds.
+var hotZSetExact = map[string]bool{}
+
 // Recompute runs the job over every claim (claimIDs nil, the minute job) or over the given claims only (the claims an
-// event touched, the M5 hot-score-updater). Either way the ZSET is rebuilt from the top hot.top_n of PostgreSQL. A
-// Redis failure is logged and leaves PostgreSQL updated (getHotClaims falls back to it, E35); it is not an error.
+// event touched, the hot-score-updater). The minute job always rebuilds the ZSET from the top hot.top_n of PostgreSQL.
+// A run over given claims rebuilds it too, unless listPatch proves that the set of the top hot.top_n did not change
+// (run.Kept): then the ZSET is left as it is or only the touched members' scores are raised in place, which is the
+// list a rebuild would write, without reading 100 rows and rewriting the ZSET once per vote or comment. A Redis
+// failure is logged and leaves PostgreSQL updated (getHotClaims falls back to it, E35); it is not an error.
 func (j *HotJob) Recompute(ctx context.Context, claimIDs []string) (HotRun, error) {
 	var run HotRun
 	cfg, err := LoadHotConfig(ctx, j.Params) // before any transaction (AGENTS.md §8)
@@ -175,11 +191,18 @@ func (j *HotJob) Recompute(ctx context.Context, claimIDs []string) (HotRun, erro
 	hotRecomputeMu.Lock()
 	defer hotRecomputeMu.Unlock()
 	now := j.Clock.Now()
-	rows, scanned, err := j.read(ctx, cfg, now, claimIDs)
+	rows, touched, err := j.read(ctx, cfg, now, claimIDs)
 	if err != nil {
 		return run, err
 	}
-	run.Scanned = scanned
+	run.Scanned = len(touched)
+	key := HotKey(j.NS)
+	// Whether the ZSET was exact before this run; from the first UPDATE on it is not known to be until a ZSET write
+	// below succeeds (an UPDATE batch that fails leaves the earlier batches committed and the ZSET behind them).
+	exact := hotZSetExact[key]
+	if len(rows) > 0 {
+		hotZSetExact[key] = false
+	}
 	q := claimdb.New(j.Pool)
 	for start := 0; start < len(rows); start += hotUpdateBatch {
 		b := rows[start:min(start+hotUpdateBatch, len(rows))]
@@ -201,6 +224,22 @@ func (j *HotJob) Recompute(ctx context.Context, claimIDs []string) (HotRun, erro
 	if j.Redis == nil {
 		return run, nil
 	}
+	if claimIDs != nil && exact {
+		if raise, ok := j.listPatch(ctx, cfg, touched); ok {
+			var err error
+			if len(raise) > 0 { // XX: only members that are there, in one command (atomic, as writeZSet's MULTI/EXEC)
+				err = j.Redis.ZAddXX(ctx, key, raise...).Err()
+			}
+			if err == nil {
+				hotZSetExact[key] = true
+				run.Kept, run.Redis = true, len(raise) > 0
+				return run, nil
+			}
+			// the raise failed: rebuild below (hotZSetExact turns false until a write succeeds)
+		}
+	}
+	// Not known to be exact until the write below succeeds.
+	hotZSetExact[key] = false
 	top, err := q.HotClaims(ctx, claimdb.HotClaimsParams{Off: 0, Lim: int32(cfg.TopN)}) //nolint:gosec // TopN ≤ 1000
 	if err != nil {
 		return run, fmt.Errorf("hot: top: %w", err)
@@ -215,22 +254,86 @@ func (j *HotJob) Recompute(ctx context.Context, claimIDs []string) (HotRun, erro
 		}
 		return run, nil
 	}
+	hotZSetExact[key] = true
 	run.Listed, run.Redis = len(top), true
 	return run, nil
 }
 
+// listPatch decides whether the ZSET can be brought to the top hot.top_n of PostgreSQL after a run over the touched
+// claims without rebuilding it, and returns the members whose score to raise in place (none: the ZSET is already
+// right). The caller knows the ZSET was exact before this run (hotZSetExact); only Recompute writes hot_score, one run
+// at a time; a fold or a restore has its own event, which touches that claim; a new claim scores 0, which cannot enter
+// a list whose lowest member scores above 0 (with a lowest score of 0 the answer is always a rebuild). So the list can
+// change only through a touched claim. The set of the top hot.top_n stays the same when every touched claim either
+//   - is in the ZSET, is normal, and its score did not go down: it was in the top and ranks no lower than before,
+//     every other member keeps its score, so no one enters or leaves; its new score is the only difference (raise);
+//   - is not in the ZSET, and is not normal or scores strictly below the lowest member of a full list (hot.top_n
+//     members): it ranks after all of them (hot_score DESC comes first), so it does not enter and nothing leaves.
+//
+// Within the set, the ZSET orders by score as PostgreSQL does (equal scores: see HotKey). Anything else, or any Redis
+// error, answers ok=false, and the caller rebuilds the ZSET as before.
+func (j *HotJob) listPatch(ctx context.Context, cfg HotConfig, touched []hotTouched) (raise []goredis.Z, ok bool) {
+	key := HotKey(j.NS)
+	var card *goredis.IntCmd
+	var lowest *goredis.ZSliceCmd
+	scores := make([]*goredis.FloatCmd, len(touched))
+	_, err := j.Redis.Pipelined(ctx, func(p goredis.Pipeliner) error {
+		card = p.ZCard(ctx, key)
+		lowest = p.ZRangeWithScores(ctx, key, 0, 0)
+		for i, t := range touched {
+			scores[i] = p.ZScore(ctx, key, t.id)
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, goredis.Nil) { // Nil: a touched claim is not a member, read per command below
+		return nil, false
+	}
+	// Exactly hot.top_n members: fewer is not a full list (any normal claim may enter), more means hot.top_n was
+	// lowered since the last rebuild (a rebuild writes fewer members).
+	if card.Err() != nil || lowest.Err() != nil || card.Val() != int64(cfg.TopN) || len(lowest.Val()) != 1 {
+		return nil, false
+	}
+	floor := lowest.Val()[0].Score
+	if floor <= 0 {
+		// A claim created since the last rebuild scores 0 without any run (claim.created is not an event of this
+		// group) and, being the newest, ranks above every older 0 member: a rebuild would list it. Only while the
+		// lowest member scores above 0 can no untouched claim enter.
+		return nil, false
+	}
+	for i, t := range touched {
+		zscore, err := scores[i].Result()
+		switch {
+		case err == nil:
+			if !t.normal || t.score < zscore {
+				return nil, false
+			}
+			if t.score != zscore {
+				raise = append(raise, goredis.Z{Score: t.score, Member: t.id})
+			}
+		case errors.Is(err, goredis.Nil):
+			if t.normal && t.score >= floor {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+	}
+	return raise, true
+}
+
 // read loads the inputs in one read-only REPEATABLE READ transaction (votes and the claim's own rows from one
-// snapshot, the vote read on the same transaction) and returns the claims whose derived columns changed, in id order, and the number of claims read.
-func (j *HotJob) read(ctx context.Context, cfg HotConfig, now time.Time, claimIDs []string) (changed []hotRow, scanned int, err error) {
+// snapshot, the vote read on the same transaction) and returns the claims whose derived columns changed, in id order,
+// and every claim read with its status and new score (listPatch).
+func (j *HotJob) read(ctx context.Context, cfg HotConfig, now time.Time, claimIDs []string) (changed []hotRow, touched []hotTouched, err error) {
 	since := now.Add(-cfg.Window)
 	tx, err := j.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
 	if err != nil {
-		return nil, 0, fmt.Errorf("hot: begin: %w", err)
+		return nil, nil, fmt.Errorf("hot: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	votes, err := j.Votes.Activity(ctx, tx, since, claimIDs)
 	if err != nil {
-		return nil, 0, fmt.Errorf("hot: %w", err)
+		return nil, nil, fmt.Errorf("hot: %w", err)
 	}
 	ids := claimIDs
 	if ids == nil {
@@ -238,10 +341,10 @@ func (j *HotJob) read(ctx context.Context, cfg HotConfig, now time.Time, claimID
 	}
 	in, err := claimdb.New(tx).HotInputs(ctx, claimdb.HotInputsParams{Since: since, EveryClaim: claimIDs == nil, ClaimIds: ids})
 	if err != nil {
-		return nil, 0, fmt.Errorf("hot: inputs: %w", err)
+		return nil, nil, fmt.Errorf("hot: inputs: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, 0, fmt.Errorf("hot: commit: %w", err)
+		return nil, nil, fmt.Errorf("hot: commit: %w", err)
 	}
 	for _, r := range in {
 		v := votes[r.ID]
@@ -254,8 +357,9 @@ func (j *HotJob) read(ctx context.Context, cfg HotConfig, now time.Time, claimID
 			h.evidences != r.EvidenceCount || !h.last.Equal(r.LastActivityAt) {
 			changed = append(changed, h)
 		}
+		touched = append(touched, hotTouched{id: r.ID, normal: r.Status == "normal", score: h.score})
 	}
-	return changed, len(in), nil
+	return changed, touched, nil
 }
 
 // writeZSet replaces the ZSET in one MULTI/EXEC, so a reader sees the old list or the new one, never a mix. An empty

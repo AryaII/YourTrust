@@ -251,7 +251,20 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   nothing. A Redis failure is logged, not an error: PostgreSQL is already updated and readers fall back. When the
   write fails the job also tries to delete the key (it has no TTL, and a Redis that still serves reads would
   otherwise serve an old list for ever).
-  `Recompute(ctx, ids)` recomputes only those claims; the ZSET is rebuilt from PostgreSQL either way. Every
+  `Recompute(ctx, ids)` recomputes only those claims. The minute job always rebuilds the ZSET; a run over ids
+  rebuilds it only when the set of the top `hot.top_n` may have changed (`listPatch`, 2027-01-02): if every touched
+  claim is either listed, normal and its score did not go down (its score is raised in place with one `ZADD XX`), or
+  unlisted and folded or strictly below the lowest member of a full list, the ZSET is already the list a rebuild
+  would write, and the 100-row `HotClaims` read and the `MULTI`/`EXEC` are skipped (`run.Kept`). This relies on the
+  ZSET being exact before the run: a per-process flag (`hotZSetExact`) is set by a successful rebuild and cleared by
+  a failed one, so a new process or a failed write rebuilds first, and it is cleared before the first `UPDATE` of any run
+  (a failed batch of the minute job leaves PostgreSQL ahead of the ZSET); a ZSET without exactly `hot.top_n` members
+  (empty, short, or longer after `hot.top_n` was lowered) is rebuilt, and so is a list whose lowest member scores 0
+  (a claim created since, at 0 and not consumed by this group, would enter on a rebuild). Limit: the flag cannot see
+  changes made on the Redis side (a Redis restored from an older RDB/AOF, a failover to a lagging replica, a second
+  worker or a hand-written key with exactly `hot.top_n` members); such a list stays until the minute job's rebuild,
+  at most `hot.recompute_seconds`, where before every event rebuilt it. A generation mark next to the key would close
+  this but needs a key name in `docs/conventions.md` §10 (owner). Measured in `docs/perf/entries/20270102-b-content-hot-event-run.md`. Every
   `Recompute` of a process holds one mutex (`hotRecomputeMu`, taken after the parameters are read and before any
   connection is taken): the minute job and the consumer below run in one worker, and two overlapping runs could
   otherwise commit an older snapshot's scores or `EXEC` an older top list after a newer run. Several worker processes
@@ -271,9 +284,14 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   skip its first deployment, or a catch-up after an outage, would recompute once per old event while live votes wait
   behind them. The minute job's full run holds `hotRecomputeMu` for the whole scan, so a consumer event waits for it;
   how long that is with many claims is measured in M6 (`make perf`; if it is over 1 s, coalesce events per claim or
-  lock the ZSET rebuild apart from the scan). Cost: one `Recompute` per event (one short read transaction, at most one `UPDATE`, the top
-  `hot.top_n` read and one `MULTI`/`EXEC` of ≤ 1000 members); batching events of one claim is left for the
-  performance phase (M6, `make perf`).
+  lock the ZSET rebuild apart from the scan). Cost: one `Recompute` per event (one short read transaction with
+  `VoteActivity` and `HotInputs` for the one claim, at most one `UPDATE`, then a Redis pipeline of `ZCARD`, the
+  lowest member and the claim's score; the top `hot.top_n` read and the `MULTI`/`EXEC` only when `listPatch` cannot
+  rule out a change of the list). So `VoteActivity` and `HotInputs` still run once per participation write (the owner's
+  load runs of 2027-01-02 counted about 68 480 of each for the writes of S2 and S3): that is what keeps the list
+  within the 5 s of NFR-CONS. Coalescing the events of one claim (one recompute per claim per short tick) would
+  need either a batch handler in `platform/kafka` or committing offsets before the recompute; the options are in
+  `docs/contract-issues.md` CI-B-038.
 - **getHotClaims**: reads only `hot.top_n` and `hot.page_size` (a bad job parameter cannot break the home page).
   `ZCARD` + `ZREVRANGE` in one pipeline, bounded to 200 ms by `boundedRedis` (the platform client ignores context
   deadlines on the socket, so the wait itself is bounded); then the rows by id (`ClaimSummariesByIDs`, `bpchar[]` so
