@@ -1,4 +1,5 @@
-import { Button, Card, Empty, List, Space, Spin, Statistic, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Empty, List, Space, Spin, Statistic, Tag, Typography } from 'antd';
+import { FALLBACK_MESSAGE } from '../api/errors';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
@@ -35,7 +36,8 @@ function LedgerItem({ e }: { e: LedgerEntry }) {
 
 /**
  * Route `/wallet` (FR-AC-3, login only): available and frozen points, the entries to top up and to publish a
- * bounty, and the ledger newest first with 「加载更多」. Points are always whole numbers.
+ * bounty, and the ledger newest first with 「加载更多」. Points are always whole numbers. While
+ * `frozen_by_reconcile` is true (CI-A-037 (7)) a notice says that spending is stopped and income still arrives.
  */
 export default function WalletPage() {
   const navigate = useNavigate();
@@ -65,6 +67,16 @@ export default function WalletPage() {
           <>
             {/* CI-C-020: a failed refetch keeps the balance, with the bar above it. */}
             <RefetchError query={wallet} />
+            {wallet.data.frozen_by_reconcile === true && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 12 }}
+                data-testid="account-frozen"
+                message={FALLBACK_MESSAGE.ACCOUNT_FROZEN}
+                description="核对期间不能发布悬赏、打赏或兑换商品；收到的积分照常入账。"
+              />
+            )}
             <Space size="large" wrap>
               <Statistic
                 title="可用积分"

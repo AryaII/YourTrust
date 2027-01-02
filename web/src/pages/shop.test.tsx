@@ -182,6 +182,18 @@ describe('FR-AC-4', () => {
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/wallet/topup'));
   });
 
+  it('ACCOUNT_FROZEN (CI-A-037 (7)): the server message, no 去充值, the balance read again, no order list reread', async () => {
+    const api = signedIn({
+      [ORDER]: () => apiError(403, 'ACCOUNT_FROZEN', '账户积分正在核对，暂时不能使用积分，请联系客服'),
+    });
+    renderApp('/shop');
+    fireEvent.click(await buyButton('AI 分析次数 +10'));
+    await waitFor(() => expect(note()).toHaveTextContent('账户积分正在核对，暂时不能使用积分，请联系客服'));
+    expect(screen.queryByTestId('shop-topup')).toBeNull();
+    await waitFor(() => expect(api.to('GET', '/api/v1/wallet').length).toBeGreaterThan(1));
+    expect(api.to('GET', '/api/v1/shop/orders')).toHaveLength(1);
+  });
+
   it('a 5xx or a lost connection: the result is unknown, and pressing again reuses the key (no second order)', async () => {
     const api = signedIn({
       [ORDER]: [

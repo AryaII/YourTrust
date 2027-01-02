@@ -167,6 +167,25 @@ describe('FR-CL-6 tipping evidence on the claim page', { timeout: 20_000 }, () =
     expect(m.to('POST', `/api/v1/evidences/${THEIRS.id}/tips`)).toHaveLength(1);
   });
 
+  it('ACCOUNT_FROZEN (CI-A-037 (7)): the server message in the tip note, the balance read again, the row stays open', async () => {
+    const m = signedIn(
+      claimPage(detail({ allowed_actions: ALL }), {
+        [WALLET]: () => json(200, wallet(100)),
+        [TIP]: () => apiError(403, 'ACCOUNT_FROZEN', '账户积分正在核对，暂时不能使用积分，请联系客服'),
+      }),
+    );
+    renderApp(PATH);
+    const { box, row } = await openTipRow();
+    await within(row).findByText(/可用积分 100。/);
+    const reads = m.to('GET', '/api/v1/wallet').length;
+    fireEvent.click(confirmButton(row));
+    expect(await within(box).findByTestId('tip-note')).toHaveTextContent(
+      '账户积分正在核对，暂时不能使用积分，请联系客服',
+    );
+    await waitFor(() => expect(m.to('GET', '/api/v1/wallet').length).toBeGreaterThan(reads));
+    expect(within(box).getByTestId('tip-row')).toBeInTheDocument();
+  });
+
   it('a refusal (403) shows the server message; the row stays open', async () => {
     signedIn(
       claimPage(detail({ allowed_actions: ALL }), {
