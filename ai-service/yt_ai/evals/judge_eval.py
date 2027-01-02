@@ -125,6 +125,7 @@ class JudgeReport:
     prompt_version: str
     model: str = ""
     results: list[JudgeSampleResult] = field(default_factory=list)
+    samples_sha256: str | None = None  # SHA-256 of the evals file (set by the CLI, interval.file_sha256)
 
     @property
     def total(self) -> int:
@@ -155,6 +156,7 @@ class JudgeReport:
             "task": "judge_same_claim",
             "prompt_version": self.prompt_version,
             "model": self.model,
+            "samples_sha256": self.samples_sha256,
             "samples": self.total,
             "agreed": sum(r.agree for r in self.results),
             "agreement": round(self.agreement, 4),
