@@ -738,7 +738,10 @@ BEGIN
     SELECT c.table_name
       FROM information_schema.columns c
       JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name
-     WHERE c.table_schema = 'public' AND c.column_name = 'updated_at' AND t.table_type = 'BASE TABLE'
+     -- current_schema(), not 'public': the same on a real database (the migrations run in public), and a run in a
+     -- throwaway schema (TestNfrSkel_MigrationsRoundTrip) touches only its own tables. With 'public' it also listed the
+     -- tables a later migration had added to public (0022: admin_second_factors, ledger_freezes) and failed on them.
+     WHERE c.table_schema = current_schema() AND c.column_name = 'updated_at' AND t.table_type = 'BASE TABLE'
   LOOP
     EXECUTE format('CREATE TRIGGER trg_%I_touch BEFORE UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION touch_updated_at()', r.table_name, r.table_name);
   END LOOP;
