@@ -6,6 +6,9 @@ Tickets (工单, `docs/state-machines.md` §4) as their users see them. The admi
 | operation | route | gate | feature |
 |---|---|---|---|
 | `createReport` | `POST /api/v1/reports` (Idempotency-Key) | `Active` (banned → 403 `ACCOUNT_BANNED`) | FR-MD-1, E16 |
+| `listMyTickets` | `GET /api/v1/tickets/mine` | `Required` (a banned user may read) | FR-MD-3, FR-MD-6 |
+
+`contactModerators` (FR-MD-6) is not built: the contract has no column for its subject and body (CI-B-037 (1)).
 
 ## createReport (FR-MD-1)
 
@@ -26,8 +29,18 @@ Tickets (工单, `docs/state-machines.md` §4) as their users see them. The admi
 - No AI pre-screen yet (FR-MD-2, a3): no `ai.screen_requested` is written and the ticket stays at `submitted`
   (CI-B-037 (8)).
 
+## listMyTickets (FR-MD-3, FR-MD-6)
+
+- 我的工单: the tickets the caller created plus the report tickets their reports joined, newest first, with `stage`,
+  `status`, `created_at`, `due_at` and `result` (the action of `tickets.resolution` once resolved). Page and total on
+  one read-only REPEATABLE READ transaction; `Cache-Control: private, no-store`.
+- `summary`: a report shows 「举报<对象>：<类别>」 with the caller's own category, never another reporter's; other kinds
+  show the kind's name (CI-B-037 (3)). The reported user does not see reports about them.
+- `can_appeal` is always false for now: nothing resolves a ticket before the admin side (FR-MD-5).
+- `tickets.creator_id` has no index (CI-B-037 (7)); the route is not in the load test.
+
 ## Tests
 
-`make test-fr FR=FR-MD-1`. Module tests use a fake `Targets` that reads on the handler's transaction; the production
+`make test-fr FR=FR-MD-1`, `FR=FR-MD-3`, `FR=FR-MD-6`. Module tests use a fake `Targets` that reads on the handler's transaction; the production
 wiring of the five target types is `cmd/api/moderation_integration_test.go`. Concurrency: 12 reporters of one target
 on a pool of 2 connections → one ticket, 12 reports, 11 merged.

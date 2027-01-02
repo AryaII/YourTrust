@@ -36,6 +36,7 @@ func Module(d Deps) httpx.Module {
 		idem: &idempotency.Service{Pool: d.Pool, Redis: d.Redis, NS: d.NS, Clock: d.Clock, Log: d.Log},
 	}
 	return httpx.Module{Name: "moderation", Register: func(r *httpx.Routes) {
-		r.API.POST("/reports", d.Gates.Active(), h.createReport) // FR-MD-1; banned → 403 ACCOUNT_BANNED
+		r.API.POST("/reports", d.Gates.Active(), h.createReport)        // FR-MD-1; banned → 403 ACCOUNT_BANNED
+		r.API.GET("/tickets/mine", d.Gates.Required(), h.listMyTickets) // FR-MD-3, FR-MD-6; a banned user may read
 	}}
 }
