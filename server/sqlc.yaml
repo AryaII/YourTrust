@@ -115,3 +115,11 @@ sql:
         <<: *gogen
         package: notificationdb
         out: internal/notification/notificationdb
+  - engine: postgresql
+    schema: ../db/migrations
+    queries: internal/moderation/queries
+    gen:
+      go:
+        <<: *gogen
+        package: moderationdb
+        out: internal/moderation/moderationdb

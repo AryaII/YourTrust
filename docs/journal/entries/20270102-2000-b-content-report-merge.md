@@ -1,0 +1,8 @@
+# 举报：同一对象的举报合并进一张未结工单，举报人在日志里也匿名 / Reports: one open ticket per target, and the reporter stays anonymous in the log too (FR-MD-1, E16)
+- agent: b-content
+- feature: FR-MD-1 (E16); CI-B-037
+- type: design trade-off; contract gap
+- context: 中文：部分唯一索引 `uq_tickets_open_report_target` 保证每个对象只有一张未结举报工单，但并发时第二个人要找到这张工单并接上。/ English: the partial unique index allows one open report ticket per target; a concurrent second reporter must find that ticket and join it.
+- problem / decision: 中文：`INSERT … ON CONFLICT DO NOTHING`，没插进去就 `FOR NO KEY UPDATE` 锁住未结工单（不挡 `reports` 外键的 KEY SHARE）；锁住后再查"这个人是否已举报过"，所以同一人两个并发请求也只写一行；工单恰好在两条语句之间结案就重试（最多 3 次）。日志 `actor_id` 留空：否则管理员从 `adminGetTicket` 的日志就能看到举报人，绕过会写审计的 `adminViewReporter`。/ English: `INSERT … ON CONFLICT DO NOTHING`; when nothing is inserted, lock the open ticket `FOR NO KEY UPDATE` (it does not block the `reports` foreign key's KEY SHARE); the "already reported by this user" check runs under that lock, so two concurrent requests of one user write one row; a ticket closed between the two statements is retried (at most 3 times). The log's `actor_id` is NULL: otherwise an admin would see the reporter in `adminGetTicket`'s logs, bypassing the audited `adminViewReporter`.
+- result: 中文：连接池 2、12 个不同举报人并发：12 个 201、同一张工单、12 行举报、11 行 `merged_into`。/ English: pool of 2, 12 reporters at once: 12 × 201, one ticket, 12 reports, 11 with `merged_into`.
+- follow-up: 中文：`contactModerators` 的主题和正文没有列可存（CI-B-037 (1)），没做；其余几点请负责人确认。/ English: `contactModerators` has no column for its subject and body (CI-B-037 (1)) and is not built; the other points await the owner.

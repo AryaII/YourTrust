@@ -706,6 +706,48 @@ func Viewable(ctx context.Context, q claimdb.DBTX, claimID, viewerID string) (bo
 	return visible(Viewer{LoggedIn: viewerID != "", UserID: viewerID}, row.Status, row.CreatorID), nil
 }
 
+// Report target types that live in this module (ReportRequest.target_type).
+const (
+	ReportClaim    = "claim"
+	ReportComment  = "comment"
+	ReportEvidence = "evidence"
+)
+
+// ReportSubject returns the user a report on (targetType, id) is about, for module moderation (FR-MD-1): the creator
+// of a claim, the author of a comment or of an evidence item. The target must exist and be visible to viewerID by
+// getClaim's rule (a comment or evidence item through its claim: a folded claim only to its creator); otherwise, and
+// for a target type of another module, ErrNotFound. Read-only, no lock, on q (the caller's transaction, AGENTS.md §8).
+func (Directory) ReportSubject(ctx context.Context, q claimdb.DBTX, targetType, id, viewerID string) (string, error) {
+	var subject, status, creator string
+	var err error
+	switch targetType {
+	case ReportClaim:
+		var r claimdb.GetClaimRow
+		r, err = claimdb.New(q).GetClaim(ctx, id)
+		subject, status, creator = r.CreatorID, r.Status, r.CreatorID
+	case ReportComment:
+		var r claimdb.ReportCommentTargetRow
+		r, err = claimdb.New(q).ReportCommentTarget(ctx, id)
+		subject, status, creator = r.AuthorID, r.ClaimStatus, r.ClaimCreatorID
+	case ReportEvidence:
+		var r claimdb.ReportEvidenceTargetRow
+		r, err = claimdb.New(q).ReportEvidenceTarget(ctx, id)
+		subject, status, creator = r.AuthorID, r.ClaimStatus, r.ClaimCreatorID
+	default:
+		return "", ErrNotFound
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("report target %s %s: %w", targetType, id, err)
+	}
+	if !visible(Viewer{LoggedIn: viewerID != "", UserID: viewerID}, status, creator) {
+		return "", ErrNotFound
+	}
+	return subject, nil
+}
+
 // ActiveEvidenceCounts returns the number of active evidence items per claim id, for all ids in one query; a claim
 // without any is absent. q is the pool or a transaction.
 func ActiveEvidenceCounts(ctx context.Context, q claimdb.DBTX, claimIDs []string) (map[string]int64, error) {

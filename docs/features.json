@@ -1496,8 +1496,22 @@
         "python": "test_fr_md_1",
         "ts": "describe('FR-MD-1'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "7b26f65",
+        "tests": [
+          "TestFR_MD_1_ParseReport",
+          "TestFR_MD_1_ReportOpensTicket_Integration",
+          "TestFR_MD_1_E16_DuplicateReportsMerge_Integration",
+          "TestFR_MD_1_Replay_Integration",
+          "TestFR_MD_1_E16_ConcurrentReports_Integration",
+          "TestFR_MD_1_Refusals_Integration",
+          "TestFR_MD_1_ReportTargets_Integration",
+          "TestFR_MD_1_ReportTargets_PoolOfTwo_Integration"
+        ],
+        "output": "test-fr FR-MD-1: go TestFR_MD_1 passed=8 failed=0 skipped=0 ok (python: matched no test, the report path has no AI part until FR-MD-2; ts: agent C's report page, its tests run in C's CI, the sandbox has no node_modules)",
+        "journal": "docs/journal/entries/20270102-2000-b-content-report-merge.md"
+      }
     },
     {
       "id": "FR-MD-2",
@@ -1536,8 +1550,17 @@
         "python": "test_fr_md_3",
         "ts": "describe('FR-MD-3'"
       },
-      "passes": false,
-      "evidence": null
+      "passes": true,
+      "evidence": {
+        "commit": "bc9668e",
+        "tests": [
+          "TestFR_MD_3_Summary",
+          "TestFR_MD_3_MyTicketsShowStage_Integration",
+          "TestFR_MD_3_Paging_Integration"
+        ],
+        "output": "test-fr FR-MD-3: go TestFR_MD_3 passed=3 failed=0 skipped=0 ok (python: matched no test, no AI part; ts: agent C's 我的工单 page, its tests run in C's CI, the sandbox has no node_modules)",
+        "journal": "docs/journal/entries/20270102-2030-b-content-my-tickets.md"
+      }
     },
     {
       "id": "FR-MD-4",
