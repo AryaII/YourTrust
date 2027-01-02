@@ -456,7 +456,7 @@ describe('FR-BT-11 a rejected UTrust AI bounty waits for the no-reply refund (CI
     );
     // without the time in the answer: the rule's 48 hours
     expect(stateText(viewOf('rejected', 'poster', [], { ...noHold, due_at: null }, ai))).toBe(
-      '你已驳回验收。UTrust AI 不会回应，也不会申请仲裁；48 小时后赏金会自动退还给你（发布费不退），你不需要再操作。',
+      '你已驳回验收。UTrust AI 不会回应，也不会申请仲裁；驳回 48 小时后赏金会自动退还给你（发布费不退），你不需要再操作。',
     );
     // a human bounty is unchanged: the taker can still reply
     expect(stateText(viewOf('rejected', 'poster', []))).toBe(

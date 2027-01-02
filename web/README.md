@@ -551,14 +551,14 @@ Labels, limits and the stage list are in `src/lib/moderation.ts`; CI-C-021 lists
 differ.
 
 - FR-MD-1, 举报入口: `ReportLink` (`src/components/moderation/ReportLink.tsx`) on the claim page — 「举报这条说法」 in the
-  header beside 收藏, 「举报」 on every evidence item and opinion — shown when `ClaimDetail.allowed_actions` has
-  `report`, never on the reader's own item; a guest gets the login prompt (`trigger: other`). It opens
+  header beside 收藏 (shown when `ClaimDetail.allowed_actions` has `report`), 「举报」 on every evidence item and
+  opinion except the reader's own (CI-C-021 (9)); a guest gets the login prompt (`trigger: other`). It opens
   `/reports/new?type=…&id=…` with the item's text in the router state.
 - FR-MD-1, `/reports/new` (`ReportPage`, prototype `Report.dc.html`): the target box, 「违反了什么规章」 (the seven
   `category` values, required), 「具体说明」 (optional, at most 1000), 「提交举报」 with an `Idempotency-Key` per intent
   (`createReport`). On 201 the page shows 「举报已提交，编号 …」, the ticket's progress and 「去审核中心查看进度」; a
   report on a target that already has one is merged by the server (E16) and the page shows the ticket it answers
-  with. Without a valid `type` and `id` the page shows the way to the entries instead of a form.
+  with. 「返回」 goes back in the site, or home when the page was opened directly. Without a valid `type` and `id` the page shows the way to the entries instead of a form.
 - FR-MD-6, `/tickets` (`TicketsPage`, 审核中心, in the user menu): 我的工单 on the left; on the right 联系审核团队
   (`contactModerators`: subject 2–100, message 10–1000, checked before sending, `Idempotency-Key` per intent; the
   new ticket's number and due time, then the list is read again), 提交申诉 (where the appeal button is, the rule of
@@ -571,7 +571,8 @@ differ.
   7 days and the one appeal); the form says the rule and takes a reason of 10–1000 characters, sent with
   `createAppeal` and an `Idempotency-Key` per intent. After 201 the list is read again (the appeal is a ticket of its
   own; 「申诉」 leaves the decided one, the message stays). `APPEAL_NOT_ALLOWED` (E21) shows the server's message,
-  reads the list again and disables the button. `/tickets?appeal=<ticket id>` opens that ticket's form (for a link
+  reads the list again; when the list says `can_appeal=false` while the form is open, the form gives way to the
+  notice 「此处理已不能再申诉…」 (with the server's message, if any) instead of vanishing. `/tickets?appeal=<ticket id>` opens that ticket's form (for a link
   in a notification). The reviewer of an appeal is not the original handler (E22): the server's rule, the page only
   says it.
 - Tests: `src/pages/report.test.tsx` (`describe('FR-MD-1 …')`, E16 in the test name), `src/pages/tickets.test.tsx`

@@ -90,6 +90,38 @@ describe('FR-MD-3 我的工单：进度可见', { timeout: 20_000 }, () => {
     expect(api.to('GET', '/api/v1/tickets/mine').map((c) => c.query.get('page'))).toEqual(['1', '2']);
   });
 
+  it('CI-C-020 a failed refetch keeps the rows with the error bar above them', async () => {
+    signedIn({
+      [MINE]: [
+        () => json(200, ticketPage([ticket(1)])),
+        () => apiError(500, 'INTERNAL', '服务器出错了，请稍后再试'),
+      ],
+      [CONTACT]: () => json(201, ticket(9, { kind: 'inquiry' })),
+    });
+    renderApp('/tickets');
+    expect(await rows()).toHaveLength(1);
+    const form = screen.getByTestId('contact-form');
+    fireEvent.change(within(form).getByLabelText('主题'), { target: { value: '折叠规则' } });
+    fireEvent.change(within(form).getByLabelText('内容'), { target: { value: '我的观点为什么被折叠了？' } });
+    fireEvent.click(within(form).getByRole('button', { name: '发 送' }));
+    expect(await screen.findByTestId('refetch-error', {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.getAllByTestId('ticket-row')).toHaveLength(1);
+  });
+
+  it('CI-C-020 a failed 加载更多 keeps the rows and offers the retry', async () => {
+    signedIn({
+      [MINE]: [
+        () => json(200, ticketPage([ticket(1)], 1, true)),
+        () => apiError(500, 'INTERNAL', '服务器出错了，请稍后再试'),
+      ],
+    });
+    renderApp('/tickets');
+    expect(await rows()).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+    expect(await screen.findByTestId('refetch-error', {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.getAllByTestId('ticket-row')).toHaveLength(1);
+  });
+
   it('no ticket yet: says so; a failed first read shows the error with a retry', async () => {
     signedIn({
       [MINE]: [

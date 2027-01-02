@@ -103,14 +103,37 @@ describe('FR-MD-5 申诉入口和表单', { timeout: 20_000 }, () => {
     });
     renderApp('/tickets');
     const r = await openAndWrite(REASON);
-    expect(await within(r).findByTestId('appeal-alert')).toHaveTextContent(
-      '已超过 7 天申诉期，或该处理已申诉过',
-    );
-    await waitFor(() => expect(api.to('GET', '/api/v1/tickets/mine')).toHaveLength(2));
-    await waitFor(() => expect(within(r).getByRole('button', { name: '提交申诉' })).toBeDisabled());
-    fireEvent.click(within(r).getByRole('button', { name: '取 消' }));
-    await waitFor(() => expect(within(r).queryByTestId('appeal-form')).toBeNull());
+    // once the list says can_appeal=false the form gives way to a notice that keeps the server's message
+    const closed = await within(r).findByTestId('appeal-closed');
+    expect(closed).toHaveTextContent('此处理已不能再申诉（已申诉或已超过 7 天）');
+    expect(closed).toHaveTextContent('已超过 7 天申诉期，或该处理已申诉过');
+    expect(api.to('GET', '/api/v1/tickets/mine')).toHaveLength(2);
+    expect(within(r).queryByTestId('appeal-form')).toBeNull();
     expect(within(r).queryByTestId('appeal-open')).toBeNull();
+    expect(api.to('POST', '/api/v1/appeals')).toHaveLength(1);
+  });
+
+  it('the form open while a refetch says the ticket can no longer be appealed: a notice, not a silent vanish', async () => {
+    signedIn({
+      [MINE]: [
+        () => json(200, ticketPage([DECIDED])),
+        () => json(200, ticketPage([APPEALED, { ...DECIDED, can_appeal: false }])),
+      ],
+      [APPEAL]: () => {
+        throw new TypeError('network');
+      },
+      'POST /api/v1/tickets/contact': () => json(201, ticket(9, { kind: 'inquiry' })),
+    });
+    renderApp('/tickets');
+    const r = await openAndWrite(REASON);
+    expect(await within(r).findByTestId('appeal-alert')).toHaveTextContent('网络连接失败');
+    // another write on the page reads the list again, and it finds the appeal already made (it went through
+    // before the connection dropped)
+    const form = screen.getByTestId('contact-form');
+    fireEvent.change(within(form).getByLabelText('主题'), { target: { value: '折叠规则' } });
+    fireEvent.change(within(form).getByLabelText('内容'), { target: { value: '我的观点为什么被折叠了？' } });
+    fireEvent.click(within(form).getByRole('button', { name: '发 送' }));
+    expect(await within(r).findByTestId('appeal-closed')).toHaveTextContent('申诉工单见「我的工单」列表');
   });
 
   it('a retry after a network error keeps the same Idempotency-Key', async () => {

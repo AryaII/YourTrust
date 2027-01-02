@@ -58,12 +58,13 @@ describe('FR-MD-1 举报入口（说法页）', { timeout: 20_000 }, () => {
     expect(within(comments[1]!).getByTestId('report-comment')).toBeInTheDocument();
   });
 
-  it('no entry when the server does not list `report` for the claim', async () => {
+  it('without `report` for the claim: no claim entry; evidence and opinions of others stay reportable (CI-C-021 (9))', async () => {
     signedIn(claimPage(['vote', 'comment']));
     renderApp(`/claims/${CLAIM_ID}`);
-    await screen.findAllByTestId('evidence');
+    const items = await screen.findAllByTestId('evidence');
     expect(screen.queryByTestId('report-claim')).toBeNull();
-    expect(screen.queryByTestId('report-evidence')).toBeNull();
+    expect(within(items[0]!).queryByTestId('report-evidence')).toBeNull();
+    expect(within(items[1]!).getByTestId('report-evidence')).toBeInTheDocument();
   });
 
   it('a guest sees the entry and gets the login prompt; nothing is sent', async () => {
@@ -213,6 +214,23 @@ describe('FR-MD-1 举报页', { timeout: 20_000 }, () => {
     );
     expect(screen.queryByTestId('report-form')).toBeNull();
     expect(api.to('POST', '/api/v1/reports')).toHaveLength(0);
+  });
+
+  it('返回 with no history in the site (opened directly) goes home', async () => {
+    signedIn(claimPage(['report']));
+    renderApp(reportPath('claim', CLAIM_ID));
+    await screen.findByTestId('report-form');
+    fireEvent.click(screen.getByRole('button', { name: /^返\s?回$/ }));
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/'));
+  });
+
+  it('返回 after the entry on the claim page leads back to the claim', async () => {
+    signedIn(claimPage(['report']));
+    renderApp(`/claims/${CLAIM_ID}`);
+    fireEvent.click(await screen.findByTestId('report-claim'));
+    await screen.findByTestId('report-form');
+    fireEvent.click(screen.getByRole('button', { name: /^返\s?回$/ }));
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe(`/claims/${CLAIM_ID}`));
   });
 
   it('a guest opening the address gets the login prompt', async () => {

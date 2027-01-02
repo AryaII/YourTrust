@@ -46,6 +46,8 @@ const TEXT_PREVIEW = 120;
 export default function ReportPage() {
   const [params] = useSearchParams();
   const loc = useLocation();
+  // 返回: back in the site's history; opened directly (a new tab, a link, after login) there is none, so home
+  const back = () => (loc.key === 'default' ? navigate('/') : navigate(-1));
   const navigate = useNavigate();
   const type = params.get('type');
   const id = params.get('id') ?? '';
@@ -108,7 +110,7 @@ export default function ReportPage() {
         <Typography.Title level={2} style={{ margin: 0 }}>
           举报
         </Typography.Title>
-        <Button type="link" onClick={() => navigate(-1)}>
+        <Button type="link" onClick={back}>
           返回
         </Button>
       </Space>
@@ -129,7 +131,7 @@ export default function ReportPage() {
                 <Button type="primary" onClick={() => navigate('/tickets')}>
                   去审核中心查看进度
                 </Button>
-                <Button onClick={() => navigate(-1)}>返回</Button>
+                <Button onClick={back}>返回</Button>
               </Space>
             </Space>
           ) : (

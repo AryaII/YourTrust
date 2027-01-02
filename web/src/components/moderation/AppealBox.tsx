@@ -11,6 +11,7 @@ import { APPEAL_REASON_MAX, APPEAL_REASON_MIN, MY_TICKETS_KEY, lengthError } fro
 type AppealRequest = components['schemas']['AppealRequest'];
 type TicketView = components['schemas']['TicketView'];
 
+export const MSG_APPEAL_CLOSED = '此处理已不能再申诉（已申诉或已超过 7 天），申诉工单见「我的工单」列表';
 export const APPEAL_RULE =
   '结果发出后 7 天内可以申诉一次，由没参与原处理的审核员复核；申诉期间原处理保持不变。';
 
@@ -44,7 +45,20 @@ export function AppealBox({ t, open: openAtStart = false }: { t: TicketView; ope
       />
     );
   }
-  if (!t.can_appeal && !alert) return null;
+  if (!t.can_appeal) {
+    // Closed while the form was open (an E21 refusal, an appeal that went through before a network error, or a
+    // background refetch): say so instead of dropping the form without a word.
+    if (!open && !alert) return null;
+    return (
+      <Alert
+        type="info"
+        showIcon
+        data-testid="appeal-closed"
+        message={MSG_APPEAL_CLOSED}
+        description={alert}
+      />
+    );
+  }
   if (!open) {
     return (
       <div>
@@ -125,7 +139,7 @@ export function AppealBox({ t, open: openAtStart = false }: { t: TicketView; ope
         />
       )}
       <Space>
-        <Button type="primary" htmlType="submit" loading={submitting} disabled={!t.can_appeal}>
+        <Button type="primary" htmlType="submit" loading={submitting}>
           提交申诉
         </Button>
         <Button

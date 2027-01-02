@@ -115,7 +115,7 @@ function EvidenceItem({
   claimId: string;
   numbers: number[];
   marked: boolean;
-  /** FR-MD-1: the claim lists `report` and the item is not the reader's own. */
+  /** FR-MD-1: the item is not the reader's own. */
   canReport: boolean;
 }) {
   const anchor = evidenceAnchor(e.id);
@@ -347,8 +347,9 @@ export default function ClaimDetailPage() {
   const d = detail.data;
   const c = d.claim;
   const allowed = d.allowed_actions ?? [];
-  // FR-MD-1: the claim's `report` covers its evidence and opinions too; nobody reports their own item.
-  const canReport = (authorId: string) => allowed.includes('report') && authorId !== user?.id;
+  // FR-MD-1: `report` in `allowed_actions` is the claim's; an evidence item or an opinion can be reported by any
+  // signed-in reader but its author (the contract ties `report` to the claim only, CI-C-021 (9)).
+  const canReport = (authorId: string) => authorId !== user?.id;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
       <RefetchError query={detail} />

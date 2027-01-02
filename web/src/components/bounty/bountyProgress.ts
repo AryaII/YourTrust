@@ -153,7 +153,7 @@ export function stateText(d: BountyDetail): string | null {
       if (mode === 'ai')
         return poster
           ? `你已驳回验收。UTrust AI 不会回应，也不会申请仲裁；${
-              d.due_at ? `${formatTime(d.due_at)} 后` : '48 小时后'
+              d.due_at ? `${formatTime(d.due_at)} 后` : '驳回 48 小时后'
             }赏金会自动退还给你（发布费不退），你不需要再操作。`
           : '发起人验收不通过。你可以接受结果（赏金退还发起人）。';
       return poster
