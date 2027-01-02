@@ -19,8 +19,10 @@ CREATE TABLE admin_roles (
 -- ───────────────────────── second factor: TOTP (CI-A-035 (2), note 6) ─────────────────────────
 -- One TOTP secret per admin (RFC 6238: 6 digits, 30 s steps, HMAC-SHA1). Only the sealed secret is stored, in the
 -- format of the certification details (server/internal/account/certcrypt.go): one version byte that names the key,
--- a 12-byte random nonce, then the AES-256-GCM ciphertext with its 16-byte tag; a 20-byte secret seals to 49 bytes.
--- The key is an environment variable, never in the database. last_used_step is the 30 s step of the last accepted
+-- a 12-byte random nonce, then the AES-256-GCM ciphertext with its 16-byte tag; the 20-byte secret (RFC 4226's
+-- recommended length, always 20 here) seals to 1 + 12 + 20 + 16 = 49 bytes. user_id is bound as additional data, so a
+-- sealed secret copied to another admin's row does not open. The key is an environment variable of its own (not
+-- YT_CERT_DETAIL_KEY), never in the database. last_used_step is the 30 s step of the last accepted
 -- code: a code whose step is not greater is refused, so one code signs in once.
 CREATE TABLE admin_second_factors (
   user_id        char(26) PRIMARY KEY REFERENCES users(id),
@@ -86,7 +88,8 @@ CREATE TRIGGER trg_ledger_adjustments_append_only BEFORE UPDATE OR DELETE ON led
 -- reconciliation (daily job and adminReconcile) for a difference that can be traced to one user; diff_kind is the
 -- reconciliation's kind and diff_ref its ref (an account, txn, order, tip or user id). Global kinds
 -- (total_balance_sum, consumption_invariant) and platform-only kinds (income_debited, income_source) alert only and
--- never appear here. At most one active freeze per user. Lifting (finance or superadmin, reason >= 10 characters)
+-- never appear here. A new reconciliation kind that can be traced to one user (for example one PR 4 adds for
+-- adjustments) needs a migration that widens this CHECK. At most one active freeze per user. Lifting (finance or superadmin, reason >= 10 characters)
 -- sets status, lifted_by, lifted_at and lift_reason together; forced = a superadmin lifted it while a difference
 -- remained.
 CREATE TABLE ledger_freezes (

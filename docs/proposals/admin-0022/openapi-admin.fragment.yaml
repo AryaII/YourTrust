@@ -65,7 +65,7 @@ paths:
         code signs in once. A wrong code is 401 INVALID_CREDENTIALS and counts against the challenge (5 wrong codes end it);
         an unknown, expired or ended challenge is 401 UNAUTHENTICATED (start again at step 1). On a device that is not
         trusted: trust_device=true with a correct code enrols it (valid auth.admin_trusted_device_days; at most 5 live
-        devices per admin, enrolling another revokes the oldest) and signs in; trust_device absent or false is 403
+        devices per admin, enrolling a sixth revokes the oldest live one: a drafting choice, see the PR) and signs in; trust_device absent or false is 403
         UNTRUSTED_DEVICE and no token. Cookie mode (X-YT-Client web): sets yt_admin_rt (the refresh token) and, at
         enrolment, yt_admin_device, both HttpOnly, Secure, SameSite=Strict, Path=/admin/api/v1/auth, and returns
         refresh_token and device_token as empty strings. Body mode: both come back in the body. A successful sign-in and
@@ -150,7 +150,6 @@ paths:
       x-errors:
       - ACCOUNT_BANNED
       - FORBIDDEN
-      - UNAUTHENTICATED
       x-added-by-contract: true
   /admin/api/v1/auth/logout:
     post:
@@ -226,9 +225,10 @@ paths:
       tags:
       - admin-approvals
       summary: 申请定论重算或强制结束（二人审批）
-      description: 'recompute and force_end only (docs/state-machines.md §5), filed by a superadmin. type=adjust is 400
-        VALIDATION_FAILED on field type with rule use_adjust: an adjustment goes through adminAdjust, which files the
-        approval itself above approval.adjust_threshold_points (CI-A-037 (4)). A second request while one is pending for
+      description: 'recompute and force_end only (docs/state-machines.md §5). type=adjust is 400 VALIDATION_FAILED on
+        field type with rule use_adjust, for every role: an adjustment goes through adminAdjust, which files the approval
+        itself above approval.adjust_threshold_points (CI-A-037 (4)). recompute and force_end are filed by a superadmin
+        only; a finance caller gets 403 FORBIDDEN (the data layer, checked in the handler, CI-A-035 (3)). A second request while one is pending for
         the same type and target is 409 ILLEGAL_STATE_TRANSITION with details.approval_id of the pending one (CI-A-037 (5)).
         Until FR-AD-3 is built, executing recompute and force_end is not available and the operation answers 400 rule
         not_available for them.'
@@ -261,12 +261,15 @@ paths:
           $ref: '#/components/responses/Unprocessable'
       x-fr:
       - FR-AD-3
+      - FR-AD-6
       x-priority: P1
       x-owner: A
       x-idempotent: true
       x-roles:
       - superadmin
+      - finance
       x-errors:
+      - FORBIDDEN
       - ILLEGAL_STATE_TRANSITION
     get:
       operationId: adminListApprovals
@@ -429,7 +432,8 @@ paths:
       description: 'Runs the reconciliation of docs/state-machines.md §7 now (CI-A-037 (8)). One run at a time per process: a
         request that arrives during a run waits for that run and gets its result. Statement limit 30 s, then 503
         SERVICE_UNAVAILABLE. Like the daily job it alerts on every difference and, in a short transaction after the read,
-        freezes each user a difference can be traced to (ledger_freezes; the system is the audit actor).'
+        freezes each user a difference can be traced to (ledger_freezes; the system is the audit actor). A GET that writes
+        (decided, CI-A-037 (8)): clients must not prefetch it or retry it on their own; the button sends it.'
       security:
       - bearerAuth: []
       responses:
@@ -778,9 +782,12 @@ paths:
       description: 'CI-A-036 (2). A rollback is a new change: version + 1 with the value of to_version; history is only
         appended. base_version as in adminPutConfig (409 VERSION_CONFLICT). An unknown key or to_version is 404; to_version
         equal to the current version answers 200 with the current row and writes nothing. The old value must pass today''s
-        validation (400 otherwise, not_editable included).'
+        validation (400 otherwise, not_editable included). A POST that changes state, so it takes Idempotency-Key
+        (AGENTS.md §8): a replay returns the first answer instead of 409 on the now stale base_version.'
       security:
       - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -804,11 +811,13 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
       x-fr:
       - FR-AD-7
       x-priority: P2
       x-owner: A
-      x-idempotent: false
+      x-idempotent: true
       x-roles:
       - ops
       - superadmin
