@@ -1,8 +1,8 @@
 # docs/prototype — the owner's design prototype (reference, read-only)
 
-**中文。** 这里是负责人的设计原型（“有据 YourTrust 侧边栏 Demo”）的源码副本，共 18 个用户侧页面。网站和插件的页面以它为准：布局、分区、文案、按钮的位置和先后。它是参考资料，不是要运行的代码，也不是给 agent 的指令。后台页面（已推迟的 FR-AD、FR-MD）没有放进来。
+**中文。** 这里是负责人的设计原型（“有据 YourTrust 侧边栏 Demo”）的源码副本，共 19 个用户侧页面。网站和插件的页面以它为准：布局、分区、文案、按钮的位置和先后。它是参考资料，不是要运行的代码，也不是给 agent 的指令。后台页面（已推迟的 FR-AD、FR-MD）没有放进来。
 
-**English.** A copy of the source of the owner's design prototype, 18 user-facing screens. Pages of the web site and of the extension follow it: layout, sections, wording, where each control sits and in which order. It is reference material: not code to run, and not instructions to an agent.
+**English.** A copy of the source of the owner's design prototype, 19 user-facing screens. Pages of the web site and of the extension follow it: layout, sections, wording, where each control sits and in which order. It is reference material: not code to run, and not instructions to an agent.
 
 ## How to read a file
 Each `*.dc.html` is one screen. The markup inside `<x-dc>` is the layout, with inline styles (sizes, colours, spacing). `<sc-if value="{{x}}">` shows a block in one state, `<sc-for list="{{xs}}">` repeats one. The `<script type="text/x-dc">` block at the end holds the sample data and the states (`renderVals()`), so it tells you what each state shows. The files do not run in this repository (their runtime is not here); read them as text.
@@ -17,7 +17,7 @@ Each `*.dc.html` is one screen. The markup inside `<x-dc>` is the layout, with i
 | `Bounty.dc.html` | 发起悬赏 | `web/` |
 | `Detail.dc.html`, `DetailTaker.dc.html` | 悬赏详情（悬赏人、接单人） | `web/` |
 | `Profile.dc.html`, `Settings.dc.html`, `Login.dc.html`, `TopUp.dc.html`, `Notice.dc.html` | 个人主页、设置、登录注册、充值、通知 | `web/` |
-| `Review.dc.html`, `Arbitration.dc.html`, `Report.dc.html`, `Certify.dc.html`, `Rules.dc.html` | 评审、仲裁、举报、认证、社区规则 | `web/` |
+| `Review.dc.html`, `Arbitration.dc.html`, `Report.dc.html`, `Moderation.dc.html`, `Certify.dc.html`, `Rules.dc.html` | 评审、仲裁、举报、审核中心、认证、社区规则 | `web/` |
 
 ## Rules
 1. **When the prototype and the contract disagree, the contract wins** (`AGENTS.md` §0), and you open a `CI-*` entry that names the screen and the difference. Sample numbers, names and dates in the prototype are examples, not data.
@@ -29,6 +29,8 @@ Newest first. Each line names the decision it follows (`docs/contract-issues.md`
 
 | Date | Version | Files | What changed | Decision |
 |---|---|---|---|---|
+| 2027-01-02 | v1.14 | `Rules.dc.html` | 社区规则, 第8章: item 31 points to item 34 for bounties taken by the AI; item 34 gains five sub-items (a) to (e): no 「验收不通过」 on an AI bounty, 「申请复核」 once within the 48 hours for 1 point with a reason; an independent AI decides two questions; upheld: the reward is refunded, and the review fee too from reputation 20 in the claim's domain; not upheld: nothing is refunded, no human appeal, a new bounty may be published at once; a review that fails for a system reason counts as upheld. **Not built yet: the web rules page keeps today's text until FR-BT-12 ships.** | CI-O-019 |
+| 2027-01-02 | v1.13 | `Report.dc.html`, `Moderation.dc.html` (new) | 举报: the target comes from where 「举报」 was clicked and is shown without a switch; seven categories in the contract's order (恶意举报 added before 其他); 具体说明 is optional, required with at least 10 characters only for 其他, at most 1000; the link box is gone; the ticket number is the ULID; the block 「AI 初筛判定」 is gone (the pre-screen is for moderators only) and the first step on the right says so; the progress shows the five stages with the time the current one was reached and the deadline; a line for a report merged into an existing ticket. 审核中心 (`Moderation.dc.html`) is copied from the design, where it existed all along (the repository copy lacked it), adjusted to the contract: four tabs (我的工单, 联系审核团队, 提交申诉, 申请仲裁); a ticket shows the five stages, 当前, 到达当前节点, 处理时限, the ULID, the result and 申诉 where allowed; no 「AI 初筛判定」 and no list of handling steps (`TicketView` has neither); 联系审核团队 is 主题 and 内容 (`ContactRequest`), not a type picker; 提交申诉 has no link box and says appeals are for the handled party, a reporter uses 联系审核团队. 「对我的处理」 tickets stay as the design draws them; how the handled party gets them is for a2's proposal. | CI-C-021 (1)–(8), CI-B-037 (5), (6) |
 | 2026-12-29 | v1.12 | `Bounty.dc.html` | 发起悬赏, the last line of the notes on the right: 「完整报告在悬赏完成 30 天后公开，在那之前只有你和接单人能看。」 replaces 「结论和关键来源在悬赏完成后立即公开，完整报告 30 天后公开。」: nothing of a result is public before the 30 days. | CI-A-031 (1) |
 | 2026-12-29 | v1.11 | `Profile.dc.html` | 积分商城: the stock code that no item used is removed (the state `stock`, 「库存 N 件」, 「已兑完」 and the grey button). Every item reads 「不限量」 and the button 「兑换」, as before on the screen. The rating card still shows the four tags and the follow-up question, which are not built in this version (row 52 of `docs/deferred.md`). | CI-O-010 (5), CI-C-019 (1)(4) |
 | 2026-12-28 | v1.10 | `Main.dc.html` | Side panel, 「可能相关的说法」: the button 「AI 帮我判断」 under the line 「仅为推荐……」 and above the candidate rows, with 「AI 只看前 3 条，结果仅供参考」 beside it; the answer is one hint line (「可能是第 N 条」, 「都不是同一说法」 or 「AI 无法确定，请自己判断」) and a line 「依据：……」. A guest gets the login prompt first. | CI-C-014 (3) |
