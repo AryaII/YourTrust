@@ -201,6 +201,7 @@ func TestFR_MD_1_E16_DuplicateReportsMerge_Integration(t *testing.T) {
 
 	again := h.view(h.report(b, "comment", target, "other", ""))
 	assert.Equal(t, first.ID, again.ID)
+	assert.Equal(t, "举报评论：广告灰产", again.Summary, "a repeated report answers with the category b stored, as listMyTickets shows")
 	assert.Equal(t, 2, h.count(`SELECT count(*) FROM reports WHERE ticket_id = $1`, first.ID), "the same reporter adds no second row")
 	assert.Equal(t, 2, h.count(`SELECT count(*) FROM ticket_logs WHERE ticket_id = $1`, first.ID))
 
@@ -291,6 +292,11 @@ func TestFR_MD_1_Refusals_Integration(t *testing.T) {
 
 	w = h.report(u, "ticket", ids.NewULID(), "other", "")
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+
+	// 1000 emoji written as \uXXXX surrogate pairs (12 bytes each) are a valid detail, not a body too large
+	long := h.do(http.MethodPost, "/api/v1/reports", h.user(), "k-"+ids.NewULID(), `{"target_type":"user","target_id":"`+
+		h.target("user", h.user())+`","category":"other","detail":"`+strings.Repeat(`\ud83d\ude00`, 1000)+`"}`)
+	require.Equal(t, http.StatusCreated, long.Code, long.Body.String())
 
 	target := h.target("bounty", h.user())
 	w = h.report("", "bounty", target, "other", "")

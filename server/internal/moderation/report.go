@@ -28,7 +28,7 @@ import (
 // can read names the reporter, and the ticket log does not carry the reporter's id either.
 
 const (
-	maxReportBody   = 8 << 10 // detail is at most 1000 characters of up to 4 UTF-8 bytes, JSON-escaped
+	maxReportBody   = 16 << 10 // detail is at most 1000 characters; a client that writes \uXXXX surrogate pairs needs 12 bytes each
 	maxDetail       = 1000
 	keySLAReport    = "ticket.sla_hours.report"
 	actionCreated   = "created"
@@ -149,12 +149,13 @@ func (s *Service) CreateReport(ctx context.Context, tx pgx.Tx, reporterID string
 	}
 	var mergedInto *string
 	if merged {
-		dup, err := q.ReporterOnTicket(ctx, moderationdb.ReporterOnTicketParams{TicketID: t.ID, ReporterID: reporterID})
-		if err != nil {
-			return oapi.TicketView{}, fmt.Errorf("reporter on ticket: %w", err)
+		// already reported by this user: answer with the category they stored, as listMyTickets shows it
+		cat, err := q.ReporterOnTicket(ctx, moderationdb.ReporterOnTicketParams{TicketID: t.ID, ReporterID: reporterID})
+		if err == nil {
+			return ticketView(t, in.TargetType, cat), nil
 		}
-		if dup {
-			return ticketView(t, in.TargetType, in.Category), nil
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return oapi.TicketView{}, fmt.Errorf("reporter on ticket: %w", err)
 		}
 		first, err := q.FirstReportOfTicket(ctx, t.ID)
 		if err != nil {

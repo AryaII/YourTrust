@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -99,4 +102,70 @@ func TestFR_MD_1_ReportTargets_Integration(t *testing.T) {
 		assert.Contains(t, w.Body.String(), `"field":"target_id"`)
 	}
 	assert.Equal(t, creator, subjectOf(report(access(creator), "claim", folded)), "the creator still sees (and may report) a folded claim")
+}
+
+// TestFR_MD_1_ReportTargets_PoolOfTwo_Integration (AGENTS.md §8): on the production wiring with a pool of 2
+// connections, 12 users report the same evidence item and the same bounty at once (24 requests); all answer 201, and
+// each target has exactly one ticket with 12 reports. moderationTargets reads on the request's transaction, never on a
+// second pool connection, or this would deadlock.
+func TestFR_MD_1_ReportTargets_PoolOfTwo_Integration(t *testing.T) {
+	testenv.PG(t)
+	ctx := context.Background()
+	pcfg, err := pgxpool.ParseConfig(os.Getenv("YT_TEST_PG_DSN"))
+	require.NoError(t, err)
+	pcfg.MaxConns = 2
+	pool, err := pgxpool.NewWithConfig(ctx, pcfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	rdb, n := testenv.Redis(t)
+	clk := clock.Real{}
+	e := newEngine(config.Config{JWTSecret: testSecret, GatewaySecret: testSecret}, pool, rdb, n, clk)
+	tok := &account.Tokens{Secret: []byte(testSecret), Clock: clk}
+
+	poster := testenv.NewUser(t, pool, "human")
+	evidenceID := testenv.NewEvidence(t, pool, poster)
+	bountyID := ids.NewULID()
+	_, err = pool.Exec(ctx, `INSERT INTO bounties (id, claim_id, poster_id, mode, reward, fee, compensation_hold, hold_state,
+		acceptance_criteria, status, deadline)
+		VALUES ($1, $2, $3, 'human', 100, 1, 20, 'released', '请提供原始报道的链接和发布时间', 'cancelled', now() + interval '2 days')`,
+		bountyID, testenv.NewClaim(t, pool, poster, false).ID, poster)
+	require.NoError(t, err)
+
+	tokens := make([]string, 12)
+	for i := range tokens {
+		pair, err := tok.Issue(testenv.NewUser(t, pool, "human"), "human", 0, time.Hour)
+		require.NoError(t, err)
+		tokens[i] = pair.Access
+	}
+	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	codes := make(chan int, 2*len(tokens))
+	for _, tk := range tokens {
+		for _, tg := range []struct{ typ, id string }{{"evidence", evidenceID}, {"bounty", bountyID}} {
+			wg.Add(1)
+			go func(tk, typ, id string) {
+				defer wg.Done()
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/reports",
+					strings.NewReader(`{"target_type":"`+typ+`","target_id":"`+id+`","category":"other"}`)).WithContext(rctx)
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Idempotency-Key", "k-"+ids.NewULID())
+				req.Header.Set("Authorization", "Bearer "+tk)
+				w := httptest.NewRecorder()
+				e.ServeHTTP(w, req)
+				codes <- w.Code
+			}(tk, tg.typ, tg.id)
+		}
+	}
+	wg.Wait()
+	close(codes)
+	for c := range codes {
+		require.Equal(t, http.StatusCreated, c)
+	}
+	for _, id := range []string{evidenceID, bountyID} {
+		var tickets, reports int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(DISTINCT t.id), count(r.id) FROM tickets t JOIN reports r ON r.ticket_id = t.id
+			WHERE t.target_id = $1`, id).Scan(&tickets, &reports))
+		assert.Equal(t, []int{1, 12}, []int{tickets, reports}, id)
+	}
 }

@@ -22,16 +22,17 @@ FOR NO KEY UPDATE;
 SELECT id FROM reports WHERE ticket_id = @ticket_id AND merged_into IS NULL ORDER BY created_at, id LIMIT 1;
 
 -- name: ReporterOnTicket :one
--- Whether the reporter already has a report on this ticket.
-SELECT EXISTS (SELECT 1 FROM reports WHERE ticket_id = @ticket_id AND reporter_id = @reporter_id);
+-- The category of the reporter's first report on this ticket; no row when they have none.
+SELECT category FROM reports WHERE ticket_id = @ticket_id AND reporter_id = @reporter_id ORDER BY created_at, id LIMIT 1;
 
 -- name: InsertReport :exec
 INSERT INTO reports (id, target_type, target_id, reporter_id, category, detail, ticket_id, merged_into, created_at, updated_at)
 VALUES (@id, @target_type, @target_id, @reporter_id, @category, sqlc.narg(detail), @ticket_id, sqlc.narg(merged_into), @now, @now);
 
 -- name: InsertTicketLog :exec
--- ticket_logs is append-only. actor_id stays NULL for a report: who reported is read only through adminViewReporter,
--- which writes an audit row (PRD FR-MD-1, the reporter is anonymous).
+-- ticket_logs is append-only. actor_id stays NULL for a report, so the log does not name the reporter (PRD FR-MD-1).
+-- The reporters are in reports.reporter_id and, for the first one, tickets.creator_id: an admin read of either must
+-- go through adminViewReporter, which writes an audit row (CI-B-037 (10)).
 INSERT INTO ticket_logs (id, ticket_id, actor_id, action, from_status, to_status, basis, created_at)
 VALUES (@id, @ticket_id, sqlc.narg(actor_id), @action, sqlc.narg(from_status), sqlc.narg(to_status), sqlc.narg(basis), @now);
 

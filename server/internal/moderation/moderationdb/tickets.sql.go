@@ -138,8 +138,9 @@ type InsertTicketLogParams struct {
 	Now        time.Time
 }
 
-// ticket_logs is append-only. actor_id stays NULL for a report: who reported is read only through adminViewReporter,
-// which writes an audit row (PRD FR-MD-1, the reporter is anonymous).
+// ticket_logs is append-only. actor_id stays NULL for a report, so the log does not name the reporter (PRD FR-MD-1).
+// The reporters are in reports.reporter_id and, for the first one, tickets.creator_id: an admin read of either must
+// go through adminViewReporter, which writes an audit row (CI-B-037 (10)).
 func (q *Queries) InsertTicketLog(ctx context.Context, arg InsertTicketLogParams) error {
 	_, err := q.db.Exec(ctx, insertTicketLog,
 		arg.ID,
@@ -256,7 +257,7 @@ func (q *Queries) LockOpenReportTicket(ctx context.Context, arg LockOpenReportTi
 }
 
 const reporterOnTicket = `-- name: ReporterOnTicket :one
-SELECT EXISTS (SELECT 1 FROM reports WHERE ticket_id = $1 AND reporter_id = $2)
+SELECT category FROM reports WHERE ticket_id = $1 AND reporter_id = $2 ORDER BY created_at, id LIMIT 1
 `
 
 type ReporterOnTicketParams struct {
@@ -264,10 +265,10 @@ type ReporterOnTicketParams struct {
 	ReporterID string
 }
 
-// Whether the reporter already has a report on this ticket.
-func (q *Queries) ReporterOnTicket(ctx context.Context, arg ReporterOnTicketParams) (bool, error) {
+// The category of the reporter's first report on this ticket; no row when they have none.
+func (q *Queries) ReporterOnTicket(ctx context.Context, arg ReporterOnTicketParams) (string, error) {
 	row := q.db.QueryRow(ctx, reporterOnTicket, arg.TicketID, arg.ReporterID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+	var category string
+	err := row.Scan(&category)
+	return category, err
 }
