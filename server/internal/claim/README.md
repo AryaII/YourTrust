@@ -257,8 +257,8 @@ Tables owned here: `claims`, `claim_sources`, `comments`. Queries: `queries/clai
   unlisted and folded or strictly below the lowest member of a full list, the ZSET is already the list a rebuild
   would write, and the 100-row `HotClaims` read and the `MULTI`/`EXEC` are skipped (`run.Kept`). This relies on the
   ZSET being exact before the run: a per-process flag (`hotZSetExact`) is set by a successful rebuild and cleared by
-  a failed one, so a new process or a failed write rebuilds first; an empty or short ZSET is not a full list and is
-  rebuilt. Measured in `docs/perf/entries/20270102-b-content-hot-event-run.md`. Every
+  a failed one, so a new process or a failed write rebuilds first; a ZSET without exactly `hot.top_n` members (empty,
+  short, or longer after `hot.top_n` was lowered) is rebuilt. Measured in `docs/perf/entries/20270102-b-content-hot-event-run.md`. Every
   `Recompute` of a process holds one mutex (`hotRecomputeMu`, taken after the parameters are read and before any
   connection is taken): the minute job and the consumer below run in one worker, and two overlapping runs could
   otherwise commit an older snapshot's scores or `EXEC` an older top list after a newer run. Several worker processes

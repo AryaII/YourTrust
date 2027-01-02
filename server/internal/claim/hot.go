@@ -280,7 +280,9 @@ func (j *HotJob) listPatch(ctx context.Context, cfg HotConfig, touched []hotTouc
 	if err != nil && !errors.Is(err, goredis.Nil) { // Nil: a touched claim is not a member, read per command below
 		return nil, false
 	}
-	if card.Err() != nil || lowest.Err() != nil || card.Val() < int64(cfg.TopN) || len(lowest.Val()) != 1 {
+	// Exactly hot.top_n members: fewer is not a full list (any normal claim may enter), more means hot.top_n was
+	// lowered since the last rebuild (a rebuild writes fewer members).
+	if card.Err() != nil || lowest.Err() != nil || card.Val() != int64(cfg.TopN) || len(lowest.Val()) != 1 {
 		return nil, false
 	}
 	floor := lowest.Val()[0].Score

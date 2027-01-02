@@ -148,4 +148,10 @@ func TestFR_CL_1_EventRunPatchesTheList_Integration(t *testing.T) {
 	run, _ = e.recomputeCounted(base[2])
 	require.True(t, run.Kept, "exact again after the rebuild")
 	e.requireZSetIsTop(cfg, "after a failed write")
+
+	// 10. More members than hot.top_n (hot.top_n lowered since the last rebuild): rebuilt to hot.top_n members.
+	require.NoError(t, e.rdb.ZAdd(ctx, HotKey(e.n), goredis.Z{Score: 1e9, Member: "01ZZZZZZZZZZZZZZZZZZZZZZZZ"}).Err())
+	run, _ = e.recomputeCounted(base[2])
+	require.False(t, run.Kept, "a list longer than hot.top_n is not the list a rebuild writes")
+	e.requireZSetIsTop(cfg, "longer than hot.top_n")
 }
